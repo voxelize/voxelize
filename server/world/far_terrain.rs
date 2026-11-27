@@ -142,7 +142,8 @@ pub struct FarTerrainTile {
     /// where there is none. `None` when the world has no floating land.
     pub sky: Option<Vec<u16>>,
     /// An RGB multiplier per sample for the faces a block opts into
-    /// regional colour (its `stage_tint_mask`), 128 meaning unchanged: the
+    /// regional colour (its `stage_tint_mask`, or `regional_tint` for a
+    /// face that takes it at every stage), 128 meaning unchanged: the
     /// encoding of a chunk's `biome_tints`. `None` tints nothing.
     pub tints: Option<Vec<u8>>,
     /// The tree crowns over each sample's cell as `(top, bottom, cover,
