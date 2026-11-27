@@ -16,7 +16,7 @@ import {
 } from "three/webgpu";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { CSMRenderer } from "./csm-renderer";
+import { CSMRenderer, shadowReachOf } from "./csm-renderer";
 import {
   BorrowedCasterScene,
   isNonCasterEffect,
@@ -584,6 +584,31 @@ describe("CSMRenderer dynamic casters", () => {
     expect(fixture.pool.visible).toBe(true);
     expect(fixture.nearEntity.visible).toBe(true);
     expect(fixture.rain.visible).toBe(true);
+  });
+
+  it("draws a caster with a reach from as far as its body reaches", () => {
+    // Its origin is past the entity shadow distance; its body is not.
+    const far = (reach?: number) => {
+      const csm = new CSMRenderer({ entityShadowFrameInterval: 1 });
+      const fixture = makeCasterScene();
+      csm.addShadowExclusion(fixture.poolRoot);
+      if (reach !== undefined) fixture.farEntity.userData.shadowReach = reach;
+      const recording = makeRecordingRenderer();
+      renderShadowFrame(csm, fixture, recording.renderer);
+      // Drawn once either way: with the terrain in the scene pass, or
+      // without it among the moving casters.
+      const drew = cascadeCalls(csm, recording.calls, 0).filter((call) =>
+        call.drawn.some((d) => d.object === fixture.farBody),
+      );
+      expect(drew).toHaveLength(1);
+      return !drew[0].drawn.some((d) => d.object === fixture.terrain);
+    };
+    // A body thirty blocks long, forty-five off: a moving caster.
+    expect(far(30)).toBe(true);
+    // Too short to reach, and with none: the scene pass's, as before.
+    expect(far(5)).toBe(false);
+    expect(far()).toBe(false);
+    expect(shadowReachOf(new Group())).toBe(0);
   });
 
   it("never draws a pool with the generic depth material", () => {

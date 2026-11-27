@@ -13,6 +13,7 @@ import {
   type Renderer,
   RenderTarget,
   Scene,
+  Sphere,
   Texture,
   UnsignedIntType,
   Vector3,
@@ -104,6 +105,23 @@ interface Cascade {
  * before drawing.
  */
 export const ENTITY_SHADOW_DISTANCE = 32;
+
+/**
+ * How far an entity's body reaches from its origin, in blocks, for a caster
+ * much larger than a creature: its `userData.shadowReach`, and 0 for
+ * everything else. The entity shadow distance and a cascade's frustum are
+ * tested against a sphere of this radius about the origin, where a creature
+ * is tested as a point. So a body eighty blocks long casts a moving shadow
+ * where its flank passes the player though its origin is far off; left to
+ * the scene pass like any far entity, it would lay down the shadow of
+ * wherever it was when the cascade was last drawn and leave it there.
+ * The caller's check of whether any entity is worth a refresh must add the
+ * same reach.
+ */
+export function shadowReachOf(entity: Object3D): number {
+  const reach = entity.userData.shadowReach;
+  return typeof reach === "number" && reach > 0 ? reach : 0;
+}
 
 /**
  * Margin added when testing a pool's instance-origin bounds against the
@@ -199,6 +217,8 @@ export class CSMRenderer {
   private ledgerFarUnits = 6;
 
   private cascadeFrustum = new Frustum();
+
+  private reachSphere = new Sphere();
   private cascadeMatrix = new Matrix4();
   private hiddenObjects: VisibilitySnapshot[] = [];
   private hiddenEntities: VisibilitySnapshot[] = [];
@@ -977,9 +997,17 @@ export class CSMRenderer {
         const entity = entities[e];
         if (!entity.visible) continue;
         if (isNearCascade && entity.userData.castsShadow !== false) {
+          const reach = shadowReachOf(entity);
           const isNear =
-            entity.position.distanceToSquared(this.lastCameraPosition) <
-              maxDistSq && this.cascadeFrustum.containsPoint(entity.position);
+            reach > 0
+              ? entity.position.distanceToSquared(this.lastCameraPosition) <
+                  (maxEntityShadowDistance + reach) ** 2 &&
+                this.cascadeFrustum.intersectsSphere(
+                  this.reachSphere.set(entity.position, reach),
+                )
+              : entity.position.distanceToSquared(this.lastCameraPosition) <
+                  maxDistSq &&
+                this.cascadeFrustum.containsPoint(entity.position);
           // Out of reach: left to the scene pass, as it always was.
           if (!isNear) continue;
           casters.push(entity);
