@@ -246,6 +246,16 @@ export function createShaderLightingUniforms() {
     waterLevel: worldUniform(86),
     waterStreakStrength: worldUniform(0.1),
     waterFresnelStrength: worldUniform(0.5),
+    /**
+     * The share of the sky's mirror that fully turned water keeps (a
+     * regional look: a muddy pool, a swamp's tea); the sun's glint keeps
+     * `WATER_OPTICS.regionalLook.reflectionKeep` whatever this is.
+     * The engine's own is `WATER_OPTICS.regionalLook.reflectionKeep`; a
+     * host lowers it where turned water lies in shallow pools whose sky
+     * reflection, seen at a grazing angle beside a dark bank, reads as a
+     * hole in the ground.
+     */
+    waterLookMirror: worldUniform(WATER_OPTICS.regionalLook.reflectionKeep),
     /** 0..1 scale on the caustic net seen on submerged faces from below. */
     bedCausticScale: worldUniform(1),
     skyTopColor: worldUniform(new Color(0.4, 0.6, 0.9)),
