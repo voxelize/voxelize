@@ -5,6 +5,7 @@ import { sharedEntityShadowUniforms } from "../../core/world/entity-shadow-unifo
 import { isLightConesCovered } from "../../core/world/light-cones";
 
 import {
+  atlasCellOf,
   type InstancedSkinnedMaterialOptions,
   InstancedSkinnedMaterial,
 } from "./instanced-skinned-material";
@@ -65,5 +66,22 @@ describe("instanced skinned materials", () => {
 
   it("count as shading with the light cones", () => {
     expect(isLightConesCovered(make())).toBe(true);
+  });
+
+  it("find a face's cell whichever side of the whole number its part index lands", () => {
+    // A rasterizer may hand a varying back a hair off what every vertex
+    // gave it. Unrounded, a face 0 of part 3 fell into part 2's last cell
+    // (row 2, column 5) wherever the index came in under 3, and every such
+    // face was stippled with another part's paint.
+    for (const drift of [0, -1e-6, 1e-6, -3e-4, 3e-4, -0.49, 0.49]) {
+      for (const part of [0, 3, 17, 43]) {
+        for (let face = 0; face < 6; face++) {
+          expect(atlasCellOf(part + drift, face, 6)).toEqual({ row: part, col: face });
+        }
+      }
+    }
+    // An atlas laid out wider than a part: parts run on along the rows.
+    expect(atlasCellOf(1 - 1e-6, 0, 12)).toEqual({ row: 0, col: 6 });
+    expect(atlasCellOf(2 + 1e-6, 5, 12)).toEqual({ row: 1, col: 5 });
   });
 });

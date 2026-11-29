@@ -342,6 +342,22 @@ const vSelfBounds = varyingProperty("vec4", "vEntitySelfBounds");
 const PART_DEPTH_BIAS = 3e-7;
 
 /**
+ * Which cell of a part atlas a face is painted in: the arithmetic of the
+ * fragment graph (`setupDiffuseColor`), in plain numbers so it can be held
+ * to what an inexact rasterizer hands it. `partIndex` is the varying as it
+ * arrives, which may be a hair off the whole number the vertices gave.
+ */
+export function atlasCellOf(
+  partIndex: number,
+  faceIndex: number,
+  columns: number,
+): { row: number; col: number } {
+  const cell = Math.floor(partIndex + 0.5) * 6 + faceIndex;
+  const row = Math.floor((cell + 0.5) / columns);
+  return { row, col: cell - row * columns };
+}
+
+/**
  * Every instanced, skinned entity (creatures, boats, drops): bones from a
  * shared texture, each instance's light, hit flash and emissive face from
  * its own attributes, the body's face atlas, and the world's sun shadow,
@@ -508,9 +524,20 @@ export class InstancedSkinnedMaterial extends THREE.NodeMaterial {
     let uvNode: Vec2Node = vUv as unknown as Vec2Node;
     if (o.useFaceUV) {
       const grid = materialValue("atlasGrid", "vec2");
-      const cell = vInstance.z.mul(6).add(faceIndexOf(vRestNormal as unknown as Vec3Node));
-      const col = mod(cell, grid.x);
-      const row = floor(cell.div(grid.x));
+      // The part index rides a varying, and a rasterizer may hand back a
+      // hair under the whole number every vertex gave it (a software one
+      // does, in bands across the triangle). Six times that, a face whose
+      // index is 0 fell short of its part's first cell, `floor` put it in
+      // the row above and `mod` in that row's last column: every such face
+      // of an animal was stippled with the back of the part before it,
+      // which read as z-fighting and was none. Rounded, the index is whole
+      // again, and the cell and its row are found half a cell clear of any
+      // edge (`atlasCellOf` is this arithmetic in plain numbers).
+      const cell = floor(vInstance.z.add(0.5))
+        .mul(6)
+        .add(faceIndexOf(vRestNormal as unknown as Vec3Node));
+      const row = floor(cell.add(0.5).div(grid.x));
+      const col = cell.sub(row.mul(grid.x));
       const flipped = vec2(uvNode.x, uvNode.y.oneMinus());
       const padded = mix(vec2(0.03), vec2(0.97), flipped);
       uvNode = padded.div(grid).add(vec2(col, row).div(grid));
