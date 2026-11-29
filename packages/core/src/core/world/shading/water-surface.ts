@@ -187,24 +187,36 @@ export function waterSurface(deps: WaterSurfaceDeps) {
     const paneTransmit = vec3(1).toVar();
     If(airSideFace.greaterThan(0.001), () => {
       const run = float(W.paneFallbackPathBlocks).toVar();
-      If(c.waterExitReady.greaterThan(0.5).or(c.sceneDepthReady.greaterThan(0.5)), () => {
-        const toZ = (depth: FloatNode) =>
-          perspectiveDepthToViewZ(depth, c.waterDepthClip.x, c.waterDepthClip.y);
-        const endZ = float(c.waterDepthClip.y).toVar();
-        If(c.waterExitReady.greaterThan(0.5), () => {
-          endZ.assign(min(endZ, toZ(c.waterExitDepth.sample(screenUv).r)));
-        });
-        If(c.sceneDepthReady.greaterThan(0.5), () => {
-          endZ.assign(min(endZ, toZ(c.sceneDepth.sample(screenUv).r)));
-        });
-        run.assign(
-          max(endZ.sub(paneZ), 0).mul(distToCamera).div(max(paneZ, 1e-3)),
-        );
-        // With only one of the two measured the run may overshoot.
-        If(c.sceneDepthReady.lessThan(0.5).or(c.waterExitReady.lessThan(0.5)), () => {
-          run.assign(min(run, W.paneFallbackPathBlocks));
-        });
-      });
+      If(
+        c.waterExitReady
+          .greaterThan(0.5)
+          .or(c.sceneDepthReady.greaterThan(0.5)),
+        () => {
+          const toZ = (depth: FloatNode) =>
+            perspectiveDepthToViewZ(
+              depth,
+              c.waterDepthClip.x,
+              c.waterDepthClip.y,
+            );
+          const endZ = float(c.waterDepthClip.y).toVar();
+          If(c.waterExitReady.greaterThan(0.5), () => {
+            endZ.assign(min(endZ, toZ(c.waterExitDepth.sample(screenUv).r)));
+          });
+          If(c.sceneDepthReady.greaterThan(0.5), () => {
+            endZ.assign(min(endZ, toZ(c.sceneDepth.sample(screenUv).r)));
+          });
+          run.assign(
+            max(endZ.sub(paneZ), 0).mul(distToCamera).div(max(paneZ, 1e-3)),
+          );
+          // With only one of the two measured the run may overshoot.
+          If(
+            c.sceneDepthReady.lessThan(0.5).or(c.waterExitReady.lessThan(0.5)),
+            () => {
+              run.assign(min(run, W.paneFallbackPathBlocks));
+            },
+          );
+        },
+      );
       run.assign(min(run, W.paneMaxPathBlocks));
       paneTransmit.assign(exp(PANE_EXTINCTION.negate().mul(run)));
     });
@@ -221,7 +233,11 @@ export function waterSurface(deps: WaterSurfaceDeps) {
     ).oneMinus();
     // How much of the sky this surface sees: open water 1, a pool sealed in
     // rock 0. Gates everything the sky and the sun put on the water.
-    const skyOpen = smoothstep(W.skyExposureNone, W.skyExposureFull, sunExposure);
+    const skyOpen = smoothstep(
+      W.skyExposureNone,
+      W.skyExposureFull,
+      sunExposure,
+    );
 
     // The surface normal: top faces read the tileable ripple slope map at
     // three world scales (a swell, ripples on it, capillary texture on
@@ -237,7 +253,9 @@ export function waterSurface(deps: WaterSurfaceDeps) {
       // Flow: the rest height's contours are the crests of a flow running
       // downstream, continuous across the sheet; the wobble bends them so
       // they read as water, not as a survey map.
-      const wobble = sin(wPos.x.mul(1.7).add(wPos.z.mul(1.1)).add(waveTime.mul(0.9)))
+      const wobble = sin(
+        wPos.x.mul(1.7).add(wPos.z.mul(1.1)).add(waveTime.mul(0.9)),
+      )
         .mul(0.5)
         .add(
           sin(wPos.z.mul(2.3).sub(wPos.x.mul(0.7)).sub(waveTime.mul(1.3))).mul(
@@ -259,7 +277,8 @@ export function waterSurface(deps: WaterSurfaceDeps) {
       const lastLayer = prepared.layers.length - 1;
       const ripplePatch = mix(W.ripplePatchFloor, 1, texels[0].b);
       prepared.layers.forEach((layer, index) => {
-        const gate = index === lastLayer && index !== 0 ? ripplePatch : float(1);
+        const gate =
+          index === lastLayer && index !== 0 ? ripplePatch : float(1);
         slopeSum.addAssign(
           texels[index].rg.mul(2).sub(1).mul(layer.bump).mul(gate),
         );
@@ -281,7 +300,9 @@ export function waterSurface(deps: WaterSurfaceDeps) {
         const ringRain = rain
           .mul(skyOpen)
           .mul(weather.above(wPos.xz, wPos.y, sample.a).oneMinus())
-          .mul(smoothstep(S.ringFadeFrom, S.ringFadeTo, distToCamera).oneMinus());
+          .mul(
+            smoothstep(S.ringFadeFrom, S.ringFadeTo, distToCamera).oneMinus(),
+          );
         If(ringRain.greaterThan(0), () => {
           const seconds = c.time.mul(0.001);
           const rippleXZ = floor(wPos.xz.mul(16)).add(0.5).div(16);
@@ -330,7 +351,9 @@ export function waterSurface(deps: WaterSurfaceDeps) {
 
     const reflectDir = reflect(viewDir.negate(), waterNormal);
     // The dome the sky draws, along the reflected ray, with its own light.
-    const skyH = normalize(reflectDir.mul(c.skyFogDimension).add(c.skyFogOffset)).y;
+    const skyH = normalize(
+      reflectDir.mul(c.skyFogDimension).add(c.skyFogOffset),
+    ).y;
     const skyLit = mix(
       l.skyMiddleColor,
       l.skyTopColor,
@@ -346,9 +369,11 @@ export function waterSurface(deps: WaterSurfaceDeps) {
       skyOpen,
     );
     // From below, the surface transmits sky only within the Snell window.
-    const snellWindow = smoothstep(0.55, 0.78, abs(dot(waterNormal, viewDir))).mul(
-      topFace,
-    );
+    const snellWindow = smoothstep(
+      0.55,
+      0.78,
+      abs(dot(waterNormal, viewDir)),
+    ).mul(topFace);
     const skyReflection = mix(
       skyAboveOrEnclosed,
       mix(c.underwaterAmbient, skyAboveOrEnclosed, snellWindow),
@@ -391,23 +416,34 @@ export function waterSurface(deps: WaterSurfaceDeps) {
       .mul(
         spec32
           .mul(sunBeam)
-          .mul(topFace.mul(W.specularBroadTopStrength).add(W.specularBroadBaseStrength))
+          .mul(
+            topFace
+              .mul(W.specularBroadTopStrength)
+              .add(W.specularBroadBaseStrength),
+          )
           .add(specMed),
       )
       .toVar();
     // The reflected sun: a tight disc up close, where the rippled normal
     // shatters it into glitter; wider and dimmer far off.
     const sunAlignment = max(dot(reflectDir, l.celestialDirection), 0);
-    const glintNear = smoothstep(W.sunGlintStartCos, W.sunGlintFullCos, sunAlignment).mul(
-      W.sunGlintStrength,
-    );
+    const glintNear = smoothstep(
+      W.sunGlintStartCos,
+      W.sunGlintFullCos,
+      sunAlignment,
+    ).mul(W.sunGlintStrength);
     const glintFar = smoothstep(
       W.sunGlintFarStartCos,
       W.sunGlintFullCos,
       sunAlignment,
     ).mul(W.sunGlintFarStrength);
     // The glint in three flat steps: sparks, not a soft blob.
-    const glint = floor(mix(glintFar, glintNear, rippleLod).div(W.sunGlintStrength).mul(3).add(0.5))
+    const glint = floor(
+      mix(glintFar, glintNear, rippleLod)
+        .div(W.sunGlintStrength)
+        .mul(3)
+        .add(0.5),
+    )
       .div(3)
       .mul(W.sunGlintStrength)
       .mul(topFace)
@@ -442,7 +478,10 @@ export function waterSurface(deps: WaterSurfaceDeps) {
     ).oneMinus();
     // The tint is the water's colour, lit the way the surface stands where
     // it sees no sky, down to a floor that keeps it from going black.
-    const enclosedLight = max(clamp(totalLight, 0, 1), vec3(W.enclosedTintFloor));
+    const enclosedLight = max(
+      clamp(totalLight, 0, 1),
+      vec3(W.enclosedTintFloor),
+    );
     const waterTint = bodyTint.mul(mix(enclosedLight, vec3(1), skyOpen));
     const waterColor = mix(
       mix(baseWater, waterTint, 0.1),
@@ -461,7 +500,9 @@ export function waterSurface(deps: WaterSurfaceDeps) {
     ).mul(mix(enclosedLight, vec3(1), skyOpen));
     const paneFog = dot(paneTransmit, vec3(1 / 3)).oneMinus();
 
-    const streakStrength = sideFace.mul(l.waterStreakStrength).mul(airSideGloss);
+    const streakStrength = sideFace
+      .mul(l.waterStreakStrength)
+      .mul(airSideGloss);
     If(streakStrength.greaterThan(0.001), () => {
       const sideCoord = mix(wPos.z, wPos.x, step(absNormal.x, absNormal.z));
       const streakNoise = simplexNoise3Node(
@@ -516,7 +557,9 @@ export function waterSurface(deps: WaterSurfaceDeps) {
 
     // The water the refraction sample is seen through: the column under a
     // top face down to its floor, or a wall's own voxel of water.
-    const wallDepth = sideFace.mul(v.isFluidPane.oneMinus()).mul(W.wallPathBlocks);
+    const wallDepth = sideFace
+      .mul(v.isFluidPane.oneMinus())
+      .mul(W.wallPathBlocks);
     const floorDepth = min(
       v.fluidDepthBelow.mul(topFace).add(wallDepth),
       W.floorAbsorptionMaxDepth,
@@ -546,10 +589,16 @@ export function waterSurface(deps: WaterSurfaceDeps) {
 
     // The refraction composites the floor itself, so alpha left to the
     // blend only shows the dry ground a second time.
-    const refractionLive = c.waterRefractionReady.mul(step(0.5, submersion).oneMinus());
+    const refractionLive = c.waterRefractionReady.mul(
+      step(0.5, submersion).oneMinus(),
+    );
     // From the air a wall is as much the surface as the top and takes its
     // opacity floor; from inside it is the way out and stays clear.
-    const wallOpacity = mix(W.submergedWallAlphaScale, 1, submersion.oneMinus());
+    const wallOpacity = mix(
+      W.submergedWallAlphaScale,
+      1,
+      submersion.oneMinus(),
+    );
     const refractionFace = max(topFace, sideFace.mul(wallOpacity));
     // What the capture is composited through: the surface (onto the bed
     // below it) and a tank window (onto the run of water behind it). A free
@@ -580,7 +629,13 @@ export function waterSurface(deps: WaterSurfaceDeps) {
       .mul(sideFace)
       .mul(v.isFluidPane.oneMinus());
     alpha.mulAssign(submergedSideClear.oneMinus());
-    alpha.assign(mix(alpha, 1, fresnel.mul(fresnel).mul(topFace).mul(W.fresnelAlphaStrength)));
+    alpha.assign(
+      mix(
+        alpha,
+        1,
+        fresnel.mul(fresnel).mul(topFace).mul(W.fresnelAlphaStrength),
+      ),
+    );
     // What the blend lets through is the frame behind the surface, drawn a
     // second time: the bed, and any body standing in the water. Turned
     // water covers both by its own opacity, with the capture or without.
@@ -605,13 +660,17 @@ export function waterSurface(deps: WaterSurfaceDeps) {
           .mul(c.waterRefractionStrength)
           .mul(topFace)
           .mul(incidence);
-        refractedUv.assign(clamp(screenUv.add(offset), vec2(0.001), vec2(0.999)));
+        refractedUv.assign(
+          clamp(screenUv.add(offset), vec2(0.001), vec2(0.999)),
+        );
         // The floor lit through the column, wet, lensed by the surface.
         const floorSeen = c.sceneColor.sample(refractedUv).rgb.mul(floorShade);
         // Through a window, the scene lies at the end of its run of water.
         const refracted = mix(
           floorSeen,
-          floorSeen.mul(paneTransmit).add(paneScatter.mul(paneTransmit.oneMinus())),
+          floorSeen
+            .mul(paneTransmit)
+            .add(paneScatter.mul(paneTransmit.oneMinus())),
           airSideFace,
         );
         const tintAmount = fresnel
@@ -628,7 +687,11 @@ export function waterSurface(deps: WaterSurfaceDeps) {
       // No floor to shade: the caustics land on the surface layer instead.
       waterColor.mulAssign(caustic.mul(W.causticStrength * 0.5).add(1));
       waterColor.assign(
-        mix(waterColor, paneScatter, airSideFace.mul(smoothstep(0, 0.3, paneFog))),
+        mix(
+          waterColor,
+          paneScatter,
+          airSideFace.mul(smoothstep(0, 0.3, paneFog)),
+        ),
       );
     });
 
@@ -648,7 +711,9 @@ export function waterSurface(deps: WaterSurfaceDeps) {
         columnDepth.assign(behindPath.mul(max(viewDir.y, 0)));
       });
       const deepTransmit = exp(
-        max(columnDepth.sub(W.deepSurfaceClearDepth), 0).mul(-W.deepSurfaceExtinction),
+        max(columnDepth.sub(W.deepSurfaceClearDepth), 0).mul(
+          -W.deepSurfaceExtinction,
+        ),
       );
       const deepScatter = mix(
         baseWater,
@@ -679,11 +744,15 @@ export function waterSurface(deps: WaterSurfaceDeps) {
 
     // ...and it mirrors less of it: silt scatters light back out of the
     // body, so the water shows its own colour where clear water shows sky.
+    // How much of the sky's mirror turned water keeps is the host's
+    // (`waterLookMirror`); the sun's glint on its ripples keeps the
+    // engine's share, so turned water that mirrors little sky still reads
+    // as wet.
     color.assign(
       mix(
         waterColor,
         reflection,
-        fresnel.mul(mix(1, R.reflectionKeep, turned)),
+        fresnel.mul(mix(1, l.waterLookMirror, turned)),
       ).add(specular.mul(mix(1, R.reflectionKeep, turned))),
     );
     // A rain ring's crest catches the sky it mirrors.
@@ -704,9 +773,15 @@ export function waterSurface(deps: WaterSurfaceDeps) {
     // it is a ragged pixel edge the ripples keep moving.
     If(submersion.greaterThan(0.5).and(topFace.greaterThan(0.5)), () => {
       const snellXZ = floor(wPos.xz.mul(16)).add(0.5).div(16);
-      const ray = normalize(vec3(snellXZ.x, wPos.y, snellXZ.y).sub(cameraPosition));
+      const ray = normalize(
+        vec3(snellXZ.x, wPos.y, snellXZ.y).sub(cameraPosition),
+      );
       const snellNormal = normalize(
-        mix(vec3(0, 1, 0), waterNormal, rippleLod.mul(W.undersideWindowRippleKeep)),
+        mix(
+          vec3(0, 1, 0),
+          waterNormal,
+          rippleLod.mul(W.undersideWindowRippleKeep),
+        ),
       );
       const cosI = clamp(dot(ray, snellNormal), 0, 1);
       const sinT2 = cosI
@@ -722,13 +797,20 @@ export function waterSurface(deps: WaterSurfaceDeps) {
       // Beyond the window: the in-scatter along the reflected ray, lifted
       // toward the lit bed where the water under the surface is shallow.
       const down = reflect(ray, snellNormal);
-      const shallow = smoothstep(0, W.undersideShallowBedDepth, v.fluidDepthBelow)
+      const shallow = smoothstep(
+        0,
+        W.undersideShallowBedDepth,
+        v.fluidDepthBelow,
+      )
         .oneMinus()
         .mul(W.undersideShallowBedLift);
       // The ripples as three flat steps of light and shade on the mirror.
       const ripple = floor(
         clamp(
-          dot(waterNormal.xz, normalize(l.celestialDirection.xz.add(vec2(1e-4)))).mul(6),
+          dot(
+            waterNormal.xz,
+            normalize(l.celestialDirection.xz.add(vec2(1e-4))),
+          ).mul(6),
           -1,
           1,
         ).add(0.5),
@@ -772,7 +854,9 @@ export function waterSurface(deps: WaterSurfaceDeps) {
             .mul(W.refractionSlopeScale * W.undersideDistortion)
             .mul(c.waterRefractionStrength),
         );
-        const scene = c.sceneColor.sample(clamp(snellUv, vec2(0.001), vec2(0.999))).rgb;
+        const scene = c.sceneColor.sample(
+          clamp(snellUv, vec2(0.001), vec2(0.999)),
+        ).rgb;
         color.assign(
           mix(
             mix(mirror, scene.mul(rippleShade), leak),
@@ -794,7 +878,9 @@ export function waterSurface(deps: WaterSurfaceDeps) {
       alpha.assign(snellAlpha);
     });
 
-    color.mulAssign(exp(extinctionMu.negate().mul(max(v.waterSurfaceY.sub(wPos.y), 0))));
+    color.mulAssign(
+      exp(extinctionMu.negate().mul(max(v.waterSurfaceY.sub(wPos.y), 0))),
+    );
     return { color, alpha };
   };
 
