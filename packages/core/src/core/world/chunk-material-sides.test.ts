@@ -23,6 +23,28 @@ describe("chunk material sides", () => {
     ).toBe(false);
   });
 
+  // three keys a material's graph by its enumerable properties. How many
+  // passes a see-through draw takes shapes no program, so a fork that
+  // differs from its source by that alone shares its source's build.
+  it("keeps forceSinglePass out of the properties three keys a graph by", () => {
+    const material = new ChunkMaterial(world, { kind: "seeThrough" });
+    expect(material.forceSinglePass).toBe(false);
+    expect(Object.keys(material)).not.toContain("forceSinglePass");
+    material.forceSinglePass = true;
+    expect(material.forceSinglePass).toBe(true);
+    expect(Object.keys(material)).not.toContain("forceSinglePass");
+  });
+
+  it("carries forceSinglePass to a fork", () => {
+    const material = new ChunkMaterial(world, { kind: "seeThrough" });
+    material.forceSinglePass = true;
+    const fork = material.fork();
+    expect(fork.forceSinglePass).toBe(true);
+    expect(Object.keys(fork)).not.toContain("forceSinglePass");
+    fork.forceSinglePass = false;
+    expect(material.forceSinglePass).toBe(true);
+  });
+
   it("follows the kind a material is rebuilt for", () => {
     const material = new ChunkMaterial(world, { kind: "seeThrough" });
     material.setVariant({ kind: "fluid" });

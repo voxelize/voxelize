@@ -536,6 +536,19 @@ export class ChunkMaterial extends NodeMaterial {
     this.fog = false;
     this.lights = false;
     this.applyDepthOnly();
+    // `forceSinglePass` only tells the renderer how many passes to draw a
+    // see-through mesh in; no program reads it. three keys a material's graph
+    // by every enumerable property, so a fork that differed from its source
+    // by this alone (the solid half of a see-through split) built the same
+    // graph a second time, ~20 ms each. Kept out of that walk, the two share
+    // one build; each still gets its own pipelines, which key on the side
+    // drawn.
+    Object.defineProperty(this, "forceSinglePass", {
+      configurable: true,
+      enumerable: false,
+      writable: true,
+      value: false,
+    });
     // The material's own vertex stage is `setupPosition`; this is only for
     // the depth passes that override it (see `casterPositionNode`).
     Object.defineProperty(this, "positionNode", {
@@ -706,6 +719,9 @@ export class ChunkMaterial extends NodeMaterial {
     this.map = undefined as unknown as Texture;
     super.copy(source);
     this.map = source.map;
+    // three copies a node material's enumerable properties, which this is
+    // not (see the constructor).
+    this.forceSinglePass = source.forceSinglePass;
     this.surfaceResponse = source.surfaceResponse;
     this.surfaceOpenLight.copy(source.surfaceOpenLight);
     this.chunkReveal = source.chunkReveal;
