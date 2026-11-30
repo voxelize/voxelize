@@ -1862,7 +1862,8 @@ export class World<T = any> extends Scene implements NetIntercept {
   private textureLoaderLastMap: Record<string, Date> = {};
 
   private isTrackingChunks = false;
-  private activeBlockUpdateSource: "client" | "server" | null = null;
+  /** Whether the update being written is one this client made itself. */
+  private isActiveBlockUpdateOwnEdit = false;
 
   private blockUpdatesQueue: BlockUpdateWithSource[] = [];
   /**
@@ -5183,19 +5184,6 @@ export class World<T = any> extends Scene implements NetIntercept {
   };
 
   /**
-   * This sends a list of block updates to the server and updates across the network. Block updates are queued to
-   * {@link World.chunks | World.chunks.toUpdate} and scaffolded to the server {@link WorldClientOptions | WorldClientOptions.maxUpdatesPerUpdate} times
-   * per tick. Keep in mind that for rotation and y-rotation, the value should be one of the following:
-   *
-   * - Rotation: {@link PX_ROTATION} | {@link NX_ROTATION} | {@link PY_ROTATION} | {@link NY_ROTATION} | {@link PZ_ROTATION} | {@link NZ_ROTATION}
-   * - Y-rotation: 0 to {@link Y_ROT_SEGMENTS} - 1.
-   *
-   * This ignores blocks that are not defined, and also ignores rotations for blocks that are not {@link Block | Block.rotatable} (Same for if
-   * block is not {@link Block | Block.yRotatable}).
-   *
-   * @param updates A list of updates to send to the server.
-   */
-  /**
    * Expand a batch of updates so every coupled unit it touches changes
    * whole — the mirror of the server's update intake, run on every batch
    * `updateVoxels` receives. Exposed so a caller can learn the outcome of a
@@ -5241,6 +5229,26 @@ export class World<T = any> extends Scene implements NetIntercept {
     return { isWaterlogged: true, waterlogLevel: level };
   }
 
+  /**
+   * This sends a list of block updates to the server and updates across the network. Block updates are queued to
+   * {@link World.chunks | World.chunks.toUpdate} and scaffolded to the server {@link WorldClientOptions | WorldClientOptions.maxUpdatesPerUpdate} times
+   * per tick. Keep in mind that for rotation and y-rotation, the value should be one of the following:
+   *
+   * - Rotation: {@link PX_ROTATION} | {@link NX_ROTATION} | {@link PY_ROTATION} | {@link NY_ROTATION} | {@link PZ_ROTATION} | {@link NZ_ROTATION}
+   * - Y-rotation: 0 to {@link Y_ROT_SEGMENTS} - 1.
+   *
+   * This ignores blocks that are not defined, and also ignores rotations for blocks that are not {@link Block | Block.rotatable} (Same for if
+   * block is not {@link Block | Block.yRotatable}).
+   *
+   * A batch written here remeshes on the urgent lane, ahead of everything
+   * the server streams in, because it is the player's own edit. That holds
+   * for `"server"` too, which only keeps the batch off the wire: the way to
+   * show at once an edit that a method of the game's own commits.
+   *
+   * @param updates A list of updates to send to the server.
+   * @param source `"client"` (the default) sends the updates to the server;
+   * `"server"` writes them here only.
+   */
   updateVoxels = (
     updates: BlockUpdate[],
     source: "client" | "server" = "client",
@@ -5318,8 +5326,15 @@ export class World<T = any> extends Scene implements NetIntercept {
       return;
     }
 
+    // Whatever `source` says about sending, a batch written here is this
+    // client's own doing and remeshes on the urgent lane: a click whose
+    // result is predicted (server-sourced, committed by a method) has to
+    // show as fast as one that is sent as it is. A bulk batch stays on the
+    // regular lane, where it cannot take every urgent worker.
+    const isOwnEdit =
+      voxelUpdates.length <= this.options.maxOptimisticClientUpdates;
     this.blockUpdatesQueue.push(
-      ...voxelUpdates.map((update) => ({ source, update })),
+      ...voxelUpdates.map((update) => ({ source, update, isOwnEdit })),
     );
 
     this.processClientUpdates();
@@ -9346,6 +9361,7 @@ export class World<T = any> extends Scene implements NetIntercept {
 
         const {
           source,
+          isOwnEdit,
           update: {
             type,
             vx,
@@ -9418,7 +9434,7 @@ export class World<T = any> extends Scene implements NetIntercept {
           : UNTURNED;
 
         if (chunk && word !== oldRaw) {
-          this.activeBlockUpdateSource = source;
+          this.isActiveBlockUpdateOwnEdit = isOwnEdit === true;
           try {
             chunk.setRawValue(vx, vy, vz, word);
             // The meshes hear of the change by the whole word: comparing
@@ -9426,7 +9442,7 @@ export class World<T = any> extends Scene implements NetIntercept {
             // unchanged, and nothing remeshed.
             this.trackChunkAt(vx, vy, vz);
           } finally {
-            this.activeBlockUpdateSource = null;
+            this.isActiveBlockUpdateOwnEdit = false;
           }
         }
 
@@ -10534,12 +10550,14 @@ export class World<T = any> extends Scene implements NetIntercept {
       otherLevel = level + 1;
     }
 
-    // A client-sourced update is the player's own edit (a lever flip, a
-    // block placed under the crosshair). Its remesh takes the urgent lane
-    // unconditionally: making interaction feel instant is the entire point
-    // of the optimistic path, and parking it behind the regular queue reads
-    // as input lag whenever the surrounding chunks are remesh-heavy.
-    const isUrgent = this.activeBlockUpdateSource === "client";
+    // An update this client wrote itself is the player's own edit (a lever
+    // flip, a block placed under the crosshair), whether it is sent as it is
+    // or predicts what a method will commit. Its remesh takes the urgent
+    // lane unconditionally: making interaction feel instant is the entire
+    // point of the optimistic path, and parking it behind the regular queue
+    // (and its rebuild cooldown) reads as input lag: 60 ms on a quiet
+    // section, 200 ms and more on a second click or a remesh-heavy one.
+    const isUrgent = this.isActiveBlockUpdateOwnEdit;
 
     // A border voxel is read by the meshes next door: the adjacent chunk on
     // each border side it touches, and at a corner the diagonal one too

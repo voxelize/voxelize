@@ -22,7 +22,7 @@ replicate through the engine's lanes:
 
 the client is a renderer of replicated state. client-only code is for the local player's own prediction and feel (reconciled against server state), purely cosmetic effects derived from replicated events, and UI.
 
-do not pair a client voxel update with a method that writes the same voxel: that creates two competing mutations. use a method instead when the mutation must commit atomically with other gameplay state (payment, drops, damage, permissions), with any local prediction marked as server-sourced so it is not sent twice.
+do not pair a client voxel update with a method that writes the same voxel: that creates two competing mutations. use a method instead when the mutation must commit atomically with other gameplay state (payment, drops, damage, permissions), with any local prediction marked as server-sourced so it is not sent twice. a server-sourced write made through `updateVoxels` is still the player's own edit: it remeshes on the urgent lane like a client-sourced one, so a predicted click shows within a frame. only updates that arrive from the server take the regular lane and its rebuild cooldown.
 
 definition of done: two simultaneous sessions (two browsers, or the headless agent plus a browser). if the second session cannot see the feature, it is not done.
 

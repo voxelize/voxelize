@@ -461,6 +461,14 @@ export type BlockUpdate = {
 export type BlockUpdateWithSource = {
   update: BlockUpdate;
   source: "client" | "server";
+  /**
+   * Whether this client wrote the update itself, through
+   * `World.updateVoxels`, rather than hearing of it from the server. `source`
+   * only says whether the write is also sent: a prediction of an edit the
+   * game commits through a method of its own is server-sourced and still
+   * the player's own edit, so it is this that picks the urgent mesh lane.
+   */
+  isOwnEdit?: boolean;
 };
 
 /**
