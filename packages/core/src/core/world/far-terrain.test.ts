@@ -6,6 +6,7 @@ import type { FarTerrainUniforms } from "./shading/far-terrain";
 import {
   FAR_TERRAIN_METHOD,
   FarBuiltTile,
+  farFaceTakesTint,
   FarTerrain,
   FarTerrainOptions,
   FarTerrainSharedUniforms,
@@ -94,6 +95,25 @@ const grass: FarFaceLook = {
   pixels: new Array(16 * 16 * 4).fill(200),
   size: 16,
 };
+
+describe("a far face's tint", () => {
+  it("is taken by every face the chunks tint by region", () => {
+    // A staged face names the stages that take it; a plain one takes it
+    // whole. Both are tinted up close, so both are from far away.
+    expect(farFaceTakesTint({ stageTintMask: 0b10 })).toBe(true);
+    expect(farFaceTakesTint({ regionalTint: true })).toBe(true);
+    expect(farFaceTakesTint({ stageTintMask: 0, regionalTint: true })).toBe(
+      true,
+    );
+  });
+
+  it("is left alone on a face that opts into neither", () => {
+    expect(farFaceTakesTint({})).toBe(false);
+    expect(farFaceTakesTint({ stageTintMask: 0, regionalTint: false })).toBe(
+      false,
+    );
+  });
+});
 
 describe("FarTerrain materials", () => {
   afterEach(() => {

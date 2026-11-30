@@ -250,6 +250,21 @@ const DEFAULT_OPTIONS: FarTerrainOptions = {
 };
 
 /**
+ * Whether a face takes the regional tint from far away: whenever the chunks
+ * tint it by region up close, by either of the two ways a face opts in. A
+ * staged face names the stages that take it (`stageTintMask`, a plant's
+ * green); a plain face takes it whole (`regionalTint`, ground whose colour
+ * is the region's). Reading only the first left the second untinted past
+ * the chunks, and the land changed colour where they end.
+ */
+export function farFaceTakesTint(face: {
+  stageTintMask?: number;
+  regionalTint?: boolean;
+}): boolean {
+  return (face.stageTintMask ?? 0) !== 0 || face.regionalTint === true;
+}
+
+/**
  * What a block's upward (`top`) or sideways (`side`) face looks like from
  * far away, for `FarTerrainOptions.faceLook`: the texels the chunks paint
  * it with (read off the atlas its chunk material samples), their mean in
@@ -293,7 +308,7 @@ export function readFarFaceLook(
   if (!color) return null;
   return {
     color,
-    isTinted: (face.stageTintMask ?? 0) !== 0,
+    isTinted: farFaceTakesTint(face),
     pixels,
     size: Math.round(Math.sqrt(pixels.length / 4)),
   };
