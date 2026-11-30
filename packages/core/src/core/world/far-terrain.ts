@@ -58,6 +58,7 @@ import {
   FarFaceLook,
   FarFaceSide,
   FarTerrainDescriptor,
+  type FarTerrainMaterial,
   FarTileData,
   farTileId,
   FarTileKey,
@@ -471,6 +472,22 @@ const reliefOf = (tile: FarTileData) => {
  * `update` once a frame, hands it method replies and sends the requests it
  * queues.
  */
+/**
+ * The material classes drawn as a surface through their samples
+ * (`FarTerrainMaterial.smooth`), one byte per class, or null when none is.
+ */
+export function farSmoothClasses(
+  materials: readonly FarTerrainMaterial[],
+): Uint8Array | null {
+  if (!materials.some((material) => material.smooth)) return null;
+  return Uint8Array.from(materials, (material) => (material.smooth ? 1 : 0));
+}
+
+function sameSmoothClasses(a: Uint8Array | null, b: Uint8Array | null) {
+  if (a === null || b === null) return a === b;
+  return a.length === b.length && a.every((value, at) => value === b[at]);
+}
+
 export class FarTerrain extends Group {
   public options: FarTerrainOptions;
 
@@ -1381,18 +1398,27 @@ export class FarTerrain extends Group {
     this.installMaterials(
       table,
       sky !== undefined && sky >= 0 && sky < table.classes ? sky : null,
+      farSmoothClasses(materials),
     );
     return true;
   }
 
   private skyClass = 0;
+  /** Per ground class, 1 where it is drawn as a surface; null for none. */
+  private smoothClasses: Uint8Array | null = null;
 
-  private installMaterials(table: FarMaterialTable, skyClass: number | null) {
+  private installMaterials(
+    table: FarMaterialTable,
+    skyClass: number | null,
+    smoothClasses: Uint8Array | null = null,
+  ) {
     const previous = this.materialTable;
     const sameClasses =
       previous !== null &&
       previous.treeClass === table.treeClass &&
-      this.skyClass === (skyClass ?? 0);
+      this.skyClass === (skyClass ?? 0) &&
+      sameSmoothClasses(this.smoothClasses, smoothClasses);
+    this.smoothClasses = smoothClasses;
     this.materialTable = table;
     this.layersTexture.dispose();
     const layers = new DataArrayTexture(
@@ -1473,6 +1499,7 @@ export class FarTerrain extends Group {
         waterTops: data.water,
         afloat: data.afloat,
         classCount: table.treeClass,
+        smooth: this.smoothClasses,
         treeClass: table.treeClass,
         skyClass: this.skyClass,
         waterSurface: this.descriptor?.waterSurface ?? null,

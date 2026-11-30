@@ -71,6 +71,12 @@ export type FarMeshInput = {
   canopy: ArrayLike<number> | null;
   /** Ground classes the materials name; a sample's class is clamped under it. */
   classCount: number;
+  /**
+   * Per ground class, 1 where the class is drawn as a surface through its
+   * samples instead of stepped columns (`FarTerrainMaterial.smooth`), or
+   * null for none.
+   */
+  smooth?: ArrayLike<number> | null;
   /** The class of the first tree species; a crown wears its species' class. */
   treeClass: number;
   /** The class floating land wears. */
@@ -281,6 +287,14 @@ const UNDER_CROWN = 0.55;
  */
 const CANOPY_SHADE_REACH = 6;
 
+/** The four samples beside a sample. */
+const FAR_NEIGHBOURS = [
+  [1, 0],
+  [-1, 0],
+  [0, 1],
+  [0, -1],
+] as const;
+
 /**
  * A tile's land: per cell a column at its sample's height (whole blocks), a
  * wall along every edge whose two columns differ (facing the lower,
@@ -294,6 +308,8 @@ const CANOPY_SHADE_REACH = 6;
  * Crowns are the tile's canopy samples: per cell a box from the crown's
  * underside to its top, with a side wherever one stands out past its
  * neighbour, over shaded ground, standing on a trunk at the finest cells.
+ * A class the input marks `smooth` is instead a surface through its
+ * samples, with no wall between two of its cells.
  */
 export function buildFarLandMesh(input: FarMeshInput): FarMeshData | null {
   const { step, size, heights, classes, tints, canopy, treeClass } = input;
@@ -368,6 +384,48 @@ export function buildFarLandMesh(input: FarMeshInput): FarMeshData | null {
   const classOf = (at: number) => Math.min(classes[at], lastClass);
   const groundAt = (i: number, j: number) => ground[j * size + i];
 
+  // Smooth classes are a surface through the samples: each cell's top has
+  // its four corners at the four samples round it, so two smooth cells meet
+  // along one edge and no riser stands between them. A sample of a class
+  // that is not smooth (rock standing in sand) lends its corner the lowest
+  // of its smooth neighbours instead of its own height, so the surface
+  // does not climb a wall; the wall keeps its riser.
+  const smooth = input.smooth ?? null;
+  const isSmooth = (at: number) =>
+    smooth !== null && smooth[classOf(at)] === 1 && ground[at] > water;
+  const vertex = new Int16Array(size * size);
+  if (smooth) {
+    for (let j = 0; j < size; j++) {
+      for (let i = 0; i < size; i++) {
+        const at = j * size + i;
+        if (isSmooth(at)) {
+          vertex[at] = ground[at];
+          continue;
+        }
+        let low = Infinity;
+        for (const [di, dj] of FAR_NEIGHBOURS) {
+          const ni = i + di;
+          const nj = j + dj;
+          if (ni < 0 || nj < 0 || ni >= size || nj >= size) continue;
+          const near = nj * size + ni;
+          if (isSmooth(near)) low = Math.min(low, ground[near]);
+        }
+        vertex[at] = Number.isFinite(low) ? low : ground[at];
+      }
+    }
+  }
+  const vertexAt = (i: number, j: number) => vertex[j * size + i];
+  // Whether a smooth cell's four corners stand at one height: it is then a
+  // level top like any other, and may join a run of them.
+  const isLevel = (i: number, j: number) => {
+    const y = vertexAt(i, j);
+    return (
+      vertexAt(i + 1, j) === y &&
+      vertexAt(i, j + 1) === y &&
+      vertexAt(i + 1, j + 1) === y
+    );
+  };
+
   // Chunk-mesher occlusion at a top's corner: the two cells sharing its
   // edges and the one sharing only the corner, counted when they stand
   // higher. Spread over a cell of `step` blocks, so the strength is scaled
@@ -416,6 +474,30 @@ export function buildFarLandMesh(input: FarMeshInput): FarMeshData | null {
         i += 1;
         continue;
       }
+      const x0 = i * s;
+      if (isSmooth(at) && !(isLevel(i, j) && vertexAt(i, j) === g)) {
+        // A surface through its samples. (Open: a slope has no wall beside
+        // it to darken its corners.)
+        const x1 = x0 + s;
+        writer.quad(
+          [
+            [x0, vertexAt(i, j), z0],
+            [x0, vertexAt(i, j + 1), z1],
+            [x1, vertexAt(i + 1, j + 1), z1],
+            [x1, vertexAt(i + 1, j), z0],
+          ],
+          OPEN,
+          g,
+          g,
+          classOf(at),
+          FAR_FACE_KIND.top,
+          0,
+          tintOf(at),
+        );
+        writer.counts.tops += 1;
+        i += 1;
+        continue;
+      }
       const corners = cornersOf(i, j);
       let end = i;
       if (isOpen(corners)) {
@@ -426,13 +508,14 @@ export function buildFarLandMesh(input: FarMeshInput): FarMeshData | null {
             waterTop[next] !== waterTop[at] ||
             classOf(next) !== classOf(at) ||
             !sameTint(next, at) ||
-            !isOpen(cornersOf(end + 1, j))
+            !isOpen(cornersOf(end + 1, j)) ||
+            (isSmooth(next) &&
+              !(isLevel(end + 1, j) && vertexAt(end + 1, j) === g))
           )
             break;
           end += 1;
         }
       }
-      const x0 = i * s;
       const x1 = (end + 1) * s;
       // Corners counter-clockwise from above: (x0,z0) (x0,z1) (x1,z1) (x1,z0).
       writer.quad(
@@ -530,13 +613,30 @@ export function buildFarLandMesh(input: FarMeshInput): FarMeshData | null {
     faces: 1 | -1;
     wet: number;
   };
-  const riserBetween = (a: number, b: number): Riser | null => {
+  // `edge` is the two samples at the ends of the line between a and b:
+  // where one side is smooth its top meets the line at their heights, and
+  // the riser reaches them so no gap opens under or over it.
+  const riserBetween = (
+    a: number,
+    b: number,
+    edge: readonly [number, number],
+  ): Riser | null => {
     const ya = ground[a];
     const yb = ground[b];
-    if (ya === yb) return null;
+    const smoothA = isSmooth(a);
+    const smoothB = isSmooth(b);
+    // Two smooth cells meet along one edge.
+    if (smoothA && smoothB) return null;
+    if (ya === yb && !smoothA && !smoothB) return null;
     const owner = ya > yb ? a : b;
-    const low = Math.max(Math.min(ya, yb), water);
-    const high = Math.max(ya, yb);
+    let low = Math.min(ya, yb);
+    let high = Math.max(ya, yb);
+    if (smoothA || smoothB) {
+      const [e0, e1] = edge;
+      low = Math.min(low, vertex[e0], vertex[e1]);
+      high = Math.max(high, vertex[e0], vertex[e1]);
+    }
+    low = Math.max(low, water);
     if (high <= low) return null;
     return {
       owner,
@@ -596,7 +696,7 @@ export function buildFarLandMesh(input: FarMeshInput): FarMeshData | null {
     };
     for (let j = 0; j < cells; j++) {
       const at = j * size + i;
-      const next = riserBetween(at, at + 1);
+      const next = riserBetween(at, at + 1, [at + 1, at + 1 + size]);
       if (run && next && sameRiser(run, next)) continue;
       flush(j);
       if (next) {
@@ -636,7 +736,7 @@ export function buildFarLandMesh(input: FarMeshInput): FarMeshData | null {
     };
     for (let i = 0; i < cells; i++) {
       const at = j * size + i;
-      const next = riserBetween(at, at + size);
+      const next = riserBetween(at, at + size, [at + size, at + size + 1]);
       if (run && next && sameRiser(run, next)) continue;
       flush(i);
       if (next) {
@@ -668,34 +768,52 @@ export function buildFarLandMesh(input: FarMeshInput): FarMeshData | null {
   // also where the chunks can end, so with seams a skirt reaches as deep.
   const skirtDepth = Math.max(4, step * 3, seamEvery > 0 ? seamDepth : 0);
   const span = cells * s;
+  // A skirt reaches up to its cell's top, or for a smooth cell to the lower
+  // end of the edge its top meets the tile's edge along.
+  const skirtTop = (cell: number, flat: number, e0: number, e1: number) =>
+    isSmooth(cell) ? Math.min(vertex[e0], vertex[e1]) : flat;
   for (let k = 0; k < cells; k++) {
     const a0 = k * s;
     const a1 = a0 + s;
     const west = k * size;
-    wall(west, ground[west] - skirtDepth, ground[west], (b, u) => [
+    const westTop = skirtTop(west, ground[west], west, west + size);
+    wall(west, westTop - skirtDepth, westTop, (b, u) => [
       [0, b, a1],
       [0, u, a1],
       [0, u, a0],
       [0, b, a0],
     ]);
     const north = k;
-    wall(north, ground[north] - skirtDepth, ground[north], (b, u) => [
+    const northTop = skirtTop(north, ground[north], north, north + 1);
+    wall(north, northTop - skirtDepth, northTop, (b, u) => [
       [a0, b, 0],
       [a0, u, 0],
       [a1, u, 0],
       [a1, b, 0],
     ]);
     const eastIn = k * size + cells - 1;
-    const eastLow = Math.min(ground[eastIn], ground[eastIn + 1]);
-    wall(eastIn, ground[eastIn] - skirtDepth, eastLow, (b, u) => [
+    const eastLow = skirtTop(
+      eastIn,
+      Math.min(ground[eastIn], ground[eastIn + 1]),
+      eastIn + 1,
+      eastIn + 1 + size,
+    );
+    const eastBottom = isSmooth(eastIn) ? eastLow : ground[eastIn];
+    wall(eastIn, eastBottom - skirtDepth, eastLow, (b, u) => [
       [span, b, a0],
       [span, u, a0],
       [span, u, a1],
       [span, b, a1],
     ]);
     const southIn = (cells - 1) * size + k;
-    const southLow = Math.min(ground[southIn], ground[southIn + size]);
-    wall(southIn, ground[southIn] - skirtDepth, southLow, (b, u) => [
+    const southLow = skirtTop(
+      southIn,
+      Math.min(ground[southIn], ground[southIn + size]),
+      southIn + size,
+      southIn + size + 1,
+    );
+    const southBottom = isSmooth(southIn) ? southLow : ground[southIn];
+    wall(southIn, southBottom - skirtDepth, southLow, (b, u) => [
       [a1, b, span],
       [a1, u, span],
       [a0, u, span],

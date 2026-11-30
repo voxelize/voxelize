@@ -76,6 +76,14 @@ export type FarTerrainMaterial = {
    * share of it each hides.
    */
   covers?: { block: number; share: number }[];
+  /**
+   * Drawn as a surface through the samples instead of stepped columns: for
+   * ground the chunks draw as slopes (sand, soft ground laid as leaning
+   * faces), so the horizon does not turn to steps where the loaded chunks
+   * end. A sample of a class that is not smooth keeps its column and its
+   * walls. Absent is stepped.
+   */
+  smooth?: boolean;
 };
 
 /**
