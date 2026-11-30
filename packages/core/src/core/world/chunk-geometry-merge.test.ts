@@ -151,6 +151,36 @@ describe("mergeSectionGeometries", () => {
     for (let v = 0; v < position.count; v++) expect(position.getW(v)).toBe(0);
   });
 
+  it("anchors the sway of the parts that sway as one, as building each alone does", () => {
+    const anchored = (voxel: number) => voxel === 5;
+    const merged = must(
+      mergeSectionGeometries(
+        parts,
+        { ...extras, isSwayAnchored: anchored },
+        ownMergeStorage,
+      ),
+    );
+    const expected = parts.flatMap((geo) =>
+      Array.from(
+        packQuantizedPositions(
+          geo.positions,
+          sways.get(geo.voxel) ?? 0,
+          undefined,
+          anchored(geo.voxel) ? UNITS : 0,
+        ),
+      ),
+    );
+    const position = merged.getAttribute("position");
+    expect(Array.from(position.array)).toEqual(expected);
+    const lanes = new Set<number>();
+    for (let v = 0; v < position.count; v++) lanes.add(position.getW(v));
+    // Voxel 5's lanes carry an anchor over its profile; the others' do not.
+    expect([...lanes].some((lane) => lane > 2 && (lane & 0xfff) === 2)).toBe(
+      true,
+    );
+    expect(lanes.has(6)).toBe(true);
+  });
+
   it("reuses scratch arrays and writes each merge whole", () => {
     const scratch = new ScratchMergeStorage();
     const big = must(mergeSectionGeometries(parts, extras, scratch.take));

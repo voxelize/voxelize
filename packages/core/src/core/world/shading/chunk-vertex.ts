@@ -5,6 +5,7 @@ import {
   clamp,
   cos,
   float,
+  floor,
   If,
   int,
   mat3,
@@ -28,6 +29,13 @@ import type { NodeBuilder, Vector4 } from "three/webgpu";
 
 import { fluidWaveNode } from "../fluid-waves";
 import { QUAD_LIGHT_CORNER_FLAG, QUAD_LIGHT_TWIST_BIAS } from "../quad-light";
+import {
+  SWAY_ANCHOR,
+  SWAY_ANCHOR_MASK,
+  SWAY_ANCHOR_X_SHIFT,
+  SWAY_ANCHOR_Z_SHIFT,
+  SWAY_PROFILE_MASK,
+} from "../vertex-layout";
 import { FLUID_SPILL_CORNER_MIN_HEIGHT } from "../water-optics";
 
 import type { ArrayUniform, ChunkUniforms } from "./chunk-uniforms";
@@ -140,8 +148,8 @@ type VaryingSlot = Vec4Node & { assign(value: Vec4Node): unknown };
 export const POSITION_WITH_PROFILE_HASH = "position:vec4";
 
 /**
- * A quantized position with its fourth lane, the vertex's sway profile
- * (vertex-layout.ts).
+ * A quantized position with its fourth lane, the vertex's sway lane: its
+ * profile and where it samples the wind (vertex-layout.ts).
  *
  * three shares attribute nodes by name alone (`AttributeNode.getHash`), and
  * `positionGeometry` already reads "position" three-wide. A plain
@@ -289,15 +297,48 @@ export function chunkVertex(
   /** 0 at a vertical run's root, 1 at its tip. */
   const runHeight = stackIndexF.add(blockPosition.y.fract()).div(stackHeight);
 
+  /**
+   * A quantized position's fourth lane (vertex-layout.ts): the sway profile
+   * under where the wind is sampled.
+   */
+  const swayLane =
+    geometry.getAttribute("position")?.itemSize === 4
+      ? int(positionWithProfile().w.add(0.5))
+      : null;
+
+  /**
+   * Where a vertex samples the wind along one horizontal axis: at itself,
+   * or at the middle of the cell its lane names (`SWAY_ANCHOR`), which every
+   * vertex of a plant shares. Sampled at each vertex's own place, the
+   * corners of one plant got unrelated pushes and a crossed plant's two
+   * sheets leant apart.
+   */
+  const swayAxis = (position: FloatNode, shift: number): FloatNode => {
+    if (!swayLane) return position;
+    const code = swayLane.shiftRight(shift).bitAnd(SWAY_ANCHOR_MASK);
+    const step = select(
+      code.equal(SWAY_ANCHOR.next),
+      float(1),
+      select(code.equal(SWAY_ANCHOR.previous), float(-1), float(0)),
+    );
+    return select(
+      code.equal(SWAY_ANCHOR.vertex),
+      position,
+      floor(position).add(step).add(0.5),
+    );
+  };
+  /** The point the wind is sampled at: height stays the vertex's own. */
+  const swayPoint = vec3(
+    swayAxis(blockPosition.x, SWAY_ANCHOR_X_SHIFT),
+    blockPosition.y,
+    swayAxis(blockPosition.z, SWAY_ANCHOR_Z_SHIFT),
+  );
+
   /** The per-vertex sway profile of a shared cutout bucket. */
   const tableSway = (): Vec3Node => {
     const table = options.swayTable;
     if (!table) return vec3(0);
-    // A quantized position's fourth lane (vertex-layout.ts).
-    const profile =
-      geometry.getAttribute("position")?.itemSize === 4
-        ? int(positionWithProfile().w.add(0.5))
-        : int(0);
+    const profile = swayLane ? swayLane.bitAnd(SWAY_PROFILE_MASK) : int(0);
     const index = profile.mul(2);
     const params = table.node.element(index);
     const flags = table.node.element(index.add(1));
@@ -313,9 +354,9 @@ export function chunkVertex(
     const rootScale = mix(1, sqrt(clamp(rootedHeight, 0, 1)), flags.x);
     const noise = simplexNoise3Node(
       vec3(
-        blockPosition.x.mul(phase).add(u.windOffset.x),
-        blockPosition.y.mul(phase).mul(params.w),
-        blockPosition.z.mul(phase).add(u.windOffset.y),
+        swayPoint.x.mul(phase).add(u.windOffset.x),
+        swayPoint.y.mul(phase).mul(params.w),
+        swayPoint.z.mul(phase).add(u.windOffset.y),
       ),
     );
     const shift = rootScale.mul(params.z).mul(noise).mul(params.y);
@@ -331,9 +372,9 @@ export function chunkVertex(
     const rootScale = mix(1, runHeight, motion.w);
     const noise = simplexNoise3Node(
       vec3(
-        blockPosition.x.mul(phase).add(u.windOffset.x),
-        blockPosition.y.mul(phase).mul(motion.z),
-        blockPosition.z.mul(phase).add(u.windOffset.y),
+        swayPoint.x.mul(phase).add(u.windOffset.x),
+        swayPoint.y.mul(phase).mul(motion.z),
+        swayPoint.z.mul(phase).add(u.windOffset.y),
       ),
     );
     const shift = rootScale.mul(motion.y).mul(noise);

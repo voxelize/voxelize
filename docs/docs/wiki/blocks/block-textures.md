@@ -323,6 +323,8 @@ VOXELIZE.customShaders.sway({
 });
 ```
 
+A block that stands alone in its cell (a crossed plant, a crop) sways as one thing: its sheets lean together. A block with a face on the side of its cell (a leaf cube) moves vertex by vertex instead, so a canopy of them stays closed at the seams.
+
 ## Troubleshooting
 
 **Texture shows "?" pattern:**

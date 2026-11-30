@@ -77,14 +77,17 @@ export type ChunkMergeExtras = {
   positionBias: number;
   /** Sway profile per voxel id, for buckets whose material sways. */
   swayProfileOf?: (voxel: number) => number;
+  /** Whether a voxel id's quads carry a sway anchor (vertex-layout.ts). */
+  isSwayAnchored?: (voxel: number) => boolean;
 };
 
 /**
  * One section's geometries of one material bucket as a single indexed
  * geometry, the layout `makeChunkBufferGeometry` gives one of them:
  * position, uv, light, lightTwist, normal, biomeTint when the chunk has
- * colour corners (a quantized position carries the sway profile in its
- * fourth lane when the bucket sways), and an index offset
+ * colour corners (a quantized position carries its sway lane fourth: the
+ * profile when the bucket sways, the anchor of a block that sways as one),
+ * and an index offset
  * per part. Every array is sized once from the parts and written in place,
  * where a general merge collects plain arrays and copies them again.
  * Returns null for parts whose arrays disagree in type (one quantized, one
@@ -157,6 +160,7 @@ export function mergeSectionGeometries(
           vertex * POSITION_STRIDE,
           (vertex + count) * POSITION_STRIDE,
         ),
+        extras.isSwayAnchored?.(part.voxel) ? extras.positionUnits : 0,
       );
     } else {
       positions.set(part.positions, vertex * 3);

@@ -268,7 +268,9 @@ import {
   POSITION_STRIDE,
   packQuantizedPositions,
   padByteVectors,
+  SWAY_PROFILE_MASK,
   swayRootY,
+  swaysAsOne,
 } from "./vertex-layout";
 import {
   POSITION_BLOCK_BIAS,
@@ -1853,6 +1855,8 @@ export class World<T = any> extends Scene implements NetIntercept {
   private swayProfileCount = 1;
   private swayProfileIndexBySignature = new Map<string, number>();
   private swayProfileIndexByVoxel = new Map<number, number>();
+  /** `swaysAsOne` of each block asked so far, by voxel id. */
+  private swaysAsOneByVoxel = new Map<number, boolean>();
 
   private meshWorkerPool!: WorkerPool;
   private urgentMeshWorkerPool!: WorkerPool;
@@ -5755,6 +5759,13 @@ export class World<T = any> extends Scene implements NetIntercept {
    * by (`stack_root_y`). The profile carries that offset, so the two agree
    * for any block. Such a plant needs a stack group to bend; without one
    * it holds still.
+   *
+   * A block that stands alone in its cell (a crossed plant, a crop) sways
+   * as one thing: every vertex of it at one height takes the same push, so
+   * its sheets lean together. A block with a face on its cell's side (a
+   * leaf cube) tiles with its neighbours and moves vertex by vertex, which
+   * keeps the seams between them closed (`swaysAsOne`, vertex-layout.ts).
+   * The same holds for a fixed sway set with {@link customizeMaterial}.
    */
   setBlockSway = (
     idOrName: number | string,
@@ -5796,6 +5807,11 @@ export class World<T = any> extends Scene implements NetIntercept {
       if (this.swayProfileCount >= this.options.swayProfileCapacity) {
         throw new Error(
           `Sway profile table is full (capacity ${this.options.swayProfileCapacity}); raise WorldClientOptions.swayProfileCapacity.`,
+        );
+      }
+      if (this.swayProfileCount > SWAY_PROFILE_MASK) {
+        throw new Error(
+          `A vertex's sway lane holds profiles up to ${SWAY_PROFILE_MASK}; this would be profile ${this.swayProfileCount}.`,
         );
       }
       index = this.swayProfileCount++;
@@ -8173,10 +8189,45 @@ export class World<T = any> extends Scene implements NetIntercept {
         ? this.swayProfileIndexByVoxel.get(voxel) ?? 0
         : 0;
     return new BufferAttribute(
-      packQuantizedPositions(positions, profile),
+      packQuantizedPositions(
+        positions,
+        profile,
+        undefined,
+        this.isSwayAnchored(voxel) ? this.chunkPositionUnits : 0,
+      ),
       POSITION_STRIDE,
     );
   }
+
+  /**
+   * Whether a block's quads carry a sway anchor: it may sway (a profile
+   * that moves, or a material of its own, which may carry a fixed sway or a
+   * game's displacement) and it sways as one thing (`swaysAsOne`), every
+   * look it has. A block that holds still is left out: the anchor costs a
+   * pass over its quads.
+   */
+  private isSwayAnchored = (voxel: number): boolean => {
+    // A material of its own never reads the table, whatever profile the
+    // block was also given.
+    if (!this.customMaterialBlockIds.has(voxel)) {
+      const profile = this.swayProfileIndexByVoxel.get(voxel);
+      if (
+        profile === undefined ||
+        this.swayProfileTable.value[profile * 2].y === 0
+      ) {
+        return false;
+      }
+    }
+    let asOne = this.swaysAsOneByVoxel.get(voxel);
+    if (asOne === undefined) {
+      const block = this.getBlockById(voxel);
+      asOne =
+        swaysAsOne(block.faces) &&
+        (!block.stageFaces || swaysAsOne(block.stageFaces.faces));
+      this.swaysAsOneByVoxel.set(voxel, asOne);
+    }
+    return asOne;
+  };
 
   private placeChunkMesh(mesh: Mesh, cx: number, cz: number, level: number) {
     const { maxHeight, subChunks, chunkSize } = this.options;
@@ -8706,6 +8757,7 @@ export class World<T = any> extends Scene implements NetIntercept {
       swayProfileOf: isSwaying
         ? (id: number) => this.swayProfileIndexByVoxel.get(id) ?? 0
         : undefined,
+      isSwayAnchored: this.isSwayAnchored,
     };
   }
 
