@@ -157,15 +157,63 @@ describe("SkinnedInstancePool", () => {
     assert.equal(attr.getX(0), 0);
     pool.dispose();
   });
+
+  it("tints one individual and hands the next body in its slot the paint", () => {
+    const pool = new SkinnedInstancePool(testConfig(), 2);
+    const first = pool.allocate("a");
+    pool.allocate("a");
+    const tint = pool.listVariantMeshes().get("a")!.geometry.getAttribute("instanceTint");
+    assert.deepEqual(readTint(tint, 0), [1, 1, 1], "the paint as baked by default");
+    assert.deepEqual(readTint(tint, 1), [1, 1, 1]);
+
+    pool.setInstanceTint(first, 0.75, 0.5, 0.25);
+    assert.deepEqual(readTint(tint, 0), [0.75, 0.5, 0.25]);
+    assert.deepEqual(readTint(tint, 1), [1, 1, 1], "only that individual");
+
+    pool.free(first);
+    assert.deepEqual(readTint(tint, 0), [1, 1, 1], "a freed slot forgets it");
+    pool.allocate("a");
+    assert.deepEqual(readTint(tint, 0), [1, 1, 1], "the next animal there is its own");
+    pool.dispose();
+  });
 });
+
+function readTint(
+  attribute: THREE.BufferAttribute | THREE.InterleavedBufferAttribute,
+  index: number,
+): number[] {
+  return [attribute.getX(index), attribute.getY(index), attribute.getZ(index)];
+}
 
 describe("InstancedEntity", () => {
   class Probe extends InstancedEntity<
-    { position: [number, number, number]; size?: number },
+    { position: [number, number, number]; size?: number; variant?: string },
     "a" | "b"
   > {
+    tint: readonly [number, number, number] | null = null;
     protected animate(): void {}
+    protected instanceTint() {
+      return this.tint;
+    }
   }
+
+  it("wears its own tint in every slot it takes", () => {
+    const pool = new SkinnedInstancePool(testConfig(), 2);
+    const probe = new Probe("p", pool);
+    probe.tint = [0.75, 0.5, 0.25];
+    probe.onCreate({ position: [0, 0, 0], variant: "a" });
+    const tintOf = (variant: string) =>
+      pool.listVariantMeshes().get(variant)!.geometry.getAttribute("instanceTint");
+    assert.deepEqual(readTint(tintOf("a"), 0), [0.75, 0.5, 0.25]);
+
+    // A variant change moves the body to another pool; the tint goes with it.
+    probe.onUpdate({ position: [0, 0, 0], variant: "b" });
+    assert.deepEqual(readTint(tintOf("b"), 0), [0.75, 0.5, 0.25]);
+    assert.deepEqual(readTint(tintOf("a"), 0), [1, 1, 1]);
+    probe.onDelete();
+    assert.deepEqual(readTint(tintOf("b"), 0), [1, 1, 1]);
+    pool.dispose();
+  });
 
   it("bounds itself for the off-screen test by its body at its size", () => {
     const pool = new SkinnedInstancePool(testConfig(), 2);

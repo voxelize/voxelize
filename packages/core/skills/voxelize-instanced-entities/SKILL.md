@@ -108,6 +108,22 @@ critters.install({ entities, roster, world, lightAt, entity: Critter });
 
 Or subclass `InstancedEntity` directly with your own `SkinnedInstancePool` and `animate(time, deltaTime)` using `setBone(index, matrix)`. Override `resolveMotion` to attach to a rider, `bodyPitch`/`bodyRoll` to bank, `readVariant` if the variant lives under another key. `markHit()` flashes the instance.
 
+### No two alike: per-individual tint
+
+A herd baked from one atlas per variant can still hold darker, paler or warmer animals. Give the family a `tint` and each individual wears its own RGB multiplier over the paint, at no extra texture or draw call:
+
+```ts
+const critters = defineSkinnedFamily({
+  // ...
+  tint: ({ id, variant, isBaby }) => {
+    const shade = 0.8 + 0.3 * idUnit(id); // a hash of the id, 0..1
+    return [shade, shade, shade];         // or null: the paint as baked
+  },
+});
+```
+
+Derive it from the entity id (or anything else every client shares) so every player sees the same animal. The material eases the tint off near-white texels, so teeth, claws and eye glints stay as painted when a coat darkens. On an `InstancedEntity` subclass, override `instanceTint()` instead; it is asked whenever the entity takes a slot (first frame, a variant or age change), and `applyTint()` rewrites it at any other time. A pool used without an entity class takes `pool.setInstanceTint(slot, r, g, b)` once after `allocate`; `free` restores the paint.
+
 ## 5. Off-screen updates
 
 `new Entities({ offscreenUpdateInterval: 4 })` poses an entity on one frame in four while it is out of view and more than 16 blocks from the camera (pass the camera to `entities.update`). "Out of view" is a sphere around the entity, so it has to be the right sphere:

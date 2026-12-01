@@ -24,6 +24,7 @@ import {
   positionLocal,
   referenceAttribute,
   select,
+  smoothstep,
   transformNormal,
   uv,
   varyingProperty,
@@ -336,6 +337,7 @@ const vWorldNormal = varyingProperty("vec3", "vEntityWorldNormal");
 const vInstance = varyingProperty("vec4", "vEntityInstance");
 const vLightColor = varyingProperty("vec3", "vEntityLightColor");
 const vVertexColor = varyingProperty("vec3", "vEntityVertexColor");
+const vTint = varyingProperty("vec3", "vEntityTint");
 const vSelfBounds = varyingProperty("vec4", "vEntitySelfBounds");
 
 /** Parts sit a hair apart; a few depth steps per part give each pair a winner. */
@@ -357,10 +359,45 @@ export function atlasCellOf(
   return { row, col: cell - row * columns };
 }
 
+/// Linear luminance at which a texel begins to keep its painted colour under
+/// an instance tint, and the luminance at which it keeps all of it.
+const TINT_SPARE_FROM = 0.5;
+const TINT_SPARE_TO = 0.75;
+const LUMA = [0.2126, 0.7152, 0.0722] as const;
+
+/**
+ * An instance's tint on one texel (`SkinnedInstancePool.setInstanceTint`):
+ * the paint times the tint, eased back to the paint as the texel nears
+ * white. A darker or warmer individual differs in pigment; the white of its
+ * teeth and claws and the glint in its eye stay as painted. Linear colour,
+ * as the texture samples it. `tintPigmentOf` is this in plain numbers.
+ */
+function tintPigment(albedo: Vec3Node, tint: Vec3Node): Vec3Node {
+  const luma = dot(albedo, vec3(...LUMA));
+  const pigment = smoothstep(TINT_SPARE_FROM, TINT_SPARE_TO, luma).oneMinus();
+  return mix(albedo, albedo.mul(tint), pigment) as unknown as Vec3Node;
+}
+
+/** The arithmetic of `tintPigment`, for tests and offline previews. */
+export function tintPigmentOf(
+  rgb: readonly [number, number, number],
+  tint: readonly [number, number, number],
+): [number, number, number] {
+  const luma = rgb[0] * LUMA[0] + rgb[1] * LUMA[1] + rgb[2] * LUMA[2];
+  const t = Math.min(
+    1,
+    Math.max(0, (luma - TINT_SPARE_FROM) / (TINT_SPARE_TO - TINT_SPARE_FROM)),
+  );
+  const pigment = 1 - t * t * (3 - 2 * t);
+  return [0, 1, 2].map(
+    (i) => rgb[i] + (rgb[i] * tint[i] - rgb[i]) * pigment,
+  ) as [number, number, number];
+}
+
 /**
  * Every instanced, skinned entity (creatures, boats, drops): bones from a
- * shared texture, each instance's light, hit flash and emissive face from
- * its own attributes, the body's face atlas, and the world's sun shadow,
+ * shared texture, each instance's light, tint, hit flash and emissive face
+ * from its own attributes, the body's face atlas, and the world's sun shadow,
  * cones and fog. Its program is one per option set; what varies per
  * material is uniform.
  */
@@ -487,6 +524,7 @@ export class InstancedSkinnedMaterial extends THREE.NodeMaterial {
     );
     vLightColor.assign(attribute("instanceLightColor", "vec3"));
     vVertexColor.assign(has("vertexColor") ? attribute("vertexColor", "vec3") : vec3(1));
+    vTint.assign(has("instanceTint") ? attribute("instanceTint", "vec3") : vec3(1));
 
     // Each instance is bounded by its own body (the geometry's sphere in
     // the instance's space, plus slack); radius 0 means no bounds yet.
@@ -545,6 +583,7 @@ export class InstancedSkinnedMaterial extends THREE.NodeMaterial {
     const texel = materialTexture("color", this, "colorMap").sample(uvNode);
     let albedo: Vec3Node = texel.rgb.mul(materialValue("tint", "color"));
     if (o.useVertexColor) albedo = albedo.mul(vVertexColor);
+    albedo = tintPigment(albedo, vTint as unknown as Vec3Node);
     const alpha = texel.a.mul(materialValue("opacityValue", "float"));
     alpha.lessThan(0.01).discard();
     diffuseColor.assign(vec4(albedo, alpha));

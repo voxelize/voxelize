@@ -59,10 +59,10 @@ The engine never names a family. A game keeps: its families and variant tables, 
 
 | Piece | What it does |
 | --- | --- |
-| `SkinnedInstancePool` + `SkinnedFamilyConfig` | One `InstancedMesh` per variant (and baby variant): bone texture, skinned material and depth material, per-instance light/hit/emissive attributes, warmup. Per-variant bone counts, surfaces, material options, alpha-cut shadows, emissive faces and rig facts are config, never a new pool class. |
+| `SkinnedInstancePool` + `SkinnedFamilyConfig` | One `InstancedMesh` per variant (and baby variant): bone texture, skinned material and depth material, per-instance light/tint/hit/emissive attributes (`setInstanceTint` gives one individual its own colouring over the paint), warmup. Per-variant bone counts, surfaces, material options, alpha-cut shadows, emissive faces and rig facts are config, never a new pool class. |
 | `SkinnedTextureSource` / `setDefaultSkinnedTextureSource` | Where variant textures come from. Default builds and owns them; a game plugs in its persistent atlas cache once. |
 | `InstancedSkinnedMaterial` | The skinned instanced shader: face-UV atlas or vertex colour, shared entity shadow and fog uniforms, face shades (`faceShades`, `DEFAULT_ENTITY_FACE_SHADES`). |
-| `InstancedEntity` | Entity base: slot lifecycle, damped motion from the stream, instance matrix, staggered `lightAt` sampling, hide/freeze, `animate(time, dt)`. |
+| `InstancedEntity` | Entity base: slot lifecycle, damped motion from the stream, instance matrix, staggered `lightAt` sampling, its own tint (`instanceTint()`), hide/freeze, `animate(time, dt)`. |
 | `buildSkinnedPartsGeometry` / `paintSkinnedPartsAtlas` | A part list (bone, size, at, pivot, paint) to skinned geometry and a density-uniform atlas. |
 | `defineSkinnedFamily` | The one-call consumer entry point: named bones, parts, `animate`, `install({ entities, roster })`. |
 

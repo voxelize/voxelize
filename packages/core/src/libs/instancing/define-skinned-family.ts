@@ -77,6 +77,17 @@ export interface SkinnedFamilyDefinition<
   legSwing?: number;
   /** Poses the bones each frame; a still body when unset. */
   animate?: (pose: SkinnedPose<TBone, TData>) => void;
+  /**
+   * One individual's colouring over its variant's paint, as RGB multipliers
+   * (`SkinnedInstancePool.setInstanceTint`), or null for the paint as baked:
+   * a darker, paler or warmer animal in a herd that shares one atlas. Derive
+   * it from the id, so every client sees the same animal.
+   */
+  tint?: (individual: {
+    id: string;
+    variant: TVariant;
+    isBaby: boolean;
+  }) => readonly [number, number, number] | null;
   /** Anything else the pool takes (material, emissive, ...). */
   config?: Partial<
     Omit<
@@ -201,6 +212,7 @@ export function defineSkinnedFamily<
   };
 
   const animate = definition.animate;
+  const tint = definition.tint;
   const rotation = new THREE.Euler();
 
   const legSwing = definition.legSwing ?? 0.5;
@@ -216,6 +228,11 @@ export function defineSkinnedFamily<
 
     protected isSteppingInPlace(): boolean {
       return this.gait?.isTurning ?? false;
+    }
+
+    protected instanceTint(): readonly [number, number, number] | null {
+      if (!tint) return null;
+      return tint({ id: this.entId, variant: this.variant, isBaby: this.isBaby });
     }
 
     protected animate(time: number, deltaTime: number): void {
