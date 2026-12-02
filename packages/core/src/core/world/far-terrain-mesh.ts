@@ -826,9 +826,20 @@ export function buildFarLandMesh(input: FarMeshInput): FarMeshData | null {
   // a riser already stands between two tops that differ. A run of the same
   // height and look is one quad.
   type Seam = { owner: number; top: number; bottom: number; wet: number };
-  const seamBetween = (a: number, b: number): Seam | null => {
+  // `edge` is the two samples at the ends of the line between a and b: a
+  // smooth top meets the line at their heights, and the seam starts under
+  // the lower of them so it never stands over a surface that slopes along
+  // the line.
+  const seamBetween = (
+    a: number,
+    b: number,
+    edge: readonly [number, number],
+  ): Seam | null => {
     const owner = ground[a] <= ground[b] ? a : b;
-    const top = ground[owner];
+    const top =
+      isSmooth(a) || isSmooth(b)
+        ? Math.min(ground[owner], vertex[edge[0]], vertex[edge[1]])
+        : ground[owner];
     const bottom = Math.max(top - seamDepth, water);
     return top > bottom
       ? { owner, top, bottom, wet: Math.max(waterTop[a], waterTop[b]) }
@@ -873,7 +884,11 @@ export function buildFarLandMesh(input: FarMeshInput): FarMeshData | null {
     if (k >= cells) continue;
     const x = k * s;
     runs(
-      (j) => seamBetween(j * size + k - 1, j * size + k),
+      (j) =>
+        seamBetween(j * size + k - 1, j * size + k, [
+          j * size + k,
+          (j + 1) * size + k,
+        ]),
       sameSeam,
       (r, from, to) =>
         seam(r, [
@@ -888,7 +903,11 @@ export function buildFarLandMesh(input: FarMeshInput): FarMeshData | null {
     if (k >= cells) continue;
     const z = k * s;
     runs(
-      (i) => seamBetween((k - 1) * size + i, k * size + i),
+      (i) =>
+        seamBetween((k - 1) * size + i, k * size + i, [
+          k * size + i,
+          k * size + i + 1,
+        ]),
       sameSeam,
       (r, from, to) =>
         seam(r, [

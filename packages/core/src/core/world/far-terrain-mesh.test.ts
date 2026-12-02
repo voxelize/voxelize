@@ -584,6 +584,26 @@ describe("buildFarLandMesh, a smooth class", () => {
     expect(flagged).toEqual(plain);
   });
 
+  it("is never stood over by a seam where its surface slopes along a chunk line", () => {
+    // Falling three blocks a sample along z, all of it smooth, with chunk
+    // lines across the tile: a seam is a quad of one top, the surface over
+    // it slopes, and the seam must start under the lower end.
+    const input = inputOf(9, (_i, j) => 120 - 3 * j, {
+      classes: new Uint8Array(81).fill(1),
+      smooth,
+      seamEvery: 16,
+    });
+    const mesh = must(buildFarLandMesh(input));
+    const surfaceAt = (z: number) => 120 - 3 * (z / 4);
+    const seamQuads = quadsOf(mesh).filter((q) => q.kind === FAR_FACE_KIND.seam);
+    expect(seamQuads.length).toBeGreaterThan(0);
+    for (const q of seamQuads) {
+      const top = Math.max(...q.corners.map(([, y]) => y));
+      const lowest = Math.min(...q.corners.map(([, , z]) => surfaceAt(z)));
+      expect(top).toBeLessThanOrEqual(lowest);
+    }
+  });
+
   it("skirts its tile edges from under the lower end of each edge", () => {
     const input = inputOf(3, (i, j) => 100 + 2 * i + j, {
       classes: new Uint8Array(9).fill(1),
