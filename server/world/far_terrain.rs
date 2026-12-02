@@ -50,6 +50,12 @@ pub struct FarTerrainMaterial {
     /// the shares sum to at most 1 and `top` shows through the rest.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub covers: Vec<FarTerrainCover>,
+    /// Drawn as a surface through the samples instead of stepped columns:
+    /// for ground the chunks draw as slopes, so the horizon does not turn to
+    /// steps where the loaded chunks end. Samples of a class that is not
+    /// smooth keep their columns and walls.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub smooth: bool,
 }
 
 /// One block over part of a material's ground.
@@ -927,6 +933,7 @@ mod tests {
                     deep: None,
                     side_depth: None,
                     covers: Vec::new(),
+                    smooth: false,
                 },
                 FarTerrainMaterial {
                     top: 2,
@@ -943,6 +950,7 @@ mod tests {
                             share: 0.25,
                         },
                     ],
+                    smooth: true,
                 },
             ],
             sky_material: Some(1),
@@ -956,7 +964,7 @@ mod tests {
         let json = serde_json::to_string(&painted).unwrap();
         assert!(json.contains("\"materials\":[{\"top\":2,\"side\":1}"));
         assert!(json.contains(
-            "{\"top\":2,\"side\":3,\"deep\":5,\"sideDepth\":4,\"covers\":[{\"block\":40,\"share\":0.5},{\"block\":41,\"share\":0.25}]}"
+            "{\"top\":2,\"side\":3,\"deep\":5,\"sideDepth\":4,\"covers\":[{\"block\":40,\"share\":0.5},{\"block\":41,\"share\":0.25}],\"smooth\":true}"
         ));
         assert!(json.contains("\"skyMaterial\":1"));
         assert!(json.contains("\"trees\":[{\"leaves\":41,\"log\":42,\"leavesStage\":1}]"));

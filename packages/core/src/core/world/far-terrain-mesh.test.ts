@@ -506,6 +506,129 @@ describe("buildFarLandMesh", () => {
   });
 });
 
+describe("buildFarLandMesh, a smooth class", () => {
+  // Class 1 smooth, class 2 stepped (rock standing in it).
+  const smooth = Uint8Array.from([0, 1, 0]);
+  const slopeOf = (q: Quad) =>
+    Math.max(...q.corners.map(([, y]) => y)) -
+    Math.min(...q.corners.map(([, y]) => y));
+  const groundTops = (mesh: FarMeshData) =>
+    quadsOf(mesh).filter((q) => q.kind === FAR_FACE_KIND.top);
+
+  it("is a surface through its samples, with no riser between its cells", () => {
+    // A ramp a block a sample along x, all of it smooth.
+    const input = inputOf(5, (i) => 100 + i, {
+      classes: new Uint8Array(25).fill(1),
+      smooth,
+    });
+    const mesh = must(buildFarLandMesh(input));
+    const surface = groundTops(mesh);
+    expect(surface).toHaveLength(16);
+    for (const q of surface) {
+      // Each corner stands at the sample under it: x / step blocks up.
+      for (const [x, y] of q.corners) expect(y).toBe(100 + x / 4);
+      expect(slopeOf(q)).toBe(1);
+    }
+    // Inside the tile nothing stands between two smooth cells.
+    const inner = walls(mesh).filter((q) =>
+      q.corners.every(([x, , z]) => x > 0 && x < 16 && z > 0 && z < 16),
+    );
+    expect(inner).toHaveLength(0);
+  });
+
+  it("meets its neighbour cell along one edge", () => {
+    const input = inputOf(4, (i, j) => 100 + ((i * 7 + j * 3) % 5), {
+      classes: new Uint8Array(16).fill(1),
+      smooth,
+    });
+    const surface = groundTops(must(buildFarLandMesh(input)));
+    // Every corner a cell has at a point is the height every other cell
+    // there has.
+    const at = new Map<string, number>();
+    for (const q of surface) {
+      for (const [x, y, z] of q.corners) {
+        const key = `${x},${z}`;
+        const seen = at.get(key);
+        if (seen !== undefined) expect(y).toBe(seen);
+        at.set(key, y);
+      }
+    }
+  });
+
+  it("does not climb a stepped column beside it, which keeps its riser", () => {
+    // Sand at 100 round a column of rock at 130 (sample (1, 1)).
+    const input = inputOf(4, (i, j) => (i === 1 && j === 1 ? 130 : 100), {
+      classes: Uint8Array.from(
+        Array.from({ length: 16 }, (_, at) => (at === 5 ? 2 : 1)),
+      ),
+      smooth,
+    });
+    const mesh = must(buildFarLandMesh(input));
+    const sand = groundTops(mesh).filter((q) => q.cls === 1);
+    // No corner of the sand is pulled up to the rock.
+    for (const q of sand) for (const [, y] of q.corners) expect(y).toBe(100);
+    const rock = groundTops(mesh).filter((q) => q.cls === 2);
+    expect(rock).toHaveLength(1);
+    expect(rock[0].corners.every(([, y]) => y === 130)).toBe(true);
+    // Its walls stand from the sand to its top.
+    const sides = walls(mesh).filter((q) => q.cls === 2 && slopeOf(q) === 30);
+    expect(sides.length).toBeGreaterThanOrEqual(4);
+  });
+
+  it("leaves every class that is not smooth as it was", () => {
+    const height = (i: number, j: number) => 100 + i + 3 * j;
+    const plain = buildFarLandMesh(inputOf(5, height));
+    const flagged = buildFarLandMesh(
+      inputOf(5, height, { smooth: Uint8Array.from([0, 1]) }),
+    );
+    expect(flagged).toEqual(plain);
+  });
+
+  it("is never stood over by a seam where its surface slopes along a chunk line", () => {
+    // Falling three blocks a sample along z, all of it smooth, with chunk
+    // lines across the tile: a seam is a quad of one top, the surface over
+    // it slopes, and the seam must start under the lower end.
+    const input = inputOf(9, (_i, j) => 120 - 3 * j, {
+      classes: new Uint8Array(81).fill(1),
+      smooth,
+      seamEvery: 16,
+    });
+    const mesh = must(buildFarLandMesh(input));
+    const surfaceAt = (z: number) => 120 - 3 * (z / 4);
+    const seamQuads = quadsOf(mesh).filter((q) => q.kind === FAR_FACE_KIND.seam);
+    expect(seamQuads.length).toBeGreaterThan(0);
+    for (const q of seamQuads) {
+      const top = Math.max(...q.corners.map(([, y]) => y));
+      const lowest = Math.min(...q.corners.map(([, , z]) => surfaceAt(z)));
+      expect(top).toBeLessThanOrEqual(lowest);
+    }
+  });
+
+  it("skirts its tile edges from under the lower end of each edge", () => {
+    const input = inputOf(3, (i, j) => 100 + 2 * i + j, {
+      classes: new Uint8Array(9).fill(1),
+      smooth,
+    });
+    const mesh = must(buildFarLandMesh(input));
+    const surface = groundTops(mesh);
+    const lowestAt = (x: number, z: number) =>
+      Math.min(
+        ...surface.flatMap((q) =>
+          q.corners.filter(([cx, , cz]) => cx === x && cz === z).map(([, y]) => y),
+        ),
+      );
+    // The west skirt's top never stands over the surface at that edge.
+    const west = walls(mesh).filter((q) => q.corners.every(([x]) => x === 0));
+    expect(west.length).toBeGreaterThan(0);
+    for (const q of west) {
+      const top = Math.max(...q.corners.map(([, y]) => y));
+      const zs = q.corners.map(([, , z]) => z);
+      const edge = Math.min(lowestAt(0, Math.min(...zs)), lowestAt(0, Math.max(...zs)));
+      expect(top).toBeLessThanOrEqual(edge);
+    }
+  });
+});
+
 describe("farHash", () => {
   it("hashes lattice points into [0, 1) the same way every time", () => {
     const values = [farHash(3, -7, 1), farHash(3, -7, 1), farHash(-3, 7, 1)];

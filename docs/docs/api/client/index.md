@@ -1603,6 +1603,7 @@ The blocks one material class is made of (registry block ids).
 | `deep?` | `number` | The block below the side block (rock under soil); `side` when absent. |
 | `side` | `number` | The block under it: a wall shows `top`'s side face on its highest block, this block's below for `sideDepth` blocks, and `deep` under that. |
 | `sideDepth?` | `number` | Blocks of `side` under the top block before `deep`; 3 when absent. |
+| `smooth?` | `boolean` | Drawn as a surface through the samples instead of stepped columns: for ground the chunks draw as slopes (sand, soft ground laid as leaning faces), so the horizon does not turn to steps where the loaded chunks end. A sample of a class that is not smooth keeps its column and its walls. Absent is stepped. |
 | `top` | `number` | The block whose upward face is the class's ground. |
 
 ___
