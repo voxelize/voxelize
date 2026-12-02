@@ -6,6 +6,7 @@ import { isLightConesCovered } from "../../core/world/light-cones";
 
 import {
   atlasCellOf,
+  tintPigmentOf,
   type InstancedSkinnedMaterialOptions,
   InstancedSkinnedMaterial,
 } from "./instanced-skinned-material";
@@ -83,5 +84,23 @@ describe("instanced skinned materials", () => {
     // An atlas laid out wider than a part: parts run on along the rows.
     expect(atlasCellOf(1 - 1e-6, 0, 12)).toEqual({ row: 0, col: 6 });
     expect(atlasCellOf(2 + 1e-6, 5, 12)).toEqual({ row: 1, col: 5 });
+  });
+
+  it("tint an individual's pigment and spare the white of its teeth", () => {
+    const dark: [number, number, number] = [0.6, 0.6, 0.6];
+    // Hide: a mid-brown coat takes the whole tint.
+    const hide = tintPigmentOf([0.2, 0.12, 0.06], dark);
+    [0.2, 0.12, 0.06].forEach((channel, i) =>
+      expect(hide[i]).toBeCloseTo(channel * 0.6, 9),
+    );
+    // Enamel and a glint keep their paint.
+    expect(tintPigmentOf([0.9, 0.88, 0.8], dark)).toEqual([0.9, 0.88, 0.8]);
+    expect(tintPigmentOf([1, 1, 1], dark)).toEqual([1, 1, 1]);
+    // Between them the tint eases off, never past either end.
+    const pale = tintPigmentOf([0.62, 0.62, 0.62], dark);
+    expect(pale[0]).toBeGreaterThan(0.62 * 0.6);
+    expect(pale[0]).toBeLessThan(0.62);
+    // A neutral tint is the paint.
+    expect(tintPigmentOf([0.3, 0.2, 0.1], [1, 1, 1])).toEqual([0.3, 0.2, 0.1]);
   });
 });

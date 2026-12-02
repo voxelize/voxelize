@@ -78,6 +78,7 @@ world
 ## Going further
 
 - `critters.Entity` is the generated entity class; subclass it and pass `entity: MyCritter` to `install` for per-entity state.
+- `tint: ({ id, variant, isBaby }) => [r, g, b] | null` in the definition gives each individual its own colouring over its variant's paint (a darker, paler or warmer animal), with no extra texture or draw call; derive it from the id so every client sees the same animal. Near-white texels (teeth, claws, eye glints) keep their paint. `InstancedEntity` subclasses override `instanceTint()`; a bare pool takes `setInstanceTint(slot, r, g, b)`.
 - `InstancedEntity` is the base class, for families with their own `SkinnedInstancePool` and `animate(time, deltaTime)`.
 - `SkinnedFamilyConfig` takes per-variant bone counts, surfaces, material options, emissive faces, alpha-cut shadows and a custom texture source.
 

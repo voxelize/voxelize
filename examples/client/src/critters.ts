@@ -4,7 +4,8 @@ import * as VOXELIZE from "@voxelize/core";
 /// server spawns as `critter` entities (`spawn-critter`), each carrying a
 /// `variant` in its metadata. However many there are, each variant draws in
 /// one call: bodies are skinned on the GPU, lit per instance from the voxel
-/// light, shadowed, and flashed red by `markHit`.
+/// light, shadowed, flashed red by `markHit`, and each critter wears its own
+/// shade of its variant's coat (`tint`).
 ///
 /// Everything a family needs is in this one definition. The rest of the
 /// wiring is three lines in main.ts: a roster, `critters.install(...)`, and
@@ -43,6 +44,15 @@ function bodyPainter(variant: CritterVariant): VOXELIZE.FacePainter {
     ctx.fillStyle = face === 3 ? belly : coat; // -y is the underside
     ctx.fillRect(0, 0, width, height);
   };
+}
+
+/// 0..1 from an entity id (FNV-1a): the same on every client.
+function idUnit(id: string): number {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < id.length; i++) {
+    hash = Math.imul(hash ^ id.charCodeAt(i), 0x01000193);
+  }
+  return (hash >>> 0) / 0x100000000;
 }
 
 const LEG = { width: 0.12, height: 0.22 };
@@ -107,5 +117,13 @@ export const critters = VOXELIZE.defineSkinnedFamily({
     // Calm idle: a slow head nod and a lazy tail sway.
     pose.rotateBone("head", Math.sin(pose.time * 1.3) * 0.06);
     pose.rotateBone("tail", 0.2, Math.sin(pose.time * 1.1) * 0.25);
+  },
+  // No two alike: each critter a little darker or paler than its variant's
+  // paint, and a little warmer or cooler. The pale belly mostly keeps its
+  // paint: the material eases the tint off near-white texels.
+  tint: ({ id }) => {
+    const shade = 0.8 + 0.3 * idUnit(id);
+    const warmth = 0.06 * (idUnit(`${id}:warm`) - 0.5);
+    return [shade * (1 + warmth), shade, shade * (1 - warmth)];
   },
 });

@@ -42,8 +42,9 @@ const MAX_STEP_SECONDS = 0.1;
 /**
  * An entity drawn as one slot of a {@link SkinnedInstancePool}. It holds the
  * slot for its lifetime, follows the server's position and facing with
- * damping, writes its instance matrix and voxel light, and calls
- * {@link animate} each frame for the family's bone pose.
+ * damping, writes its instance matrix, voxel light and own tint
+ * ({@link instanceTint}), and calls {@link animate} each frame for the
+ * family's bone pose.
  *
  * A family subclasses it and implements `animate`, posing bones with
  * {@link setBone} (each matrix rotates the bone's boxes about their pivot).
@@ -276,6 +277,31 @@ export abstract class InstancedEntity<
     if (color) pool.setInstanceLightColor(this.slot, color.r, color.g, color.b);
   }
 
+  /**
+   * This individual's colouring over its variant's paint, as RGB
+   * multipliers (`SkinnedInstancePool.setInstanceTint`), or null for the
+   * paint as baked. Asked whenever the entity takes a slot (its first frame,
+   * a change of variant or age); a family whose tint changes at another
+   * time calls `applyTint`. Derive it from something every client shares,
+   * such as the entity id, so every player sees the same animal.
+   */
+  protected instanceTint(): readonly [number, number, number] | null {
+    return null;
+  }
+
+  /** Writes `instanceTint` into the slot the entity holds. */
+  protected applyTint(): void {
+    const pool = this.getPool();
+    if (!pool || this.slot === -1) return;
+    const tint = this.instanceTint();
+    pool.setInstanceTint(
+      this.slot,
+      tint?.[0] ?? 1,
+      tint?.[1] ?? 1,
+      tint?.[2] ?? 1,
+    );
+  }
+
   /** Takes a slot for the current variant; a full pool leaves it at -1. */
   protected acquireSlot(): void {
     const pool = this.getPool();
@@ -285,6 +311,7 @@ export abstract class InstancedEntity<
       this.slot === -1
         ? null
         : pool.getRigInfo(this.variant, this.isBaby) ?? null;
+    this.applyTint();
     this.refreshOffscreenRadius();
   }
 

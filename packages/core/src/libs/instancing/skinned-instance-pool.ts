@@ -155,6 +155,7 @@ interface VariantPool {
   instanceBoneOffsetAttr: InstanceAttribute;
   instanceHitEffectAttr: InstanceAttribute;
   instanceLightColorAttr: InstanceAttribute;
+  instanceTintAttr: InstanceAttribute;
   instanceEmissiveAttr: InstanceAttribute | null;
   emissiveDefault: number;
 }
@@ -170,8 +171,9 @@ const DEFAULT_HIT_EFFECT_INTENSITY = 0.5;
  * Instances are addressed by the global slot `allocate` returns. Per frame:
  * `setInstanceMatrix` (the root transform), `setBoneMatrix` /
  * `setBoneMatrices` (each bone relative to its pivot), and
- * `setInstanceLightColor` (the voxel light at the instance). Writes that do
- * not change anything upload nothing.
+ * `setInstanceLightColor` (the voxel light at the instance). Once per
+ * instance, `setInstanceTint` gives one individual its own colouring over
+ * the variant's paint. Writes that do not change anything upload nothing.
  *
  * Implements `WarmablePool`, so an {@link InstancedEntityRoster} bakes every
  * variant before play begins.
@@ -327,6 +329,7 @@ export class SkinnedInstancePool<
     const boneOffsets = new Float32Array(max);
     const hitEffects = new Float32Array(max);
     const lightColors = new Float32Array(max * 3);
+    const tints = new Float32Array(max * 3).fill(1);
 
     for (let i = 0; i < max; i++) {
       boneOffsets[i] = i * boneCount;
@@ -347,10 +350,12 @@ export class SkinnedInstancePool<
       lightColors,
       3,
     );
+    const instanceTintAttr = new THREE.InstancedBufferAttribute(tints, 3);
 
     geometry.setAttribute("instanceBoneOffset", instanceBoneOffsetAttr);
     geometry.setAttribute("instanceHitEffect", instanceHitEffectAttr);
     geometry.setAttribute("instanceLightColor", instanceLightColorAttr);
+    geometry.setAttribute("instanceTint", instanceTintAttr);
 
     const emissiveDefault = config.emissive?.(variant, isBaby) ?? 0;
     let instanceEmissiveAttr: THREE.InstancedBufferAttribute | null = null;
@@ -389,6 +394,7 @@ export class SkinnedInstancePool<
       instanceBoneOffsetAttr: attributeOf("instanceBoneOffset"),
       instanceHitEffectAttr: attributeOf("instanceHitEffect"),
       instanceLightColorAttr: attributeOf("instanceLightColor"),
+      instanceTintAttr: attributeOf("instanceTint"),
       instanceEmissiveAttr: instanceEmissiveAttr
         ? attributeOf("instanceEmissive")
         : null,
@@ -462,6 +468,9 @@ export class SkinnedInstancePool<
 
     pool.instanceHitEffectAttr.setX(localIndex, 0);
     markInstanceChanged(pool.instanceHitEffectAttr, localIndex);
+
+    // The next body in this slot is someone else, in the variant's own paint.
+    writeInstanceColor(pool.instanceTintAttr, localIndex, 1, 1, 1);
 
     if (pool.instanceEmissiveAttr) {
       pool.instanceEmissiveAttr.setX(localIndex, pool.emissiveDefault);
@@ -588,6 +597,25 @@ export class SkinnedInstancePool<
     if (!resolved) return;
     writeInstanceColor(
       resolved.pool.instanceLightColorAttr,
+      resolved.slot.localIndex,
+      r,
+      g,
+      b,
+    );
+  }
+
+  /// One individual's colouring: multiplies the variant's paint on this
+  /// instance only, so a herd baked from one atlas can hold darker, paler or
+  /// warmer animals at no extra texture or draw call. (1, 1, 1), the default
+  /// and what `free` restores, draws the paint as baked. The material spares
+  /// the near-white texels (enamel, claws, a glint in the eye), the way a
+  /// coat's pigment leaves them. Set it when the slot is taken; it costs
+  /// nothing per frame after.
+  setInstanceTint(globalSlot: number, r: number, g: number, b: number): void {
+    const resolved = this.resolve(globalSlot);
+    if (!resolved) return;
+    writeInstanceColor(
+      resolved.pool.instanceTintAttr,
       resolved.slot.localIndex,
       r,
       g,
