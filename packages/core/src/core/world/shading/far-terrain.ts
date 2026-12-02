@@ -1,12 +1,4 @@
 import {
-  Color,
-  DoubleSide,
-  NodeMaterial,
-  type Texture,
-  Vector2,
-  Vector4,
-} from "three/webgpu";
-import {
   abs,
   attribute,
   batchColor,
@@ -35,6 +27,7 @@ import {
   pow,
   reflect,
   select,
+  sign,
   smoothstep,
   step,
   texture,
@@ -45,19 +38,31 @@ import {
   vec3,
   vec4,
 } from "three/tsl";
+import {
+  Color,
+  DoubleSide,
+  NodeMaterial,
+  type Texture,
+  Vector2,
+  Vector4,
+} from "three/webgpu";
 
-import { FAR_LAYER_SIZE, FAR_TINTED_LAYER } from "../far-terrain-materials";
-import { FAR_FACE_KIND } from "../far-terrain-mesh";
+import {
+  FAR_FLUID_LAYER,
+  FAR_LAYER_SIZE,
+  FAR_TINTED_LAYER,
+} from "../far-terrain-materials";
+import { FAR_FACE_KIND, FAR_NO_WATER } from "../far-terrain-mesh";
+import type { SurfaceWeatherUniforms } from "../surface-weather";
 import { WATER_OPTICS } from "../water-optics";
 
 import type { ChunkUniforms, ShaderLightingUniforms } from "./chunk-uniforms";
 import { farSeam } from "./far-seam";
 import { shadeSkyTint } from "./shade-tint";
 import { skyFog, skyGlow, type SkyFogInputs } from "./sky-fog";
-import type { SurfaceWeatherUniforms } from "../surface-weather";
-
 import { surfaceWeather } from "./surface-weather";
 import type {
+  BoolNode,
   FloatNode,
   UVec2Node,
   Vec2Node,
@@ -92,6 +97,9 @@ export type FarTerrainSharedUniforms = SkyFogInputs &
     | "skyMiddleColor"
     | "waterFresnelStrength"
     | "waterTint"
+    | "waterLookMirror"
+    | "celestialDirection"
+    | "directSunlight"
   >;
 
 /**
@@ -161,6 +169,40 @@ const FAR_SHADOW_SOFT = 1.5;
 const FAR_SHADOW_BIAS = 1;
 const FAR_SEA_MIN_DEPTH = 0.25;
 
+/** `seaLevel` of a world with no far water. */
+export const FAR_NO_SEA = -1e9;
+
+/**
+ * The depth the far water plane writes: behind every far surface, so the
+ * sea floor under it always draws over it, whichever is drawn first, and
+ * still in front of the sky.
+ */
+const FAR_SEA_PLANE_DEPTH = 0.999999;
+
+/**
+ * Blocks of water a far lake or river is drawn over: the tiles carry its
+ * surface, not its bed. A lake wide enough to be seen from afar is six to
+ * eight deep; the rest is what its weedy bed hides of itself.
+ */
+const FAR_FRESH_DEPTH = 9;
+
+/**
+ * What a lake's own cover (seagrass, eelgrass, leaf litter: over a third of
+ * a swamp lake's bed by count) leaves of its bare bed's colour, set
+ * against loaded lake water over the same pixels.
+ */
+const FAR_LAKE_BED_COVER = 0.3;
+
+/** A floating cover's lower spray of leaves: where it lies, and its shade. */
+const FAR_PAD_SHIFT = [0.41, 0.63] as const;
+const FAR_PAD_UNDER_SHADE = 0.5;
+
+/** Blocks down a far lake's side that are still its surface (see the land shader). */
+const FAR_FLUID_RIM = 0.2;
+
+/** Blocks under the far plane a view ray's cover is asked at again. */
+const FAR_SEA_ENTRY_SINK = 0.25;
+
 const DOWNWELLING = vec3(
   WATER_OPTICS.downwellingExtinction.red,
   WATER_OPTICS.downwellingExtinction.green,
@@ -173,6 +215,7 @@ export function createFarTerrainUniforms(textures: {
   materials: Texture;
   shadow: Texture;
   depth: Texture;
+  look: Texture;
 }) {
   const layers = texture(textures.layers);
   layers.mergeable = false;
@@ -189,6 +232,9 @@ export function createFarTerrainUniforms(textures: {
     /** Per texel, the sea's depth under the far water plane (/ DEPTH_RANGE). */
     depthMap: textureSlot("float", textures.depth),
     depthWindow: ownUniform(new Vector4(0, 0, 1, 1)),
+    /** Per texel of the depth map's window, the water's regional look
+     * (premultiplied RGBA, a chunk's `waterTints` encoding). */
+    lookMap: textureSlot("float", textures.look),
     /** Past this far from `ringCenter` the layer draws nothing. */
     ringOuter: ownUniform(0),
     ringCenter: ownUniform(new Vector2()),
@@ -196,6 +242,19 @@ export function createFarTerrainUniforms(textures: {
     farEdge: ownUniform(new Vector2(Infinity, Infinity)),
     seabedColor: ownUniform(new Color()),
     waterColor: ownUniform(new Color()),
+    /**
+     * The mean of the water block's own texture (linear): what turned water
+     * takes its brightness from, as the chunk water does from its texture.
+     * `waterColor` until the materials name a fluid.
+     */
+    waterTexture: ownUniform(new Color()),
+    /** The far water plane's y; far below any land where there is none. */
+    seaLevel: ownUniform(FAR_NO_SEA),
+    /**
+     * How far under the top of its top block water's surface lies: a lake's
+     * level is its water top (a whole block) less this.
+     */
+    waterDip: ownUniform(0.125),
   };
 }
 
@@ -207,14 +266,28 @@ function farCommon(shared: FarTerrainSharedUniforms, u: FarTerrainUniforms) {
   const fog = skyFog(shared);
   const D = CHUNK_DAYLIGHT;
 
+  /** Whether a chunk draws real terrain over a world xz. */
+  const isCovered = (xz: Vec2Node): BoolNode => {
+    const texel = seam.texelAt(xz);
+    return seam.isInside(texel).and(seam.hard(texel).greaterThan(0.5));
+  };
+
+  /** Hide past the reach, measured from the viewer the tiles were picked
+   * around. Returns the horizontal distance from the ring's centre. */
+  const reachDiscard = (p: Vec3Node): FloatNode => {
+    const horizontal = length(p.xz.sub(u.ringCenter)).toVar("farHorizontal");
+    Discard(horizontal.greaterThanEqual(u.ringOuter));
+    return horizontal;
+  };
+
   /**
    * Hide under every chunk that draws real terrain, except the pixels the
-   * chunk's outer half yields across the seam band (far-seam.ts), and past
-   * the reach, measured from the viewer the tiles were picked around.
-   * Returns the horizontal distance from the ring's centre.
+   * chunk's outer half yields across the seam band (far-seam.ts). `xz` is
+   * where the surface is asked about: its own position, or for an upright
+   * face half a block into the column it belongs to (`landCoverDiscard`).
    */
-  const coverDiscard = (p: Vec3Node): FloatNode => {
-    const texel = seam.texelAt(p.xz).toVar("farTexel");
+  const hideUnderChunks = (xz: Vec2Node) => {
+    const texel = seam.texelAt(xz).toVar("farTexel");
     If(seam.isInside(texel).and(seam.hard(texel).greaterThan(0.5)), () => {
       Discard(
         shared.farSeam
@@ -222,9 +295,42 @@ function farCommon(shared: FarTerrainSharedUniforms, u: FarTerrainUniforms) {
           .or(seam.weight(texel).greaterThan(seam.dither())),
       );
     });
-    const horizontal = length(p.xz.sub(u.ringCenter)).toVar("farHorizontal");
-    Discard(horizontal.greaterThanEqual(u.ringOuter));
-    return horizontal;
+  };
+
+  /** A level surface's cover rule: under the chunks, and past the reach. */
+  const coverDiscard = (p: Vec3Node): FloatNode => {
+    hideUnderChunks(p.xz);
+    return reachDiscard(p);
+  };
+
+  /**
+   * The land's cover rule. A wall, a skirt or a crown's side can stand
+   * exactly on the line a chunk ends on, where its own position belongs to
+   * the chunk on either side by the last bit of a float: it is asked about
+   * half a block behind its face (`outward` is its geometric normal), in
+   * the column it belongs to, so it draws exactly when that column does. A
+   * seam ({@link FAR_FACE_KIND.seam}) belongs to both its columns and draws
+   * only where the chunks cover one and not the other: the loaded edge.
+   */
+  const landCoverDiscard = (
+    p: Vec3Node,
+    outward: Vec3Node,
+    isSeam: BoolNode,
+  ): FloatNode => {
+    const across = vec2(
+      select(abs(outward.x).greaterThan(0.5), sign(outward.x), float(0)),
+      select(abs(outward.z).greaterThan(0.5), sign(outward.z), float(0)),
+    )
+      .mul(0.5)
+      .toVar("farAcross");
+    If(isSeam, () => {
+      const ahead = select(isCovered(p.xz.add(across)), float(1), float(0));
+      const behind = select(isCovered(p.xz.sub(across)), float(1), float(0));
+      Discard(abs(ahead.sub(behind)).lessThan(0.5));
+    }).Else(() => {
+      hideUnderChunks(p.xz.sub(across));
+    });
+    return reachDiscard(p);
   };
 
   /**
@@ -283,7 +389,14 @@ function farCommon(shared: FarTerrainSharedUniforms, u: FarTerrainUniforms) {
       hemisphere,
     )
       .mul(mix(D.shadedAmbient, 1, shadow))
-      .mul(shadeSkyTint(shared.skyTopColor, shared.sunlightIntensity, shadow, float(1)));
+      .mul(
+        shadeSkyTint(
+          shared.skyTopColor,
+          shared.sunlightIntensity,
+          shadow,
+          float(1),
+        ),
+      );
     const bounce = shared.ambientColor
       .mul(D.bounce)
       .mul(shadow.oneMinus())
@@ -322,7 +435,11 @@ function farCommon(shared: FarTerrainSharedUniforms, u: FarTerrainUniforms) {
    * The chunks' sky fog on a lit colour, then the layer thinning into it
    * across the outer `farEdge` band, then the camera's water.
    */
-  const fogged = (color: Vec3Node, p: Vec3Node, horizontal: FloatNode): Vec3Node => {
+  const fogged = (
+    color: Vec3Node,
+    p: Vec3Node,
+    horizontal: FloatNode,
+  ): Vec3Node => {
     const ray = normalize(p.sub(cameraPosition));
     const sky = fog.haze(
       color,
@@ -339,7 +456,15 @@ function farCommon(shared: FarTerrainSharedUniforms, u: FarTerrainUniforms) {
     return fog.underwater(edged, p);
   };
 
-  return { seam, coverDiscard, terrainSun, daylight, fogged };
+  return {
+    seam,
+    isCovered,
+    coverDiscard,
+    landCoverDiscard,
+    terrainSun,
+    daylight,
+    fogged,
+  };
 }
 
 /** Integer hash of a cell, 0..1, exact at any coordinate. */
@@ -366,6 +491,7 @@ export function createFarLandMaterial(
   u: FarTerrainUniforms,
 ): NodeMaterial {
   const common = farCommon(shared, u);
+  const sea = farSea(shared, u, common);
   const weather = surfaceWeather(shared);
 
   const material = new NodeMaterial();
@@ -375,7 +501,10 @@ export function createFarLandMaterial(
   material.lights = false;
 
   // The integer attributes arrive as integers; the shading wants floats.
-  const farMaterial = varying(attribute("aFarMaterial", "vec4"), "vFarMaterial");
+  const farMaterial = varying(
+    attribute("aFarMaterial", "vec4"),
+    "vFarMaterial",
+  );
   farMaterial.setInterpolation("flat");
   const farColumn = varying(attribute("aFarColumn", "vec2"), "vFarColumn");
   farColumn.setInterpolation("flat");
@@ -402,7 +531,6 @@ export function createFarLandMaterial(
       ),
     );
     const p = positionWorld.toVar("farP");
-    const horizontal = common.coverDiscard(p);
 
     const faceNormal = normalize(cross(dFdx(p), dFdy(p))).toVar("farNormal");
     If(dot(faceNormal, cameraPosition.sub(p)).lessThan(0), () => {
@@ -412,6 +540,29 @@ export function createFarLandMaterial(
 
     const cls = int(farMaterial.x.add(0.5));
     const kind = int(farMaterial.y.add(0.5)).toVar("farKind");
+    const isSeam = kind
+      .equal(FAR_FACE_KIND.seam)
+      .or(kind.equal(FAR_FACE_KIND.crownSeam));
+    // The water this face lies under: the fresh water standing over its
+    // column, a lake's or a river's, when it carries one (far-terrain-mesh;
+    // crowns and trunks carry their canopy there instead), else the sea.
+    const hasFreshWater = farColumn.y
+      .greaterThan(FAR_NO_WATER + 1)
+      .and(
+        kind
+          .equal(FAR_FACE_KIND.top)
+          .or(kind.equal(FAR_FACE_KIND.wall))
+          .or(kind.equal(FAR_FACE_KIND.bottom))
+          .or(kind.equal(FAR_FACE_KIND.seam)),
+      );
+    const waterLevel = select(
+      hasFreshWater,
+      farColumn.y.sub(u.waterDip),
+      u.seaLevel,
+    ).toVar("farWaterLevel");
+    // The face's own normal, whichever side of it is seen.
+    const outward = select(frontFacing, normal, normal.negate());
+    const horizontal = common.landCoverDiscard(p, outward, isSeam);
     const row = (column: number) =>
       u.materials.load(ivec2(column, cls)) as unknown as Vec4Node;
     const m0 = row(0).toVar("farM0");
@@ -422,12 +573,18 @@ export function createFarLandMaterial(
     // In cells, a wall's rows counted down from its column's ground so the
     // top cell's side starts at the ground, as a block's does.
     const cellStep = max(farTint.a, 1).toVar("farStep");
-    const c = vec3(p.x, p.y.sub(farColumn.x), p.z).div(cellStep).toVar("farCell");
+    const c = vec3(p.x, p.y.sub(farColumn.x), p.z)
+      .div(cellStep)
+      .toVar("farCell");
     const isFlat = abs(normal.y).greaterThan(0.5);
     // The chunk mesher's face orientation (greedyFaceUv), unwrapped.
     const uv = select(
       isFlat,
-      select(normal.y.greaterThan(0), vec2(c.x.negate(), c.z), vec2(c.x, c.z.negate())),
+      select(
+        normal.y.greaterThan(0),
+        vec2(c.x.negate(), c.z),
+        vec2(c.x, c.z.negate()),
+      ),
       select(
         abs(normal.x).greaterThan(0.5),
         vec2(select(normal.x.greaterThan(0), c.z.negate(), c.z), c.y),
@@ -443,13 +600,23 @@ export function createFarLandMaterial(
     );
     const uvFootprint = max(length(dx), length(dy)).toVar("farUvFootprint");
 
-    const layerTexel = (code: FloatNode): Vec4Node => {
+    // `scale` 1 wears the face across the whole cell; the cell's size in
+    // blocks tiles it block by block.
+    const layerTexel = (
+      flagged: FloatNode,
+      scale: FloatNode | number = 1,
+    ): Vec4Node => {
+      const code = select(
+        flagged.greaterThanEqual(FAR_FLUID_LAYER),
+        flagged.sub(FAR_FLUID_LAYER),
+        flagged,
+      );
       const isTinted = code.greaterThanEqual(FAR_TINTED_LAYER);
       const layer = select(isTinted, code.sub(FAR_TINTED_LAYER), code);
       const texel = u.layers
-        .sample(uv)
+        .sample(uv.mul(scale))
         .depth(int(max(layer, 0)))
-        .grad(dx, dy) as unknown as Vec4Node;
+        .grad(dx.mul(scale), dy.mul(scale)) as unknown as Vec4Node;
       return vec4(select(isTinted, texel.rgb.mul(tint), texel.rgb), texel.a);
     };
     const layerColor = (code: FloatNode): Vec3Node => layerTexel(code).rgb;
@@ -464,10 +631,19 @@ export function createFarLandMaterial(
       const code = select(
         choice.lessThan(m1.x),
         m0.y,
-        select(choice.lessThan(m1.y), m0.z, select(choice.lessThan(m1.z), m0.w, m0.x)),
+        select(
+          choice.lessThan(m1.y),
+          m0.z,
+          select(choice.lessThan(m1.z), m0.w, m0.x),
+        ),
       );
       albedo.assign(layerColor(code));
-      const blend = smoothstep(0.35, 0.8, uvFootprint);
+      // Under water too: patches chosen cell by cell are a floor of pepper
+      // through it, where the loaded floor's lie in beds.
+      const blend = max(
+        smoothstep(0.35, 0.8, uvFootprint),
+        step(p.y, waterLevel),
+      );
       If(blend.greaterThan(0), () => {
         const mixed = layerColor(m0.x).mul(m1.z.oneMinus()).toVar("farMixed");
         If(m1.x.greaterThan(0), () => {
@@ -482,46 +658,98 @@ export function createFarLandMaterial(
         albedo.assign(mix(albedo, mixed, blend));
       });
     })
-      .ElseIf(kind.equal(FAR_FACE_KIND.crown), () => {
-        // A crown's class is its species': leaves on every face, see-through
-        // where the leaves are. Through a gap shows the crown's far side
-        // from within, in the canopy's own shade, and through a gap there
-        // whatever stands behind the tree, as through a leaf block's gaps.
-        const leaves = layerTexel(m0.x).toVar("farLeaves");
-        // A gap under a few pixels wide winks in and out as the view
-        // moves, so the cut eases off as the texels shrink and the gap
-        // shows its shade.
-        const texelFootprint = uvFootprint.mul(FAR_LAYER_SIZE);
-        Discard(
-          leaves.a.lessThan(smoothstep(0.3, 0.6, texelFootprint).oneMinus().mul(0.5)),
+      .ElseIf(
+        kind.equal(FAR_FACE_KIND.crown).or(kind.equal(FAR_FACE_KIND.crownSeam)),
+        () => {
+          // A crown's class is its species': leaves on every face, see-through
+          // where the leaves are. Through a gap shows the crown's far side
+          // from within, in the canopy's own shade, and through a gap there
+          // whatever stands behind the tree, as through a leaf block's gaps.
+          const leaves = layerTexel(m0.x).toVar("farLeaves");
+          // A gap under a few pixels wide winks in and out as the view
+          // moves, so the cut eases off as the texels shrink and the gap
+          // shows its shade.
+          const texelFootprint = uvFootprint.mul(FAR_LAYER_SIZE);
+          Discard(
+            leaves.a.lessThan(
+              smoothstep(0.3, 0.6, texelFootprint).oneMinus().mul(0.5),
+            ),
+          );
+          // A seam through a crown is its outside from either side.
+          If(frontFacing.or(kind.equal(FAR_FACE_KIND.crownSeam)), () => {
+            albedo.assign(leaves.rgb);
+            // The sun on a crown's outer leaves, as the leaves above let it
+            // through: the chunks' cascades shade a canopy's lower leaves and
+            // its underside wholly. Each block is lit or shaded on its own,
+            // dappled, until blocks shrink under a few pixels and take the
+            // share lit instead.
+            const depth = max(farColumn.y.sub(p.y), 0);
+            const lit = mix(
+              FAR_CROWN_SUN.floor,
+              1,
+              exp(depth.negate().div(FAR_CROWN_SUN.depth)),
+            );
+            const block = floor(p.sub(normal.mul(0.5)));
+            const dapple = step(
+              coverHash(
+                vec2(
+                  block.x.add(block.y.mul(31)),
+                  block.z.sub(block.y.mul(17)),
+                ),
+              ),
+              lit,
+            );
+            shadow.assign(
+              select(
+                normal.y.lessThan(-0.5),
+                float(0),
+                mix(dapple, lit, smoothstep(0.25, 0.5, blockFootprint)),
+              ),
+            );
+          }).Else(() => {
+            albedo.assign(leaves.rgb.mul(FAR_CROWN_INSIDE));
+            shadow.assign(0);
+          });
+        },
+      )
+      .ElseIf(kind.equal(FAR_FACE_KIND.afloat), () => {
+        // What floats on the water (a pond's lily pads), block by block as
+        // the loaded water wears it, the water showing between its leaves.
+        // Leaf by leaf up close; once a leaf is under a few pixels it would
+        // wink out whole, so it keeps its share of the pixels instead.
+        const soften = smoothstep(
+          0.3,
+          0.6,
+          uvFootprint.mul(cellStep).mul(FAR_LAYER_SIZE),
         );
-        If(frontFacing, () => {
-          albedo.assign(leaves.rgb);
-          // The sun on a crown's outer leaves, as the leaves above let it
-          // through: the chunks' cascades shade a canopy's lower leaves and
-          // its underside wholly. Each block is lit or shaded on its own,
-          // dappled, until blocks shrink under a few pixels and take the
-          // share lit instead.
-          const depth = max(farColumn.y.sub(p.y), 0);
-          const lit = mix(FAR_CROWN_SUN.floor, 1, exp(depth.negate().div(FAR_CROWN_SUN.depth)));
-          const block = floor(p.sub(normal.mul(0.5)));
-          const dapple = step(
-            coverHash(
-              vec2(block.x.add(block.y.mul(31)), block.z.sub(block.y.mul(17))),
-            ),
-            lit,
-          );
-          shadow.assign(
-            select(
-              normal.y.lessThan(-0.5),
-              float(0),
-              mix(dapple, lit, smoothstep(0.25, 0.5, blockFootprint)),
-            ),
-          );
-        }).Else(() => {
-          albedo.assign(leaves.rgb.mul(FAR_CROWN_INSIDE));
-          shadow.assign(0);
-        });
+        const leafOf = (texel: Vec4Node): FloatNode =>
+          mix(step(0.5, texel.a), texel.a, soften);
+        // The loaded pad is a mat: its leaves lie over a second, lower
+        // spray of them in their shade. The same face again, turned a
+        // quarter and shifted, darker, under the first.
+        const under = (
+          u.layers
+            .sample(
+              vec2(uv.y, uv.x.negate())
+                .mul(cellStep)
+                .add(vec2(...FAR_PAD_SHIFT)),
+            )
+            .depth(int(max(m0.x, 0)))
+            .grad(
+              vec2(dx.y, dx.x.negate()).mul(cellStep),
+              vec2(dy.y, dy.x.negate()).mul(cellStep),
+            ) as unknown as Vec4Node
+        ).toVar("farAfloatUnder");
+        const leaves = layerTexel(m0.x, cellStep).toVar("farAfloat");
+        const over = leafOf(leaves).toVar("farAfloatOver");
+        Discard(
+          max(over, leafOf(under)).lessThanEqual(
+            mix(float(0.5), common.seam.dither(), soften),
+          ),
+        );
+        albedo.assign(
+          mix(under.rgb.mul(FAR_PAD_UNDER_SHADE), leaves.rgb, over),
+        );
       })
       .ElseIf(kind.equal(FAR_FACE_KIND.trunk), () => {
         albedo.assign(layerColor(m2.y));
@@ -533,9 +761,12 @@ export function createFarLandMaterial(
         // A wall: the ground block's side for its top cell, the side block
         // for the cells sideDepth blocks reach into, and the deep block
         // below.
+        // (A fluid's column has no cap: under its surface is its bed, and
+        // its own side would be a wall of water texture where the loaded
+        // chunks' water looks out through their edge.)
         const depth = c.y.negate();
         const code = select(
-          depth.lessThan(1),
+          depth.lessThan(1).and(m0.x.lessThan(FAR_FLUID_LAYER)),
           m2.x,
           select(depth.lessThan(ceil(m1.w.div(cellStep)).add(1)), m2.y, m2.z),
         );
@@ -548,39 +779,159 @@ export function createFarLandMaterial(
     const occlusion = farMaterial.z.div(255);
     shadow.assign(min(shadow, common.terrainSun(p)));
     const light = common.daylight(albedo, normal, occlusion, shadow);
-    return vec4(common.fogged(albedo.mul(light), p, horizontal), 1);
+    const lit = albedo.mul(light).toVar("farLit");
+    const fogAt = vec3(p).toVar("farFogAt");
+    // A lake or a river standing above the far sea is a top of its own
+    // class, at its surface: drawn as that water over its bed (the class's
+    // side block), a few blocks down, not as a sheet of its texture. The
+    // rim of its sides is water too: where the loaded chunks end, their
+    // water lies an eighth of a block under it.
+    If(
+      m0.x
+        .greaterThanEqual(FAR_FLUID_LAYER)
+        .and(
+          kind.equal(FAR_FACE_KIND.top).or(
+            kind
+              .equal(FAR_FACE_KIND.wall)
+              .or(kind.equal(FAR_FACE_KIND.seam))
+              .and(p.y.greaterThan(farColumn.x.sub(FAR_FLUID_RIM))),
+          ),
+        )
+        .and(p.y.greaterThanEqual(u.seaLevel))
+        .and(shared.cameraSubmersion.lessThan(0.5)),
+      () => {
+        // Its bed block by block, under the weed a lake's bed carries.
+        const bed = layerTexel(m2.y, cellStep)
+          .rgb.mul(FAR_LAKE_BED_COVER)
+          .toVar("farBed");
+        lit.assign(
+          sea.seen(
+            bed.mul(common.daylight(bed, normal, occlusion, shadow)),
+            float(FAR_FRESH_DEPTH),
+            p,
+          ),
+        );
+      },
+    );
+    // A lake's bed is weedy (seagrass, eelgrass, litter): what that leaves
+    // of the bare bed the tiles carry.
+    If(hasFreshWater.and(p.y.lessThan(waterLevel)), () => {
+      lit.mulAssign(FAR_LAKE_BED_COVER);
+    });
+    sea.through(p, lit, fogAt, horizontal, waterLevel);
+    return vec4(common.fogged(lit, fogAt, horizontal), 1);
   })();
   return material;
 }
 
 /**
- * The far water, seen from above by the chunk water's own optics (the
+ * The far sea, seen from above by the chunk water's own optics (the
  * refraction branch of its top face), so the two agree where the loaded
  * chunks end: the sea floor dimmed over the path down and back, the water's
  * colour growing with thickness and toward grazing angles, past a few
  * blocks the deep in-scatter of the diver's fog colour, the sky mirrored by
  * the same Fresnel, and the floor showing through what the surface leaves
- * to the blend. The depth comes from the far tiles' own floor heights;
- * `waterColor` is the colour the chunk water lays over a floor (its lit
- * texture, toward its tint).
+ * to the blend. `waterColor` is the colour the chunk water lays over a
+ * floor (its lit texture, toward its tint).
+ *
+ * The chunk water composites the floor that was drawn behind it; the far
+ * layer has no such pass, so its water is drawn by what lies under it: the
+ * sea's, and a lake's or a river's, whose bed the tiles carry with the
+ * level of the water over it. A far
+ * floor under the water (far-terrain-mesh builds it) shades itself as that
+ * floor seen through the surface its view ray came in by (`through`), and
+ * the water plane, which every floor draws over, is only the deep water no
+ * floor stands under. So the floor's own blocks, its steps and its sand
+ * bars carry on past the loaded chunks, where a flat sheet of one colour
+ * used to begin along a stepped line.
  */
-export function createFarWaterMaterial(
+function farSea(
   shared: FarTerrainSharedUniforms,
   u: FarTerrainUniforms,
-  depthRange: number,
-): NodeMaterial {
-  const common = farCommon(shared, u);
+  common: ReturnType<typeof farCommon>,
+) {
   const glow = skyGlow(shared);
   const W = WATER_OPTICS;
+  const R = W.regionalLook;
 
-  const fresnelOf = (cosView: FloatNode): FloatNode =>
-    clamp(
+  /** How much of the chunk water's swell is left at a distance, 1 to 0. */
+  const baseWaveLod = (distance: FloatNode): FloatNode =>
+    smoothstep(
+      W.baseWaveFadeStartBlocks,
+      W.baseWaveFadeEndBlocks,
+      distance,
+    ).oneMinus();
+
+  /** ...and of its ripples. */
+  const rippleLod = (distance: FloatNode): FloatNode =>
+    smoothstep(
+      W.rippleFadeStartBlocks,
+      W.rippleFadeEndBlocks,
+      distance,
+    ).oneMinus();
+
+  /**
+   * The chunk water's Fresnel on its flat surface, at the strength it has
+   * at this distance (whole up close, `distantFresnelFactor` of it once the
+   * swell has faded: the far water is not always far, a short render
+   * radius puts it a few chunks off), in the same three flat steps between
+   * the floor and the ceiling of the reflection.
+   */
+  const fresnelOf = (cosView: FloatNode, distance: FloatNode): FloatNode => {
+    const span = CHUNK_WATER_FRESNEL.max - CHUNK_WATER_FRESNEL.base;
+    const raw = clamp(
       pow(clamp(cosView, 0, 1).oneMinus(), 5)
         .mul(shared.waterFresnelStrength)
         .add(CHUNK_WATER_FRESNEL.base),
       0.01,
       CHUNK_WATER_FRESNEL.max,
-    ).mul(W.distantFresnelFactor);
+    ).mul(mix(W.distantFresnelFactor, 1, baseWaveLod(distance)));
+    return floor(raw.sub(CHUNK_WATER_FRESNEL.base).div(span).mul(3).add(0.5))
+      .div(3)
+      .mul(span)
+      .add(CHUNK_WATER_FRESNEL.base);
+  };
+
+  /**
+   * The sun on the surface as the chunk water mirrors it: its two lobes
+   * round the mirror direction, and the glint of the disc, tight up close
+   * and wide and dim once the ripples have faded, in the same flat steps.
+   */
+  const sunOnWater = (toCamera: Vec3Node, distance: FloatNode): Vec3Node => {
+    const beam = shared.sunlightIntensity.mul(shared.directSunlight);
+    const halfVec = normalize(shared.celestialDirection.add(toCamera));
+    let spec32: FloatNode = max(halfVec.y, 0);
+    for (let k = 0; k < 5; k++) spec32 = spec32.mul(spec32);
+    const lobes = spec32
+      .mul(beam)
+      .mul(W.specularBroadTopStrength + W.specularBroadBaseStrength)
+      .add(
+        spec32.mul(spec32).mul(spec32).mul(beam).mul(W.specularMediumStrength),
+      );
+    const alignment = max(
+      dot(reflect(toCamera.negate(), vec3(0, 1, 0)), shared.celestialDirection),
+      0,
+    );
+    const near = smoothstep(
+      W.sunGlintStartCos,
+      W.sunGlintFullCos,
+      alignment,
+    ).mul(W.sunGlintStrength);
+    const far = smoothstep(
+      W.sunGlintFarStartCos,
+      W.sunGlintFullCos,
+      alignment,
+    ).mul(W.sunGlintFarStrength);
+    const glint = floor(
+      mix(far, near, rippleLod(distance))
+        .div(W.sunGlintStrength)
+        .mul(3)
+        .add(0.5),
+    )
+      .div(3)
+      .mul(W.sunGlintStrength);
+    return shared.sunColor.mul(lobes.add(glint.mul(beam)));
+  };
 
   const skyMirror = (toCamera: Vec3Node): Vec3Node => {
     const reflectDir = reflect(toCamera.negate(), vec3(0, 1, 0));
@@ -606,33 +957,70 @@ export function createFarWaterMaterial(
    * deep body and grazing views close.
    */
   const surface = (
+    floorLit: Vec3Node,
     light: Vec3Node,
     seaDepth: FloatNode,
     fresnel: FloatNode,
     toCamera: Vec3Node,
     viewDistance: FloatNode,
+    look: Vec4Node,
   ): Vec3Node => {
+    // The regional look of the water here (a muddy pool, a swamp), as the
+    // chunk water wears it: the colour it takes, and how far it has turned
+    // from the world's plain water.
+    const lookColor = look.rgb.div(max(look.a, 1e-3)).toVar();
+    const turned = pow(clamp(look.a, 0, 1).oneMinus(), R.amountCurve)
+      .oneMinus()
+      .toVar();
+    const bodyTint = mix(shared.waterTint, lookColor, turned);
+    const texture = u.waterColor.mul(light).toVar();
+    const baseWater = mix(
+      texture,
+      mix(
+        lookColor
+          .mul(dot(u.waterTexture.mul(light), vec3(0.2126, 0.7152, 0.0722)))
+          .mul(R.bodyGain),
+        texture,
+        R.textureKeep,
+      ),
+      turned,
+    ).toVar();
+
     const floorDepth = min(seaDepth, W.floorAbsorptionMaxDepth);
+    // Turned water is thick with what colours it: the bed under it is lost
+    // within a couple of blocks.
+    const bodyHides = turned
+      .mul(exp(floorDepth.mul(-R.bodyDensity)).oneMinus())
+      .toVar();
     const floorShade = exp(
       DOWNWELLING.negate().mul(floorDepth).mul(W.floorAbsorptionPathScale),
-    ).mul(W.wetFloorDarken);
+    )
+      .mul(bodyHides.oneMinus())
+      .mul(W.wetFloorDarken);
     const thicknessScatter = exp(floorDepth.mul(-W.shallowScatterDensity))
       .oneMinus()
       .mul(W.shallowScatterMaxMix);
-    const floorLit = seabed.mul(light).toVar("farFloorLit");
     const tintShare = exp(viewDistance.mul(-CHUNK_WATER_TINT.perBlock))
       .oneMinus()
-      .mul((CHUNK_WATER_TINT.far - CHUNK_WATER_TINT.near) * CHUNK_WATER_TINT.reach)
+      .mul(
+        (CHUNK_WATER_TINT.far - CHUNK_WATER_TINT.near) * CHUNK_WATER_TINT.reach,
+      )
       .add(CHUNK_WATER_TINT.near);
-    const water = mix(u.waterColor.mul(light), shared.waterTint, tintShare);
+    const water = mix(baseWater, bodyTint, tintShare);
     const color = mix(
       floorLit.mul(floorShade),
       water,
-      clamp(fresnel.mul(0.28).add(thicknessScatter).add(0.12), 0, 1),
-    );
+      mix(
+        clamp(fresnel.mul(0.28).add(thicknessScatter).add(0.12), 0, 1),
+        1,
+        bodyHides,
+      ),
+    ).toVar();
     const deepTransmit = exp(
-      max(seaDepth.sub(W.deepSurfaceClearDepth), 0).mul(-W.deepSurfaceExtinction),
-    ).toVar("farDeepTransmit");
+      max(seaDepth.sub(W.deepSurfaceClearDepth), 0).mul(
+        -W.deepSurfaceExtinction,
+      ),
+    ).toVar();
     const deepScatter = shared.underwaterAmbient
       .mul(
         vec3(
@@ -648,15 +1036,21 @@ export function createFarWaterMaterial(
             .mul(W.aboveSurfaceScatterDepthScale),
         ),
       );
+    // Deep turned water stays its own colour, and mirrors less of the sky.
     const mirrored = mix(
-      mix(deepScatter, color, deepTransmit),
+      mix(mix(deepScatter, color, turned), color, deepTransmit),
       skyMirror(toCamera),
-      fresnel,
+      fresnel.mul(mix(1, shared.waterLookMirror, turned)),
+    ).add(
+      sunOnWater(toCamera, viewDistance).mul(mix(1, R.reflectionKeep, turned)),
     );
-    const alpha = mix(
-      W.refractedSurfaceAlphaFloor,
-      1,
-      fresnel.mul(fresnel).mul(W.fresnelAlphaStrength),
+    const alpha = max(
+      mix(
+        W.refractedSurfaceAlphaFloor,
+        1,
+        fresnel.mul(fresnel).mul(W.fresnelAlphaStrength),
+      ),
+      bodyHides,
     )
       .oneMinus()
       .mul(deepTransmit)
@@ -664,15 +1058,121 @@ export function createFarWaterMaterial(
     return mix(floorLit, mirrored, alpha);
   };
 
+  /**
+   * The sea's surface at `at` (a point of it), over a floor `seaDepth`
+   * blocks down whose lit colour is `floorLit` (the bare seabed's when
+   * null).
+   */
+  const seen = (
+    floorLit: Vec3Node | null,
+    seaDepth: FloatNode,
+    at: Vec3Node,
+  ): Vec3Node => {
+    const toCamera = normalize(cameraPosition.sub(at)).toVar();
+    const fresnel = fresnelOf(
+      toCamera.y,
+      length(cameraPosition.sub(at)),
+    ).toVar();
+    const light = common
+      .daylight(seabed, vec3(0, 1, 0), float(1), common.terrainSun(at))
+      .toVar();
+    const w = u.depthWindow;
+    // A look texel is the field at its lattice point, not over its cell.
+    const look = u.lookMap
+      .sample(at.xz.sub(w.xy).div(w.z.mul(w.w)).add(float(0.5).div(w.w)))
+      .level(float(0)) as unknown as Vec4Node;
+    return surface(
+      floorLit ?? seabed.mul(light).toVar(),
+      light,
+      seaDepth,
+      fresnel,
+      toCamera,
+      length(cameraPosition.sub(at)),
+      look,
+    );
+  };
+
+  /**
+   * A lit far surface under water (the sea's, or the fresh water whose
+   * `level` its face carries), as the eye above the water sees it: itself
+   * through the surface where its view ray came in, when that is the far
+   * water. Where the ray came in through a loaded chunk's water the
+   * surface stays as lit: that water composites it itself. Rewrites `lit`,
+   * and `fogAt` and `reach` to the point of the surface the fog is
+   * measured to.
+   */
+  const through = (
+    p: Vec3Node,
+    lit: Vec3Node,
+    fogAt: Vec3Node,
+    reach: FloatNode,
+    level: FloatNode = u.seaLevel as unknown as FloatNode,
+  ) => {
+    const above = cameraPosition.y.sub(level);
+    If(
+      p.y
+        .lessThan(level)
+        .and(above.greaterThan(0.01))
+        .and(shared.cameraSubmersion.lessThan(0.5)),
+      () => {
+        const entry = mix(
+          cameraPosition,
+          p,
+          above.div(cameraPosition.y.sub(p.y)),
+        ).toVar();
+        // The chunks' water lies a little under the far plane and swells,
+        // so a ray that crosses the plane just inside the loaded edge can
+        // still pass over their last water and out: asked again where it
+        // has sunk a quarter block, and only a ray inside the chunks at
+        // both is left to their water. Otherwise a row of dry sand pixels
+        // ran along the loaded edge.
+        const sunk = mix(
+          cameraPosition,
+          p,
+          min(above.add(FAR_SEA_ENTRY_SINK).div(cameraPosition.y.sub(p.y)), 1),
+        );
+        If(
+          common.isCovered(entry.xz).and(common.isCovered(sunk.xz)).not(),
+          () => {
+            (lit as unknown as { assign(v: Vec3Node): void }).assign(
+              seen(lit, level.sub(p.y), entry),
+            );
+            (fogAt as unknown as { assign(v: Vec3Node): void }).assign(entry);
+            (reach as unknown as { assign(v: FloatNode): void }).assign(
+              length(entry.xz.sub(u.ringCenter)),
+            );
+          },
+        );
+      },
+    );
+  };
+
+  return { seabed, seen, through };
+}
+
+/**
+ * The far water plane: the deep water no far floor stands under. It writes
+ * the farthest depth, so every floor under the sea draws over it (see
+ * {@link farSea}); its depth comes from the far tiles' own floor heights,
+ * for the tiles that build no floor.
+ */
+export function createFarWaterMaterial(
+  shared: FarTerrainSharedUniforms,
+  u: FarTerrainUniforms,
+  depthRange: number,
+): NodeMaterial {
+  const common = farCommon(shared, u);
+  const sea = farSea(shared, u, common);
+
   const material = new NodeMaterial();
   material.name = "far-terrain-water";
   material.side = DoubleSide;
   material.fog = false;
   material.lights = false;
+  material.depthNode = float(FAR_SEA_PLANE_DEPTH);
   material.fragmentNode = Fn(() => {
     const p = positionWorld.toVar("farP");
     const horizontal = common.coverDiscard(p);
-    const normal = vec3(0, 1, 0);
     const w = u.depthWindow;
     const depthUv = p.xz.sub(w.xy).div(w.z.mul(w.w)).toVar("farDepthUv");
     const seaDepth = u.depthMap
@@ -691,18 +1191,7 @@ export function createFarWaterMaterial(
       .and(depthUv.x.lessThanEqual(1))
       .and(depthUv.y.lessThanEqual(1));
     Discard(inMap.and(seaDepth.lessThan(FAR_SEA_MIN_DEPTH)));
-    const toCamera = normalize(cameraPosition.sub(p)).toVar("farToCamera");
-    const fresnel = fresnelOf(toCamera.y).toVar("farFresnel");
-    const light = common
-      .daylight(seabed, normal, float(1), common.terrainSun(p))
-      .toVar("farWaterLight");
-    const color = surface(
-      light,
-      seaDepth,
-      fresnel,
-      toCamera,
-      length(cameraPosition.sub(p)),
-    );
+    const color = sea.seen(null, seaDepth, p);
     return vec4(common.fogged(color, p, horizontal), 1);
   })();
   return material;
@@ -716,15 +1205,17 @@ export function createFarWaterMaterial(
  * nothing, so a band of sky tinted blue ran along the loaded edge, as wide
  * as the water is deep and the view is low. This plane, past the loaded
  * chunks and deep enough for any sea the depth map holds, is that floor:
- * the seabed's colour, lit as the chunks light an open floor in sun. From
- * above it stays under the far water and the far land, and from under the
- * water (where the far layer is fog anyway) it draws nothing.
+ * the seabed's colour, lit as the chunks light an open floor in sun. Seen
+ * through the far sea's own surface it is that sea's deep floor
+ * ({@link farSea}), and from under the water (where the far layer is fog
+ * anyway) it draws nothing.
  */
 export function createFarSeabedMaterial(
   shared: FarTerrainSharedUniforms,
   u: FarTerrainUniforms,
 ): NodeMaterial {
   const common = farCommon(shared, u);
+  const sea = farSea(shared, u, common);
   const material = new NodeMaterial();
   material.name = "far-terrain-seabed";
   material.side = DoubleSide;
@@ -736,7 +1227,10 @@ export function createFarSeabedMaterial(
     Discard(shared.cameraSubmersion.greaterThan(0.5));
     const albedo = u.seabedColor.mul(FAR_SEABED_COVER);
     const light = common.daylight(albedo, vec3(0, 1, 0), float(1), float(1));
-    return vec4(common.fogged(albedo.mul(light), p, horizontal), 1);
+    const lit = albedo.mul(light).toVar("farLit");
+    const fogAt = vec3(p).toVar("farFogAt");
+    sea.through(p, lit, fogAt, horizontal);
+    return vec4(common.fogged(lit, fogAt, horizontal), 1);
   })();
   return material;
 }

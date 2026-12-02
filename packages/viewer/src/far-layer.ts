@@ -123,6 +123,9 @@ export class FarLayer {
         skyMiddleColor: l.skyMiddleColor,
         waterFresnelStrength: l.waterFresnelStrength,
         waterTint: l.waterTint,
+        waterLookMirror: l.waterLookMirror,
+        celestialDirection: l.celestialDirection,
+        directSunlight: l.directSunlight,
       },
       {
         distance: 0,

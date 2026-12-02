@@ -1,9 +1,10 @@
 /**
  * The geometry a far-terrain tile becomes, as plain typed arrays so a worker
  * can build it: stepped columns one cell per sample, the way distant blocks
- * look, with the generator's tree crowns standing where its trees stand and
+ * look, with the generator's tree crowns standing where its trees stand,
  * skirts down from every tile edge so a coarser neighbour never shows a
- * crack.
+ * crack, and seams along the lines a loaded chunk can end on so the layer
+ * is never open where the chunks stop.
  * What paints each face (which block, which tint) is decided per fragment
  * from the attributes written here; see far-terrain.ts.
  */
@@ -20,7 +21,36 @@ export const FAR_FACE_KIND = {
   bottom: 3,
   /** A crown's trunk: its species' bark. */
   trunk: 4,
+  /**
+   * A seam through the ground on a line a loaded chunk can end on, painted
+   * as a wall. The layer's columns are a shell, and where the chunks stop
+   * beside a column standing higher than their real ground the view ran
+   * in under its top and out to the sky. A seam is drawn only where the
+   * chunks cover one side of it and not the other (far-terrain shading), so
+   * it closes exactly that edge and nothing else.
+   */
+  seam: 5,
+  /** The same through a crown the line cuts, painted as its leaves. */
+  crownSeam: 6,
+  /**
+   * What floats on water (a pond's lily pads): its class's top lying on the
+   * water over a cell, see-through between its leaves.
+   */
+  afloat: 7,
 } as const;
+
+/**
+ * The water level a face carries when no fresh water stands over it (its
+ * `column`'s second value; see {@link FarMeshData}).
+ */
+export const FAR_NO_WATER = -32768;
+
+/**
+ * Blocks a seam reaches down from the lower of its two columns: past any
+ * step the real ground takes within a cell of the line, a cliff included.
+ * Under the tops it costs nothing to look at.
+ */
+export const farSeamDepth = (step: number) => Math.max(32, step * 8);
 
 export type FarMeshInput = {
   /** World x and z of sample (0, 0). */
@@ -47,6 +77,30 @@ export type FarMeshInput = {
   skyClass: number;
   /** The far water plane's y: nothing under it is built. Null builds all. */
   waterSurface: number | null;
+  /**
+   * The top of the fresh water standing over each sample (`FarTileData.water`),
+   * or null: the faces of a bed under it carry that level, for the shading
+   * to draw them through it.
+   */
+  waterTops?: ArrayLike<number> | null;
+  /** What floats on that water per sample (`FarTileData.afloat`), or null. */
+  afloat?: ArrayLike<number> | null;
+  /**
+   * Blocks under the far water plane the land is still built, for a tile
+   * the loaded chunks can stand beside. From above the plane hides that
+   * floor, but a view down through the chunks' own water near their edge
+   * runs out past it, under the plane, and with nothing built there fell
+   * onto the seabed far below: a band of deep dark water along the loaded
+   * edge over any shoal. Null or 0 builds nothing under the plane.
+   */
+  submergedDepth?: number | null;
+  /**
+   * Blocks between the lines a loaded chunk can end on (the chunk size), in
+   * world x and z: the tile carries a seam along each one that falls on its
+   * cell edges ({@link FAR_FACE_KIND.seam}). Null or 0 builds none, for a
+   * tile no chunk will ever stand beside.
+   */
+  seamEvery?: number | null;
 };
 
 /**
@@ -71,9 +125,10 @@ export const FAR_POSITION_SIZE = 4;
 /**
  * One mesh's vertex data, `FAR_QUAD_VERTICES` vertices a quad. Positions
  * (`FAR_POSITION_SIZE` a vertex) are relative to the tile's origin
- * (`originX`, 0, `originZ`). `column` is per vertex the ground top and the
- * column top of the column the face belongs to (for a crown, the canopy
- * over it, which its leaves are shaded below); `material` is class, kind,
+ * (`originX`, 0, `originZ`). `column` is per vertex the ground top of the
+ * column the face belongs to and, for a crown or a trunk, the canopy over
+ * it (which its leaves are shaded below), for any other face the top of
+ * the fresh water standing over it ({@link FAR_NO_WATER} for none); `material` is class, kind,
  * occlusion (255 open) and an unused byte; `tint` is RGB plus the tile's
  * cell size in blocks, which the shader scales its texels to.
  */
@@ -94,6 +149,7 @@ export type FarMeshCounts = {
   risers: number;
   skirts: number;
   crowns: number;
+  seams: number;
 };
 
 /** The chunk mesher's vertex occlusion, by level (0 fully shut, 3 open). */
@@ -107,7 +163,13 @@ class QuadWriter {
   quads = 0;
   minY = Infinity;
   maxY = -Infinity;
-  counts: FarMeshCounts = { tops: 0, risers: 0, skirts: 0, crowns: 0 };
+  counts: FarMeshCounts = {
+    tops: 0,
+    risers: 0,
+    skirts: 0,
+    crowns: 0,
+    seams: 0,
+  };
 
   /** The tile's cell size, carried in each vertex's spare tint byte. */
   constructor(
@@ -222,9 +284,10 @@ const CANOPY_SHADE_REACH = 6;
 /**
  * A tile's land: per cell a column at its sample's height (whole blocks), a
  * wall along every edge whose two columns differ (facing the lower,
- * belonging to the higher), skirts down from the tile's four edges, and a
- * crown over the cells a forest covers. Nothing under `waterSurface` is
- * built: the far water plane hides it. Cell `(i, j)` spans
+ * belonging to the higher), skirts down from the tile's four edges, a seam
+ * along every line a loaded chunk can end on (`seamEvery`), and a crown
+ * over the cells a forest covers. Nothing under `waterSurface` is
+ * built: the far water plane hides it (but see `submergedDepth`). Cell `(i, j)` spans
  * `[i, i + 1) x [j, j + 1)` steps; the last sample row is the next tile's
  * first cell, so this tile walls that shared edge and the next leaves its
  * low edge alone. Open tops of one height, class and tint merge into runs.
@@ -235,20 +298,29 @@ const CANOPY_SHADE_REACH = 6;
 export function buildFarLandMesh(input: FarMeshInput): FarMeshData | null {
   const { step, size, heights, classes, tints, canopy, treeClass } = input;
   const cells = size - 1;
-  const water = Number.isFinite(input.waterSurface)
+  // The far water plane's top block, and the height nothing is built
+  // under: the plane itself, or `submergedDepth` below it.
+  const sea = Number.isFinite(input.waterSurface)
     ? Math.floor(input.waterSurface as number)
     : -Infinity;
+  const water = sea - Math.max(0, Math.floor(input.submergedDepth ?? 0));
   const ground = new Int16Array(size * size);
   const crownBase = new Int16Array(size * size);
   const crownTop = new Int16Array(size * size);
   const slot = new Uint8Array(size * size);
   const trunk = new Uint8Array(size * size);
   const lastClass = Math.max(0, input.classCount - 1);
+  // The fresh water over each column, where it stands above its bed.
+  const waterTop = new Int16Array(size * size).fill(FAR_NO_WATER);
+  const { waterTops, afloat } = input;
   for (let j = 0; j < size; j++) {
     for (let i = 0; i < size; i++) {
       const at = j * size + i;
       const g = Math.round(heights[at]);
       ground[at] = g;
+      if (waterTops && waterTops[at] > g) waterTop[at] = waterTops[at];
+      // A tree stands wherever its ground is built: a willow wading in a
+      // swamp keeps its crown, over the floor the water covers.
       if (!canopy || g <= water) continue;
       const top = canopy[at * 4];
       if (top <= 0) continue;
@@ -351,6 +423,7 @@ export function buildFarLandMesh(input: FarMeshInput): FarMeshData | null {
           const next = j * size + end + 1;
           if (
             ground[next] !== g ||
+            waterTop[next] !== waterTop[at] ||
             classOf(next) !== classOf(at) ||
             !sameTint(next, at) ||
             !isOpen(cornersOf(end + 1, j))
@@ -371,7 +444,7 @@ export function buildFarLandMesh(input: FarMeshInput): FarMeshData | null {
         ],
         corners,
         g,
-        g,
+        waterTop[at],
         classOf(at),
         FAR_FACE_KIND.top,
         0,
@@ -379,6 +452,48 @@ export function buildFarLandMesh(input: FarMeshInput): FarMeshData | null {
       );
       writer.counts.tops += 1;
       i = end + 1;
+    }
+  }
+
+  // What floats on the water over a cell lies on it, a run of the same as
+  // one quad.
+  if (afloat) {
+    for (let j = 0; j < cells; j++) {
+      let i = 0;
+      while (i < cells) {
+        const at = j * size + i;
+        const level = waterTop[at];
+        if (!afloat[at] || level === FAR_NO_WATER) {
+          i += 1;
+          continue;
+        }
+        let end = i;
+        while (
+          end + 1 < cells &&
+          afloat[at + (end + 1 - i)] === afloat[at] &&
+          waterTop[at + (end + 1 - i)] === level
+        )
+          end += 1;
+        const x0 = i * s;
+        const x1 = (end + 1) * s;
+        writer.quad(
+          [
+            [x0, level, j * s],
+            [x0, level, j * s + s],
+            [x1, level, j * s + s],
+            [x1, level, j * s],
+          ],
+          OPEN,
+          level,
+          FAR_NO_WATER,
+          Math.min(afloat[at] - 1, lastClass),
+          FAR_FACE_KIND.afloat,
+          0,
+          NEUTRAL_TINT,
+        );
+        writer.counts.tops += 1;
+        i = end + 1;
+      }
     }
   }
 
@@ -396,7 +511,7 @@ export function buildFarLandMesh(input: FarMeshInput): FarMeshData | null {
       corners(bottom, high),
       OPEN,
       ground[owner],
-      ground[owner],
+      waterTop[owner],
       classOf(owner),
       FAR_FACE_KIND.wall,
       0,
@@ -406,7 +521,15 @@ export function buildFarLandMesh(input: FarMeshInput): FarMeshData | null {
   };
   // Risers between columns: along each line between two rows of cells, a
   // run of the same step belonging to the same kind of column is one quad.
-  type Riser = { owner: number; low: number; high: number; faces: 1 | -1 };
+  // (A riser under water carries the higher of its two columns' water: the
+  // bank a lake's bed meets is as much under it as the bed.)
+  type Riser = {
+    owner: number;
+    low: number;
+    high: number;
+    faces: 1 | -1;
+    wet: number;
+  };
   const riserBetween = (a: number, b: number): Riser | null => {
     const ya = ground[a];
     const yb = ground[b];
@@ -415,12 +538,19 @@ export function buildFarLandMesh(input: FarMeshInput): FarMeshData | null {
     const low = Math.max(Math.min(ya, yb), water);
     const high = Math.max(ya, yb);
     if (high <= low) return null;
-    return { owner, low, high, faces: ya > yb ? 1 : -1 };
+    return {
+      owner,
+      low,
+      high,
+      faces: ya > yb ? 1 : -1,
+      wet: Math.max(waterTop[a], waterTop[b]),
+    };
   };
   const sameRiser = (r: Riser, q: Riser) =>
     r.low === q.low &&
     r.high === q.high &&
     r.faces === q.faces &&
+    r.wet === q.wet &&
     classOf(r.owner) === classOf(q.owner) &&
     sameTint(r.owner, q.owner);
   const riser = (r: Riser, corners: [number, number, number][]) => {
@@ -428,7 +558,7 @@ export function buildFarLandMesh(input: FarMeshInput): FarMeshData | null {
       corners,
       OPEN,
       ground[r.owner],
-      ground[r.owner],
+      r.wet,
       classOf(r.owner),
       FAR_FACE_KIND.wall,
       0,
@@ -517,9 +647,26 @@ export function buildFarLandMesh(input: FarMeshInput): FarMeshData | null {
     flush(cells);
   }
 
+  // Lines a loaded chunk can end on, as the cell edges (1..cells) they fall
+  // on along an axis whose first sample stands at world `origin`.
+  const seamEvery = Math.max(0, Math.floor(input.seamEvery ?? 0));
+  const seamDepth = farSeamDepth(step);
+  const seamEdges = (origin: number): number[] => {
+    const edges: number[] = [];
+    if (seamEvery <= 0) return edges;
+    for (let k = 1; k <= cells; k++) {
+      const at = origin + k * s;
+      if (at % seamEvery === 0) edges.push(k);
+    }
+    return edges;
+  };
+  const seamsX = seamEdges(input.originX);
+  const seamsZ = seamEdges(input.originZ);
+
   // Skirts: from each edge cell's lower top down past anything a coarser
-  // neighbour could leave open, facing out of the tile.
-  const skirtDepth = Math.max(4, step * 3);
+  // neighbour could leave open, facing out of the tile. A tile's edge is
+  // also where the chunks can end, so with seams a skirt reaches as deep.
+  const skirtDepth = Math.max(4, step * 3, seamEvery > 0 ? seamDepth : 0);
   const span = cells * s;
   for (let k = 0; k < cells; k++) {
     const a0 = k * s;
@@ -554,6 +701,85 @@ export function buildFarLandMesh(input: FarMeshInput): FarMeshData | null {
       [a0, u, span],
       [a0, b, span],
     ]);
+  }
+
+  // Seams through the ground, along the chunk lines inside the tile (its
+  // edges have their skirts): from the lower of the two columns down, since
+  // a riser already stands between two tops that differ. A run of the same
+  // height and look is one quad.
+  type Seam = { owner: number; top: number; bottom: number; wet: number };
+  const seamBetween = (a: number, b: number): Seam | null => {
+    const owner = ground[a] <= ground[b] ? a : b;
+    const top = ground[owner];
+    const bottom = Math.max(top - seamDepth, water);
+    return top > bottom
+      ? { owner, top, bottom, wet: Math.max(waterTop[a], waterTop[b]) }
+      : null;
+  };
+  const sameSeam = (r: Seam, q: Seam) =>
+    r.top === q.top &&
+    r.wet === q.wet &&
+    classOf(r.owner) === classOf(q.owner) &&
+    sameTint(r.owner, q.owner);
+  const seam = (r: Seam, corners: [number, number, number][]) => {
+    writer.quad(
+      corners,
+      OPEN,
+      r.top,
+      r.wet,
+      classOf(r.owner),
+      FAR_FACE_KIND.seam,
+      0,
+      tintOf(r.owner),
+    );
+    writer.counts.seams += 1;
+  };
+  /** Runs of `between(n)` over `n` in `0..cells`, each handed to `emit`. */
+  const runs = <T>(
+    between: (n: number) => T | null,
+    same: (r: T, q: T) => boolean,
+    emit: (run: T, from: number, to: number) => void,
+  ) => {
+    let run: T | null = null;
+    let from = 0;
+    for (let n = 0; n < cells; n++) {
+      const next = between(n);
+      if (run && next && same(run, next)) continue;
+      if (run) emit(run, from, n);
+      run = next;
+      from = n;
+    }
+    if (run) emit(run, from, cells);
+  };
+  for (const k of seamsX) {
+    if (k >= cells) continue;
+    const x = k * s;
+    runs(
+      (j) => seamBetween(j * size + k - 1, j * size + k),
+      sameSeam,
+      (r, from, to) =>
+        seam(r, [
+          [x, r.bottom, from * s],
+          [x, r.top, from * s],
+          [x, r.top, to * s],
+          [x, r.bottom, to * s],
+        ]),
+    );
+  }
+  for (const k of seamsZ) {
+    if (k >= cells) continue;
+    const z = k * s;
+    runs(
+      (i) => seamBetween((k - 1) * size + i, k * size + i),
+      sameSeam,
+      (r, from, to) =>
+        seam(r, [
+          [from * s, r.bottom, z],
+          [to * s, r.bottom, z],
+          [to * s, r.top, z],
+          [from * s, r.top, z],
+        ]),
+    );
   }
 
   // Crowns: a box per crowned cell, sides only where it stands out past the
@@ -705,6 +931,65 @@ export function buildFarLandMesh(input: FarMeshInput): FarMeshData | null {
     }
   }
 
+  // Seams through the canopy: where a chunk line parts two crowned cells,
+  // the height both crowns share has no side (neither stands out past the
+  // other), and a crown the chunks cut there showed its inside. The tile's
+  // far edges count: the last sample row is the next tile's first cell.
+  type CrownSeam = { owner: number; base: number; tip: number };
+  const crownSeamBetween = (a: number, b: number): CrownSeam | null => {
+    if (crownTop[a] <= 0 || crownTop[b] <= 0) return null;
+    const base = Math.max(crownBase[a], crownBase[b]);
+    const tip = Math.min(crownTop[a], crownTop[b]);
+    return tip > base ? { owner: a, base, tip } : null;
+  };
+  const sameCrownSeam = (r: CrownSeam, q: CrownSeam) =>
+    r.base === q.base &&
+    r.tip === q.tip &&
+    slot[r.owner] === slot[q.owner] &&
+    canopyTop[r.owner] === canopyTop[q.owner] &&
+    sameTint(r.owner, q.owner);
+  const crownSeam = (r: CrownSeam, corners: [number, number, number][]) => {
+    writer.quad(
+      corners,
+      OPEN,
+      ground[r.owner],
+      Math.max(r.tip, canopyTop[r.owner]),
+      treeClass + slot[r.owner],
+      FAR_FACE_KIND.crownSeam,
+      0,
+      tintOf(r.owner),
+    );
+    writer.counts.seams += 1;
+  };
+  for (const k of seamsX) {
+    const x = k * s;
+    runs(
+      (j) => crownSeamBetween(j * size + k - 1, j * size + k),
+      sameCrownSeam,
+      (r, from, to) =>
+        crownSeam(r, [
+          [x, r.base, from * s],
+          [x, r.tip, from * s],
+          [x, r.tip, to * s],
+          [x, r.base, to * s],
+        ]),
+    );
+  }
+  for (const k of seamsZ) {
+    const z = k * s;
+    runs(
+      (i) => crownSeamBetween((k - 1) * size + i, k * size + i),
+      sameCrownSeam,
+      (r, from, to) =>
+        crownSeam(r, [
+          [from * s, r.base, z],
+          [to * s, r.base, z],
+          [to * s, r.tip, z],
+          [from * s, r.tip, z],
+        ]),
+    );
+  }
+
   // Trunks, where crowns are near enough to tell a tree from a cloud of
   // leaves: a column of bark one block across from the ground up into the
   // crown, in the cell the tree stands in.
@@ -784,7 +1069,7 @@ export function buildFarSkyMesh(input: FarMeshInput): FarMeshData | null {
       corners,
       OPEN,
       topOf(i, j),
-      topOf(i, j),
+      FAR_NO_WATER,
       skyClass,
       FAR_FACE_KIND.wall,
       0,
@@ -809,7 +1094,7 @@ export function buildFarSkyMesh(input: FarMeshInput): FarMeshData | null {
           ],
           OPEN,
           t,
-          t,
+          FAR_NO_WATER,
           skyClass,
           FAR_FACE_KIND.top,
           0,
@@ -824,7 +1109,7 @@ export function buildFarSkyMesh(input: FarMeshInput): FarMeshData | null {
           ],
           OPEN,
           t,
-          t,
+          FAR_NO_WATER,
           skyClass,
           FAR_FACE_KIND.bottom,
           0,

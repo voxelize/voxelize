@@ -68,6 +68,7 @@ import {
 import {
   createFarLandMaterial,
   createFarSeabedMaterial,
+  FAR_NO_SEA,
   createFarTerrainUniforms,
   createFarWaterMaterial,
   type FarTerrainSharedUniforms,
@@ -112,6 +113,14 @@ const FAR_SHADOW_MIN_INTERVAL_MS = 400;
 /** How far the viewer moves, or how long passes, before the plan is redone. */
 const PLAN_MOVE_BLOCKS = 4;
 const PLAN_MAX_AGE_MS = 500;
+
+/**
+ * The coarsest level whose tiles carry seams for the loaded chunks' edge
+ * (far-terrain-mesh): the levels drawn within any render radius. A coarser
+ * tile stands beside a chunk only for the moment its finer tiles take to
+ * build, and its seams would cost more quads than its land.
+ */
+const EDGE_MAX_LEVEL = 1;
 
 export type { FarTerrainSharedUniforms };
 export {
@@ -309,6 +318,7 @@ export function readFarFaceLook(
   return {
     color,
     isTinted: farFaceTakesTint(face),
+    isFluid: side === "top" && block.isFluid === true,
     pixels,
     size: Math.round(Math.sqrt(pixels.length / 4)),
   };
@@ -497,7 +507,7 @@ export class FarTerrain extends Group {
     peakUploadMs: 0,
     lastShadowMs: 0,
     meshBytes: 0,
-    quads: { tops: 0, risers: 0, skirts: 0, crowns: 0 },
+    quads: { tops: 0, risers: 0, skirts: 0, crowns: 0, seams: 0 },
     facesResolved: 0,
     facesPending: 0,
     facesMissing: 0,
@@ -628,6 +638,12 @@ export class FarTerrain extends Group {
   private depthLevel = new Uint8Array(DEPTH_TEXELS * DEPTH_TEXELS).fill(255);
 
   private depthTexture: DataTexture;
+  /**
+   * The water's regional look per texel of the depth map's window, as the
+   * tiles carry it (premultiplied RGBA); all zero where it is plain.
+   */
+  private look = new Uint8Array(DEPTH_TEXELS * DEPTH_TEXELS * 4);
+  private lookTexture: DataTexture;
 
   /**
    * The highest surface per depth-map texel, ground or canopy, from the
@@ -736,6 +752,17 @@ export class FarTerrain extends Group {
     this.depthTexture.minFilter = LinearFilter;
     this.depthTexture.needsUpdate = true;
 
+    this.lookTexture = new DataTexture(
+      this.look,
+      DEPTH_TEXELS,
+      DEPTH_TEXELS,
+      RGBAFormat,
+      UnsignedByteType,
+    );
+    this.lookTexture.magFilter = LinearFilter;
+    this.lookTexture.minFilter = LinearFilter;
+    this.lookTexture.needsUpdate = true;
+
     this.shadowTexture = new DataTexture(
       new Uint16Array(DEPTH_TEXELS * DEPTH_TEXELS),
       DEPTH_TEXELS,
@@ -766,6 +793,7 @@ export class FarTerrain extends Group {
       materials: this.materialsTexture,
       shadow: this.shadowTexture,
       depth: this.depthTexture,
+      look: this.lookTexture,
     });
     this.uniforms.shadowWindow.value.set(0, 0, DEPTH_BLOCKS_PER_TEXEL, 0);
     this.uniforms.depthWindow.value.set(
@@ -776,6 +804,7 @@ export class FarTerrain extends Group {
     );
     this.seabedColor.value.set(this.options.waterColor);
     this.waterColor.value.set(this.options.waterColor);
+    this.uniforms.waterTexture.value.set(this.options.waterColor);
 
     this.landMaterial = createFarLandMaterial(shared, this.uniforms);
     this.batch = new FarBatch(this.landMaterial);
@@ -1047,6 +1076,7 @@ export class FarTerrain extends Group {
     this.stats.meshBytes = 0;
     this.stats.buildsInFlight = 0;
     this.water.visible = false;
+    this.uniforms.seaLevel.value = FAR_NO_SEA;
   }
 
   dispose() {
@@ -1060,6 +1090,7 @@ export class FarTerrain extends Group {
     this.layersTexture.dispose();
     this.materialsTexture.dispose();
     this.depthTexture.dispose();
+    this.lookTexture.dispose();
     this.shadowTexture.dispose();
   }
 
@@ -1147,6 +1178,7 @@ export class FarTerrain extends Group {
     quads.risers = 0;
     quads.skirts = 0;
     quads.crowns = 0;
+    quads.seams = 0;
     const idle = this.idleTiles;
     idle.length = 0;
     const standIns = this.nextStandIns;
@@ -1161,6 +1193,7 @@ export class FarTerrain extends Group {
           quads.risers += tile.counts.risers;
           quads.skirts += tile.counts.skirts;
           quads.crowns += tile.counts.crowns;
+          quads.seams += tile.counts.seams;
         }
       }
       tile.isDrawn = isDrawn;
@@ -1279,7 +1312,15 @@ export class FarTerrain extends Group {
     let pending = 0;
     let read = 0;
     const trees = this.descriptor?.trees ?? [];
-    for (const [block, side, stage] of farMaterialFaces(materials, trees)) {
+    const faces = farMaterialFaces(materials, trees);
+    const waterBlock = this.descriptor?.waterBlock;
+    if (
+      waterBlock !== undefined &&
+      !faces.some(([block, side]) => block === waterBlock && side === "top")
+    ) {
+      faces.push([waterBlock, "top", 0]);
+    }
+    for (const [block, side, stage] of faces) {
       const key = farFaceKey(block, side, stage);
       if (this.faceLooks.has(key)) continue;
       if (
@@ -1323,6 +1364,18 @@ export class FarTerrain extends Group {
     if (seabed !== undefined && materials[seabed]) {
       const look = this.faceLooks.get(`${materials[seabed].top}:top`);
       if (look) this.seabedColor.value.setRGB(...look.color);
+    }
+    // The water's own texture: the block the descriptor names, else the
+    // first class whose top is a fluid.
+    const waterTops =
+      waterBlock !== undefined
+        ? [waterBlock]
+        : materials.map((material) => material.top);
+    for (const top of waterTops) {
+      const look = this.faceLooks.get(farFaceKey(top, "top"));
+      if (waterBlock === undefined && !look?.isFluid) continue;
+      if (look) this.uniforms.waterTexture.value.setRGB(...look.color);
+      break;
     }
     const sky = this.descriptor?.skyMaterial;
     this.installMaterials(
@@ -1417,10 +1470,14 @@ export class FarTerrain extends Group {
         tints: data.tints,
         sky: data.sky,
         canopy: data.canopy,
+        waterTops: data.water,
+        afloat: data.afloat,
         classCount: table.treeClass,
         treeClass: table.treeClass,
         skyClass: this.skyClass,
         waterSurface: this.descriptor?.waterSurface ?? null,
+        seamEvery: data.key.level <= EDGE_MAX_LEVEL ? this.chunkSize : null,
+        submergedDepth: FAR_SEABED_DROP,
       };
       tile.isBuilding = true;
       this.stats.buildsInFlight += 1;
@@ -1772,6 +1829,7 @@ export class FarTerrain extends Group {
     );
     this.depth.fill(255);
     this.depthLevel.fill(255);
+    this.look.fill(0);
     this.heights.fill(FAR_SHADOW_NONE);
     this.heightLevel.fill(255);
     this.heightsVersion += 1;
@@ -1829,6 +1887,7 @@ export class FarTerrain extends Group {
     const tileX = tile.key.tx * span;
     const tileZ = tile.key.tz * span;
     const per = DEPTH_BLOCKS_PER_TEXEL;
+    const { waters } = tile;
     let touched = false;
     for (let j = 0; j < tile.size - 1; j++) {
       const z = tileZ + j * tile.step;
@@ -1846,7 +1905,16 @@ export class FarTerrain extends Group {
           Math.ceil((x + tile.step - originX) / per),
         );
         if (tx0 >= tx1) continue;
-        const height = tile.heights[j * tile.size + i];
+        const sample = j * tile.size + i;
+        // A look texel holds the field at its own lattice point (the far
+        // shading reads it half a texel over), so a tile finer than the
+        // map writes it from the sample standing there, not from the last
+        // of the several inside the texel: that one lies up to a texel
+        // off, and across a water that turns over a few chunks the far
+        // side read more turned than the loaded side of the same pool.
+        const isLookSample =
+          tile.step >= per || (x % per === 0 && z % per === 0);
+        const height = tile.heights[sample];
         const value = Math.round(
           Math.min(1, Math.max(0, (surface - height) / DEPTH_RANGE)) * 255,
         );
@@ -1856,12 +1924,20 @@ export class FarTerrain extends Group {
             if (this.depthLevel[at] < tile.key.level) continue;
             this.depth[at] = value;
             this.depthLevel[at] = tile.key.level;
+            if (isLookSample) {
+              for (let c = 0; c < 4; c++) {
+                this.look[at * 4 + c] = waters ? waters[sample * 4 + c] : 0;
+              }
+            }
             touched = true;
           }
         }
       }
     }
-    if (touched) this.depthTexture.needsUpdate = true;
+    if (touched) {
+      this.depthTexture.needsUpdate = true;
+      this.lookTexture.needsUpdate = true;
+    }
   }
 
   /**
@@ -1929,6 +2005,9 @@ export class FarTerrain extends Group {
     }
     this.water.position.set(position.x, descriptor.waterSurface, position.z);
     this.water.visible = true;
+    this.uniforms.seaLevel.value = descriptor.waterSurface;
+    this.uniforms.waterDip.value =
+      Math.ceil(descriptor.waterSurface) - descriptor.waterSurface || 0.125;
   }
 
   private disposeTile(tile: ResidentTile) {

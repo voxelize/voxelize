@@ -99,6 +99,12 @@ pub struct FarTerrainDescriptor {
     /// colour through it, as clear water over sand does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seabed_material: Option<u8>,
+    /// The water block: the far water takes the brightness of its texture,
+    /// as the chunks' water does, where a regional look turns it. `None`
+    /// leaves that to the first material whose top is a fluid, then to the
+    /// client's own water colour.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub water_block: Option<u32>,
     /// The species a tile's canopy samples name, by index.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub trees: Vec<FarTerrainTree>,
@@ -152,6 +158,22 @@ pub struct FarTerrainTile {
     /// species (an index into the descriptor's `trees`) with bit 7 set on
     /// the cell its trunk stands in. `None` when the world draws no trees.
     pub canopy: Option<Vec<u8>>,
+    /// The regional look of the water over each sample as premultiplied
+    /// RGBA (the colour the water takes times how far it has turned, and
+    /// that amount): the encoding of a chunk's `water_tints`, so the far
+    /// water wears the look the chunks' water does. `None` where all of
+    /// the tile's water is the world's plain water.
+    pub waters: Option<Vec<u8>>,
+    /// The top of the water standing over each sample, as the y of its top
+    /// block's top face, 0 where the sample is dry or under the sea. A
+    /// sample under a lake or a river carries its bed in `heights` and its
+    /// class, as a sample under the sea does, and its water here: the
+    /// client draws the bed through that water. `None` where there is none.
+    pub water: Option<Vec<u16>>,
+    /// What floats on the water over each sample (a pond's lily pads): a
+    /// material class plus one, whose `top` is drawn lying on the water,
+    /// 0 for nothing. `None` where nothing floats.
+    pub afloat: Option<Vec<u8>>,
 }
 
 /// The game's coarse generator query.
@@ -228,6 +250,15 @@ pub struct FarTerrainReply {
     /// u8 `(top, bottom, cover, kind)` per sample, or absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub canopy: Option<String>,
+    /// u8 premultiplied RGBA per sample, or absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waters: Option<String>,
+    /// u16 LE per sample, or absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub water: Option<String>,
+    /// u8 per sample, or absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub afloat: Option<String>,
 }
 
 impl FarTerrainReply {
@@ -251,6 +282,9 @@ impl FarTerrainReply {
             sky: tile.sky.as_deref().map(u16s),
             tints: tile.tints.as_deref().map(|tints| engine.encode(tints)),
             canopy: tile.canopy.as_deref().map(|canopy| engine.encode(canopy)),
+            waters: tile.waters.as_deref().map(|waters| engine.encode(waters)),
+            water: tile.water.as_deref().map(u16s),
+            afloat: tile.afloat.as_deref().map(|afloat| engine.encode(afloat)),
         }
     }
 
@@ -585,6 +619,9 @@ mod tests {
                 sky: None,
                 tints: Some(tints),
                 canopy: Some(canopy),
+                waters: Some((0..size * size).flat_map(|at| [40, 50, 20, (at % 256) as u8]).collect()),
+                water: Some((0..size * size).map(|at| 90 + (at % 3) as u16).collect()),
+                afloat: Some((0..size * size).map(|at| (at % 2) as u8).collect()),
             }
         }
     }
@@ -598,6 +635,7 @@ mod tests {
             materials: Vec::new(),
             sky_material: None,
             seabed_material: None,
+            water_block: None,
             trees: Vec::new(),
             budget: None,
         }
@@ -648,12 +686,36 @@ mod tests {
                 .unwrap(),
             tile.canopy.clone().unwrap()
         );
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD
+                .decode(back.waters.as_deref().expect("the water looks ride the reply"))
+                .unwrap(),
+            tile.waters.clone().unwrap()
+        );
+        let back_water = base64::engine::general_purpose::STANDARD
+            .decode(back.water.as_deref().expect("the water tops ride the reply"))
+            .unwrap();
+        assert_eq!(
+            back_water,
+            tile.water.as_ref().unwrap().iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>()
+        );
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD
+                .decode(back.afloat.as_deref().expect("what floats rides the reply"))
+                .unwrap(),
+            tile.afloat.clone().unwrap()
+        );
         // 33x33 samples: 2178 height bytes, 1089 class bytes, 3267 tint
-        // bytes and 4356 canopy bytes in base64, under 15.5 KB on the wire.
-        assert!(json.len() < 15500, "reply is {} bytes", json.len());
+        // bytes, 4356 canopy bytes, 4356 water look bytes, 2178 water top
+        // bytes and 1089 afloat bytes in base64, under 26 KB on the wire (a
+        // tile with no lake sends none of the last three).
+        assert!(json.len() < 26000, "reply is {} bytes", json.len());
         let bare = FarTerrainTile {
             tints: None,
             canopy: None,
+            waters: None,
+            water: None,
+            afloat: None,
             ..tile
         };
         let json = serde_json::to_string(&FarTerrainReply::new(key, 16, 33, &bare)).unwrap();
@@ -664,6 +726,14 @@ mod tests {
         assert!(
             !json.contains("canopy"),
             "a treeless tile sends no canopy field"
+        );
+        assert!(
+            !json.contains("waters"),
+            "a tile of plain water sends no water field"
+        );
+        assert!(
+            !json.contains("\"water\"") && !json.contains("afloat"),
+            "a tile with no lake sends no water tops and nothing afloat"
         );
     }
 

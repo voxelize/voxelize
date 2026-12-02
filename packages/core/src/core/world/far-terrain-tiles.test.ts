@@ -133,6 +133,57 @@ describe("decodeFarTerrainReply", () => {
     ).toBeNull();
   });
 
+  it("reads the water's look over each sample and refuses looks that do not fit", () => {
+    const looks = [37, 46, 18, 235, 0, 0, 0, 0, 19, 23, 9, 117, 0, 0, 0, 0];
+    const reply = {
+      level: 0,
+      tx: 0,
+      tz: 0,
+      step: 2,
+      size: 2,
+      heights: base64(u16Bytes([90, 90, 90, 90])),
+      colors: base64(Uint8Array.from([0, 0, 0, 0])),
+      waters: base64(Uint8Array.from(looks)),
+    };
+    const tile = must(decodeFarTerrainReply(reply));
+    expect(Array.from(must(tile.waters))).toEqual(looks);
+    expect(
+      decodeFarTerrainReply({ ...reply, waters: base64(Uint8Array.from([1])) }),
+    ).toBeNull();
+    // Plain water sends nothing.
+    expect(
+      must(decodeFarTerrainReply({ ...reply, waters: undefined })).waters,
+    ).toBeNull();
+  });
+
+  it("reads the fresh water over each sample and what floats on it", () => {
+    const reply = {
+      level: 0,
+      tx: 0,
+      tz: 0,
+      step: 2,
+      size: 2,
+      heights: base64(u16Bytes([80, 80, 90, 90])),
+      colors: base64(Uint8Array.from([0, 0, 0, 0])),
+      water: base64(u16Bytes([86, 86, 0, 0])),
+      afloat: base64(Uint8Array.from([0, 3, 0, 0])),
+    };
+    const tile = must(decodeFarTerrainReply(reply));
+    expect(Array.from(must(tile.water))).toEqual([86, 86, 0, 0]);
+    expect(Array.from(must(tile.afloat))).toEqual([0, 3, 0, 0]);
+    expect(
+      decodeFarTerrainReply({ ...reply, water: base64(u16Bytes([86])) }),
+    ).toBeNull();
+    expect(
+      decodeFarTerrainReply({ ...reply, afloat: base64(Uint8Array.from([1])) }),
+    ).toBeNull();
+    const dry = must(
+      decodeFarTerrainReply({ ...reply, water: undefined, afloat: undefined }),
+    );
+    expect(dry.water).toBeNull();
+    expect(dry.afloat).toBeNull();
+  });
+
   it("rejects a reply whose arrays do not fit its size", () => {
     const bad = JSON.stringify({
       level: 0,

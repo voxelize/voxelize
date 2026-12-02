@@ -63,7 +63,6 @@ import {
   frameRoomMs,
   frameStep,
 } from "../../libs/frame-clock";
-import { VoxelHistory } from "../../libs/voxel-history";
 import { createBudgetedDrain } from "../../libs/instancing/frame-budget";
 import {
   getMeshTransferStatus,
@@ -71,6 +70,7 @@ import {
   runMeshTransferBenchmark,
 } from "../../libs/mesh-transfer-benchmark";
 import { setWorkerInterval } from "../../libs/setWorkerInterval";
+import { VoxelHistory } from "../../libs/voxel-history";
 import {
   MeshTransferBenchmarkResult,
   WorkerTransfer,
@@ -9294,6 +9294,9 @@ export class World<T = any> extends Scene implements NetIntercept {
         skyMiddleColor: lighting.skyMiddleColor,
         waterFresnelStrength: lighting.waterFresnelStrength,
         waterTint: lighting.waterTint,
+        waterLookMirror: lighting.waterLookMirror,
+        celestialDirection: lighting.celestialDirection,
+        directSunlight: lighting.directSunlight,
       },
       {
         distance: this.options.farTerrainDistance,

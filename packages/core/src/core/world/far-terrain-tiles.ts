@@ -25,6 +25,12 @@ export type FarTerrainDescriptor = {
   skyMaterial?: number;
   /** The class of the sea floor, which shallow far water shows through. */
   seabedMaterial?: number;
+  /**
+   * The water block: turned far water takes the brightness of its texture,
+   * as the chunks' water does. Absent leaves that to the first material
+   * whose top is a fluid, then to the host's water colour.
+   */
+  waterBlock?: number;
   /** The tree species tiles' canopy samples name, by index. */
   trees?: FarTerrainTree[];
   /**
@@ -81,6 +87,8 @@ export type FarTerrainMaterial = {
 export type FarFaceLook = {
   color: readonly [number, number, number];
   isTinted: boolean;
+  /** Whether the face is a fluid's surface: drawn as water, not as its texture. */
+  isFluid?: boolean;
   pixels?: ArrayLike<number>;
   size?: number;
 };
@@ -117,6 +125,25 @@ export type FarTileData = {
    * trunk stands in; or null for none.
    */
   canopy: Uint8Array | null;
+  /**
+   * The regional look of the water over each sample as premultiplied RGBA
+   * (a chunk's `waterTints` encoding: the colour the water takes, times how
+   * far it has turned, and that amount); or null where all of it is the
+   * world's plain water.
+   */
+  waters: Uint8Array | null;
+  /**
+   * The top of the water standing over each sample (the y of its top
+   * block's top face), 0 where it is dry or under the sea: such a sample's
+   * height and class are its bed's. Or null for none.
+   */
+  water: Uint16Array | null;
+  /**
+   * What floats on that water over each sample, as a material class plus
+   * one whose top lies on the water (a pond's lily pads), 0 for nothing;
+   * or null.
+   */
+  afloat: Uint8Array | null;
   /** Bytes of the reply payload, for the wire budget. */
   bytes: number;
 };
@@ -188,6 +215,21 @@ export function decodeFarTerrainReply(payload: unknown): FarTileData | null {
     canopy = toU8(r.canopy);
     if (canopy.length !== count * 4) return null;
   }
+  let waters: Uint8Array | null = null;
+  if (typeof r.waters === "string") {
+    waters = toU8(r.waters);
+    if (waters.length !== count * 4) return null;
+  }
+  let water: Uint16Array | null = null;
+  if (typeof r.water === "string") {
+    water = toU16(r.water);
+    if (water.length !== count) return null;
+  }
+  let afloat: Uint8Array | null = null;
+  if (typeof r.afloat === "string") {
+    afloat = toU8(r.afloat);
+    if (afloat.length !== count) return null;
+  }
   if (bytes === 0) {
     // Already-parsed payloads count their base64 bodies plus the header.
     const length = (field: unknown) =>
@@ -198,6 +240,9 @@ export function decodeFarTerrainReply(payload: unknown): FarTileData | null {
       length(r.sky) +
       length(r.tints) +
       length(r.canopy) +
+      length(r.waters) +
+      length(r.water) +
+      length(r.afloat) +
       64;
   }
   return {
@@ -209,6 +254,9 @@ export function decodeFarTerrainReply(payload: unknown): FarTileData | null {
     sky,
     tints,
     canopy,
+    waters,
+    water,
+    afloat,
     bytes,
   };
 }

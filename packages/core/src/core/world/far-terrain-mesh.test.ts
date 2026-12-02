@@ -4,10 +4,12 @@ import {
   buildFarLandMesh,
   buildFarSkyMesh,
   FAR_FACE_KIND,
+  FAR_NO_WATER,
   FAR_POSITION_SIZE,
   FAR_QUAD_CORNERS,
   FAR_QUAD_VERTICES,
   farHash,
+  farSeamDepth,
   FarMeshData,
   FarMeshInput,
 } from "./far-terrain-mesh";
@@ -143,8 +145,12 @@ describe("buildFarLandMesh", () => {
       const ys = riser.corners.map(([, y]) => y);
       expect(Math.min(...ys)).toBe(92);
       expect(Math.max(...ys)).toBe(100);
-      // Painted as the west column: its ground, its top, its class.
-      expect([riser.ground, riser.top, riser.cls]).toEqual([100, 100, 1]);
+      // Painted as the west column: its ground and class, no water over it.
+      expect([riser.ground, riser.top, riser.cls]).toEqual([
+        100,
+        FAR_NO_WATER,
+        1,
+      ]);
     }
   });
 
@@ -283,6 +289,98 @@ describe("buildFarLandMesh", () => {
     ).toBeNull();
   });
 
+  it("builds the floor under the plane as deep as it is asked to, with the trees that wade there", () => {
+    // A sea floor at 60 and a shoal at 80 under a plane at 86.875.
+    const canopy = canopyOf(5, () => [12, 5, 255, 0]);
+    const input = inputOf(5, (i) => (i < 2 ? 60 : 80), {
+      waterSurface: 86.875,
+      submergedDepth: 16,
+      canopy,
+    });
+    const quads = quadsOf(must(buildFarLandMesh(input)));
+    // The shoal is built, ten blocks under; the deep floor, 26 under, is not.
+    const flat = quads.filter((q) => q.kind === FAR_FACE_KIND.top);
+    expect(new Set(flat.map((q) => q.corners[0][1]))).toEqual(new Set([80]));
+    // Its riser stops at the depth asked for.
+    for (const quad of quads) {
+      for (const [, y] of quad.corners) expect(y).toBeGreaterThanOrEqual(70);
+    }
+    // A tree wading on the shoal keeps its crown; none stands on the deep
+    // floor, which is not built.
+    const crowns = quads.filter((q) => q.kind === FAR_FACE_KIND.crown);
+    expect(crowns.length).toBeGreaterThan(0);
+    for (const crown of crowns) expect(crown.ground).toBe(80);
+  });
+
+  describe("fresh water over its bed", () => {
+    // A pond 3 cells wide in the middle of a 5-cell tile: bed at 80 under
+    // water whose top is 86, banks at 88.
+    const isPond = (i: number, j: number) =>
+      i >= 1 && i <= 3 && j >= 1 && j <= 3;
+    const waterTops = new Uint16Array(36);
+    const afloat = new Uint8Array(36);
+    for (let j = 0; j < 6; j++) {
+      for (let i = 0; i < 6; i++) {
+        if (isPond(i, j)) waterTops[j * 6 + i] = 86;
+      }
+    }
+    afloat[2 * 6 + 2] = 2;
+    afloat[2 * 6 + 3] = 2;
+    const pond = () =>
+      quadsOf(
+        must(
+          buildFarLandMesh(
+            inputOf(6, (i, j) => (isPond(i, j) ? 80 : 88), {
+              waterTops,
+              afloat,
+            }),
+          ),
+        ),
+      );
+
+    it("builds the bed and tells its faces the water over them", () => {
+      const quads = pond();
+      const beds = quads.filter(
+        (q) => q.kind === FAR_FACE_KIND.top && q.corners[0][1] === 80,
+      );
+      expect(beds.length).toBeGreaterThan(0);
+      for (const bed of beds) expect(bed.top).toBe(86);
+      // Dry tops carry none.
+      for (const top of quads.filter(
+        (q) => q.kind === FAR_FACE_KIND.top && q.corners[0][1] === 88,
+      )) {
+        expect(top.top).toBe(FAR_NO_WATER);
+      }
+      // The bank's wall down to the bed stands in the pond's water too.
+      const banks = quads.filter(
+        (q) =>
+          q.kind === FAR_FACE_KIND.wall &&
+          Math.min(...q.corners.map(([, y]) => y)) === 80 &&
+          Math.max(...q.corners.map(([, y]) => y)) === 88,
+      );
+      expect(banks.length).toBeGreaterThan(0);
+      for (const bank of banks) expect(bank.top).toBe(86);
+    });
+
+    it("lays what floats on the water, a run of it as one quad", () => {
+      const pads = pond().filter((q) => q.kind === FAR_FACE_KIND.afloat);
+      expect(pads).toHaveLength(1);
+      expect(pads[0].cls).toBe(1);
+      expect(pads[0].corners.every(([, y]) => y === 86)).toBe(true);
+      const xs = pads[0].corners.map(([x]) => x);
+      expect([Math.min(...xs), Math.max(...xs)]).toEqual([8, 16]);
+      expect(pads[0].top).toBe(FAR_NO_WATER);
+    });
+
+    it("ignores water that does not stand above the ground", () => {
+      const dry = quadsOf(
+        must(buildFarLandMesh(inputOf(6, () => 90, { waterTops, afloat }))),
+      );
+      expect(dry.some((q) => q.kind === FAR_FACE_KIND.afloat)).toBe(false);
+      for (const q of dry) expect(q.top).toBe(FAR_NO_WATER);
+    });
+  });
+
   it("merges an open run of equal tops into one quad", () => {
     const flat = tops(must(buildFarLandMesh(inputOf(5, () => 90))));
     // Four cells a row, four rows.
@@ -291,6 +389,106 @@ describe("buildFarLandMesh", () => {
       const xs = quad.corners.map(([x]) => x);
       expect(Math.max(...xs) - Math.min(...xs)).toBe(16);
     }
+  });
+
+  describe("seams where a loaded chunk can end", () => {
+    const seams = (mesh: FarMeshData) =>
+      quadsOf(mesh).filter((q) => q.kind === FAR_FACE_KIND.seam);
+    const spanOf = (q: Quad, axis: number) => {
+      const values = q.corners.map((corner) => corner[axis]);
+      return [Math.min(...values), Math.max(...values)];
+    };
+
+    it("runs one down from the ground along every chunk line inside the tile", () => {
+      // Eight 4-block cells from world x 64 and z -32: chunk lines of 16 cross
+      // the tile at local 16 on both axes, and its edges lie on two more.
+      const mesh = must(
+        buildFarLandMesh(inputOf(9, () => 90, { seamEvery: 16 })),
+      );
+      const found = seams(mesh);
+      expect(found).toHaveLength(2);
+      const alongZ = must(found.find((q) => spanOf(q, 0)[1] === 16));
+      expect(spanOf(alongZ, 0)).toEqual([16, 16]);
+      expect(spanOf(alongZ, 2)).toEqual([0, 32]);
+      const alongX = must(found.find((q) => spanOf(q, 2)[1] === 16));
+      expect(spanOf(alongX, 2)).toEqual([16, 16]);
+      expect(spanOf(alongX, 0)).toEqual([0, 32]);
+      for (const seam of found) {
+        expect(spanOf(seam, 1)).toEqual([90 - farSeamDepth(4), 90]);
+      }
+      expect(mesh.counts.seams).toBe(2);
+      // The tile's own edges are chunk lines too: their skirts reach as deep.
+      for (const skirt of walls(mesh)) {
+        expect(spanOf(skirt, 1)[0]).toBeLessThanOrEqual(90 - farSeamDepth(4));
+      }
+    });
+
+    it("builds none for a tile no chunk stands beside", () => {
+      for (const seamEvery of [null, 0, undefined]) {
+        const mesh = must(
+          buildFarLandMesh(inputOf(9, () => 90, { seamEvery })),
+        );
+        expect(seams(mesh)).toHaveLength(0);
+        expect(mesh.counts.seams).toBe(0);
+      }
+    });
+
+    it("starts under the riser where the two columns differ, as the lower one's", () => {
+      // West of the chunk line at 100 (class 1), east at 92 (class 2).
+      const input = inputOf(9, (i) => (i < 4 ? 100 : 92), { seamEvery: 16 });
+      input.classes = Uint8Array.from({ length: 81 }, (_, at) =>
+        at % 9 < 4 ? 1 : 2,
+      );
+      const mesh = must(buildFarLandMesh(input));
+      const onLine = seams(mesh).filter((q) => spanOf(q, 0).join() === "16,16");
+      expect(onLine).toHaveLength(1);
+      expect(spanOf(onLine[0], 1)).toEqual([92 - farSeamDepth(4), 92]);
+      expect(onLine[0].cls).toBe(2);
+      expect(onLine[0].ground).toBe(92);
+      // The riser above it is still the higher column's.
+      const riser = must(
+        walls(mesh).find(
+          (q) => spanOf(q, 0)[0] === 16 && spanOf(q, 0)[1] === 16,
+        ),
+      );
+      expect(spanOf(riser, 1)).toEqual([92, 100]);
+    });
+
+    it("stops at the far water plane", () => {
+      const mesh = must(
+        buildFarLandMesh(
+          inputOf(9, (i) => (i < 4 ? 60 : 90), {
+            seamEvery: 16,
+            waterSurface: 86.875,
+          }),
+        ),
+      );
+      for (const seam of seams(mesh)) {
+        expect(spanOf(seam, 1)).toEqual([86, 90]);
+      }
+      // The line between the sea floor and the shore has none: its lower
+      // column is under the water.
+      expect(seams(mesh).some((q) => spanOf(q, 0)[1] === 16)).toBe(false);
+    });
+
+    it("closes a crown a chunk line cuts, over the height both sides share", () => {
+      // Leaves from 6 to 16 over every cell, the last sample row (the next
+      // tile's first cell) included.
+      const canopy = canopyOf(9, () => [16, 6, 255, 1]);
+      const quads = quadsOf(
+        must(buildFarLandMesh(inputOf(9, () => 80, { canopy, seamEvery: 16 }))),
+      );
+      const cuts = quads.filter((q) => q.kind === FAR_FACE_KIND.crownSeam);
+      // Local 16 and the far edge at 32, on both axes.
+      expect(cuts).toHaveLength(4);
+      for (const cut of cuts) {
+        expect(spanOf(cut, 1)).toEqual([86, 96]);
+        expect(cut.cls).toBe(TREE_CLASS + 1);
+      }
+      expect(new Set(cuts.map((q) => spanOf(q, 0).join()))).toEqual(
+        new Set(["16,16", "32,32", "0,32"]),
+      );
+    });
   });
 
   it("is the same tile for every caller", () => {

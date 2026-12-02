@@ -273,6 +273,9 @@ async function main() {
       skyMiddleColor: lighting.skyMiddleColor,
       waterFresnelStrength: lighting.waterFresnelStrength,
       waterTint: lighting.waterTint,
+      waterLookMirror: lighting.waterLookMirror,
+      celestialDirection: lighting.celestialDirection,
+      directSunlight: lighting.directSunlight,
     } as unknown as FarTerrainSharedUniforms;
     const layers = new DataArrayTexture(new Uint8Array(16 * 16 * 4 * 2), 16, 16, 2);
     layers.needsUpdate = true;

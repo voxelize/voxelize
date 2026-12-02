@@ -21,6 +21,12 @@ export const FAR_MATERIAL_TEXELS = 3;
 /** Added to a layer index in the class table when its face takes the tint. */
 export const FAR_TINTED_LAYER = 1000;
 
+/**
+ * Added to a class's top layer index when that top is a fluid's surface (a
+ * lake or river standing above the far sea): the shader draws it as water.
+ */
+export const FAR_FLUID_LAYER = 2000;
+
 /** Flat covers (dithered per block on a top) one class may carry. */
 const FLAT_SLOTS = 3;
 
@@ -32,7 +38,8 @@ const FLAT_SLOTS = 3;
  *    underside layer.
  * The materials' classes come first, then one per tree species from
  * `treeClass` on: its leaves on top and underneath, its log for walls.
- * A layer index carries `FAR_TINTED_LAYER` when its face takes the tint.
+ * A layer index carries `FAR_TINTED_LAYER` when its face takes the tint,
+ * and a class's top layer `FAR_FLUID_LAYER` when it is a fluid's surface.
  */
 export type FarMaterialTable = {
   classes: number;
@@ -202,7 +209,9 @@ export function buildFarMaterialTable(
   materials.forEach((material, cls) => {
     const at = row(cls);
     const flat = (material.covers ?? []).slice(0, FLAT_SLOTS);
-    table[at] = code(material.top, "top");
+    table[at] =
+      code(material.top, "top") +
+      (look(material.top, "top", 0).isFluid ? FAR_FLUID_LAYER : 0);
     let cumulative = 0;
     flat.forEach((cover, k) => {
       table[at + 1 + k] = code(cover.block, "top");

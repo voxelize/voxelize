@@ -17,7 +17,7 @@ const quads = (count: number): FarMeshData => {
     material: new Uint8Array(vertices * 4),
     tint: new Uint8Array(vertices * 4),
     quads: count,
-    counts: { tops: count, risers: 0, skirts: 0, crowns: 0 },
+    counts: { tops: count, risers: 0, skirts: 0, crowns: 0, seams: 0 },
     minY: 0,
     maxY: 10,
   };

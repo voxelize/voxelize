@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   buildFarMaterialTable,
+  FAR_FLUID_LAYER,
   FAR_LAYER_SIZE,
   FAR_MATERIAL_TEXELS,
   FAR_TINTED_LAYER,
@@ -108,6 +109,25 @@ describe("buildFarMaterialTable", () => {
     expect(sideDepth).toBe(3);
     // Cap: the grass block's own side; then dirt, then stone.
     expect(texel(table.table, 0, 2)).toEqual([1 + FAR_TINTED_LAYER, 2, 3, 3]);
+  });
+
+  it("marks a class whose top is a fluid's surface, on its top layer only", () => {
+    // 9 water over dirt: a lake standing above the far sea.
+    const look = (block: number, side: "top" | "side"): FarFaceLook => ({
+      ...faceLook(block),
+      isFluid: block === 9 && side === "top",
+    });
+    const lake = buildFarMaterialTable(
+      [meadow, { top: 9, side: 2, deep: 3 }],
+      look,
+    );
+    expect(texel(lake.table, 0, 0)[0]).toBeLessThan(FAR_FLUID_LAYER);
+    const [top] = texel(lake.table, 1, 0);
+    expect(top).toBeGreaterThanOrEqual(FAR_FLUID_LAYER);
+    // Its walls and its bed are plain layers.
+    for (const layer of texel(lake.table, 1, 2)) {
+      expect(layer).toBeLessThan(FAR_TINTED_LAYER);
+    }
   });
 
   it("gives each tree species a class after the materials': leaves, then bark", () => {
