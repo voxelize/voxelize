@@ -72,6 +72,11 @@ export const GLASS = Object.freeze({
   minInsideCos: 0.3,
   /** Blocks in front of a pane past which the scene counts as in front. */
   foregroundBias: 0.05,
+  /**
+   * The share of the slab's shift taken where the scene's depth cannot be
+   * read (a background half again as far as the pane: 1 / 1.5).
+   */
+  fallbackNearness: 0.67,
   /** How strongly a saturated texel filters (alpha times this, capped at 1). */
   filterGain: 1.7,
   /** The saturation over which a texel turns from a frame line to a filter. */
@@ -231,7 +236,15 @@ export function glassPane(i: GlassPaneInputs): {
       project(i.worldPosition),
     );
     const behindZ = toZ(c.sceneDepth.sample(screenUv).level(float(0)).r);
-    const nearness = i.viewDepth.div(max(behindZ, i.viewDepth));
+    // The scene behind the pane's own pixel lies behind the pane, or the
+    // depth read cannot be trusted this frame: then the shift is taken for
+    // a background half again as far as the pane, and nothing is rejected.
+    const isDepthSane = behindZ.greaterThan(i.viewDepth.sub(GLASS.foregroundBias));
+    const nearness = select(
+      isDepthSane,
+      i.viewDepth.div(max(behindZ, i.viewDepth)),
+      float(GLASS.fallbackNearness),
+    );
     const shifted = clamp(
       screenUv.add(uvShift.mul(nearness).mul(i.opticsA.x)),
       vec2(0.001),
@@ -240,13 +253,10 @@ export function glassPane(i: GlassPaneInputs): {
     // What stands in front of the pane is not behind it: keep the
     // straight view there.
     const shiftedZ = toZ(c.sceneDepth.sample(shifted).level(float(0)).r);
-    sampleUv.assign(
-      select(
-        shiftedZ.lessThan(i.viewDepth.sub(GLASS.foregroundBias)),
-        screenUv,
-        shifted,
-      ),
+    const isForeground = isDepthSane.and(
+      shiftedZ.lessThan(i.viewDepth.sub(GLASS.foregroundBias)),
     );
+    sampleUv.assign(select(isForeground, screenUv, shifted));
   });
   const behind = c.sceneColor.sample(sampleUv).level(float(0)).rgb;
 
