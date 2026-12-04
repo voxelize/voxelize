@@ -64,20 +64,22 @@ fn a_passing_mark_lands_and_leaves_an_unsaved_chunk_clean() {
         assert_eq!(world.chunks().get_voxel(3, 3, 3), MARK);
         assert!(!world.chunks().is_chunk_save_dirty(&Vec2(0, 0)));
 
-        world.chunks_mut().update_passing_voxels(&[(Vec3(3, 3, 3), STONE)]);
+        world.chunks_mut().update_passing_voxels(&[(Vec3(3, 3, 3), 0)]);
         settle(&mut world);
-        assert_eq!(world.chunks().get_voxel(3, 3, 3), STONE);
+        assert_eq!(world.chunks().get_voxel(3, 3, 3), 0);
         assert!(!world.chunks().is_chunk_save_dirty(&Vec2(0, 0)));
 
         // The same write on the kept lane dirties it, and a passing mark
-        // laid afterwards leaves it dirty.
-        world.chunks_mut().update_voxels(&[(Vec3(20, 3, 3), MARK)]);
+        // laid afterwards leaves it dirty. (Every write stays in the one
+        // chunk whose ring is resident: a write beside an unloaded chunk
+        // waits parked.)
+        world.chunks_mut().update_voxels(&[(Vec3(5, 3, 5), MARK)]);
         settle(&mut world);
-        assert!(world.chunks().is_chunk_save_dirty(&Vec2(1, 0)));
-        world.chunks_mut().update_passing_voxels(&[(Vec3(21, 3, 3), MARK)]);
+        assert!(world.chunks().is_chunk_save_dirty(&Vec2(0, 0)));
+        world.chunks_mut().update_passing_voxels(&[(Vec3(6, 3, 6), MARK)]);
         settle(&mut world);
-        assert_eq!(world.chunks().get_voxel(21, 3, 3), MARK);
-        assert!(world.chunks().is_chunk_save_dirty(&Vec2(1, 0)));
+        assert_eq!(world.chunks().get_voxel(6, 3, 6), MARK);
+        assert!(world.chunks().is_chunk_save_dirty(&Vec2(0, 0)));
     });
 }
 
@@ -86,9 +88,9 @@ fn a_kept_write_over_a_passing_one_wins_and_dirties_the_chunk() {
     actix::System::new().block_on(async {
         let mut world = world("passing-writes-superseded");
         world.chunks_mut().update_passing_voxels(&[(Vec3(3, 3, 3), MARK)]);
-        world.chunks_mut().update_voxels(&[(Vec3(3, 3, 3), 0)]);
+        world.chunks_mut().update_voxels(&[(Vec3(3, 3, 3), STONE)]);
         settle(&mut world);
-        assert_eq!(world.chunks().get_voxel(3, 3, 3), 0);
+        assert_eq!(world.chunks().get_voxel(3, 3, 3), STONE);
         assert!(world.chunks().is_chunk_save_dirty(&Vec2(0, 0)));
     });
 }
