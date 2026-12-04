@@ -23,6 +23,7 @@ export * from "./effects/tone-map";
 export * from "./encoding";
 export {
   depthInput,
+  finiteColor,
   floatUniform,
   luminance,
   textureInput,
