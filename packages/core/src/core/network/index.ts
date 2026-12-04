@@ -228,6 +228,9 @@ export class Network {
 
   public world: string;
 
+  /** The portal this socket watches its world through, when it only observes. */
+  public observedPortal: string | null = null;
+
   /**
    * The world this socket last left, while packets it sent before the LEAVE
    * may still arrive: from {@link leave} until the next world's INIT.
@@ -260,6 +263,18 @@ export class Network {
   private serverURL: string | null = null;
 
   private connectionOptions: NetworkConnectionOptions | null = null;
+
+  /**
+   * The server this network last connected to, and how: what a second
+   * socket of the same client connects with.
+   */
+  get connection(): {
+    serverURL: string;
+    options: NetworkConnectionOptions;
+  } | null {
+    if (!this.serverURL) return null;
+    return { serverURL: this.serverURL, options: this.connectionOptions ?? {} };
+  }
 
   /** The ticket the current socket connected with; reused by the RTC offer. */
   private sessionTicket: string | null = null;
@@ -726,7 +741,12 @@ export class Network {
     void this.connect(this.serverURL, this.connectionOptions);
   };
 
-  join = async (world: string) => {
+  /**
+   * Join `world`. With `observe`, the socket only watches the world from
+   * that portal's end: it receives chunks, peers and voices around the
+   * frame without being a player there (see {@link Portals}).
+   */
+  join = async (world: string, options: { observe?: string } = {}) => {
     if (this.waitingForInit) {
       console.warn(
         "[NETWORK] Already waiting for INIT, ignoring duplicate join request",
@@ -747,7 +767,8 @@ export class Network {
 
     this.joined = true;
     this.world = world;
-    setPerfWorld(world);
+    this.observedPortal = options.observe ?? null;
+    if (!this.observedPortal) setPerfWorld(world);
     this.sendJoinRequest();
 
     return new Promise<Network>((resolve, reject) => {
@@ -784,6 +805,9 @@ export class Network {
         // The block registry this client already holds; the server leaves
         // it out of the INIT when it is still current.
         ...(registryDigest ? { registryDigest } : {}),
+        ...(this.observedPortal
+          ? { role: "observer", portal: this.observedPortal }
+          : {}),
       },
     });
     this.joinSocket = isSent ? this.ws : null;
