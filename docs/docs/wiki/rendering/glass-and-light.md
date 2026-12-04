@@ -4,7 +4,7 @@ sidebar_position: 3
 
 # Glass, Translucent Shadows and the Lens
 
-Four optional effects, grouped into quality presets so a game can offer them as one setting. Each costs nothing while it is off, and `low` draws exactly as the engine did before they existed.
+Four optional effects, grouped into quality presets so a game can offer them as one setting. Each costs nothing while it is off, and `low` draws exactly as the engine did before they existed. Ship `low` as the default until the next step is measured (frame time and GPU frame time, same scene) on the hardware your players use.
 
 | Effect | Where | What it costs while on |
 | --- | --- | --- |
@@ -26,7 +26,7 @@ import {
 } from "@voxelize/postprocessing";
 import { HalfFloatType } from "three/webgpu";
 
-const quality = VOXELIZE.parseRenderQuality(params.get("graphics")) ?? "medium";
+const quality = VOXELIZE.parseRenderQuality(params.get("graphics")) ?? "low";
 const post = POST_QUALITY_PRESETS[quality];
 
 const world = new VOXELIZE.World({
