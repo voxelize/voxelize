@@ -3,6 +3,7 @@ import { CloudsOptions } from "./clouds";
 import { LocalLightsOptions } from "./local-lights/types";
 import { MemoryPressureOptions } from "./memory-pressure";
 import type { OrderIndependentTransparencyOptions } from "./order-independent-transparency";
+import type { WorldRenderEffects } from "./render-effects";
 import { SkyOptions } from "./sky";
 import type { VolumetricCloudsOptions } from "./volumetric-clouds";
 
@@ -532,6 +533,14 @@ export type WorldClientOptions = {
    * sorting, medium bands and the per-pixel water side of glass.
    */
   orderIndependentTransparency: OrderIndependentTransparencyOptions | null;
+
+  /**
+   * The optional rendering effects the world starts with (see
+   * {@link WorldRenderEffects}; `World.setRenderEffects` switches them
+   * later). Defaults to `DEFAULT_WORLD_RENDER_EFFECTS` (the `medium`
+   * preset: glass panes on, translucent shadows off).
+   */
+  renderEffects: Partial<WorldRenderEffects>;
 };
 
 /**
@@ -643,6 +652,7 @@ export const defaultWorldClientOptions: WorldClientOptions = {
   swayProfileCapacity: 16,
   meshApplyBudgetMs: 3,
   orderIndependentTransparency: null,
+  renderEffects: {},
 };
 
 /**

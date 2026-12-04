@@ -17,7 +17,9 @@ export * from "./effect-pass";
 export * from "./effects/bloom";
 export * from "./effects/fxaa";
 export * from "./effects/grade";
+export * from "./effects/lens-flare";
 export * from "./effects/overlay";
+export * from "./effects/tone-map";
 export * from "./encoding";
 export {
   depthInput,

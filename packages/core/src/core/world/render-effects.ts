@@ -1,0 +1,56 @@
+/**
+ * The world's optional rendering effects, switched at run time
+ * (`World.setRenderEffects`) and grouped into quality presets a host can
+ * offer as one setting. Each costs nothing while it is off: a uniform
+ * branch in the chunk shading and no extra pass.
+ */
+export type WorldRenderEffects = {
+  /**
+   * Blocks declared glass (`World.setBlockGlass`) draw as panes while the
+   * blended layers accumulate: their faces refract the scene behind them,
+   * mirror the sky by Fresnel and catch the sun. Costs only on glass
+   * pixels (one or two extra reads of the scene drawn before them).
+   */
+  glass: boolean;
+  /**
+   * See-through blocks tint the sun's light behind them: a stained pane
+   * lays its hue on the floor, a frame line its shadow. One more caster
+   * pass per near cascade, drawn only when the cascade redraws (a still
+   * scene keeps it), and two reads per lit fragment in the near cascades.
+   */
+  translucentShadows: boolean;
+};
+
+export type RenderQuality = "low" | "medium" | "high" | "ultra";
+
+export const RENDER_QUALITIES: readonly RenderQuality[] = [
+  "low",
+  "medium",
+  "high",
+  "ultra",
+];
+
+/**
+ * What each quality turns on in the world. `low` is the world as it drew
+ * before these effects existed. The postprocessing package's
+ * `POST_QUALITY_PRESETS` is the frame's half of the same setting.
+ */
+export const WORLD_QUALITY_PRESETS: Readonly<
+  Record<RenderQuality, Readonly<WorldRenderEffects>>
+> = Object.freeze({
+  low: Object.freeze({ glass: false, translucentShadows: false }),
+  medium: Object.freeze({ glass: true, translucentShadows: false }),
+  high: Object.freeze({ glass: true, translucentShadows: true }),
+  ultra: Object.freeze({ glass: true, translucentShadows: true }),
+});
+
+export const DEFAULT_WORLD_RENDER_EFFECTS: Readonly<WorldRenderEffects> =
+  WORLD_QUALITY_PRESETS.medium;
+
+/** A quality name from a string (a setting, a query), or null for anything else. */
+export function parseRenderQuality(value: unknown): RenderQuality | null {
+  return typeof value === "string" &&
+    (RENDER_QUALITIES as readonly string[]).includes(value)
+    ? (value as RenderQuality)
+    : null;
+}

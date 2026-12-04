@@ -34,6 +34,7 @@ import {
   OIT_PHASE_ALL,
   OIT_PHASE_BEHIND,
   OIT_PHASE_FRONT,
+  OIT_PHASE_IDLE,
   OIT_SPLIT_RENDER_ORDER,
   ORDER_INDEPENDENT_KEY,
   OrderIndependentTransparency,
@@ -492,8 +493,9 @@ describe("OrderIndependentTransparency render", () => {
     expect(phases(water)).toEqual([OIT_PHASE_BEHIND, OIT_PHASE_FRONT]);
     // The scene is handed over again once what lies behind is in it.
     expect(opened).toEqual([target, target]);
-    // And the phase is back for every other render.
-    expect(oit.uniforms.phase.value).toBe(OIT_PHASE_ALL);
+    // And the phase is idle for every other render: below every pass's,
+    // so a fragment can tell it is not accumulating.
+    expect(oit.uniforms.phase.value).toBe(OIT_PHASE_IDLE);
   });
 
   it("keeps the pass-wide values in the render's shared group, moved on per phase", () => {

@@ -253,3 +253,88 @@ export function sunShadow(u: ShaderLightingUniforms) {
     })() as FloatNode;
   };
 }
+
+/** A tap's offset in a translucent map, in its texels (a 2x2 box). */
+const TRANSLUCENT_TAPS: readonly [number, number][] = [
+  [-0.5, -0.5],
+  [0.5, -0.5],
+  [-0.5, 0.5],
+  [0.5, 0.5],
+];
+
+/**
+ * The share of the sun's light (rgb) that reaches a fragment through the
+ * see-through casters between it and the sun: a stained pane's hue, a frame
+ * line's grey, 1 where nothing translucent stands in the way. Read from the
+ * near cascades' translucent layer (`CSMRenderer.setTranslucentCasters`), a
+ * 2x2 box so a pane's edge is not a stair of texels; past the near cascades,
+ * and while `translucentShadowStrength` is 0, it is 1 and reads nothing.
+ * Opaque casters are `sunShadow`'s: the two multiply.
+ */
+export function sunTransmittance(u: ShaderLightingUniforms) {
+  return ({
+    worldPosition,
+    normal,
+    viewDepth,
+  }: {
+    worldPosition: Vec3Node;
+    normal: Vec3Node;
+    viewDepth: FloatNode;
+  }): Vec3Node =>
+    Fn(() => {
+      const tint = vec3(1).toVar("sunTransmittance");
+      If(u.translucentShadowStrength.greaterThan(0.001), () => {
+        const through = (
+          matrix: Mat4Node,
+          depthMap: TextureInput,
+          colorMap: TextureInput,
+          bias: FloatNode,
+        ) => {
+          const offset = worldPosition.add(normal.mul(u.shadowNormalBias));
+          const clip = matrix.mul(vec4(offset, 1));
+          const ndc = clip.xyz.div(clip.w);
+          const uv = ndcToTargetUv(ndc.xy);
+          const depth = clipDepthTo01(ndc.z);
+          const texel = vec2(1).div(
+            vec2(depthMap.size(int(0)) as unknown as UVec2Node),
+          );
+          const sum = vec3(0).toVar();
+          for (const [x, y] of TRANSLUCENT_TAPS) {
+            const at = uv.add(texel.mul(vec2(x, y)));
+            const caster = depthMap.sample(at).r;
+            const isBehind = depth.sub(bias).greaterThan(caster);
+            sum.addAssign(
+              select(isBehind, colorMap.sample(at).rgb, vec3(1)),
+            );
+          }
+          const inside = uv.x
+            .greaterThanEqual(0)
+            .and(uv.x.lessThanEqual(1))
+            .and(uv.y.greaterThanEqual(0))
+            .and(uv.y.lessThanEqual(1));
+          return select(inside, sum.div(TRANSLUCENT_TAPS.length), vec3(1));
+        };
+        If(viewDepth.lessThan(u.cascadeSplit0), () => {
+          tint.assign(
+            through(
+              u.shadowMatrix0,
+              u.translucentShadowDepth0,
+              u.translucentShadowMap0,
+              u.shadowBias.mul(2),
+            ),
+          );
+        }).ElseIf(viewDepth.lessThan(u.cascadeSplit1), () => {
+          tint.assign(
+            through(
+              u.shadowMatrix1,
+              u.translucentShadowDepth1,
+              u.translucentShadowMap1,
+              u.shadowBias.mul(3),
+            ),
+          );
+        });
+        tint.assign(mix(vec3(1), tint, u.translucentShadowStrength));
+      });
+      return tint;
+    })() as unknown as Vec3Node;
+}

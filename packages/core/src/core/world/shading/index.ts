@@ -12,6 +12,7 @@ export * from "./conventions";
 export * from "./entity-light";
 export * from "./entity-shadow";
 export * from "./far-seam";
+export * from "./glass";
 export * from "./light-cones";
 export * from "./local-lights";
 export * from "./noise";

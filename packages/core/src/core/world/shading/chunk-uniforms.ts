@@ -171,6 +171,11 @@ export function createChunkUniforms() {
     sceneDepth: textureSlot("depth"),
     sceneDepthReady: worldUniform(0),
     waterRefractionStrength: worldUniform(0.08),
+    /**
+     * 1 while blocks declared glass draw as panes (`World.setRenderEffects`):
+     * at 0 they draw as ordinary see-through blocks.
+     */
+    glassPanes: worldUniform(1),
     // Baked once per world, at construction: measured 20-30ms of CPU, in
     // the load phase, shared by every fluid material.
     waterNormalMap: textureSlot(
@@ -223,6 +228,17 @@ export function createShaderLightingUniforms() {
     shadowTopFaceBiasScale: worldUniform(1.0),
     shadowSideFaceBiasScale: worldUniform(1.0),
     shadowStrength: worldUniform(1.0),
+    /**
+     * The sun through see-through casters (`CSMRenderer`'s translucent
+     * layer): per near cascade, the nearest translucent caster's depth and
+     * the light it lets through (rgb). Read only while
+     * `translucentShadowStrength` is above 0 (`sunTransmittance`).
+     */
+    translucentShadowMap0: textureSlot("color"),
+    translucentShadowMap1: textureSlot("color"),
+    translucentShadowDepth0: textureSlot("depth"),
+    translucentShadowDepth1: textureSlot("depth"),
+    translucentShadowStrength: worldUniform(0),
     /**
      * The sun's intensity as the sky gives it (the chunk set's own copy
      * keeps a floor of 0.05): what entity shadows fade with at night.

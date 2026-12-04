@@ -1,0 +1,27 @@
+/**
+ * A blended fragment that covers what lies behind it completely but should
+ * weigh little against the other layers in its pixel writes its alpha as
+ * `OIT_COVERING_ALPHA + weight` (`weight` in 0..1): a glass pane that
+ * refracts the scene already holds the scene behind it, so it hides it, yet
+ * a frame line or a tinted pane behind it should keep its colour in the mix.
+ * The order-independent encoder reads such a fragment's coverage as 1 and
+ * its weight from what lies above `OIT_COVERING_ALPHA`; an alpha below it is
+ * read as always (clamped to 0..1), so a material whose alpha drifts a
+ * little past 1 keeps its old weight. Written only while the accumulation's
+ * phase is above {@link OIT_PHASE_IDLE}, since any other render would blend
+ * the alpha as it is. (No imports: the chunk shading and the accumulation
+ * both read it.)
+ */
+export const OIT_COVERING_ALPHA = 2;
+
+/** The alpha a covering fragment of weight `weight` (0..1) writes. */
+export function coveringAlpha(weight: number): number {
+  return OIT_COVERING_ALPHA + Math.min(Math.max(weight, 0), 1);
+}
+
+/**
+ * The accumulation's phase outside its passes: below every phase a pass
+ * draws in, so `phase > OIT_PHASE_IDLE + 0.5` tells a fragment it is
+ * accumulating. (`order-independent-transparency.ts` re-exports it.)
+ */
+export const OIT_PHASE_IDLE = -1;

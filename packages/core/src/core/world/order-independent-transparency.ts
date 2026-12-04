@@ -14,6 +14,7 @@ import {
   pow,
   renderGroup,
   screenCoordinate,
+  select,
   screenUV,
   vec4,
 } from "three/tsl";
@@ -50,6 +51,7 @@ import {
 
 import { type PassClears, renderClearing } from "./clearing-render";
 import { exemptFromLightCones } from "./light-cones";
+import { OIT_COVERING_ALPHA, OIT_PHASE_IDLE } from "./oit-covering";
 import { perspectiveDepthToViewZ } from "./shading/conventions";
 import type { Vec4Node } from "./shading/types";
 import { passUniform, textureSlot } from "./shading/uniforms";
@@ -153,6 +155,13 @@ export type OrderIndependentSeparator = {
 export const OIT_PHASE_ALL = 0;
 export const OIT_PHASE_BEHIND = 1;
 export const OIT_PHASE_FRONT = 2;
+// The phase outside the accumulation passes (every other render): read as
+// OIT_PHASE_ALL by everything that splits on the phase, and below every
+// accumulation phase, so a fragment can tell it is accumulating without a
+// uniform of its own.
+export { OIT_PHASE_IDLE } from "./oit-covering";
+
+export { coveringAlpha, OIT_COVERING_ALPHA } from "./oit-covering";
 
 /**
  * Whether a material can accumulate, and how: it blends (normal blending,
@@ -262,7 +271,7 @@ export class OrderIndependentTransparency {
      * a pass. In an object's own group every blended draw rewrote its
      * buffer twice a frame, ~350 writes over a lake.
      */
-    phase: passUniform(OIT_PHASE_ALL),
+    phase: passUniform(OIT_PHASE_IDLE),
     /** (scale, near distance, far distance, unused) of the depth weight. */
     weight: passUniform(new Vector4()),
     /** The depth weight's clamp. */
@@ -579,7 +588,7 @@ export class OrderIndependentTransparency {
       }
     } finally {
       this.isAccumulating = false;
-      this.setPhase(OIT_PHASE_ALL);
+      this.setPhase(OIT_PHASE_IDLE);
       renderer.setMRT(null);
       renderer.setRenderObjectFunction(previous);
       renderer.autoClear = autoClear;
@@ -636,8 +645,16 @@ export class OrderIndependentTransparency {
   private createEncoder() {
     const u = this.uniforms;
     const distance = positionView.z.negate();
+    // A covering fragment (OIT_COVERING_ALPHA and up) covers fully and
+    // weighs what it wrote past the mark; any other weighs its alpha.
+    const layerAlpha = () =>
+      select(
+        output.a.greaterThanEqual(OIT_COVERING_ALPHA),
+        clamp(output.a.sub(OIT_COVERING_ALPHA), 0, 1),
+        clamp(output.a, 0, 1),
+      );
     const weightOf = Fn(() => {
-      const alpha = clamp(output.a, 0, 1);
+      const alpha = layerAlpha();
       const depthWeight = clamp(
         u.weight.x.div(
           distance
@@ -702,6 +719,7 @@ export class OrderIndependentTransparency {
     this.uniforms.phase.value = phase;
     renderGroup.needsUpdate = true;
   }
+
 
   /** One accumulation pass of the kept blended draws. */
   private accumulate(
