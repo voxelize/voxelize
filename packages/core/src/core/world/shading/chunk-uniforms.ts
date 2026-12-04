@@ -230,14 +230,15 @@ export function createShaderLightingUniforms() {
     shadowStrength: worldUniform(1.0),
     /**
      * The sun through see-through casters (`CSMRenderer`'s translucent
-     * layer): per near cascade, the nearest translucent caster's depth and
-     * the light it lets through (rgb). Read only while
-     * `translucentShadowStrength` is above 0 (`sunTransmittance`).
+     * layer): the near cascades side by side, per texel the light the
+     * nearest see-through caster lets through (rgb) and its depth (a). One
+     * texture: the chunk shading is close to WebGPU's sixteen per stage.
+     * Read only while `translucentShadowStrength` is above 0
+     * (`sunTransmittance`).
      */
-    translucentShadowMap0: textureSlot("color"),
-    translucentShadowMap1: textureSlot("color"),
-    translucentShadowDepth0: textureSlot("depth"),
-    translucentShadowDepth1: textureSlot("depth"),
+    translucentShadowAtlas: textureSlot("color"),
+    /** How many cascades lie side by side in it. */
+    translucentShadowLayers: worldUniform(2),
     translucentShadowStrength: worldUniform(0),
     /**
      * The sun's intensity as the sky gives it (the chunk set's own copy

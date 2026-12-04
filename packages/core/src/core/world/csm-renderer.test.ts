@@ -826,6 +826,7 @@ describe("CSMRenderer translucent caster layer", () => {
         target = next;
       },
       getRenderTarget: () => target,
+      cameras: [] as unknown[],
       clear: () => undefined,
       getClearColor: (color: { set: (v: number) => unknown }) => color,
       getClearAlpha: () => 1,
@@ -865,18 +866,17 @@ describe("CSMRenderer translucent caster layer", () => {
     return mesh;
   };
 
-  it("makes half-size maps for the near cascades only, and frees them", () => {
+  it("lays the near cascades side by side in one half-size layer, and frees it", () => {
     const csm = new CSMRenderer({ shadowMapSize: 1024, farShadowMapSize: 512 });
-    expect(csm.getTranslucentMap(0)).toBeNull();
+    expect(csm.getTranslucentMap()).toBeNull();
     csm.setTranslucentCasters({ materialFor: () => null });
-    const widthOf = (index: number) =>
-      (csm.getTranslucentMap(index)?.color.image as { width: number } | undefined)
-        ?.width;
-    expect(widthOf(0)).toBe(512);
-    expect(widthOf(1)).toBe(256);
-    expect(csm.getTranslucentMap(2)).toBeNull();
+    const layer = csm.getTranslucentMap();
+    expect(layer?.layers).toBe(2);
+    const image = layer?.atlas.image as { width: number; height: number };
+    expect(image.width).toBe(1024);
+    expect(image.height).toBe(512);
     csm.setTranslucentCasters(null);
-    expect(csm.getTranslucentMap(0)).toBeNull();
+    expect(csm.getTranslucentMap()).toBeNull();
   });
 
   it("draws only the casters its source names, with their materials, when a cascade redraws", () => {
@@ -899,10 +899,8 @@ describe("CSMRenderer translucent caster layer", () => {
     const layer = draws.filter((d) => d.target.startsWith("csm-translucent"));
     expect(layer.length).toBeGreaterThan(0);
     expect(layer.every((d) => d.object === "glass" && d.material === "transmittance")).toBe(true);
-    // Both near cascades took it; the far one never has one.
-    expect(new Set(layer.map((d) => d.target))).toEqual(
-      new Set(["csm-translucent-0", "csm-translucent-1"]),
-    );
+    // One layer, both near cascades into it.
+    expect(new Set(layer.map((d) => d.target))).toEqual(new Set(["csm-translucent"]));
 
     // A still frame redraws nothing, the layer included.
     draws.length = 0;

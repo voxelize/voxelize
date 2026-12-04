@@ -1,5 +1,6 @@
 import {
   abs,
+  clamp,
   dFdx,
   dFdy,
   dot,
@@ -254,7 +255,14 @@ export function sunShadow(u: ShaderLightingUniforms) {
   };
 }
 
-/** A tap's offset in a translucent map, in its texels (a 2x2 box). */
+/**
+ * How far behind a translucent caster (in each near cascade's depth) a
+ * receiver must lie to take its tint: the layer keeps depth in half float,
+ * a few times coarser than the depth map, so its bias is its own.
+ */
+const TRANSLUCENT_BIAS = [0.0015, 0.0025] as const;
+
+/** A tap's offset in the translucent layer, in its texels (a 2x2 box). */
 const TRANSLUCENT_TAPS: readonly [number, number][] = [
   [-0.5, -0.5],
   [0.5, -0.5],
@@ -266,10 +274,11 @@ const TRANSLUCENT_TAPS: readonly [number, number][] = [
  * The share of the sun's light (rgb) that reaches a fragment through the
  * see-through casters between it and the sun: a stained pane's hue, a frame
  * line's grey, 1 where nothing translucent stands in the way. Read from the
- * near cascades' translucent layer (`CSMRenderer.setTranslucentCasters`), a
- * 2x2 box so a pane's edge is not a stair of texels; past the near cascades,
- * and while `translucentShadowStrength` is 0, it is 1 and reads nothing.
- * Opaque casters are `sunShadow`'s: the two multiply.
+ * near cascades' translucent layer (`CSMRenderer.setTranslucentCasters`:
+ * one texture, the cascades side by side, rgb the light let through and a
+ * the caster's depth), a 2x2 box so a pane's edge is not a stair of texels.
+ * Past the near cascades, and while `translucentShadowStrength` is 0, it is
+ * 1 and reads nothing. Opaque casters are `sunShadow`'s: the two multiply.
  */
 export function sunTransmittance(u: ShaderLightingUniforms) {
   return ({
@@ -284,31 +293,27 @@ export function sunTransmittance(u: ShaderLightingUniforms) {
     Fn(() => {
       const tint = vec3(1).toVar("sunTransmittance");
       If(u.translucentShadowStrength.greaterThan(0.001), () => {
-        const through = (
-          matrix: Mat4Node,
-          depthMap: TextureInput,
-          colorMap: TextureInput,
-          bias: FloatNode,
-        ) => {
+        const atlas = u.translucentShadowAtlas;
+        const through = (matrix: Mat4Node, layer: number, bias: FloatNode) => {
           const offset = worldPosition.add(normal.mul(u.shadowNormalBias));
           const clip = matrix.mul(vec4(offset, 1));
           const ndc = clip.xyz.div(clip.w);
           const uv = ndcToTargetUv(ndc.xy);
           const depth = clipDepthTo01(ndc.z);
-          const texel = vec2(1).div(
-            vec2(depthMap.size(int(0)) as unknown as UVec2Node),
-          );
+          const size = vec2(atlas.size(int(0)) as unknown as UVec2Node);
+          const layers = u.translucentShadowLayers;
+          // One cascade's texel, in the cascade's own uv.
+          const texel = vec2(layers, 1).div(size);
           const sum = vec3(0).toVar();
           for (const [x, y] of TRANSLUCENT_TAPS) {
-            const at = uv.add(texel.mul(vec2(x, y)));
+            const at = clamp(uv.add(texel.mul(vec2(x, y))), texel, vec2(1).sub(texel));
+            const atlasUv = vec2(at.x.add(layer).div(layers), at.y);
             // Level 0, explicitly: these reads sit in branches on the
             // fragment (its cascade, whether it is lit), where an implicit
             // derivative is not allowed.
-            const caster = depthMap.sample(at).level(float(0)).r;
-            const isBehind = depth.sub(bias).greaterThan(caster);
-            sum.addAssign(
-              select(isBehind, colorMap.sample(at).level(float(0)).rgb, vec3(1)),
-            );
+            const caster = atlas.sample(atlasUv).level(float(0));
+            const isBehind = depth.sub(bias).greaterThan(caster.a);
+            sum.addAssign(select(isBehind, caster.rgb, vec3(1)));
           }
           const inside = uv.x
             .greaterThanEqual(0)
@@ -318,23 +323,9 @@ export function sunTransmittance(u: ShaderLightingUniforms) {
           return select(inside, sum.div(TRANSLUCENT_TAPS.length), vec3(1));
         };
         If(viewDepth.lessThan(u.cascadeSplit0), () => {
-          tint.assign(
-            through(
-              u.shadowMatrix0,
-              u.translucentShadowDepth0,
-              u.translucentShadowMap0,
-              u.shadowBias.mul(2),
-            ),
-          );
+          tint.assign(through(u.shadowMatrix0, 0, float(TRANSLUCENT_BIAS[0])));
         }).ElseIf(viewDepth.lessThan(u.cascadeSplit1), () => {
-          tint.assign(
-            through(
-              u.shadowMatrix1,
-              u.translucentShadowDepth1,
-              u.translucentShadowMap1,
-              u.shadowBias.mul(3),
-            ),
-          );
+          tint.assign(through(u.shadowMatrix1, 1, float(TRANSLUCENT_BIAS[1])));
         });
         tint.assign(mix(vec3(1), tint, u.translucentShadowStrength));
       });

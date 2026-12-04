@@ -7833,15 +7833,10 @@ export class World<T = any> extends Scene implements NetIntercept {
       }
       if (this.renderEffectsState.translucentShadows) {
         const lighting = this.chunkRenderer.shaderLightingUniforms;
-        const near = this.csmRenderer.getTranslucentMap(0);
-        const middle = this.csmRenderer.getTranslucentMap(1);
-        if (near) {
-          lighting.translucentShadowMap0.value = near.color;
-          lighting.translucentShadowDepth0.value = near.depth;
-        }
-        if (middle) {
-          lighting.translucentShadowMap1.value = middle.color;
-          lighting.translucentShadowDepth1.value = middle.depth;
+        const layer = this.csmRenderer.getTranslucentMap();
+        if (layer) {
+          lighting.translucentShadowAtlas.value = layer.atlas;
+          lighting.translucentShadowLayers.value = layer.layers;
         }
       }
 

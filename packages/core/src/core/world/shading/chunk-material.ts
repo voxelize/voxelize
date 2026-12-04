@@ -2,6 +2,7 @@ import {
   cameraFar,
   cameraNear,
   abs,
+  depth as fragmentDepth,
   attribute,
   batch,
   batchColor,
@@ -868,8 +869,11 @@ export class ChunkMaterial extends NodeMaterial {
 
     // A blended pane draws twice, once on each side of the water, and each
     // draw drops what the other one owns. Compared as distances along the
-    // view, so the bias stays a block-scale constant far off.
-    if (kind === "seeThrough") {
+    // view, so the bias stays a block-scale constant far off. Only the
+    // sorted pipeline splits panes so: drawn order-independently, the
+    // water's depth is not read here (one sampled texture fewer, against
+    // WebGPU's sixteen per stage).
+    if (kind === "seeThrough" && !this.shading.blended) {
       const side = materialValue("waterDepthSide", "float");
       If(side.greaterThan(0.5), () => {
         const waterDepthAt = select(
@@ -1518,7 +1522,12 @@ export class ChunkMaterial extends NodeMaterial {
   override setupOutput(builder: NodeBuilder, outputNode: Vec4Node) {
     if (this.variant.depthOnly) return outputNode;
     if (this.variant.transmittance) {
-      return vec4(glassTransmittance(diffuseColor.rgb, diffuseColor.a), 1);
+      // The light let through, and this caster's depth in the cascade: the
+      // receiver compares its own against it (`sunTransmittance`).
+      return vec4(
+        glassTransmittance(diffuseColor.rgb, diffuseColor.a),
+        fragmentDepth,
+      );
     }
     const state = this._fragmentState!;
     const lighting = this._lightingState!;
