@@ -26,8 +26,9 @@ import {
 } from "./config/constants";
 import { critters } from "./critters";
 import { Map } from "./map";
+import { setupPortals } from "./portals";
 import { setupVoice } from "./voice";
-import { setupWorld } from "./world";
+import { paintSky, setupWorld } from "./world";
 
 VOXELIZE.configurePerfLogging(
   new URLSearchParams(window.location.search).has("perf"),
@@ -80,61 +81,7 @@ const rendererReady = renderer.init();
 /* -------------------------------------------------------------------------- */
 const lightShined = new VOXELIZE.LightShined(world);
 
-world.sky.setShadingPhases([
-  // start of sunrise
-  {
-    name: "sunrise",
-    color: {
-      top: "#7694CF",
-      middle: "#B0483A",
-      bottom: "#222",
-    },
-    skyOffset: 0.05,
-    voidOffset: 0.6,
-    start: 0.2,
-  },
-  // end of sunrise
-  {
-    name: "daylight",
-    color: {
-      top: "#73A3FB",
-      middle: "#B1CCFD",
-      bottom: "#222",
-    },
-    skyOffset: 0,
-    voidOffset: 0.6,
-    start: 0.25,
-  },
-  // start of sunset
-  {
-    name: "sunset",
-    color: {
-      top: "#A57A59",
-      middle: "#FC5935",
-      bottom: "#222",
-    },
-    skyOffset: 0.05,
-    voidOffset: 0.6,
-    start: 0.7,
-  },
-  // end of sunset
-  {
-    name: "night",
-    color: {
-      top: "#000",
-      middle: "#000",
-      bottom: "#000",
-    },
-    skyOffset: 0.1,
-    voidOffset: 0.6,
-    start: 0.75,
-  },
-]);
-
-world.sky.paint("bottom", VOXELIZE.artFunctions.drawSun());
-world.sky.paint("top", VOXELIZE.artFunctions.drawStars());
-world.sky.paint("top", VOXELIZE.artFunctions.drawMoon());
-world.sky.paint("sides", VOXELIZE.artFunctions.drawStars());
+paintSky(world);
 
 // const sky = new VOXELIZE.Sky(2000);
 // sky.paint("top", VOXELIZE.artFunctions.drawSun);
@@ -334,8 +281,7 @@ inputs.click(
 world.loader.loadTexture(LolImage, (texture) => {
   character.head.paint("front", texture);
 });
-const createCharacter = () => {
-  const character = new VOXELIZE.Character();
+const dressCharacter = (character: VOXELIZE.Character) => {
   // Light neutral panels: the LightShined tint (and with it every colored
   // local light) reads on the body from any angle, instead of drowning in
   // the default dark navy/brown palette.
@@ -345,13 +291,17 @@ const createCharacter = () => {
   character.rightArm.paint("all", new THREE.Color("#D3CCBD"));
   character.leftLeg.paint("all", new THREE.Color("#C9C2B3"));
   character.rightLeg.paint("all", new THREE.Color("#C9C2B3"));
-  world.add(character);
-  lightShined.add(character);
 
   world.loader.load().then(() => {
     character.head.paint("front", world.loader.getTexture(LolImage));
   });
+};
 
+const createCharacter = () => {
+  const character = new VOXELIZE.Character();
+  dressCharacter(character);
+  world.add(character);
+  lightShined.add(character);
   return character;
 };
 
@@ -1251,6 +1201,33 @@ const voiceChat = setupVoice({
   camera,
   positionOf: (id) => peers.getPeerById(id)?.position,
 });
+// See-through portals (portals.ts): `?world=portal-near`.
+const { portals, daze } = setupPortals({
+  world,
+  network,
+  controls,
+  camera,
+  voice: voiceChat.voice,
+  dressCharacter,
+});
+// `?automation` hands scripts (examples/client/scripts) what they drive.
+if (new URLSearchParams(window.location.search).has("automation")) {
+  Object.assign(window, {
+    __example__: {
+      world,
+      network,
+      controls,
+      camera,
+      portals,
+      voice: voiceChat.voice,
+    },
+  });
+}
+debug.registerDisplay("Portal", () => {
+  const { framesDrawn, crossings, refusals } = portals.stats;
+  return `${portals.list.length} here, drawn ${framesDrawn}, crossed ${crossings}, refused ${refusals}`;
+});
+
 debug.registerDisplay("Voice", () => {
   const state = voiceChat.voice.getState();
   if (state.range === null) return "none in this world";
@@ -1761,6 +1738,9 @@ const update = () => {
     controls.object.position,
     camera.getWorldDirection(new THREE.Vector3()),
   );
+  portals.update();
+  daze.update();
+  dazePass.enabled = daze.isActive;
 
   entities.update();
   roster.update(1 / 60, renderer);
@@ -1787,11 +1767,23 @@ class BlockOverlay extends Effect {
   }
 }
 
+/** The daze after a portal crossing (portals.ts). */
+class Daze extends Effect {
+  constructor(readonly daze: VOXELIZE.PortalCrossingEffect) {
+    super("portal-crossing", "src");
+  }
+
+  fragment({ input, uv }: EffectInputs): Vec4Node {
+    return this.daze.apply(input, uv);
+  }
+}
+
 const composer = new EffectComposer(renderer);
 // The world draws its own frame: shadows already rendered, the scene pass,
-// then its blended layers accumulated against the scene's own depth.
+// then its blended layers accumulated against the scene's own depth. Drawn
+// through the portals, which draw the world behind a portal first.
 composer.addPass(
-  new ScenePass((r, target) => world.renderFrame(r, camera, target)),
+  new ScenePass((r, target) => portals.renderFrame(r, camera, target)),
 );
 
 // Depth of field that focuses on what the crosshair points at; K switches
@@ -1800,6 +1792,12 @@ composer.addPass(
 const depthOfField = new DepthOfFieldPass(camera);
 depthOfField.enabled = false;
 composer.addPass(depthOfField);
+
+// It reads the frame where its sway moves each pixel from, so it has a pass
+// of its own, run only while a crossing's daze plays.
+const dazePass = new EffectPass(new Daze(daze));
+dazePass.enabled = false;
+composer.addPass(dazePass);
 inputs.bind(
   "KeyK",
   () => {
@@ -1868,6 +1866,9 @@ const start = async () => {
   document.addEventListener("visibilitychange", handleVisibilityChange);
 
   await rendererReady;
+  // While loading, the passes switched on only in play (depth of field, a
+  // crossing's daze) draw too, so the first use does not stall on a compile.
+  composer.isWarming = true;
   animate();
 
   await network.connect(BACKEND_SERVER, { secret: "test" });
@@ -1875,6 +1876,8 @@ const start = async () => {
 
   await world.initialize();
   await setupWorld(world);
+  await portals.prepare();
+  composer.isWarming = false;
 
   gui
     .add({ time: world.time }, "time", 0, world.options.timePerDay, 0.01)
@@ -1883,7 +1886,13 @@ const start = async () => {
     });
 
   gui
-    .add({ world: currentWorldName }, "world", ["terrain", "flat", "test"])
+    .add({ world: currentWorldName }, "world", [
+      "terrain",
+      "flat",
+      "test",
+      "portal-near",
+      "portal-far",
+    ])
     .onChange((worldName: string) => {
       localStorage.setItem(VOXELIZE_LOCALSTORAGE_KEY, worldName);
       window.location.reload();
