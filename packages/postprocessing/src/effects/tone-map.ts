@@ -47,7 +47,7 @@ export type ToneMapOptions = {
 export const DEFAULT_TONE_MAP: ToneMapOptions = {
   operator: "highlights",
   exposure: 0,
-  knee: 0.8,
+  knee: 0.9,
   saturation: 1,
   whiteBalance: [1, 1, 1],
 };
