@@ -5,6 +5,8 @@ mod bulk_rewrite_tests;
 mod current;
 mod evicting;
 mod generating;
+#[cfg(test)]
+mod passing_writes_tests;
 mod random_tick;
 mod random_tick_catch_up;
 mod requests;
