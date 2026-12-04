@@ -8,7 +8,7 @@ Four optional effects, grouped into quality presets so a game can offer them as 
 
 | Effect | Where | What it costs while on |
 | --- | --- | --- |
-| Glass panes | `World.setBlockGlass` + `renderEffects.glass` | one or two extra reads of the scene, on glass pixels only |
+| Glass panes (experimental, in no preset) | `World.setBlockGlass` + `renderEffects.glass` | one or two extra reads of the scene, on glass pixels only, and one replay of the frame's pane draws while glass is in view |
 | Translucent sun shadows | `renderEffects.translucentShadows` | one caster pass per near cascade when the cascade redraws (a still scene keeps it), two reads per lit fragment in the near cascades |
 | Lens flare | `LensFlareEffect` | a one-pixel pass and a few dozen operations per pixel, only while the sun is in view |
 | Half-float frame + tone map | `EffectComposer({ frameBufferType: HalfFloatType })` + `ToneMapEffect` | twice the frame's bandwidth |
@@ -56,13 +56,15 @@ if (lensFlare) world.getCelestialLight(lensFlare.light);
 | Quality | World | Frame |
 | --- | --- | --- |
 | `low` | as before | as before |
-| `medium` | glass panes | lens flare |
-| `high` | glass panes, translucent shadows | lens flare, half-float buffers, `highlights` tone map |
+| `medium` | as before | lens flare |
+| `high` | translucent shadows | lens flare, half-float buffers, `highlights` tone map |
 | `ultra` | as `high` | as `high` |
 
 `world.setRenderEffects({ glass, translucentShadows })` switches the world's half at run time. No chunk program is rebuilt (each effect is a uniform the chunk shading branches on); what a switch builds, once, is what then draws in a new way: the glass blocks' blended pane layer when `glass` turns on, the see-through materials' caster forks when `translucentShadows` first does. Apply it at a pause, such as a settings screen. The frame's buffers are made for the quality the composer was created with, so a host applies a new frame quality on its next join.
 
-## Glass Panes
+## Glass Panes (experimental)
+
+Glass panes are in no preset: a host opts in with `renderEffects: { glass: true }` (or `world.setRenderEffects({ glass: true })`). They are experimental work, compiled and tested but off unless asked for.
 
 A see-through block draws as a flat blend of its texels unless the game declares it glass:
 

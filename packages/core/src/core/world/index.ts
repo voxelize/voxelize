@@ -1636,13 +1636,14 @@ export class World<T = any> extends Scene implements NetIntercept {
    * compiles the glass program; declared later, the block's materials are
    * rebuilt then. Without the accumulation (the sorted pipeline) nothing
    * changes. A block that is not see-through is left alone, and said so.
-   * The panes draw while `renderEffects.glass` is on ({@link setRenderEffects}).
+   * The panes draw while `renderEffects.glass` is on ({@link setRenderEffects});
+   * that flag is experimental and in no quality preset.
    *
    * @example
    * ```ts
    * const world = new VOXELIZE.World({
    *   orderIndependentTransparency: VOXELIZE.defaultOrderIndependentTransparencyOptions,
-   *   renderEffects: VOXELIZE.WORLD_QUALITY_PRESETS.medium,
+   *   renderEffects: { glass: true }, // experimental: in no preset
    * });
    * world.setBlockGlass("Glass", {});
    * world.setBlockGlass("Stained Pane", { tint: 1, refraction: 0.8 });

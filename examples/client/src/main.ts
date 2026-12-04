@@ -49,10 +49,16 @@ const graphicsQuality =
     new URLSearchParams(window.location.search).get("graphics"),
   ) ?? "medium";
 const postQuality = POST_QUALITY_PRESETS[graphicsQuality];
+// `?glass=1`: the experimental glass panes, in no preset.
+const isGlassOn =
+  new URLSearchParams(window.location.search).get("glass") === "1";
 
 const world = new VOXELIZE.World({
   textureUnitDimension: 8,
-  renderEffects: VOXELIZE.WORLD_QUALITY_PRESETS[graphicsQuality],
+  renderEffects: {
+    ...VOXELIZE.WORLD_QUALITY_PRESETS[graphicsQuality],
+    glass: isGlassOn,
+  },
   // Sized for the local-lights benchmark scenes (10k registered emitters).
   localLights: { maxRegisteredLights: 12288 },
   // `?transparency=sorted` draws the sorted pipeline instead, for A/B.
@@ -61,9 +67,9 @@ const world = new VOXELIZE.World({
       ? null
       : VOXELIZE.defaultOrderIndependentTransparencyOptions,
 });
-// Glass panes: refracted, mirrored, sunlit (drawn so while the blended
-// layers accumulate and the quality turns glass on).
-world.setBlockGlass("Glass", {});
+// Glass panes (experimental): refracted, mirrored, sunlit, while the
+// blended layers accumulate.
+if (isGlassOn) world.setBlockGlass("Glass", {});
 // actual world setup code handled later after network and world are initialized
 
 /* -------------------------------------------------------------------------- */

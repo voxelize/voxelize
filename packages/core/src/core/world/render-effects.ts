@@ -6,10 +6,13 @@
  */
 export type WorldRenderEffects = {
   /**
-   * Blocks declared glass (`World.setBlockGlass`) draw as panes while the
-   * blended layers accumulate: their faces refract the scene behind them,
-   * mirror the sky by Fresnel and catch the sun. Costs only on glass
-   * pixels (one or two extra reads of the scene drawn before them).
+   * Experimental, and on in no preset: a host opts in with
+   * `{ glass: true }`. Blocks declared glass (`World.setBlockGlass`) draw
+   * as panes while the blended layers accumulate: their faces refract the
+   * scene behind them, mirror the sky by Fresnel, catch the sun, and
+   * multiply with the panes behind them. Costs only on glass pixels (one or
+   * two extra reads of the scene, and one replay of the frame's pane draws
+   * while glass is in view).
    */
   glass: boolean;
   /**
@@ -32,8 +35,9 @@ export const RENDER_QUALITIES: readonly RenderQuality[] = [
 
 /**
  * What each quality turns on in the world. `low` is the world as it drew
- * before these effects existed. The postprocessing package's
- * `POST_QUALITY_PRESETS` is the frame's half of the same setting.
+ * before these effects existed; the experimental glass panes are in none
+ * of them. The postprocessing package's `POST_QUALITY_PRESETS` is the
+ * frame's half of the same setting.
  *
  * @example
  * ```ts
@@ -48,13 +52,14 @@ export const WORLD_QUALITY_PRESETS: Readonly<
   Record<RenderQuality, Readonly<WorldRenderEffects>>
 > = Object.freeze({
   low: Object.freeze({ glass: false, translucentShadows: false }),
-  medium: Object.freeze({ glass: true, translucentShadows: false }),
-  high: Object.freeze({ glass: true, translucentShadows: true }),
-  ultra: Object.freeze({ glass: true, translucentShadows: true }),
+  medium: Object.freeze({ glass: false, translucentShadows: false }),
+  high: Object.freeze({ glass: false, translucentShadows: true }),
+  ultra: Object.freeze({ glass: false, translucentShadows: true }),
 });
 
+/** Every optional world effect off: the world as it drew before them. */
 export const DEFAULT_WORLD_RENDER_EFFECTS: Readonly<WorldRenderEffects> =
-  WORLD_QUALITY_PRESETS.medium;
+  WORLD_QUALITY_PRESETS.low;
 
 /** A quality name from a string (a setting, a query), or null for anything else. */
 export function parseRenderQuality(value: unknown): RenderQuality | null {

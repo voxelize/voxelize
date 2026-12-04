@@ -28,9 +28,17 @@ describe("world quality presets", () => {
     }
   });
 
-  it("defaults to medium, whose effects cost nothing off glass", () => {
-    expect(DEFAULT_WORLD_RENDER_EFFECTS).toBe(WORLD_QUALITY_PRESETS.medium);
-    expect(WORLD_QUALITY_PRESETS.medium.translucentShadows).toBe(false);
+  it("defaults to every optional world effect off", () => {
+    expect(DEFAULT_WORLD_RENDER_EFFECTS).toBe(WORLD_QUALITY_PRESETS.low);
+  });
+
+  it("keeps the experimental glass panes out of every preset", () => {
+    for (const quality of RENDER_QUALITIES) {
+      expect(WORLD_QUALITY_PRESETS[quality].glass).toBe(false);
+    }
+    // Coloured sun shadows stay the world's half of high and ultra.
+    expect(WORLD_QUALITY_PRESETS.high.translucentShadows).toBe(true);
+    expect(WORLD_QUALITY_PRESETS.ultra.translucentShadows).toBe(true);
   });
 
   it("reads a quality name and nothing else", () => {

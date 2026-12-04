@@ -1,6 +1,6 @@
 ---
 name: voxelize-glass-and-light
-description: Make a Voxelize game's glass, sunlight and sky read like a shader pack without costing frames at its default setting - glass blocks that refract the scene behind them, mirror the sky by Fresnel and filter it by their colour (World.setBlockGlass), stained glass that colours the sun's light on the floor (translucent sun shadows), a lens flare on the sun, half-float frames with a tone map, and one low/medium/high/ultra graphics setting over all of it. Use when adding glass, stained glass or windows, coloured light through glass, a sun flare or starburst, HDR or tone mapping, or a graphics quality setting, or when glass looks flat, stained glass casts no coloured light, or a quality step costs frames.
+description: Make a Voxelize game's glass, sunlight and sky read like a shader pack without costing frames at its default setting - glass blocks that refract the scene behind them, mirror the sky by Fresnel and filter it by their colour (World.setBlockGlass; experimental, in no preset), stained glass that colours the sun's light on the floor (translucent sun shadows), a lens flare on the sun, half-float frames with a tone map, and one low/medium/high/ultra graphics setting over all of it. Use when adding glass, stained glass or windows, coloured light through glass, a sun flare or starburst, HDR or tone mapping, or a graphics quality setting, or when glass looks flat, stained glass casts no coloured light, or a quality step costs frames.
 library: "@voxelize/core"
 library_version: "3.0.0"
 sources:
@@ -47,7 +47,8 @@ const world = new VOXELIZE.World({
   orderIndependentTransparency: VOXELIZE.defaultOrderIndependentTransparencyOptions,
   renderEffects: VOXELIZE.WORLD_QUALITY_PRESETS[quality],
 });
-world.setBlockGlass("Glass", {}); // by name, before the registry loads
+// Experimental glass panes: only with renderEffects.glass (in no preset).
+// world.setBlockGlass("Glass", {}); // by name, before the registry loads
 
 const composer = new EffectComposer(renderer, post.hdr ? { frameBufferType: HalfFloatType } : {});
 const bloom = new BloomEffect({ isHdr: post.hdr });
@@ -64,13 +65,15 @@ if (lensFlare) world.getCelestialLight(lensFlare.light);
 | Quality | World | Frame |
 | --- | --- | --- |
 | `low` | as before | as before |
-| `medium` | glass panes | lens flare |
-| `high` | glass panes, translucent sun shadows | lens flare, half-float buffers, `highlights` tone map |
+| `medium` | as before | lens flare |
+| `high` | translucent sun shadows | lens flare, half-float buffers, `highlights` tone map |
 | `ultra` | as `high` | as `high` |
 
 `world.setRenderEffects(...)` switches the world's half at run time. No chunk program is rebuilt, but what then draws in a new way builds once (the glass buckets' blended layer, the caster forks on the first translucent-shadow cast), so apply it at a pause such as a settings screen. The frame's buffers are made with the composer: a new frame quality applies on the next join.
 
-## Glass
+## Glass (experimental)
+
+Glass panes are in no preset: opt in with `renderEffects: { glass: true }`. They are experimental, compiled and tested, and off unless a host asks for them; nothing below happens without the flag.
 
 `world.setBlockGlass(name, optics)` makes a see-through block glass. It needs the order-independent accumulation (`orderIndependentTransparency`); with the sorted pipeline nothing changes. While `renderEffects.glass` is on, each glass face seen from the front:
 
