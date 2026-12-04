@@ -137,6 +137,11 @@ export class LensFlareEffect extends Effect {
   };
   smoothing: number;
   edgeMargin: number;
+  /**
+   * Off, the effect draws nothing and costs nothing (its pass is skipped
+   * and its fragment branches past it), without building the chain again.
+   */
+  enabled = true;
 
   /** The light's place in the frame (uv, v down) and the frame's aspect. */
   private readonly sunUv = vec2Uniform();
@@ -240,7 +245,8 @@ export class LensFlareEffect extends Effect {
       0,
     );
     const edgeFade = margin > 0 ? Math.max(0, 1 - outside / margin) : outside > 0 ? 0 : 1;
-    const strength = isAhead ? Math.max(0, intensity) * edgeFade : 0;
+    const strength =
+      isAhead && this.enabled ? Math.max(0, intensity) * edgeFade : 0;
     this.active.value = strength > 0.001 && context.depth ? 1 : 0;
     this.sunUv.value.set(u, v);
     this.tint.value.set(color.r * strength, color.g * strength, color.b * strength);

@@ -81,6 +81,13 @@ describe("LensFlareEffect", () => {
     flare.update(renderer, frame, { depth, delta: 1 / 60 });
     expect(internals.active.value).toBe(0);
 
+    // Switched off: nothing, whatever the light.
+    flare.light.intensity = 1;
+    flare.enabled = false;
+    flare.update(renderer, frame, { depth, delta: 1 / 60 });
+    expect(internals.active.value).toBe(0);
+    flare.enabled = true;
+
     // No scene depth to test occlusion against: no flare.
     flare.light.intensity = 1;
     flare.update(renderer, frame, { depth: null, delta: 1 / 60 });
