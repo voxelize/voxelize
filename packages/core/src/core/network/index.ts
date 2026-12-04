@@ -228,6 +228,15 @@ export class Network {
 
   public world: string;
 
+  /**
+   * The world this socket last left, while packets it sent before the LEAVE
+   * may still arrive: from {@link leave} until the next world's INIT.
+   */
+  private leftWorld: string | null = null;
+
+  /** Packets of {@link leftWorld} dropped since it was left. */
+  private leftWorldDrops = 0;
+
   public socket: URL;
 
   public connected = false;
@@ -531,6 +540,11 @@ export class Network {
       ws.onmessage = ({ data }) => {
         const arrayBuffer = data as ArrayBuffer;
 
+        if (this.leftWorld !== null && !this.waitingForInit) {
+          this.dropLeftWorldPacket();
+          return;
+        }
+
         if (this.waitingForInit) {
           if (!this.initPacketReceived) {
             this.initPacketReceived = true;
@@ -788,7 +802,13 @@ export class Network {
     try {
       this.rtc = new WebRTCConnection();
 
-      this.rtc.onMessage = this.enqueuePacket;
+      this.rtc.onMessage = (buffer) => {
+        if (this.leftWorld !== null) {
+          this.dropLeftWorldPacket();
+          return;
+        }
+        this.enqueuePacket(buffer);
+      };
 
       this.rtc.onOpen = () => {
         console.log("[NETWORK] WebRTC DataChannel opened");
@@ -823,6 +843,22 @@ export class Network {
       type: "LEAVE",
       text: this.world,
     });
+    // Nothing of the world being left may reach the next one: what it has
+    // queued or decoding is dropped now, and what it still has on its way
+    // as it lands, up to the next world's INIT (the first packet of that
+    // world the server sends).
+    this.leftWorld = this.world;
+    this.decodeEpoch += 1;
+    this.nextDeliverySequence = this.nextDecodeSequence;
+    this.decodedAhead.clear();
+    this.leftWorldDrops += this.packetQueue.length;
+    this.packetQueue = [];
+    this.onLeave?.(this.world);
+  };
+
+  /** Drops a packet the world in {@link leftWorld} sent before it was left. */
+  private dropLeftWorldPacket = () => {
+    this.leftWorldDrops += 1;
   };
 
   action = async (type: string, data?: any) => {
@@ -1026,6 +1062,9 @@ export class Network {
     this.waitingForInit = false;
     this.initPacketReceived = false;
     this.packetQueue = [];
+    // A fresh socket carries nothing of a world this one left.
+    this.leftWorld = null;
+    this.leftWorldDrops = 0;
     // A join still waiting for its INIT never gets one now: settle it, or
     // whoever awaits it (a torn-down mount's start) waits forever. A
     // microtask late, so a caller that disconnects on a server ERROR and
@@ -1188,6 +1227,16 @@ export class Network {
 
     if (type === "INIT") {
       this.waitingForInit = false;
+      if (this.leftWorld !== null) {
+        if (this.leftWorldDrops > 0) {
+          console.info(
+            `[NETWORK] Dropped ${this.leftWorldDrops} packet(s) world ${this.leftWorld} sent before ` +
+              `it was left, on joining ${this.world}`,
+          );
+        }
+        this.leftWorld = null;
+        this.leftWorldDrops = 0;
+      }
       // Monotone across first joins, rejoins, and world switches: observers
       // (e.g. the agent daemon) compare generations to know a rejoin
       // actually completed rather than merely started.
@@ -1416,6 +1465,8 @@ export class Network {
     this.packetQueue = [];
     this.initPacketReceived = false;
     this.joinSocket = null;
+    this.leftWorld = null;
+    this.leftWorldDrops = 0;
     void this.connect(this.serverURL, this.connectionOptions);
   };
 
@@ -1629,6 +1680,16 @@ export class Network {
         this.waitingForInit
       ) {
         this.onMessage(decoded);
+      } else if (this.leftWorld !== null && this.waitingForInit) {
+        // Still the world being left: drop it and look at the next packet,
+        // in the order they came, until the INIT turns up.
+        this.dropLeftWorldPacket();
+        const next = this.packetQueue.shift();
+        if (next) {
+          this.decodePriority(next);
+        } else {
+          this.initPacketReceived = false;
+        }
       } else {
         this.enqueuePacket(buffer);
       }

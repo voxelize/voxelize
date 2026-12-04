@@ -824,18 +824,43 @@ export class World<T = any> extends Scene implements NetIntercept {
    * in view: chunk data arrives well before the meshes made from it.
    */
   isAreaMeshed(cx: number, cz: number, radius: number): boolean {
-    const { subChunks } = this.options;
     for (let dx = -radius; dx <= radius; dx++) {
       for (let dz = -radius; dz <= radius; dz++) {
-        const chunk = this.getChunkByCoords(cx + dx, cz + dz);
-        if (!chunk?.isReady) return false;
-        for (let level = 0; level < subChunks; level++) {
-          const key = MeshPipeline.makeKey(cx + dx, cz + dz, level);
-          if (!this.meshPipeline.hasDisplayed(key)) return false;
-        }
+        if (!this.isChunkMeshed(cx + dx, cz + dz)) return false;
       }
     }
     return true;
+  }
+
+  /**
+   * Whether the chunk at (`cx`, `cz`) is loaded and every one of its
+   * sections has had a mesh applied: the test {@link isAreaMeshed} makes of
+   * each chunk in its area.
+   */
+  isChunkMeshed(cx: number, cz: number): boolean {
+    if (!this.getChunkByCoords(cx, cz)?.isReady) return false;
+    for (let level = 0; level < this.options.subChunks; level++) {
+      if (!this.meshPipeline.hasDisplayed(MeshPipeline.makeKey(cx, cz, level)))
+        return false;
+    }
+    return true;
+  }
+
+  /** The coordinates of every chunk {@link isChunkMeshed} holds for: the land this world draws. */
+  meshedChunks(): Coords2[] {
+    const meshed: Coords2[] = [];
+    this.chunkPipeline.forEachLoaded(({ coords: [cx, cz] }) => {
+      if (this.isChunkMeshed(cx, cz)) meshed.push([cx, cz]);
+    });
+    return meshed;
+  }
+
+  /**
+   * Changes whenever a chunk section's mesh lands or leaves: a reader that
+   * keeps the value it last saw knows whether the land drawn changed since.
+   */
+  get meshGeneration(): number {
+    return this.meshChanges;
   }
 
   /** The materials the region arenas draw with, one per batched bucket. */
@@ -887,6 +912,14 @@ export class World<T = any> extends Scene implements NetIntercept {
   public physics: PhysicsEngine;
 
   /**
+   * Another world holding the same ground, which bodies stand on where this
+   * world's own chunk is still loading, instead of freezing until it lands.
+   * Portals set it to the world drawn in this one's place while the player
+   * arrives through one.
+   */
+  public groundStandIn: World | null = null;
+
+  /**
    * The sky that renders the sky and the sun.
    */
   public sky: Sky;
@@ -912,8 +945,8 @@ export class World<T = any> extends Scene implements NetIntercept {
    */
   public farTerrain: FarTerrain;
 
-  /** Bumped when a chunk's meshes land or leave, for the far layer's mask. */
-  private meshGeneration = 0;
+  /** Bumped when a chunk's meshes land or leave; read through {@link meshGeneration}. */
+  private meshChanges = 0;
 
   /**
    * The camera-driven underwater optics state, updated via
@@ -6114,17 +6147,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     // A failed preload left nothing claimable: the INIT's registry loads below.
     await this.registryPreload?.catch(() => {});
 
-    const { blocks, items, options, stats, ...extra } = this.initialData;
-    this.extraInitData = extra;
-
-    // The far layer draws only for a world that samples it; the fog range
-    // follows (it reaches the far layer's edge when there is one).
-    this.farTerrain.configure(options?.farTerrain ?? null);
-    this.applyBaseFogRange();
-
-    this._time = stats.time;
-    this._day = stats.day ?? 0;
-    this.clockSyncedAt = performance.now() / 1000;
+    const { blocks, items, ...extra } = this.initialData;
 
     // Loading the items registry
     if (items && Array.isArray(items)) {
@@ -6136,39 +6159,8 @@ export class World<T = any> extends Scene implements NetIntercept {
     const preloaded = this.claimPreloadedRegistry(blocks, extra);
     if (!preloaded) this.loadBlockRegistry(blocks);
 
-    // Loading the options
-    this.options = {
-      ...this.options,
-      ...options,
-    };
-
+    this.applyWorldInit();
     this.chunkPositionUnits = positionUnitsPerBlock(this.options);
-
-    // The cloud deck grows from the server's world seed, so every client of
-    // this world sees the same clouds; a seed named in cloudsOptions is a
-    // deliberate override and stays.
-    const isCloudSeedAutomatic = (this.options.cloudsOptions.seed ?? -1) === -1;
-    if (isCloudSeedAutomatic && typeof this.options.seed === "number") {
-      this.clouds.setSeed(this.options.seed);
-      this.volumetricClouds?.setSeed(this.options.seed);
-    }
-
-    // Only now are the server's chunk dimensions known; a graph keyed with
-    // the client defaults would never find the camera's own section.
-    this.sectionVisibility = this.options.isCullingChunksByOcclusion
-      ? new SectionVisibilityGraph({
-          subChunks: this.options.subChunks,
-          chunkSize: this.options.chunkSize,
-          maxHeight: this.options.maxHeight,
-        })
-      : null;
-
-    if (typeof this.options.waterLevel === "number") {
-      this.chunkRenderer.shaderLightingUniforms.waterLevel.value =
-        this.options.waterLevel;
-    }
-
-    this.physics.options = this.options;
 
     if (preloaded) {
       this.requantizePreloadedMaterials(preloaded.positionUnits);
@@ -6446,6 +6438,13 @@ export class World<T = any> extends Scene implements NetIntercept {
         this.definitionSignature = signature;
 
         this.initialData = json;
+
+        if (this.isBetweenWorlds) {
+          this.isBetweenWorlds = false;
+          this.applyWorldInit();
+          this.handleEntities(entities ?? []);
+          break;
+        }
 
         // An INIT on an already-initialized world is a rejoin after a
         // reconnect. The server process behind it may be brand new, holding
@@ -6831,8 +6830,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     far.update(position, {
       renderRadius: this._renderRadius,
       chunkSize: this.options.chunkSize,
-      loadedGeneration:
-        this.chunkPipeline.loadedGeneration + this.meshGeneration,
+      loadedGeneration: this.chunkPipeline.loadedGeneration + this.meshChanges,
       forEachMeshedChunk: (callback) => {
         this.chunkPipeline.forEachLoaded((chunk) => {
           if (chunk.group.parent) callback(chunk.coords[0], chunk.coords[1]);
@@ -7229,52 +7227,15 @@ export class World<T = any> extends Scene implements NetIntercept {
       const [x, z] = chunk.coords;
 
       if ((x - centerX) ** 2 + (z - centerZ) ** 2 > deleteRadius ** 2) {
-        chunk.meshes.forEach((meshes, level) => {
-          for (const mesh of meshes) {
-            if (mesh) {
-              this.csmRenderer?.removeSkipShadowObject(mesh);
-            }
-          }
-          this.emitChunkEvent("chunk-mesh-unloaded", {
-            chunk,
-            coords: chunk.coords,
-            level,
-            meshes,
-          });
-        });
-
-        this.emitChunkEvent("chunk-unloaded", {
-          chunk,
-          coords: chunk.coords,
-          allMeshes: new Map(chunk.meshes),
-        });
-
         // Block entities are deliberately not pruned here: the server never
         // re-sends them for a chunk that comes back, so the map keeps them.
-        for (const arenas of this.arenaSets.values()) arenas.clearChunk(x, z);
-        this.sectionVisibility?.removeChunk(x, z);
-        this.localLights.handleChunkUnloaded(x, z);
-        for (const level of chunk.meshes.keys()) {
-          this.sectionReveals.delete(`${x},${z},${level}`);
-        }
-        this.remove(chunk.group);
-        chunk.dispose();
-        this.meshPipeline.remove(x, z);
-        this.borderSwapHold.dropChunk(x, z);
-        this.chunkDetailFloor.delete(name);
-        this.culledChunks.delete(name);
+        this.unloadChunk(chunk, name);
         toRemove.push(name);
         deleted.push(chunk.coords);
       }
     });
 
-    toRemove.forEach((name) => this.chunkPipeline.remove(name));
-    // An unloaded chunk no longer waits to be drawn, so nothing it held back
-    // needs to wait for it.
-    toRemove.forEach((name) => {
-      const [x, z] = ChunkUtils.parseChunkName(name);
-      this.releaseBorderSwaps(x, z);
-    });
+    this.forgetUnloadedChunks(toRemove);
 
     const { renderRadius } = this;
     const { chunkRerequestIntervalMs } = this.options;
@@ -7332,6 +7293,172 @@ export class World<T = any> extends Scene implements NetIntercept {
     }
   }
 
+  /** Takes a loaded chunk out of the scene and every structure that drew it. */
+  private unloadChunk(chunk: Chunk, name: string) {
+    const [x, z] = chunk.coords;
+    chunk.meshes.forEach((meshes, level) => {
+      for (const mesh of meshes) {
+        if (mesh) {
+          this.csmRenderer?.removeSkipShadowObject(mesh);
+        }
+      }
+      this.emitChunkEvent("chunk-mesh-unloaded", {
+        chunk,
+        coords: chunk.coords,
+        level,
+        meshes,
+      });
+    });
+
+    this.emitChunkEvent("chunk-unloaded", {
+      chunk,
+      coords: chunk.coords,
+      allMeshes: new Map(chunk.meshes),
+    });
+
+    for (const arenas of this.arenaSets.values()) arenas.clearChunk(x, z);
+    this.sectionVisibility?.removeChunk(x, z);
+    this.localLights.handleChunkUnloaded(x, z);
+    for (const level of chunk.meshes.keys()) {
+      this.sectionReveals.delete(`${x},${z},${level}`);
+    }
+    this.remove(chunk.group);
+    chunk.dispose();
+    this.meshPipeline.remove(x, z);
+    this.borderSwapHold.dropChunk(x, z);
+    this.chunkDetailFloor.delete(name);
+    this.culledChunks.delete(name);
+  }
+
+  /** Drops chunks {@link unloadChunk} took out from the pipeline. */
+  private forgetUnloadedChunks(names: string[]) {
+    names.forEach((name) => this.chunkPipeline.remove(name));
+    // An unloaded chunk no longer waits to be drawn, so nothing it held back
+    // needs to wait for it.
+    names.forEach((name) => {
+      const [x, z] = ChunkUtils.parseChunkName(name);
+      this.releaseBorderSwaps(x, z);
+    });
+  }
+
+  /**
+   * Set while this world has let go of the world it was in
+   * ({@link leaveWorld}) and waits for the INIT of the next.
+   */
+  private isBetweenWorlds = false;
+
+  /**
+   * Let go of the world this one shows, to become another world of the
+   * same server without a reload. Every chunk, block entity and pending
+   * light or voxel edit goes; the block registry, materials and textures
+   * stay. The next INIT starts it again from that world's options, clock
+   * and entities, so call this right before joining the next world. That
+   * world must share this one's definition (blocks, items, chunk shape);
+   * an INIT that does not is refused with `world-definition-changed`, as
+   * for any other world.
+   *
+   * @example
+   * ```ts
+   * world.leaveWorld();
+   * await network.join("canyon");
+   * ```
+   */
+  leaveWorld() {
+    if (!this.isInitialized) {
+      throw new Error(
+        "[world] leaveWorld: this world has not joined one yet; join and initialize it first.",
+      );
+    }
+
+    const loaded: string[] = [];
+    this.chunkPipeline.forEachLoaded((chunk, name) => {
+      this.unloadChunk(chunk, name);
+      loaded.push(name);
+    });
+    this.forgetUnloadedChunks(loaded);
+    for (const stage of ["requested", "processing"] as const) {
+      for (const name of Array.from(this.chunkPipeline.getInStage(stage))) {
+        this.chunkPipeline.remove(name);
+      }
+    }
+    this.chunkPipeline.forgetRequestsWhere(() => true);
+    // Requests and edits addressed to the world being left; anything asked
+    // from here on is for the next one.
+    this.packets.length = 0;
+    this.sectionVisibility?.clear();
+    this.chunkInitializeListeners.clear();
+    this.chunkRefreshQueue.clear();
+    this.heldServerUpdates.clear();
+
+    this.blockUpdatesQueue = [];
+    this.blockUpdatesQueueHead = 0;
+    this.blockUpdatesToEmit = [];
+    this.lightJobQueue = [];
+    this.activeLightBatch = null;
+    this.accumulatedLightOps = null;
+    this.oldBlocks.clear();
+    this.settleLightJobWaitersIfIdle();
+
+    // Every block entity of the world being left, deleted through the same
+    // path a rejoin's INIT takes for the ones that are gone.
+    this.resyncBlockEntitiesAfterRejoin([]);
+    this.farTerrain.configure(null);
+    this.hasSpawnWindow = false;
+    this.spawnWindowSince = null;
+    this.isBetweenWorlds = true;
+  }
+
+  /**
+   * The parts of an INIT that say which world this is (its options, clock
+   * and extra data), as opposed to what it is made of (its registry).
+   */
+  private applyWorldInit() {
+    const { options, stats, ...extra } = this.initialData;
+    delete extra.blocks;
+    delete extra.items;
+    this.extraInitData = extra;
+
+    this.options = {
+      ...this.options,
+      ...options,
+    };
+
+    // The far layer draws only for a world that samples it; the fog range
+    // follows (it reaches the far layer's edge when there is one).
+    this.farTerrain.configure(options?.farTerrain ?? null);
+    this.applyBaseFogRange();
+
+    this._time = stats.time;
+    this._day = stats.day ?? 0;
+    this.clockSyncedAt = performance.now() / 1000;
+
+    // The cloud deck grows from the server's world seed, so every client of
+    // this world sees the same clouds; a seed named in cloudsOptions is a
+    // deliberate override and stays.
+    const isCloudSeedAutomatic = (this.options.cloudsOptions.seed ?? -1) === -1;
+    if (isCloudSeedAutomatic && typeof this.options.seed === "number") {
+      this.clouds.setSeed(this.options.seed);
+      this.volumetricClouds?.setSeed(this.options.seed);
+    }
+
+    // Only now are the server's chunk dimensions known; a graph keyed with
+    // the client defaults would never find the camera's own section.
+    this.sectionVisibility = this.options.isCullingChunksByOcclusion
+      ? new SectionVisibilityGraph({
+          subChunks: this.options.subChunks,
+          chunkSize: this.options.chunkSize,
+          maxHeight: this.options.maxHeight,
+        })
+      : null;
+
+    if (typeof this.options.waterLevel === "number") {
+      this.chunkRenderer.shaderLightingUniforms.waterLevel.value =
+        this.options.waterLevel;
+    }
+
+    this.physics.options = this.options;
+  }
+
   private triggerBlockUpdateListeners(
     vx: number,
     vy: number,
@@ -7367,13 +7494,18 @@ export class World<T = any> extends Scene implements NetIntercept {
       0.01;
 
     this.physics.bodies.forEach((body) => {
+      const position = body.getPosition() as Coords3;
       const coords = ChunkUtils.mapVoxelToChunk(
-        body.getPosition() as Coords3,
+        position,
         this.options.chunkSize,
       );
-      const chunk = this.getChunkByPosition(...(body.getPosition() as Coords3));
+      const chunk = this.getChunkByPosition(...position);
 
       if ((!chunk || !chunk.isReady) && this.isWithinWorld(...coords)) {
+        const standIn = this.groundStandIn;
+        if (standIn?.getChunkByPosition(...position)?.isReady) {
+          standIn.physics.iterateBody(body, delta, noGravity);
+        }
         return;
       }
 
@@ -9162,7 +9294,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     // voxel that changed state between the two starts its swing here, one
     // that did not carries its swing over onto the new mesh.
     this.on("chunk-mesh-loaded", ({ coords: [cx, cz], level, meshes }) => {
-      this.meshGeneration += 1;
+      this.meshChanges += 1;
       this.blockAnimations.handleSectionMeshed(
         cx,
         cz,
@@ -9172,7 +9304,7 @@ export class World<T = any> extends Scene implements NetIntercept {
       );
     });
     this.on("chunk-mesh-unloaded", ({ coords: [cx, cz], level }) => {
-      this.meshGeneration += 1;
+      this.meshChanges += 1;
       this.blockAnimations.handleSectionUnloaded(cx, cz, level);
     });
     // Opacity oracle for mount-aware shadow-face skipping: a face buried in

@@ -194,6 +194,28 @@ describe("Peers LEAVE", () => {
     ]);
     expect(peers.getPeerById("a")).toBeUndefined();
   });
+
+  it("lets go of everyone the INIT of the next world does not list", () => {
+    // Nobody sends this client a LEAVE for the peers of a world it left:
+    // the INIT of the world it joined is the only word that they are gone.
+    const { peers, message } = makePeers();
+    const left: string[] = [];
+    peers.onPeerLeave = (id) => left.push(id);
+    message(init("me"));
+    message(join("stays"));
+    message(join("gone"));
+    const stays = peers.getPeerById("stays");
+
+    message({
+      type: "INIT",
+      json: { id: "me" },
+      peers: [{ id: "stays", username: "stays", metadata: {} }],
+    } as unknown as Msg);
+
+    expect(left).toEqual(["gone"]);
+    expect(peers.getPeerById("gone")).toBeUndefined();
+    expect(peers.getPeerById("stays")).toBe(stays);
+  });
 });
 
 describe("Peers out-of-order packets", () => {
