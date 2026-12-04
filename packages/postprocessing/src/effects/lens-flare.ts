@@ -278,7 +278,7 @@ export class LensFlareEffect extends Effect {
     return Fn(() => {
       const added = vec3(0).toVar("lensAdded");
       If(this.active.greaterThan(0.5), () => {
-        const seen = (this.visibilityInput.sample(vec2(0.5)) as unknown as Vec4Node).r;
+        const seen = (this.visibilityInput.sample(vec2(0.5)).level(float(0)) as unknown as Vec4Node).r;
         const toSun = uv.sub(this.sunUv).mul(vec2(this.aspect, 1));
         const r = length(toSun);
         // The glow and the spikes about the light.

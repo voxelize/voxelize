@@ -869,8 +869,11 @@ describe("CSMRenderer translucent caster layer", () => {
     const csm = new CSMRenderer({ shadowMapSize: 1024, farShadowMapSize: 512 });
     expect(csm.getTranslucentMap(0)).toBeNull();
     csm.setTranslucentCasters({ materialFor: () => null });
-    expect(csm.getTranslucentMap(0)?.color.image.width).toBe(512);
-    expect(csm.getTranslucentMap(1)?.color.image.width).toBe(256);
+    const widthOf = (index: number) =>
+      (csm.getTranslucentMap(index)?.color.image as { width: number } | undefined)
+        ?.width;
+    expect(widthOf(0)).toBe(512);
+    expect(widthOf(1)).toBe(256);
     expect(csm.getTranslucentMap(2)).toBeNull();
     csm.setTranslucentCasters(null);
     expect(csm.getTranslucentMap(0)).toBeNull();

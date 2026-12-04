@@ -301,10 +301,13 @@ export function sunTransmittance(u: ShaderLightingUniforms) {
           const sum = vec3(0).toVar();
           for (const [x, y] of TRANSLUCENT_TAPS) {
             const at = uv.add(texel.mul(vec2(x, y)));
-            const caster = depthMap.sample(at).r;
+            // Level 0, explicitly: these reads sit in branches on the
+            // fragment (its cascade, whether it is lit), where an implicit
+            // derivative is not allowed.
+            const caster = depthMap.sample(at).level(float(0)).r;
             const isBehind = depth.sub(bias).greaterThan(caster);
             sum.addAssign(
-              select(isBehind, colorMap.sample(at).rgb, vec3(1)),
+              select(isBehind, colorMap.sample(at).level(float(0)).rgb, vec3(1)),
             );
           }
           const inside = uv.x

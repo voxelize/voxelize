@@ -1144,14 +1144,20 @@ export class ChunkMaterial extends NodeMaterial {
     // What see-through casters between the face and the sun let through: a
     // stained pane's hue on the floor below it (1, and nothing read, while
     // the translucent layer is off).
-    const sunTint =
-      kind === "fluid"
-        ? vec3(1)
-        : sunTransmittance(l)({
+    // Only where the sun reaches at all, and only for a texel that draws.
+    const sunTint = vec3(1).toVar("sunTint");
+    if (kind !== "fluid") {
+      const isLit = shadow.greaterThan(0.001);
+      If(isKept ? isLit.and(isKept) : isLit, () => {
+        sunTint.assign(
+          sunTransmittance(l)({
             worldPosition: v.worldPosition,
             normal,
             viewDepth: v.viewDepth,
-          });
+          }),
+        );
+      });
+    }
     const sunContribution = l.sunColor
       .mul(ndotl)
       .mul(shadow)
