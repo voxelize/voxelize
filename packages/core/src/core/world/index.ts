@@ -1340,8 +1340,13 @@ export class World<T = any> extends Scene implements NetIntercept {
     }
     const classes: TexelClasses = { solid: false, translucent: false };
     for (const block of this.blocksInBucket(bucket)) {
-      // A glass block's clear texels draw as panes in the blended layer.
-      if (this.orderIndependent && this.glassOpticsOf(block)) {
+      // A glass block's clear texels draw as panes in the blended layer,
+      // while the effect is on (off, the block draws as it always did).
+      if (
+        this.orderIndependent &&
+        this.renderEffectsState.glass &&
+        this.glassOpticsOf(block)
+      ) {
         classes.translucent = true;
       }
       for (const face of everyFaceOf(block)) {
@@ -1642,6 +1647,31 @@ export class World<T = any> extends Scene implements NetIntercept {
     if (this.isRegistryLoaded) this.applyGlassDeclarations();
   }
 
+  /**
+   * The bright light in the sky as a camera lens sees it (a lens flare's
+   * input): the disc the sky draws (the sun by day, the moon by night, as
+   * `celestialDirection`), its colour, and how much of it reaches the eye as
+   * a beam: the direct share the weather lets through, squared daylight (so
+   * the moon barely flares), faded out as the disc sinks below the horizon.
+   * Writes into `into` and returns it.
+   */
+  getCelestialLight<
+    T extends { direction: Vector3; color: Color; intensity: number },
+  >(into: T): T {
+    const lighting = this.chunkRenderer.shaderLightingUniforms;
+    const direction = lighting.celestialDirection.value as Vector3;
+    into.direction.copy(direction);
+    into.color.copy(lighting.sunColor.value as Color);
+    const daylight = Math.min(Math.max(lighting.sunlightIntensity.value, 0), 1);
+    const horizon = ThreeMathUtils.smoothstep(direction.y, -0.02, 0.08);
+    into.intensity =
+      Math.min(Math.max(lighting.directSunlight.value, 0), 1) *
+      daylight *
+      daylight *
+      horizon;
+    return into;
+  }
+
   /** The optional rendering effects on now (see {@link setRenderEffects}). */
   get renderEffects(): Readonly<WorldRenderEffects> {
     return this.renderEffectsState;
@@ -1655,8 +1685,14 @@ export class World<T = any> extends Scene implements NetIntercept {
    * here.
    */
   setRenderEffects(effects: Partial<WorldRenderEffects>) {
+    const wasGlass = this.renderEffectsState.glass;
     this.renderEffectsState = { ...this.renderEffectsState, ...effects };
     const { glass, translucentShadows } = this.renderEffectsState;
+    if (glass !== wasGlass && this.glassDeclarations.size > 0) {
+      // A glass bucket draws a blended layer only while panes are on.
+      this.bucketTexelClasses.clear();
+      this.seeThroughPlanGeneration = -1;
+    }
     this.chunkRenderer.uniforms.glassPanes.value = glass ? 1 : 0;
     this.chunkRenderer.shaderLightingUniforms.translucentShadowStrength.value =
       translucentShadows && this.csmRenderer ? 1 : 0;

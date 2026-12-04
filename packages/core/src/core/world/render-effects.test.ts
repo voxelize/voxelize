@@ -1,0 +1,62 @@
+import { describe, expect, it } from "vitest";
+
+import { coveringAlpha, OIT_COVERING_ALPHA, OIT_PHASE_IDLE } from "./oit-covering";
+import { OIT_PHASE_ALL, OIT_PHASE_BEHIND } from "./order-independent-transparency";
+import {
+  DEFAULT_WORLD_RENDER_EFFECTS,
+  parseRenderQuality,
+  RENDER_QUALITIES,
+  WORLD_QUALITY_PRESETS,
+} from "./render-effects";
+
+describe("world quality presets", () => {
+  it("draws as before at low: every optional effect off", () => {
+    expect(WORLD_QUALITY_PRESETS.low).toEqual({
+      glass: false,
+      translucentShadows: false,
+    });
+  });
+
+  it("only ever adds effects as the quality rises", () => {
+    const keys = Object.keys(WORLD_QUALITY_PRESETS.low) as (keyof typeof WORLD_QUALITY_PRESETS.low)[];
+    for (let i = 1; i < RENDER_QUALITIES.length; i++) {
+      const lower = WORLD_QUALITY_PRESETS[RENDER_QUALITIES[i - 1]];
+      const higher = WORLD_QUALITY_PRESETS[RENDER_QUALITIES[i]];
+      for (const key of keys) {
+        if (lower[key]) expect(higher[key]).toBe(true);
+      }
+    }
+  });
+
+  it("defaults to medium, whose effects cost nothing off glass", () => {
+    expect(DEFAULT_WORLD_RENDER_EFFECTS).toBe(WORLD_QUALITY_PRESETS.medium);
+    expect(WORLD_QUALITY_PRESETS.medium.translucentShadows).toBe(false);
+  });
+
+  it("reads a quality name and nothing else", () => {
+    for (const quality of RENDER_QUALITIES) {
+      expect(parseRenderQuality(quality)).toBe(quality);
+    }
+    expect(parseRenderQuality("epic")).toBeNull();
+    expect(parseRenderQuality("")).toBeNull();
+    expect(parseRenderQuality(null)).toBeNull();
+    expect(parseRenderQuality(2)).toBeNull();
+  });
+});
+
+describe("covering fragments in the accumulation", () => {
+  it("writes an alpha past every ordinary one, its weight above the mark", () => {
+    expect(OIT_COVERING_ALPHA).toBeGreaterThan(1);
+    expect(coveringAlpha(0.1)).toBeCloseTo(OIT_COVERING_ALPHA + 0.1);
+    // Clamped: a weight is a share.
+    expect(coveringAlpha(-1)).toBe(OIT_COVERING_ALPHA);
+    expect(coveringAlpha(4)).toBe(OIT_COVERING_ALPHA + 1);
+  });
+
+  it("idles below every accumulation phase", () => {
+    expect(OIT_PHASE_IDLE).toBeLessThan(OIT_PHASE_ALL);
+    // Whatever splits on `phase > 0.5` reads the idle phase as all.
+    expect(OIT_PHASE_IDLE > 0.5).toBe(false);
+    expect(OIT_PHASE_BEHIND > OIT_PHASE_IDLE + 0.5).toBe(true);
+  });
+});

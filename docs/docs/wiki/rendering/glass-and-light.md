@@ -1,0 +1,102 @@
+---
+sidebar_position: 3
+---
+
+# Glass, Translucent Shadows and the Lens
+
+Four optional effects, grouped into quality presets so a game can offer them as one setting. Each costs nothing while it is off, and `low` draws exactly as the engine did before they existed.
+
+| Effect | Where | What it costs while on |
+| --- | --- | --- |
+| Glass panes | `World.setBlockGlass` + `renderEffects.glass` | one or two extra reads of the scene, on glass pixels only |
+| Translucent sun shadows | `renderEffects.translucentShadows` | one caster pass per near cascade when the cascade redraws (a still scene keeps it), two reads per lit fragment in the near cascades |
+| Lens flare | `LensFlareEffect` | a one-pixel pass and a few dozen operations per pixel, only while the sun is in view |
+| Half-float frame + tone map | `EffectComposer({ frameBufferType: HalfFloatType })` + `ToneMapEffect` | twice the frame's bandwidth |
+
+## Presets
+
+```ts title="One setting for the world and the frame"
+import * as VOXELIZE from "@voxelize/core";
+import {
+  EffectComposer,
+  EffectPass,
+  LensFlareEffect,
+  POST_QUALITY_PRESETS,
+  ToneMapEffect,
+} from "@voxelize/postprocessing";
+import { HalfFloatType } from "three/webgpu";
+
+const quality = VOXELIZE.parseRenderQuality(params.get("graphics")) ?? "medium";
+const post = POST_QUALITY_PRESETS[quality];
+
+const world = new VOXELIZE.World({
+  orderIndependentTransparency: VOXELIZE.defaultOrderIndependentTransparencyOptions,
+  renderEffects: VOXELIZE.WORLD_QUALITY_PRESETS[quality],
+});
+
+const composer = new EffectComposer(
+  renderer,
+  post.hdr ? { frameBufferType: HalfFloatType } : {},
+);
+const lensFlare = post.lensFlare ? new LensFlareEffect(camera) : null;
+const toneMap = post.toneMap ? new ToneMapEffect({ operator: post.toneMap }) : null;
+composer.addPass(
+  new EffectPass(
+    bloom,
+    ...(lensFlare ? [lensFlare] : []),
+    ...(toneMap ? [toneMap] : []),
+    grade,
+  ),
+);
+
+// Each frame, before the composer renders:
+if (lensFlare) world.getCelestialLight(lensFlare.light);
+```
+
+| Quality | World | Frame |
+| --- | --- | --- |
+| `low` | as before | as before |
+| `medium` | glass panes | lens flare |
+| `high` | glass panes, translucent shadows | lens flare, half-float buffers, `highlights` tone map |
+| `ultra` | as `high` | as `high` |
+
+`world.setRenderEffects({ glass, translucentShadows })` switches the world's half at run time and builds nothing. The frame's buffers are made for the quality the composer was created with, so a host applies a new frame quality on its next join.
+
+## Glass Panes
+
+A see-through block draws as a flat blend of its texels unless the game declares it glass:
+
+```ts title="Declare glass by name, before the registry loads"
+world.setBlockGlass("Glass", {});
+world.setBlockGlass("Stained Pane", { tint: 1, refraction: 0.8 });
+```
+
+While the blended layers accumulate ([order-independent transparency](./order-independent-transparency.md) is required), each face of a glass block seen from the front is a thin dielectric over the scene drawn before it:
+
+- **Refraction**: what lies behind is read from the scene target (the one the accumulation already hands the water, so nothing is copied) where a slab of the glass one block thick would shift it. The shift shrinks with the distance behind the pane: far hills hardly move, a block just behind the glass moves by a third of itself at 45°. Whatever stands in front of the pane is never pulled into it.
+- **Reflection**: the sky dome along the mirrored ray (the same dome the water mirrors), by Schlick's Fresnel: 4% head-on at an index of 1.5, all of it at a grazing angle. A face that sees no sky mirrors a dim share of it.
+- **The sun**: a sharp highlight where the face mirrors the disc, gated by the cascades.
+- **Colour**: a saturated texel filters the light through it by its hue (stained glass turns the scene behind it red); a pale texel (a frame line) keeps the alpha-blended look it always had.
+
+The clear texels of a glass block (alpha-test holes in an ordinary see-through block) draw as panes too. Each pane takes a small weight among the blended layers in its pixel (`OIT_COVERING_ALPHA`): it covers the scene behind it, which it already holds, yet a frame line or a tinted pane behind it keeps its colour in the mix.
+
+`GlassOptics` scales the physical defaults: `refraction` (share of the slab's shift), `ior`, `reflection`, `tint` (how far a coloured texel filters) and `highlight`. Changing them builds nothing; declaring a block glass after its materials compiled rebuilds them once.
+
+## Translucent Sun Shadows
+
+With `translucentShadows` on, each near shadow cascade gets a second map at half its resolution: the depth of the nearest see-through caster and the light it lets through. See-through meshes draw into it with a fork of their own material that writes their texels' transmittance (a stained texel's filter, a frame line's grey, nothing through a solid texel). It is drawn with its cascade, so a still scene never redraws it. The chunk shading multiplies the sun by it (`sunTransmittance`), a 2x2 box so a pane's edge is not a stair of texels. Past the near cascades, see-through blocks cast nothing, as before.
+
+## Lens Flare
+
+`LensFlareEffect(camera)` adds what a lens adds around a bright light: a starburst (screen-aligned spikes), a glow, a faint chromatic halo, and ghosts along the line from the light through the frame's centre. A one-pixel pass a frame tests the scene's depth on a ring around the light (sky where nothing was drawn) and its brightness there (a cloud dims it), eased over `smoothing` seconds. With the light behind the camera or off the frame, that pass is skipped and the fragment is a branch on one uniform.
+
+`world.getCelestialLight(lensFlare.light)` feeds it the disc the sky draws, its colour, and its beam: the direct share the weather lets through, squared daylight (the moon barely flares), faded out below the horizon.
+
+## Tone Map
+
+`ToneMapEffect` belongs after the bloom (which reads the light before it is compressed) and before a grade. Its operators:
+
+- `highlights`: unchanged up to `knee`, then a soft shoulder that reaches white only at infinity. A frame graded for a screen keeps its look; only light past white rolls off.
+- `agx`, `aces`, `neutral`: three's AgX, ACES filmic and Khronos PBR Neutral curves.
+
+The chunk shading already fits its light per fragment, so an 8-bit frame needs no tone map; a half-float one keeps the sun, its glints on glass and water, and emissive cores past white for the bloom and the shoulder.

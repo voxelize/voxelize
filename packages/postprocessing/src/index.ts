@@ -33,3 +33,4 @@ export {
   type Vec4Node,
 } from "./nodes";
 export * from "./pass";
+export * from "./quality";

@@ -806,3 +806,105 @@ describe("BorrowedCasterScene", () => {
     expect([at.x, at.y, at.z]).toEqual([10, 5, 0]);
   });
 });
+
+describe("CSMRenderer translucent caster layer", () => {
+  type Draw = { target: string; object: string; material: string };
+  /**
+   * A renderer whose scene renders call the installed render-object
+   * function for every mesh in the scene, as three's lists would.
+   */
+  const makeLayerRenderer = () => {
+    const draws: Draw[] = [];
+    let target: RenderTarget | null = null;
+    let renderObjectFunction: ((...args: unknown[]) => void) | null = null;
+    const stub = {
+      autoClear: true,
+      autoClearColor: true,
+      autoClearDepth: true,
+      autoClearStencil: true,
+      setRenderTarget: (next: RenderTarget | null) => {
+        target = next;
+      },
+      getRenderTarget: () => target,
+      clear: () => undefined,
+      getClearColor: (color: { set: (v: number) => unknown }) => color,
+      getClearAlpha: () => 1,
+      setClearColor: () => undefined,
+      getRenderObjectFunction: () => renderObjectFunction,
+      setRenderObjectFunction: (fn: ((...args: unknown[]) => void) | null) => {
+        renderObjectFunction = fn;
+      },
+      renderObject: (object: Object3D, _s: unknown, _c: unknown, _g: unknown, material: Material) => {
+        draws.push({
+          target: target?.texture.name ?? "screen",
+          object: object.name,
+          material: material.name,
+        });
+      },
+      render: (scene: Scene) => {
+        const name = target?.texture.name ?? "screen";
+        if (!renderObjectFunction) {
+          draws.push({ target: name, object: "scene", material: "depth" });
+          return;
+        }
+        scene.traverse((object) => {
+          const mesh = object as Mesh;
+          if (!mesh.isMesh || !mesh.visible) return;
+          renderObjectFunction!(object, scene, null, mesh.geometry, mesh.material, null, null, null, "default");
+        });
+      },
+    };
+    return { draws, renderer: stub as unknown as WebGPURenderer };
+  };
+
+  const pane = (name: string) => {
+    const material = new MeshBasicNodeMaterial();
+    material.name = `${name}-material`;
+    const mesh = new Mesh(new BoxGeometry(), material);
+    mesh.name = name;
+    return mesh;
+  };
+
+  it("makes half-size maps for the near cascades only, and frees them", () => {
+    const csm = new CSMRenderer({ shadowMapSize: 1024, farShadowMapSize: 512 });
+    expect(csm.getTranslucentMap(0)).toBeNull();
+    csm.setTranslucentCasters({ materialFor: () => null });
+    expect(csm.getTranslucentMap(0)?.color.image.width).toBe(512);
+    expect(csm.getTranslucentMap(1)?.color.image.width).toBe(256);
+    expect(csm.getTranslucentMap(2)).toBeNull();
+    csm.setTranslucentCasters(null);
+    expect(csm.getTranslucentMap(0)).toBeNull();
+  });
+
+  it("draws only the casters its source names, with their materials, when a cascade redraws", () => {
+    const csm = new CSMRenderer();
+    const scene = new Scene();
+    const glass = pane("glass");
+    const stone = pane("stone");
+    scene.add(glass, stone);
+    const transmittance = new MeshBasicNodeMaterial();
+    transmittance.name = "transmittance";
+    csm.setTranslucentCasters({
+      materialFor: (object) => (object === glass ? transmittance : null),
+    });
+    const { draws, renderer } = makeLayerRenderer();
+    const camera = makeCamera(new Vector3(0, 40, 0), new Vector3(10, 40, 0));
+    for (let i = 0; i < 8; i++) {
+      csm.update(camera, SUN, camera.position);
+      csm.render(renderer, scene);
+    }
+    const layer = draws.filter((d) => d.target.startsWith("csm-translucent"));
+    expect(layer.length).toBeGreaterThan(0);
+    expect(layer.every((d) => d.object === "glass" && d.material === "transmittance")).toBe(true);
+    // Both near cascades took it; the far one never has one.
+    expect(new Set(layer.map((d) => d.target))).toEqual(
+      new Set(["csm-translucent-0", "csm-translucent-1"]),
+    );
+
+    // A still frame redraws nothing, the layer included.
+    draws.length = 0;
+    csm.update(camera, SUN, camera.position);
+    csm.render(renderer, scene);
+    expect(draws).toEqual([]);
+  });
+});
