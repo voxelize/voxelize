@@ -61,11 +61,25 @@ describe("LensFlareEffect", () => {
     expect(internals.blend.value).toBeCloseTo(1 - Math.exp(-0.05 / 0.12), 5);
   });
 
+  it("builds its pass in the first frame drawn, sun or not", () => {
+    const camera = lookingAt(new Vector3(0, 0, -1));
+    const flare = new LensFlareEffect(camera);
+    const { renderer, draws } = fakeRenderer();
+    flare.light.intensity = 0;
+    flare.update(renderer, frame, { depth, delta: 1 / 60 });
+    expect(draws).toEqual(["LensFlare.visibility1"]);
+    flare.update(renderer, frame, { depth, delta: 1 / 60 });
+    expect(draws).toHaveLength(1);
+  });
+
   it("costs nothing with the light behind the camera, off the frame, or dark", () => {
     const camera = lookingAt(new Vector3(0, 0, -1));
     const flare = new LensFlareEffect(camera);
     const { renderer, draws } = fakeRenderer();
     const internals = flare as unknown as Internals;
+    // Its one build draw, as the first frame drawn.
+    flare.update(renderer, frame, { depth, delta: 1 / 60 });
+    draws.length = 0;
 
     flare.light.intensity = 1;
     flare.light.direction.set(0, 0, 1); // behind

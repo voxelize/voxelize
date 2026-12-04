@@ -161,6 +161,8 @@ export class LensFlareEffect extends Effect {
   private readonly visibilityInput = textureInput();
   private readonly blend = floatUniform(1);
   private hasDepth = false;
+  /** Whether the visibility pass has drawn once (built its pipeline). */
+  private isBuilt = false;
 
   constructor(
     private readonly camera: Camera,
@@ -255,6 +257,14 @@ export class LensFlareEffect extends Effect {
     if (this.active.value < 0.5 || !context.depth) {
       // Starts from dark the next time the light comes into view.
       this.hasDepth = false;
+      if (!this.isBuilt && context.depth) {
+        // Its pipeline, in the first frame drawn (a load warmup's), not the
+        // frame the sun first comes into view in play: one 1x1 draw of a
+        // dark visibility.
+        this.blend.value = 1;
+        this.drawVisibility(renderer, input, context.depth);
+        this.blend.value = 0;
+      }
       return;
     }
     const delta = Math.max(context.delta, 0);
@@ -263,15 +273,25 @@ export class LensFlareEffect extends Effect {
         ? 1
         : 1 - Math.exp(-delta / this.smoothing);
     this.hasDepth = true;
+    this.drawVisibility(renderer, input, context.depth);
+  }
+
+  /** The one-pixel visibility pass, into the other of the pair. */
+  private drawVisibility(
+    renderer: Renderer,
+    input: RenderTarget,
+    depth: import("three/webgpu").DepthTexture,
+  ) {
     const previous = this.visibility[this.current];
     const next = this.visibility[1 - this.current];
-    this.occlusionDepth.value = context.depth;
+    this.occlusionDepth.value = depth;
     this.occlusionFrame.value = input.texture;
     this.previousVisibility.value = previous.texture;
     renderer.setRenderTarget(next);
     this.occlusion.render(renderer);
     this.current = 1 - this.current;
     this.visibilityInput.value = next.texture;
+    this.isBuilt = true;
   }
 
   fragment({ uv }: EffectInputs): Vec4Node {
