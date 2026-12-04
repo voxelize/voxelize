@@ -176,6 +176,14 @@ export function createChunkUniforms() {
      * at 0 they draw as ordinary see-through blocks.
      */
     glassPanes: worldUniform(1),
+    /**
+     * Per pixel, the product of what every pane in front of the scene lets
+     * through (the accumulation's transmittance layer), while `ready` is 1
+     * this frame: a pane filters what lies behind it by every pane in the
+     * pixel, so a yellow pane over a blue one shows green.
+     */
+    glassLayer: textureSlot("color"),
+    glassLayerReady: worldUniform(0),
     // Baked once per world, at construction: measured 20-30ms of CPU, in
     // the load phase, shared by every fluid material.
     waterNormalMap: textureSlot(

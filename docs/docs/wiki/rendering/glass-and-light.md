@@ -77,6 +77,7 @@ While the blended layers accumulate ([order-independent transparency](./order-in
 - **Reflection**: the sky dome along the mirrored ray (the same dome the water mirrors), by Schlick's Fresnel: 4% head-on at an index of 1.5, all of it at a grazing angle. A face that sees no sky mirrors a dim share of it.
 - **The sun**: a sharp highlight where the face mirrors the disc, gated by the cascades.
 - **Colour**: a saturated texel filters the light through it by its hue (stained glass turns the scene behind it red); a pale texel (a frame line) keeps the alpha-blended look it always had.
+- **Glass behind glass multiplies**: before the blended layers accumulate, the panes in view draw again into a per-pixel product of what each lets through (on the scene's depth, so a pane behind a wall counts for nothing), and every pane filters what lies behind it by that product. A yellow pane over a blue one shows green, as light through two filters does. Only frames with glass in view draw it.
 
 The clear texels of a glass block (alpha-test holes in an ordinary see-through block) draw as panes too. Each pane takes a small weight among the blended layers in its pixel (`OIT_COVERING_ALPHA`): it covers the scene behind it, which it already holds, yet a frame line or a tinted pane behind it keeps its colour in the mix.
 
@@ -84,7 +85,7 @@ The clear texels of a glass block (alpha-test holes in an ordinary see-through b
 
 ## Translucent Sun Shadows
 
-With `translucentShadows` on, each near shadow cascade gets a second map at half its resolution: the depth of the nearest see-through caster and the light it lets through. See-through meshes draw into it with a fork of their own material that writes their texels' transmittance (a stained texel's filter, a frame line's grey, nothing through a solid texel). It is drawn with its cascade, so a still scene never redraws it. The chunk shading multiplies the sun by it (`sunTransmittance`), a 2x2 box so a pane's edge is not a stair of texels. Past the near cascades, see-through blocks cast nothing, as before.
+With `translucentShadows` on, each near shadow cascade gets a second map at half its resolution: the depth of the nearest see-through caster and the light it lets through. See-through meshes draw into it with a fork of their own material that writes their texels' transmittance (a stained texel's filter, a frame line's grey, nothing through a solid texel). It is drawn with its cascade, so a still scene never redraws it. Casters multiply into it (`applyTransmittanceBlending`): sunlight through a yellow pane and then a blue one lands green, whichever is nearer, and the layer keeps the nearest caster's depth for receivers to compare with. Each face passes the square root of its texel's transmittance, so a block, crossed through two faces, filters once. The chunk shading multiplies the sun by it (`sunTransmittance`), a 2x2 box so a pane's edge is not a stair of texels. Past the near cascades, see-through blocks cast nothing, as before.
 
 ## Lens Flare
 

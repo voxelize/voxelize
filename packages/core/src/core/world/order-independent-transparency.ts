@@ -45,6 +45,7 @@ import {
   Scene,
   SrcAlphaFactor,
   type Texture,
+  UnsignedByteType,
   Vector2,
   Vector4,
 } from "three/webgpu";
@@ -320,6 +321,9 @@ export class OrderIndependentTransparency {
   /** The object whose draw replays a list of kept draws. */
   private readonly marker: Mesh;
   private readonly markerScene = new Scene();
+  /** Kept draws with their transmittance forks, for `drawTransmittance`. */
+  private readonly transmitting: RecordedDraw[] = [];
+  private transmittance: RenderTarget | null = null;
 
   constructor(
     /** The scene whose renders accumulate. */
@@ -352,6 +356,17 @@ export class OrderIndependentTransparency {
        */
       beforeAfter?: (renderer: Renderer, camera: Camera) => void;
       separator?: OrderIndependentSeparator;
+      /**
+       * Glass seen through glass. A blended material's transmittance fork
+       * (null for anything that does not filter what lies behind it): where
+       * a frame's kept draws have any, they draw again with their forks,
+       * before the accumulation, into a layer that multiplies what each lets
+       * through, tested against the scene's depth. A yellow pane behind a
+       * blue one leaves green there. {@link onTransmittance} gets that
+       * layer, or null for a frame without one.
+       */
+      transmittanceOf?: (material: Material) => Material | null;
+      onTransmittance?: (layer: Texture | null) => void;
     } = {},
   ) {
     this.setWeights(options.weights);
@@ -561,6 +576,7 @@ export class OrderIndependentTransparency {
       this.hooks.onOpen?.(renderer, target);
       if (this.blendedCount > 0) {
         this.stats.opened += 1;
+        this.drawTransmittance(renderer, camera, target);
         const accumulation = this.accumulationFor(target);
         const separatorDepth = this.hooks.separator?.depth() ?? null;
         if (separatorDepth) {
@@ -625,6 +641,7 @@ export class OrderIndependentTransparency {
 
   dispose() {
     this.releaseAccumulation();
+    this.releaseTransmittance();
     this.compositeMaterial.dispose();
     this.composite.geometry.dispose();
     this.marker.geometry.dispose();
@@ -878,6 +895,90 @@ export class OrderIndependentTransparency {
     accumulation.textures[1].format = RGFormat;
     this.accumulation = accumulation;
     return accumulation;
+  }
+
+  /**
+   * The kept draws that filter what lies behind them, again, with their
+   * transmittance forks (`transmittanceOf`): into a layer cleared to all
+   * light through, on the scene's own depth (tested, never written), so the
+   * forks multiply per pixel what the panes in front of the scene let
+   * through. Skipped, and reported as null, in a frame with none.
+   */
+  private drawTransmittance(
+    renderer: Renderer,
+    camera: Camera,
+    target: RenderTarget,
+  ) {
+    const forkOf = this.hooks.transmittanceOf;
+    const onTransmittance = this.hooks.onTransmittance;
+    if (!forkOf || !onTransmittance) return;
+    let count = 0;
+    for (let i = 0; i < this.blendedCount; i++) {
+      const draw = this.blended[i];
+      const fork = forkOf(draw.material);
+      if (!fork) continue;
+      const kept = this.transmitting[count];
+      if (kept) {
+        Object.assign(kept, draw);
+        kept.material = fork;
+      } else {
+        this.transmitting.push({ ...draw, material: fork });
+      }
+      count += 1;
+    }
+    if (count === 0 || !target.depthTexture) {
+      onTransmittance(null);
+      return;
+    }
+    const layer = this.transmittanceFor(target);
+    renderer.setRenderTarget(layer);
+    const clearColor = renderer.getClearColor(scratchColor);
+    const clearAlpha = renderer.getClearAlpha();
+    renderer.setClearColor(0xffffff, 1);
+    try {
+      // Colour only: the depth is the scene's.
+      this.replay(renderer, camera, this.transmitting, count, { color: true });
+    } finally {
+      renderer.setClearColor(clearColor, clearAlpha);
+      renderer.setRenderTarget(target);
+      this.release(this.transmitting, count);
+    }
+    onTransmittance(layer.texture);
+  }
+
+  /** The transmittance layer, on `target`'s depth, sized as it is. */
+  private transmittanceFor(target: RenderTarget) {
+    const depthTexture = target.depthTexture;
+    const current = this.transmittance;
+    if (
+      current &&
+      current.depthTexture === depthTexture &&
+      current.width === target.width &&
+      current.height === target.height
+    ) {
+      return current;
+    }
+    this.releaseTransmittance();
+    const layer = new RenderTarget(target.width, target.height, {
+      type: UnsignedByteType,
+      format: RGBAFormat,
+      depthBuffer: true,
+      minFilter: NearestFilter,
+      magFilter: NearestFilter,
+      generateMipmaps: false,
+    });
+    layer.depthTexture = depthTexture;
+    layer.texture.name = "glass-transmittance";
+    this.transmittance = layer;
+    return layer;
+  }
+
+  /** Frees the transmittance layer, never the depth texture it borrows. */
+  private releaseTransmittance() {
+    if (!this.transmittance) return;
+    this.transmittance.depthTexture = null;
+    this.transmittance.dispose();
+    this.transmittance = null;
   }
 
   /** Frees the accumulation target but never the depth texture it borrows. */

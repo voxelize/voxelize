@@ -76,7 +76,8 @@ if (lensFlare) world.getCelestialLight(lensFlare.light);
 
 - refracts the scene behind it as a voxel-thick slab would (read from the scene target the water already uses, so nothing is copied), less for what lies far behind;
 - mirrors the sky dome by Schlick's Fresnel (4% head-on, all of it at grazing angles) and catches the sun as a sharp highlight;
-- filters what lies behind it by the hue of a saturated texel (stained glass turns the scene behind it red); pale texels (frame lines) keep the alpha-blended look.
+- filters what lies behind it by the hue of a saturated texel (stained glass turns the scene behind it red); pale texels (frame lines) keep the alpha-blended look;
+- multiplies with the glass behind or in front of it: a yellow pane over a blue one shows green (a per-pixel product of the panes in view, drawn only while glass is in view).
 
 `GlassOptics` scales the physical defaults (`DEFAULT_GLASS_OPTICS`): `refraction`, `ior`, `reflection`, `tint`, `highlight`. Changing optics later builds nothing.
 
@@ -88,7 +89,7 @@ Pitfalls:
 
 ## Translucent sun shadows
 
-With `renderEffects.translucentShadows`, see-through meshes in the two near cascades draw into a half-resolution layer: the light their texels let through (a stained texel's colour, a frame line's grey) and their depth. Lit fragments multiply the sun by it, so a ruby pane lays a pink pool on the floor and clear glass casts its frame lines. The layer redraws only with its cascade (a still scene keeps it), but that redraw is real work while the sun or camera moves: keep it at `high` unless measured.
+With `renderEffects.translucentShadows`, see-through meshes in the two near cascades draw into a half-resolution layer: the light their texels let through (a stained texel's colour, a frame line's grey) and their depth. Casters multiply into it, so light through a yellow pane and a blue one lands green, and lit fragments multiply the sun by it: a ruby pane lays a pink pool on the floor and clear glass casts its frame lines. The layer redraws only with its cascade (a still scene keeps it), but that redraw is real work while the sun or camera moves: keep it at `high` unless measured.
 
 ## Lens flare
 

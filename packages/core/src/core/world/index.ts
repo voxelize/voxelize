@@ -1070,6 +1070,8 @@ export class World<T = any> extends Scene implements NetIntercept {
   };
   /** Each see-through material's translucent-caster fork, made on first cast. */
   private readonly transmittanceForks = new WeakMap<Material, Material>();
+  /** Each glass material's fork for the camera's glass layer. */
+  private readonly glassLayerForks = new WeakMap<Material, Material>();
   private readonly translucentCasters: TranslucentCasterSource = {
     materialFor: (_object, material) => this.transmittanceForkOf(material),
   };
@@ -1748,6 +1750,26 @@ export class World<T = any> extends Scene implements NetIntercept {
       // green through); the layer keeps the nearest caster's depth.
       applyTransmittanceBlending(fork);
       this.transmittanceForks.set(material, fork);
+    }
+    return fork;
+  }
+
+  /**
+   * What a pane draws into the accumulation's glass layer with (the camera's
+   * counterpart of {@link transmittanceForkOf}): a fork of a glass block's
+   * blended material that multiplies what its texels let through into the
+   * pixel, on the scene's depth. Null for anything but glass drawn as panes.
+   */
+  private glassLayerForkOf(material: Material): Material | null {
+    if (!this.renderEffectsState.glass) return null;
+    if (!isChunkMaterial(material) || !material.isGlass) return null;
+    let fork = this.glassLayerForks.get(material) as ChunkMaterial | undefined;
+    if (!fork) {
+      fork = material.fork();
+      fork.setVariant({ transmittance: true, glass: false });
+      fork.name = `${material.name || "glass"} (glass layer)`;
+      applyTransmittanceBlending(fork, { isDepthTested: true });
+      this.glassLayerForks.set(material, fork);
     }
     return fork;
   }
@@ -9315,6 +9337,14 @@ export class World<T = any> extends Scene implements NetIntercept {
         // Water refracts what lies beyond it: glass, particles and farther
         // water behind its nearest face join the scene it reads before it
         // draws.
+        // Glass behind glass multiplies (yellow over blue shows green):
+        // the panes' forks draw a per-pixel product the panes then read.
+        transmittanceOf: (material) => this.glassLayerForkOf(material),
+        onTransmittance: (layer) => {
+          const uniforms = this.chunkRenderer.uniforms;
+          uniforms.glassLayer.value = layer ?? placeholderTexture("color");
+          uniforms.glassLayerReady.value = layer ? 1 : 0;
+        },
         separator: {
           depth: () => this.waterDepth.depthTexture,
           bias: WATER_DEPTH_BIAS_BLOCKS,

@@ -19,6 +19,7 @@ import {
   RenderTarget,
   Scene,
   SrcAlphaFactor,
+  type Texture,
 } from "three/webgpu";
 import { renderGroup, vec4 } from "three/tsl";
 import { describe, expect, it, vi } from "vitest";
@@ -518,5 +519,76 @@ describe("OrderIndependentTransparency render", () => {
     oit.render(fake.renderer, scene, camera, sceneTarget());
     // Behind, front, and back to all.
     expect(renderGroup.version - before).toBe(3);
+  });
+});
+
+describe("OrderIndependentTransparency glass layer", () => {
+  /** A scene with two panes and a cloud of smoke, the panes forked. */
+  function glassScene() {
+    const scene = new Scene();
+    const layers: (Texture | null)[] = [];
+    const paneA = blended();
+    const paneB = blended();
+    const smoke = blended();
+    const forks = new Map<Material, Material>([
+      [paneA, new MeshBasicNodeMaterial({ name: "pane A fork" })],
+      [paneB, new MeshBasicNodeMaterial({ name: "pane B fork" })],
+    ]);
+    const oit: OrderIndependentTransparency = new OrderIndependentTransparency(
+      scene,
+      defaultOrderIndependentTransparencyOptions,
+      {
+        transmittanceOf: (material) => forks.get(material) ?? null,
+        onTransmittance: (layer) => layers.push(layer),
+      },
+    );
+    const fake = fakeRenderer(() => oit);
+    for (const material of [paneA, paneB, smoke]) {
+      scene.add(new Mesh(new PlaneGeometry(), material));
+    }
+    return { oit, scene, fake, layers, forks, paneA, paneB, smoke };
+  }
+
+  it("draws the panes' forks, before the accumulation, into a layer on the scene's depth", () => {
+    const { oit, scene, fake, layers, forks } = glassScene();
+    const camera = new PerspectiveCamera(70, 2, 0.5, 400);
+    const target = sceneTarget();
+    oit.render(fake.renderer, scene, camera, target);
+
+    const forked = fake.draws.filter((draw) =>
+      [...forks.values()].includes(draw.material),
+    );
+    // Each pane once, with its fork, nothing else in that layer.
+    expect(forked).toHaveLength(2);
+    const layer = forked[0].target as RenderTarget;
+    expect(forked.every((draw) => draw.target === layer)).toBe(true);
+    expect(fake.draws.filter((draw) => draw.target === layer)).toHaveLength(2);
+    expect(layer.texture.name).toBe("glass-transmittance");
+    expect(layer.depthTexture).toBe(target.depthTexture);
+    expect(forked[0].mrt).toBeNull();
+    // Before anything accumulates, which reads it.
+    const firstAccumulated = fake.draws.findIndex(
+      (draw) => draw.phase === OIT_PHASE_ALL,
+    );
+    expect(firstAccumulated).toBeGreaterThan(fake.draws.indexOf(forked[1]));
+    expect(layers).toEqual([layer.texture]);
+  });
+
+  it("draws no layer, and says so, in a frame without panes", () => {
+    const { oit, scene, fake, layers, paneA, paneB } = glassScene();
+    paneA.visible = false;
+    paneB.visible = false;
+    for (const child of scene.children) {
+      const mesh = child as Mesh;
+      if (mesh.material === paneA || mesh.material === paneB) mesh.visible = false;
+    }
+    const camera = new PerspectiveCamera(70, 2, 0.5, 400);
+    oit.render(fake.renderer, scene, camera, sceneTarget());
+    expect(
+      fake.draws.some(
+        (draw) => (draw.target as RenderTarget | null)?.texture?.name === "glass-transmittance",
+      ),
+    ).toBe(false);
+    expect(layers).toEqual([null]);
   });
 });

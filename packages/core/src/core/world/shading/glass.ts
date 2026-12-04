@@ -290,7 +290,20 @@ export function glassPane(i: GlassPaneInputs): {
       .mul(fresnel.add(0.04)),
   );
 
-  const transmitted = behind.mul(transmitTint).mul(fresnel.oneMinus());
+  // Glass behind glass, or in front of it: the pixel's product of what
+  // every pane lets through (the accumulation's transmittance layer) over
+  // this pane's own share, so a yellow pane and a blue one each pass the
+  // scene as green. Without the layer this frame, the pane alone.
+  const own = glassTransmittance(i.albedo, i.alpha);
+  const others = vec3(1).toVar("glassOthers");
+  If(c.glassLayerReady.greaterThan(0.5), () => {
+    const layer = c.glassLayer.sample(screenUv).level(float(0)).rgb;
+    others.assign(clamp(layer.div(max(own, vec3(1e-3))), vec3(0), vec3(1)));
+  });
+  const transmitted = behind
+    .mul(transmitTint)
+    .mul(others)
+    .mul(fresnel.oneMinus());
   const pane = transmitted.add(reflection.mul(fresnel));
   const color = mix(pane, i.lit, frost)
     .add(i.lit.mul(filterAmount).mul(GLASS.stainedSheen))

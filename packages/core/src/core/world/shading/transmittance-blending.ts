@@ -25,11 +25,17 @@ import {
  *   (`faceTransmittance`) and the block filters exactly once.
  *
  * The layer clears to (1, 1, 1, 1): all light through, at the far end.
+ *
+ * `isDepthTested`: for a layer drawn on the scene's own depth (the camera's
+ * glass layer), so a pane behind a wall filters nothing.
  */
-export function applyTransmittanceBlending(material: Material) {
+export function applyTransmittanceBlending(
+  material: Material,
+  { isDepthTested = false }: { isDepthTested?: boolean } = {},
+) {
   material.transparent = false;
   material.depthWrite = false;
-  material.depthTest = false;
+  material.depthTest = isDepthTested;
   material.colorWrite = true;
   material.side = DoubleSide;
   material.blending = CustomBlending;
