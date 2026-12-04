@@ -81,8 +81,10 @@ export const DEFAULT_LENS_FLARE: LensFlareOptions = {
   rayStrength: 0.55,
   glowRadius: 0.12,
   glowStrength: 0.35,
-  ghostStrength: 0.18,
-  haloStrength: 0.06,
+  // Ghosts and the halo ring stay faint: a lens's own reflections, not
+  // the subject of the frame.
+  ghostStrength: 0.06,
+  haloStrength: 0.03,
   smoothing: 0.12,
   edgeMargin: 0.15,
 };
