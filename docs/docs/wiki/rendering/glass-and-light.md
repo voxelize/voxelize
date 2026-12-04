@@ -88,7 +88,7 @@ With `translucentShadows` on, each near shadow cascade gets a second map at half
 
 ## Lens Flare
 
-`LensFlareEffect(camera)` adds what a lens adds around a bright light: a starburst (screen-aligned spikes), a glow, a faint chromatic halo, and ghosts along the line from the light through the frame's centre. A one-pixel pass a frame tests the scene's depth on a ring around the light (sky where nothing was drawn) and its brightness there (a cloud dims it), eased over `smoothing` seconds. With the light behind the camera or off the frame, that pass is skipped and the fragment is a branch on one uniform.
+`LensFlareEffect(camera)` adds what a lens adds around a bright light: a starburst (screen-aligned spikes), a glow, a faint chromatic halo, and ghosts along the line from the light through the frame's centre. A one-pixel pass a frame tests the scene's depth on a ring around the light (sky where nothing was drawn) and the frame's colour there: a cloud dims it, and a pane of stained glass in front of the sun (blended, so the depth still reads sky) tints the whole flare its hue. It is eased over `smoothing` seconds. With the light behind the camera or off the frame, that pass is skipped and the fragment is a branch on one uniform.
 
 `world.getCelestialLight(lensFlare.light)` feeds it the disc the sky draws, its colour, and its beam: the direct share the weather lets through, squared daylight (the moon barely flares), faded out below the horizon.
 

@@ -34,7 +34,6 @@ import { Effect, type EffectInputs } from "../effect";
 import {
   depthInput,
   floatUniform,
-  luminance,
   textureInput,
   vec2Uniform,
   type FloatNode,
@@ -112,8 +111,9 @@ const scratch = new Vector4();
  * halo, and chromatic ghosts strung along the line from the light through
  * the frame's centre. Everything fades by how much of the light the scene
  * shows: a one-pixel pass a frame tests the scene's depth on a small ring
- * around the light (sky where nothing was drawn) and its brightness there
- * (a cloud dims it), eased over `smoothing` seconds so a leaf crossing the
+ * around the light (sky where nothing was drawn) and the frame's colour
+ * there (a cloud dims it; a pane of coloured glass, drawn without depth,
+ * tints it its hue), eased over `smoothing` seconds so a leaf crossing the
  * sun does not flicker it. With the light behind the camera or well off
  * the frame, that pass is skipped and the effect's whole fragment is a
  * branch on one uniform: it costs nothing until the sun is in view.
@@ -159,6 +159,8 @@ export class LensFlareEffect extends Effect {
   private readonly active = floatUniform(0);
   /** The light's colour times its beam and the edge fade. */
   private readonly tint: UniformNode<"vec3", Vector3>;
+  /** The light's colour over its strongest channel (its hue). */
+  private readonly lightHue: UniformNode<"vec3", Vector3>;
   private readonly rays: number;
 
   private readonly visibility: [RenderTarget, RenderTarget];
@@ -190,6 +192,7 @@ export class LensFlareEffect extends Effect {
     this.edgeMargin = o.edgeMargin;
     this.rays = Math.max(2, Math.round(o.rays / 2) * 2);
     this.tint = uniform(new Vector3()) as unknown as UniformNode<"vec3", Vector3>;
+    this.lightHue = uniform(new Vector3(1, 1, 1)) as unknown as UniformNode<"vec3", Vector3>;
 
     const target = (name: string) => {
       const t = new RenderTarget(1, 1, {
@@ -222,11 +225,18 @@ export class LensFlareEffect extends Effect {
       const frame = this.occlusionFrame.sample(
         clamp(this.sunUv, vec2(0), vec2(1)),
       ) as unknown as Vec4Node;
-      // A cloud over the disc dims the frame there.
-      const clear = smoothstep(0.35, 0.8, luminance(frame.rgb));
-      const now = open.div(OCCLUSION_TAPS).mul(clear);
-      const previous = (this.previousVisibility.sample(vec2(0.5)) as unknown as Vec4Node).r;
-      return vec4(mix(previous, now, this.blend), 0, 0, 1);
+      // What lies in front of the disc, by the frame there: a cloud dims
+      // it, and a pane of coloured glass (blended, so the depth still reads
+      // sky) passes its own hue. Brightness by the strongest channel, so a
+      // saturated pane is not taken for a cloud; hue against the light's
+      // own colour, so a setting sun is not tinted twice.
+      const peak = max(frame.r, max(frame.g, frame.b));
+      const clear = smoothstep(0.35, 0.8, peak);
+      const hue = frame.rgb.div(max(peak, float(1e-3)));
+      const filter = clamp(hue.div(max(this.lightHue, vec3(0.05))), vec3(0), vec3(1));
+      const now = filter.mul(open.div(OCCLUSION_TAPS).mul(clear));
+      const previous = (this.previousVisibility.sample(vec2(0.5)) as unknown as Vec4Node).rgb;
+      return vec4(mix(previous, now, this.blend), 1);
     })();
     this.occlusion = new QuadMesh(material);
   }
@@ -261,6 +271,8 @@ export class LensFlareEffect extends Effect {
     this.active.value = strength > 0.001 && context.depth ? 1 : 0;
     this.sunUv.value.set(u, v);
     this.tint.value.set(color.r * strength, color.g * strength, color.b * strength);
+    const peak = Math.max(color.r, color.g, color.b, 1e-3);
+    this.lightHue.value.set(color.r / peak, color.g / peak, color.b / peak);
     const { width, height } = input;
     this.aspect.value = width / Math.max(height, 1);
     if (this.active.value < 0.5 || !context.depth) {
@@ -307,7 +319,8 @@ export class LensFlareEffect extends Effect {
     return Fn(() => {
       const added = vec3(0).toVar("lensAdded");
       If(this.active.greaterThan(0.5), () => {
-        const seen = (this.visibilityInput.sample(vec2(0.5)).level(float(0)) as unknown as Vec4Node).r;
+        // How much of the light the scene lets through, per channel.
+        const seen = (this.visibilityInput.sample(vec2(0.5)).level(float(0)) as unknown as Vec4Node).rgb;
         const toSun = uv.sub(this.sunUv).mul(vec2(this.aspect, 1));
         const r = length(toSun);
         // The glow and the spikes about the light.

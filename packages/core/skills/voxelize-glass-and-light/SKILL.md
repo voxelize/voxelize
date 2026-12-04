@@ -92,7 +92,7 @@ With `renderEffects.translucentShadows`, see-through meshes in the two near casc
 
 ## Lens flare
 
-`new LensFlareEffect(camera)` adds a starburst, glow, chromatic halo and ghosts around the sun, faded by a one-pixel visibility pass (depth on a ring around the light, brightness for clouds). Feed it every frame with `world.getCelestialLight(lensFlare.light)`: the sky's disc, its colour, and a beam that follows the weather, daylight and the horizon. With the sun behind the camera or off the frame it skips its pass and is one uniform branch. `lensFlare.enabled = false` turns it off without a rebuild. It builds its pipeline in the first frame drawn, so warm the composer during load.
+`new LensFlareEffect(camera)` adds a starburst, glow, chromatic halo and ghosts around the sun, faded by a one-pixel visibility pass (depth on a ring around the light; the frame's colour there, so a cloud dims it and a stained pane in front of the sun tints it). Feed it every frame with `world.getCelestialLight(lensFlare.light)`: the sky's disc, its colour, and a beam that follows the weather, daylight and the horizon. With the sun behind the camera or off the frame it skips its pass and is one uniform branch. `lensFlare.enabled = false` turns it off without a rebuild. It builds its pipeline in the first frame drawn, so warm the composer during load.
 
 ## Half-float frame and tone map
 

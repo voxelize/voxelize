@@ -61,6 +61,27 @@ describe("LensFlareEffect", () => {
     expect(internals.blend.value).toBeCloseTo(1 - Math.exp(-0.05 / 0.12), 5);
   });
 
+  it("measures what lies before the light against the light's own hue", () => {
+    // The visibility pass divides the frame's hue at the light by this, so
+    // a setting sun is not tinted twice and a stained pane before it tints
+    // the flare by the pane alone.
+    const camera = lookingAt(new Vector3(0, 0.3, -1));
+    const flare = new LensFlareEffect(camera);
+    flare.light.direction.set(0, 0.3, -1).normalize();
+    flare.light.intensity = 1;
+    flare.light.color.setRGB(1, 0.6, 0.3);
+    const { renderer } = fakeRenderer();
+    flare.update(renderer, frame, { depth, delta: 1 / 60 });
+    const hue = (flare as unknown as { lightHue: { value: Vector3 } }).lightHue.value;
+    expect(hue.x).toBeCloseTo(1, 5);
+    expect(hue.y).toBeCloseTo(0.6, 5);
+    expect(hue.z).toBeCloseTo(0.3, 5);
+    // A dimmer light of the same colour has the same hue.
+    flare.light.color.setRGB(0.5, 0.3, 0.15);
+    flare.update(renderer, frame, { depth, delta: 1 / 60 });
+    expect(hue.y).toBeCloseTo(0.6, 5);
+  });
+
   it("builds its pass in the first frame drawn, sun or not", () => {
     const camera = lookingAt(new Vector3(0, 0, -1));
     const flare = new LensFlareEffect(camera);
