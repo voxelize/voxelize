@@ -1227,6 +1227,21 @@ impl Chunks {
         }
     }
 
+    /// Queue writes the world need not keep: marks a game lays and takes
+    /// back on its own, where losing one to a regenerated chunk costs
+    /// nothing (a print in soft ground that fades in minutes, a trodden
+    /// path). They are lit, sent and woken like any write. In a world that
+    /// does not save, a batch of nothing but these and generator output
+    /// leaves a clean chunk clean, as `update_generated_voxels` does, so a
+    /// chunk nobody is near can still be evicted, and a revisit regenerates
+    /// it without them; through `update_voxels` every chunk they touched
+    /// would be held in memory for the life of the world. In a world that
+    /// saves they are saved like any write. A chunk already holding a kept
+    /// edit stays dirty.
+    pub fn update_passing_voxels(&mut self, voxels: &[(Vec3<i32>, u32)]) {
+        self.update_generated_voxels(voxels);
+    }
+
     /// Whether this committed write is the generator's: the value queued by
     /// `update_generated_voxels` and not replaced by another write since.
     pub(crate) fn take_generated_write(&mut self, voxel: &Vec3<i32>, raw: u32) -> bool {
