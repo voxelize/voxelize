@@ -202,6 +202,12 @@ export class VoiceChat implements NetIntercept {
 
   private sink: VoiceSink | null = null;
 
+  /** The context the sink plays on, once there is one. */
+  private audioContext: AudioContext | null = null;
+
+  /** Stops a chat made by {@link createListener} following the one that made it. */
+  private stopFollowing: (() => void) | null = null;
+
   private capture: VoiceCapture | null = null;
 
   private encoder: VoiceEncoder | null = null;
@@ -636,8 +642,45 @@ export class VoiceChat implements NetIntercept {
     }
   };
 
+  /**
+   * A second voice chat that only listens, mixed into this one's output:
+   * for voices that reach the player some other way than through the world
+   * they stand in, such as another world seen through a portal. It is on,
+   * deafened and as loud as this chat whenever this chat is, never opens a
+   * microphone, and leaves the context's listener to this chat. Register it
+   * on the network those voices arrive on.
+   *
+   * @example
+   * ```ts
+   * const farVoices = voice.createListener();
+   * farNetwork.register(farVoices);
+   * ```
+   */
+  createListener(): VoiceChat {
+    const listener = new VoiceChat({
+      ...this.options,
+      managesListener: false,
+      audioContext: () => this.ensureAudioContext(),
+    });
+    const follow = () => {
+      const { isEnabled, isDeafened, volume } = this.state;
+      if (isEnabled && !listener.state.isEnabled) {
+        void listener.enable({ withMicrophone: false });
+      } else if (!isEnabled && listener.state.isEnabled) {
+        listener.disable();
+      }
+      listener.setDeafened(isDeafened);
+      listener.setVolume(volume);
+    };
+    follow();
+    listener.stopFollowing = this.subscribe(follow);
+    return listener;
+  }
+
   /** Close everything. The instance is not usable afterwards. */
   dispose() {
+    this.stopFollowing?.();
+    this.stopFollowing = null;
     this.generation += 1;
     this.stopCapture();
     this.dropStreams();
@@ -678,11 +721,8 @@ export class VoiceChat implements NetIntercept {
     if (this.options.createSink) {
       this.sink = this.options.createSink();
     } else {
-      const { audioContext, destination, managesListener } = this.options;
-      const context =
-        typeof audioContext === "function"
-          ? audioContext()
-          : audioContext ?? new AudioContext();
+      const { destination, managesListener } = this.options;
+      const context = this.ensureAudioContext();
       if (context.state === "suspended") void context.resume();
       this.sink = new WebAudioVoiceSink(context, {
         destination:
@@ -692,6 +732,16 @@ export class VoiceChat implements NetIntercept {
     }
     this.sink.setVolume(this.state.volume);
     return this.sink;
+  }
+
+  private ensureAudioContext(): AudioContext {
+    if (this.audioContext) return this.audioContext;
+    const { audioContext } = this.options;
+    this.audioContext =
+      typeof audioContext === "function"
+        ? audioContext()
+        : audioContext ?? new AudioContext();
+    return this.audioContext;
   }
 
   /** What the server is told: only a ready, unmuted microphone is live. */
