@@ -62,6 +62,13 @@ const OPERATORS: readonly ToneMapOperator[] = ["highlights", "agx", "aces", "neu
  * it is compressed) and before a grade (which works on what is shown). The
  * operator is part of the program; switch it with {@link setOperator},
  * which builds the pass again (once).
+ *
+ * @example
+ * ```ts
+ * const composer = new EffectComposer(renderer, { frameBufferType: HalfFloatType });
+ * const bloom = new BloomEffect({ isHdr: true }); // a half-float frame's bloom
+ * composer.addPass(new EffectPass(bloom, new ToneMapEffect({ operator: "highlights" }), grade));
+ * ```
  */
 export class ToneMapEffect extends Effect {
   readonly exposure: ReturnType<typeof floatUniform>;

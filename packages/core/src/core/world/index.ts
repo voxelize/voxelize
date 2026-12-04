@@ -1634,6 +1634,17 @@ export class World<T = any> extends Scene implements NetIntercept {
    * compiles the glass program; declared later, the block's materials are
    * rebuilt then. Without the accumulation (the sorted pipeline) nothing
    * changes. A block that is not see-through is left alone, and said so.
+   * The panes draw while `renderEffects.glass` is on ({@link setRenderEffects}).
+   *
+   * @example
+   * ```ts
+   * const world = new VOXELIZE.World({
+   *   orderIndependentTransparency: VOXELIZE.defaultOrderIndependentTransparencyOptions,
+   *   renderEffects: VOXELIZE.WORLD_QUALITY_PRESETS.medium,
+   * });
+   * world.setBlockGlass("Glass", {});
+   * world.setBlockGlass("Stained Pane", { tint: 1, refraction: 0.8 });
+   * ```
    */
   setBlockGlass(block: string | number, optics: Partial<GlassOptics> | null) {
     if (optics) {
@@ -1654,6 +1665,13 @@ export class World<T = any> extends Scene implements NetIntercept {
    * a beam: the direct share the weather lets through, squared daylight (so
    * the moon barely flares), faded out as the disc sinks below the horizon.
    * Writes into `into` and returns it.
+   *
+   * @example
+   * ```ts
+   * const lensFlare = new LensFlareEffect(camera); // @voxelize/postprocessing
+   * // Each frame, before the composer renders:
+   * world.getCelestialLight(lensFlare.light);
+   * ```
    */
   getCelestialLight<
     T extends { direction: Vector3; color: Color; intensity: number },
@@ -1680,9 +1698,18 @@ export class World<T = any> extends Scene implements NetIntercept {
   /**
    * Switches the world's optional rendering effects (`WorldRenderEffects`;
    * `WORLD_QUALITY_PRESETS` groups them by quality). Takes effect from the
-   * next frame and builds nothing: each is a uniform the chunk shading
-   * branches on, and the translucent shadow layer's maps are made or freed
-   * here.
+   * next frame. Each is a uniform the chunk shading branches on, so no
+   * chunk program is rebuilt; what a switch can build is what then draws in
+   * a new way, once: the glass blocks' blended pane layer when `glass` turns
+   * on, and the see-through materials' caster forks (and the layer's maps,
+   * made or freed here) when `translucentShadows` first does. Apply a new
+   * quality at a pause, such as a settings screen, not mid-play.
+   *
+   * @example
+   * ```ts
+   * world.setRenderEffects(VOXELIZE.WORLD_QUALITY_PRESETS.high);
+   * world.setRenderEffects({ translucentShadows: false });
+   * ```
    */
   setRenderEffects(effects: Partial<WorldRenderEffects>) {
     const wasGlass = this.renderEffectsState.glass;

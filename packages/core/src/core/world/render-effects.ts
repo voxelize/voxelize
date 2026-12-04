@@ -34,6 +34,15 @@ export const RENDER_QUALITIES: readonly RenderQuality[] = [
  * What each quality turns on in the world. `low` is the world as it drew
  * before these effects existed. The postprocessing package's
  * `POST_QUALITY_PRESETS` is the frame's half of the same setting.
+ *
+ * @example
+ * ```ts
+ * const quality = VOXELIZE.parseRenderQuality(params.get("graphics")) ?? "low";
+ * const world = new VOXELIZE.World({
+ *   orderIndependentTransparency: VOXELIZE.defaultOrderIndependentTransparencyOptions,
+ *   renderEffects: VOXELIZE.WORLD_QUALITY_PRESETS[quality],
+ * });
+ * ```
  */
 export const WORLD_QUALITY_PRESETS: Readonly<
   Record<RenderQuality, Readonly<WorldRenderEffects>>

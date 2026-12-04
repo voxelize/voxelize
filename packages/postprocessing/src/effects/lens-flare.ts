@@ -118,8 +118,17 @@ const scratch = new Vector4();
  * the frame, that pass is skipped and the effect's whole fragment is a
  * branch on one uniform: it costs nothing until the sun is in view.
  *
- * The host updates {@link light} every frame (the engine's world exposes
- * the sun's direction and beam: `World.sunLensLight`).
+ * The host updates {@link light} every frame (the engine's world writes
+ * the sun's direction, colour and beam into it: `World.getCelestialLight`).
+ *
+ * @example
+ * ```ts
+ * const lensFlare = new LensFlareEffect(camera);
+ * composer.addPass(new EffectPass(bloom, lensFlare, grade));
+ *
+ * // Each frame, before composer.render():
+ * world.getCelestialLight(lensFlare.light);
+ * ```
  */
 export class LensFlareEffect extends Effect {
   readonly intensity: ReturnType<typeof floatUniform>;

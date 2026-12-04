@@ -1,0 +1,104 @@
+---
+name: voxelize-glass-and-light
+description: Make a Voxelize game's glass, sunlight and sky read like a shader pack without costing frames at its default setting - glass blocks that refract the scene behind them, mirror the sky by Fresnel and filter it by their colour (World.setBlockGlass), stained glass that colours the sun's light on the floor (translucent sun shadows), a lens flare on the sun, half-float frames with a tone map, and one low/medium/high/ultra graphics setting over all of it. Use when adding glass, stained glass or windows, coloured light through glass, a sun flare or starburst, HDR or tone mapping, or a graphics quality setting, or when glass looks flat, stained glass casts no coloured light, or a quality step costs frames.
+library: "@voxelize/core"
+library_version: "3.0.0"
+sources:
+  - packages/core/src/core/world/render-effects.ts
+  - packages/core/src/core/world/shading/glass.ts
+  - packages/core/src/core/world/shading/shadows.ts
+  - packages/core/src/core/world/csm-renderer.ts
+  - packages/core/src/core/world/oit-covering.ts
+  - packages/core/src/core/world/index.ts
+  - packages/postprocessing/src/effects/lens-flare.ts
+  - packages/postprocessing/src/effects/tone-map.ts
+  - packages/postprocessing/src/effects/bloom.ts
+  - packages/postprocessing/src/quality.ts
+  - examples/client/src/main.ts
+  - docs/docs/wiki/rendering/glass-and-light.md
+---
+
+# Glass, sunlight and the lens in Voxelize
+
+Four optional effects, grouped into one quality setting. Each costs nothing while it is off, and `low` draws exactly as the engine did before they existed: same passes, same buffers, uniform branches that are not taken. A game ships `low` as its default until it has measured the next step on the hardware its players use.
+
+The worked version is `examples/client/src/main.ts` (`?graphics=low|medium|high|ultra`); the docs page is `docs/docs/wiki/rendering/glass-and-light.md`.
+
+## One setting, two halves
+
+The world's half is `renderEffects` (`WorldRenderEffects`); the frame's half comes from `@voxelize/postprocessing`.
+
+```ts
+import * as VOXELIZE from "@voxelize/core";
+import {
+  BloomEffect,
+  EffectComposer,
+  EffectPass,
+  LensFlareEffect,
+  POST_QUALITY_PRESETS,
+  ToneMapEffect,
+} from "@voxelize/postprocessing";
+import { HalfFloatType } from "three/webgpu";
+
+const quality = VOXELIZE.parseRenderQuality(params.get("graphics")) ?? "low";
+const post = POST_QUALITY_PRESETS[quality];
+
+const world = new VOXELIZE.World({
+  orderIndependentTransparency: VOXELIZE.defaultOrderIndependentTransparencyOptions,
+  renderEffects: VOXELIZE.WORLD_QUALITY_PRESETS[quality],
+});
+world.setBlockGlass("Glass", {}); // by name, before the registry loads
+
+const composer = new EffectComposer(renderer, post.hdr ? { frameBufferType: HalfFloatType } : {});
+const bloom = new BloomEffect({ isHdr: post.hdr });
+const lensFlare = post.lensFlare ? new LensFlareEffect(camera) : null;
+const toneMap = post.toneMap ? new ToneMapEffect({ operator: post.toneMap }) : null;
+composer.addPass(
+  new EffectPass(bloom, ...(lensFlare ? [lensFlare] : []), ...(toneMap ? [toneMap] : []), grade),
+);
+
+// Each frame, before composer.render():
+if (lensFlare) world.getCelestialLight(lensFlare.light);
+```
+
+| Quality | World | Frame |
+| --- | --- | --- |
+| `low` | as before | as before |
+| `medium` | glass panes | lens flare |
+| `high` | glass panes, translucent sun shadows | lens flare, half-float buffers, `highlights` tone map |
+| `ultra` | as `high` | as `high` |
+
+`world.setRenderEffects(...)` switches the world's half at run time. No chunk program is rebuilt, but what then draws in a new way builds once (the glass buckets' blended layer, the caster forks on the first translucent-shadow cast), so apply it at a pause such as a settings screen. The frame's buffers are made with the composer: a new frame quality applies on the next join.
+
+## Glass
+
+`world.setBlockGlass(name, optics)` makes a see-through block glass. It needs the order-independent accumulation (`orderIndependentTransparency`); with the sorted pipeline nothing changes. While `renderEffects.glass` is on, each glass face seen from the front:
+
+- refracts the scene behind it as a voxel-thick slab would (read from the scene target the water already uses, so nothing is copied), less for what lies far behind;
+- mirrors the sky dome by Schlick's Fresnel (4% head-on, all of it at grazing angles) and catches the sun as a sharp highlight;
+- filters what lies behind it by the hue of a saturated texel (stained glass turns the scene behind it red); pale texels (frame lines) keep the alpha-blended look.
+
+`GlassOptics` scales the physical defaults (`DEFAULT_GLASS_OPTICS`): `refraction`, `ior`, `reflection`, `tint`, `highlight`. Changing optics later builds nothing.
+
+Pitfalls:
+
+- A block that is not drawn see-through is left as it is, with a console warning naming it.
+- A connected block (`connected_frame` with `clear_interior` on the server) has no face inside its frame where blocks join: there is nothing there to refract or mirror. Give a window that should read as glass a full face.
+- WebGPU allows 16 sampled textures per fragment stage. See-through chunk programs sit at 13 and glass ones at 15; a texture added to the chunk shading breaks them with only a console GPU validation error.
+
+## Translucent sun shadows
+
+With `renderEffects.translucentShadows`, see-through meshes in the two near cascades draw into a half-resolution layer: the light their texels let through (a stained texel's colour, a frame line's grey) and their depth. Lit fragments multiply the sun by it, so a ruby pane lays a pink pool on the floor and clear glass casts its frame lines. The layer redraws only with its cascade (a still scene keeps it), but that redraw is real work while the sun or camera moves: keep it at `high` unless measured.
+
+## Lens flare
+
+`new LensFlareEffect(camera)` adds a starburst, glow, chromatic halo and ghosts around the sun, faded by a one-pixel visibility pass (depth on a ring around the light, brightness for clouds). Feed it every frame with `world.getCelestialLight(lensFlare.light)`: the sky's disc, its colour, and a beam that follows the weather, daylight and the horizon. With the sun behind the camera or off the frame it skips its pass and is one uniform branch. `lensFlare.enabled = false` turns it off without a rebuild. It builds its pipeline in the first frame drawn, so warm the composer during load.
+
+## Half-float frame and tone map
+
+`EffectComposer`'s `frameBufferType: HalfFloatType` keeps light past white for the bloom and the tone map (twice the frame's bandwidth). Build the bloom with `isHdr: true` (`BloomOptions`): a NaN or an infinite texel otherwise spreads through its mip chain and blacks out the frame. Put `ToneMapEffect` after the bloom and before a grade. Its operators (`ToneMapOperator`): `highlights`, the one the presets pick, is the identity up to a 0.9 knee with a soft shoulder above, so a look graded for 8 bits is unchanged; `agx`, `aces` and `neutral` are three's curves.
+
+## Proving it
+
+- Measure before you ship a default: frame time and GPU frame time at the game's default quality, the same scene, camera and render radius, with and without the change. A default that costs frames is a regression, whatever it looks like.
+- Look at it in the running game at golden hour: a stained pane's light on a pale floor, the sun through glass and over water, the sun in view for the flare, and once with the effects off (`world.setRenderEffects(VOXELIZE.WORLD_QUALITY_PRESETS.low)`) from the same pose.

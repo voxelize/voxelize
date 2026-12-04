@@ -60,7 +60,7 @@ if (lensFlare) world.getCelestialLight(lensFlare.light);
 | `high` | glass panes, translucent shadows | lens flare, half-float buffers, `highlights` tone map |
 | `ultra` | as `high` | as `high` |
 
-`world.setRenderEffects({ glass, translucentShadows })` switches the world's half at run time and builds nothing. The frame's buffers are made for the quality the composer was created with, so a host applies a new frame quality on its next join.
+`world.setRenderEffects({ glass, translucentShadows })` switches the world's half at run time. No chunk program is rebuilt (each effect is a uniform the chunk shading branches on); what a switch builds, once, is what then draws in a new way: the glass blocks' blended pane layer when `glass` turns on, the see-through materials' caster forks when `translucentShadows` first does. Apply it at a pause, such as a settings screen. The frame's buffers are made for the quality the composer was created with, so a host applies a new frame quality on its next join.
 
 ## Glass Panes
 
