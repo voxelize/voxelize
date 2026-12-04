@@ -32,7 +32,6 @@ import {
   Mesh,
   MeshBasicNodeMaterial,
   MeshStandardNodeMaterial,
-  NoBlending,
   Object3D,
   type PerspectiveCamera,
   Scene,
@@ -214,6 +213,7 @@ import {
   OrderIndependentTransparency,
 } from "./order-independent-transparency";
 import { DEFAULT_GLASS_OPTICS, type GlassOptics } from "./shading/glass";
+import { applyTransmittanceBlending } from "./shading/transmittance-blending";
 import {
   DEFAULT_WORLD_RENDER_EFFECTS,
   type WorldRenderEffects,
@@ -1744,12 +1744,9 @@ export class World<T = any> extends Scene implements NetIntercept {
       fork = material.fork();
       fork.setVariant({ transmittance: true, glass: false });
       fork.name = `${material.name || "see-through"} (transmittance)`;
-      fork.transparent = false;
-      fork.depthWrite = true;
-      fork.depthTest = true;
-      fork.colorWrite = true;
-      fork.blending = NoBlending;
-      fork.side = DoubleSide;
+      // Stacked casters multiply (a yellow pane behind a blue one lets
+      // green through); the layer keeps the nearest caster's depth.
+      applyTransmittanceBlending(fork);
       this.transmittanceForks.set(material, fork);
     }
     return fork;

@@ -1,0 +1,48 @@
+import {
+  CustomBlending,
+  DoubleSide,
+  MinEquation,
+  AddEquation,
+  OneFactor,
+  SrcColorFactor,
+  ZeroFactor,
+  type Material,
+} from "three/webgpu";
+
+/**
+ * How a see-through caster draws into a transmittance layer (the sun's
+ * translucent shadow map): it multiplies the light already let through by
+ * its own, per channel, and keeps the nearest caster's depth. Light through
+ * a yellow pane and then a blue one comes out green (yellow x blue), in
+ * whatever order they draw; a frame line greys it, a solid texel stops it.
+ *
+ * - colour: `dst * src` (src factor zero, dst factor src colour);
+ * - alpha (the caster's depth): `min(src, dst)`, the nearest caster, which
+ *   a receiver compares its own depth against;
+ * - no depth test or write among the casters themselves (every one of them
+ *   filters), both faces drawn: a ray crosses a block's two faces, so each
+ *   face passes the square root of its texel's transmittance
+ *   (`faceTransmittance`) and the block filters exactly once.
+ *
+ * The layer clears to (1, 1, 1, 1): all light through, at the far end.
+ */
+export function applyTransmittanceBlending(material: Material) {
+  material.transparent = false;
+  material.depthWrite = false;
+  material.depthTest = false;
+  material.colorWrite = true;
+  material.side = DoubleSide;
+  material.blending = CustomBlending;
+  material.blendEquation = AddEquation;
+  material.blendSrc = ZeroFactor;
+  material.blendDst = SrcColorFactor;
+  material.blendEquationAlpha = MinEquation;
+  material.blendSrcAlpha = OneFactor;
+  material.blendDstAlpha = OneFactor;
+  return material;
+}
+
+/** A transmittance a face passes, so a block's two faces pass `block`. */
+export function faceTransmittance(block: number) {
+  return Math.sqrt(Math.min(Math.max(block, 0), 1));
+}

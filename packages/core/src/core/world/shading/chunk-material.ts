@@ -32,6 +32,7 @@ import {
   screenUV,
   select,
   smoothstep,
+  sqrt,
   uniform,
   varyingProperty,
   vec2,
@@ -259,9 +260,10 @@ export type ChunkMaterialOptions = {
   glass?: boolean;
   /**
    * The light a see-through texel lets through the sun's translucent caster
-   * layer (`CSMRenderer.setTranslucentCasters`): rgb transmittance, written
-   * with depth, nothing lit. Holes are dropped; a solid texel lets nothing
-   * through.
+   * layer (`CSMRenderer.setTranslucentCasters`): rgb transmittance per
+   * face, multiplied into the layer with the nearest depth kept
+   * (`applyTransmittanceBlending`), nothing lit. Holes are dropped; a solid
+   * texel lets nothing through.
    */
   transmittance?: boolean;
 };
@@ -1521,10 +1523,13 @@ export class ChunkMaterial extends NodeMaterial {
   override setupOutput(builder: NodeBuilder, outputNode: Vec4Node) {
     if (this.variant.depthOnly) return outputNode;
     if (this.variant.transmittance) {
-      // The light let through, and this caster's depth in the cascade: the
-      // receiver compares its own against it (`sunTransmittance`).
+      // The light this face lets through, and its depth in the cascade.
+      // The layer multiplies casters together and keeps the nearest depth
+      // (`applyTransmittanceBlending`): a ray crosses a block's two faces,
+      // so each passes the square root and the block filters once, and a
+      // yellow pane behind a blue one lets green through.
       return vec4(
-        glassTransmittance(diffuseColor.rgb, diffuseColor.a),
+        sqrt(glassTransmittance(diffuseColor.rgb, diffuseColor.a)),
         fragmentDepth,
       );
     }

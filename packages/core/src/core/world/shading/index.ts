@@ -19,6 +19,7 @@ export * from "./noise";
 export * from "./shadows";
 export * from "./sky-fog";
 export * from "./surface-weather";
+export * from "./transmittance-blending";
 export * from "./types";
 export * from "./uniforms";
 export * from "./water-caustics";
