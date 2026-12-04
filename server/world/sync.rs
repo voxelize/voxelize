@@ -112,6 +112,21 @@ impl Handler<ClientJoinRequest> for SyncWorld {
     }
 }
 
+impl Handler<ObserverJoinRequest> for SyncWorld {
+    type Result = ();
+
+    fn handle(&mut self, msg: ObserverJoinRequest, _: &mut SyncContext<Self>) {
+        let _mailbox = MailboxTimer::start();
+        self.0.write().unwrap().add_observer(
+            &msg.member_id,
+            &msg.client_id,
+            &msg.sender,
+            &msg.portal,
+            msg.registry_digest.as_deref(),
+        );
+    }
+}
+
 impl Handler<ClientLeaveRequest> for SyncWorld {
     type Result = ();
 

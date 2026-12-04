@@ -138,6 +138,7 @@ impl ServerBuilder {
             session_authenticator: self.session_authenticator,
             registry,
             init_registry: Default::default(),
+            portal_directory: Default::default(),
 
             started: false,
 

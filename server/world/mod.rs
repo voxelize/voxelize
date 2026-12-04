@@ -18,6 +18,7 @@ mod messages;
 mod metadata;
 pub mod perf_toggles;
 mod physics;
+mod portals;
 mod profiler;
 mod registry;
 mod replication;
@@ -88,6 +89,11 @@ pub use lag_comp::*;
 pub use messages::*;
 pub use perf_toggles::{perf_toggle, perf_toggles, set_perf_toggle, PerfToggle, PerfToggleState};
 pub use physics::*;
+pub(crate) use portals::observer_member_id;
+pub use portals::{
+    ObserverComp, Portal, PortalDirectory, PortalEnd, PortalError, PortalFrame, PortalPose,
+    PORTALS_INIT_KEY, PORTAL_CROSSED_REPLY, PORTAL_CROSS_METHOD,
+};
 pub use registry::*;
 pub use replication::*;
 pub use shared_pools::{
@@ -117,9 +123,9 @@ pub type Transports = HashMap<String, WsSender>;
 mod accessors;
 mod client_body;
 mod dispatcher;
-mod handles;
 #[cfg(test)]
 mod eviction_tests;
+mod handles;
 mod inbound;
 #[cfg(test)]
 mod lag_comp_wiring_tests;
@@ -357,6 +363,19 @@ pub(crate) struct ClientJoinRequest {
     pub registry_digest: Option<String>,
 }
 
+/// Join a world as an observer at its end of `portal` (see `world::portals`).
+#[derive(ActixMessage)]
+#[rtype(result = "()")]
+pub(crate) struct ObserverJoinRequest {
+    /// The name the observer goes by in the world.
+    pub member_id: String,
+    /// The client behind it, as its INIT names it.
+    pub client_id: String,
+    pub sender: WsSender,
+    pub portal: String,
+    pub registry_digest: Option<String>,
+}
+
 #[derive(ActixMessage)]
 #[rtype(result = "()")]
 pub(crate) struct ClientLeaveRequest {
@@ -453,6 +472,7 @@ impl World {
         ecs.register::<JsonComp>();
         ecs.register::<MetadataComp>();
         ecs.register::<NameComp>();
+        ecs.register::<ObserverComp>();
         ecs.register::<PathComp>();
         ecs.register::<PositionComp>();
         ecs.register::<RewindEligibleComp>();
@@ -499,6 +519,7 @@ impl World {
         ecs.insert(ReplicatedStateBuffer::new());
         ecs.insert(StrandedPeerClaims::default());
         ecs.insert(VoiceRoom::default());
+        ecs.insert(PortalDirectory::default());
         ecs.insert(Profiler::new(Duration::from_secs_f64(0.001)));
         ecs.insert(EntityIDs::new());
         ecs.insert(WorldPerfMetrics::new());
@@ -573,6 +594,12 @@ impl World {
                     .build(),
                 ClientFilter::Direct(client_id.to_owned()),
             ));
+        });
+
+        // `PORTAL_CROSS_METHOD`, spelled out so a source scan of registered
+        // method names can read it.
+        world.set_method_handle("vox-builtin:portal-cross", |world, client_id, payload| {
+            world.cross_portal(client_id, payload);
         });
 
         // `CHAT_HISTORY_METHOD`, spelled out so a source scan of registered

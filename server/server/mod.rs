@@ -11,6 +11,10 @@ mod lifecycle;
 mod lifecycle_tests;
 mod messages;
 mod models;
+/// Portals through the server: linking checks, the observer JOIN and what it
+/// may send, and an observer socket becoming the player when it crosses.
+#[cfg(test)]
+mod portal_tests;
 /// Preload completion against a real `SyncWorld` actor: the completion check
 /// must only count in-bounds chunks, so a preload radius larger than the
 /// world bounds still finishes instead of leaving `preloading` true forever.
@@ -35,7 +39,7 @@ use actix::{fut::wrap_future, Actor, ActorFutureExt, Addr, AsyncContext, Context
 use futures_util::future::join_all;
 use hashbrown::{HashMap, HashSet};
 use indicatif::{MultiProgress, ProgressBar, ProgressStyle};
-use log::{info, warn};
+use log::{error, info, warn};
 use nanoid::nanoid;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -50,12 +54,13 @@ use crate::{
     errors::AddWorldError,
     perf,
     world::{
-        check_protocol, Chunks, ClientPreferencesPatch, InboundStateBuffer, MethodGuard,
-        MethodIndex, MotionProtocol, Registry, SharedInitRegistry, World,
-        PROTOCOL_MISMATCH_CLOSE_CODE, PROTOCOL_VERSION,
+        check_protocol, observer_member_id, Chunks, ClientPreferencesPatch, InboundStateBuffer,
+        MethodGuard, MethodIndex, MotionProtocol, ObserverJoinRequest, PortalDirectory, PortalEnd,
+        PortalError, Registry, SharedInitRegistry, World, PROTOCOL_MISMATCH_CLOSE_CODE,
+        PROTOCOL_VERSION,
     },
-    ClientJoinRequest, ClientLeaveRequest, ClientRequest, GetInfo, Preload, Prepare, RtcSenders,
-    SyncWorld, Tick, TransportJoinRequest, TransportLeaveRequest,
+    ClientJoinRequest, ClientLeaveRequest, ClientRequest, GetInfo, LogRateLimiter, Preload,
+    Prepare, RtcSenders, SyncWorld, Tick, TransportJoinRequest, TransportLeaveRequest,
 };
 
 pub use lifecycle::*;
@@ -359,6 +364,22 @@ pub struct OnJoinRequest {
     /// keep nothing, which get the full INIT as before.
     #[serde(default)]
     registry_digest: Option<String>,
+    /// Whether the socket plays in the world or only watches it through a
+    /// portal (see `world::portals`). Absent means a player.
+    #[serde(default)]
+    role: JoinRole,
+    /// The portal an observer watches through; its end must stand in
+    /// `world`.
+    #[serde(default)]
+    portal: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum JoinRole {
+    #[default]
+    Player,
+    Observer,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -569,6 +590,42 @@ pub struct Session {
     /// Verified identity, handed to the world on join so game code can read
     /// the session's claims from the `SessionIdentities` resource.
     pub identity: SessionIdentity,
+    /// Whether the socket plays in its world or watches it through a portal.
+    pub role: SessionRole,
+}
+
+/// What a socket is in the world it joined.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SessionRole {
+    Player,
+    /// Watches the world from its end of `portal`, as a member the world
+    /// names apart from the player behind it.
+    Observer {
+        portal: String,
+    },
+}
+
+impl Session {
+    pub fn is_player(&self) -> bool {
+        self.role == SessionRole::Player
+    }
+
+    /// The name the socket goes by inside its world.
+    pub fn member_id(&self) -> String {
+        match self.role {
+            SessionRole::Player => self.id.clone(),
+            SessionRole::Observer { .. } => observer_member_id(&self.id),
+        }
+    }
+}
+
+/// Whether an observer may send `data` to the world it watches: what it
+/// takes to keep its view filled (chunk interest, and its voice state so it
+/// can listen), and nothing that acts on the world.
+fn is_observer_message(data: &Message) -> bool {
+    data.r#type == MessageType::Load as i32
+        || data.r#type == MessageType::Unload as i32
+        || (data.r#type == MessageType::Voice as i32 && data.voices.is_empty())
 }
 
 /// A websocket server for Voxelize, holds all worlds data, and runs as a background
@@ -629,6 +686,9 @@ pub struct Server {
     /// The registry as INIT carries it, serialized once on the first join
     /// and shared by every world this server adds.
     init_registry: SharedInitRegistry,
+
+    /// Every linked portal, shared with every world this server adds.
+    portal_directory: PortalDirectory,
 
     /// Every registered client socket, pre-join and in-world, keyed by its
     /// connection token. One client id may hold several sockets, one per
@@ -733,6 +793,7 @@ impl Server {
         let registry = self.registry.clone();
         world.ecs_mut().insert(registry.clone());
         world.share_init_registry(&self.init_registry);
+        world.share_portal_directory(&self.portal_directory);
         world
             .ecs_mut()
             .write_resource::<Chunks>()
@@ -774,6 +835,70 @@ impl Server {
         );
 
         Ok(self.worlds.get_mut(&name).unwrap())
+    }
+
+    /// Links a frame in one world to a frame in another, both ways: a
+    /// player on either side of either frame sees the other world through
+    /// it and walks out of the same side of the other frame by walking into
+    /// this one. Both worlds must be added first and cut their chunks the
+    /// same way.
+    ///
+    /// ```no_run
+    /// # use voxelize::{PortalEnd, PortalFrame, Server};
+    /// # let mut server = Server::new().build();
+    /// server
+    ///     .add_portal(
+    ///         "gate",
+    ///         PortalEnd::new("meadow", PortalFrame::new([0.5, 66.5, 4.0], [0.0, -1.0], 3.0, 4.0)),
+    ///         PortalEnd::new("canyon", PortalFrame::new([10.5, 80.5, 0.0], [1.0, 0.0], 3.0, 4.0)),
+    ///     )
+    ///     .expect("the gate links");
+    /// ```
+    pub fn add_portal(&mut self, id: &str, a: PortalEnd, b: PortalEnd) -> Result<(), PortalError> {
+        if self.portal_directory.has_id(id) {
+            return Err(PortalError::DuplicateId {
+                portal: id.to_owned(),
+            });
+        }
+        for end in [&a, &b] {
+            if !self.worlds.contains_key(&end.world) {
+                return Err(PortalError::UnknownWorld {
+                    portal: id.to_owned(),
+                    world: end.world.clone(),
+                });
+            }
+            if let Some(reason) = end.frame.defect() {
+                return Err(PortalError::BadFrame {
+                    portal: id.to_owned(),
+                    world: end.world.clone(),
+                    reason,
+                });
+            }
+        }
+        if a.world == b.world {
+            return Err(PortalError::SameWorld {
+                portal: id.to_owned(),
+                world: a.world.clone(),
+            });
+        }
+        let is_same_shape = match (
+            self.world_entries.get(&a.world),
+            self.world_entries.get(&b.world),
+        ) {
+            (Some(ea), Some(eb)) => ea
+                .config_fingerprint
+                .has_chunk_shape_of(&eb.config_fingerprint),
+            _ => false,
+        };
+        if !is_same_shape {
+            return Err(PortalError::MismatchedWorlds {
+                portal: id.to_owned(),
+                worlds: [a.world.clone(), b.world.clone()],
+            });
+        }
+        info!("Portal {} links {} and {}", id, a.world, b.world);
+        self.portal_directory.link(id, a, b);
+        Ok(())
     }
 
     // /// Create a world in the server. Different worlds have different configurations, and can hold
@@ -850,9 +975,11 @@ impl Server {
                 .and_then(|token| self.sessions.get_mut(token))
                 .filter(|session| session.world.as_deref() == Some(data.text.as_str()));
             if let Some(session) = session {
+                let member_id = session.member_id();
                 session.world = None;
+                session.role = SessionRole::Player;
                 if let Some(world) = self.worlds.get_mut(&data.text) {
-                    world.do_send(ClientLeaveRequest { id: id.to_owned() });
+                    world.do_send(ClientLeaveRequest { id: member_id });
                 }
             }
 
@@ -919,13 +1046,33 @@ impl Server {
             }
         }
 
-        let world_name = session_token
+        let membership = session_token
             .as_deref()
             .and_then(|token| self.sessions.get(token))
-            .and_then(|session| session.world.clone());
-        let Some(world_name) = world_name else {
+            .and_then(|session| {
+                let world = session.world.clone()?;
+                Some((world, session.member_id(), session.is_player()))
+            });
+        let Some((world_name, member_id, is_player)) = membership else {
             return Some("You are not connected to a world!".to_owned());
         };
+        if !is_player && !is_observer_message(&data) {
+            static OBSERVER_LOG: LogRateLimiter = LogRateLimiter::new();
+            if let Some(suppressed) = OBSERVER_LOG.allow(5000) {
+                error!(
+                    "[portals] observer {} of world {} sent a {} message; an observer only loads \
+                     chunks and listens, so it is dropped (+{} similar line(s) suppressed)",
+                    id,
+                    world_name,
+                    MessageType::try_from(data.r#type)
+                        .map(|t| format!("{:?}", t))
+                        .unwrap_or_else(|_| data.r#type.to_string()),
+                    suppressed
+                );
+            }
+            return None;
+        }
+        let id = member_id.as_str();
 
         // Peer packets are latest-wins STATE, not events: stage them in the
         // world's inbound state buffer instead of its actor mailbox. The world
@@ -1029,7 +1176,9 @@ impl Server {
     fn member_token(&self, id: &str, world: &str) -> Option<String> {
         self.sessions
             .iter()
-            .find(|(_, session)| session.id == id && session.world.as_deref() == Some(world))
+            .find(|(_, session)| {
+                session.id == id && session.is_player() && session.world.as_deref() == Some(world)
+            })
             .map(|(token, _)| token.clone())
     }
 
@@ -1075,6 +1224,8 @@ impl Server {
         let id = id.as_str();
         let sender = session.sender.clone();
         let current_world = session.world.clone();
+        let current_member = session.member_id();
+        let was_player = session.is_player();
         let preferences = json
             .flat_preferences
             .merge(json.preferences.unwrap_or_default());
@@ -1116,7 +1267,11 @@ impl Server {
             }
         }
 
-        let is_replay = current_world.as_deref() == Some(json.world.as_str());
+        if json.role == JoinRole::Observer {
+            return self.on_observe(token, json);
+        }
+
+        let is_replay = was_player && current_world.as_deref() == Some(json.world.as_str());
         // Another socket of this id already in the target world: this one
         // takes its place there. Sockets of the id in other worlds stay.
         let replaced = if is_replay {
@@ -1191,12 +1346,12 @@ impl Server {
         }
 
         if let Some(old_world) = &current_world {
-            // Session is in a different world: switch atomically — leave the
-            // old world, then join below. The two messages share the
-            // target/source world mailboxes, so ordering per world is
-            // preserved.
+            // Session is in a different world, or watching this one through
+            // a portal: switch atomically — leave the old membership, then
+            // join below. The two messages share the target/source world
+            // mailboxes, so ordering per world is preserved.
             if let Some(old) = self.worlds.get_mut(old_world) {
-                old.do_send(ClientLeaveRequest { id: id.to_owned() });
+                old.do_send(ClientLeaveRequest { id: current_member });
             }
             info!(
                 "Client {} switching worlds: {} -> {}",
@@ -1217,6 +1372,86 @@ impl Server {
         });
         if let Some(session) = self.sessions.get_mut(token) {
             session.world = Some(json.world);
+            session.role = SessionRole::Player;
+        }
+        None
+    }
+
+    /// Handle a JOIN that only watches `json.world` from its end of
+    /// `json.portal`. Idempotent like [`Server::on_join`]; another socket of
+    /// the same id watching the same world is replaced, and an observer
+    /// takes no player's place in the world's join cap.
+    fn on_observe(&mut self, token: &str, json: OnJoinRequest) -> Option<String> {
+        let Some(portal) = json.portal else {
+            return Some(format!(
+                "An observer JOIN for world {} names no portal; pass the id of the portal it \
+                 looks through.",
+                json.world
+            ));
+        };
+        if self.portal_directory.portal(&json.world, &portal).is_none() {
+            return Some(format!(
+                "World {} has no end of portal {}; an observer joins the world a portal leads \
+                 to, under that portal's id.",
+                json.world, portal
+            ));
+        }
+        let Some(session) = self.sessions.get(token) else {
+            return Some("Session has no registration; reconnect before joining.".to_owned());
+        };
+        let id = session.id.clone();
+        let sender = session.sender.clone();
+        let current_world = session.world.clone();
+        let current_member = session.member_id();
+        let role = SessionRole::Observer {
+            portal: portal.clone(),
+        };
+        let is_replay = session.role == role && current_world.as_deref() == Some(&json.world);
+        let member_id = observer_member_id(&id);
+
+        if !is_replay {
+            let replaced = self
+                .sessions
+                .iter()
+                .find(|(other, session)| {
+                    other.as_str() != token
+                        && session.id == id
+                        && !session.is_player()
+                        && session.world.as_deref() == Some(&json.world)
+                })
+                .map(|(other, _)| other.clone());
+            if let Some(old) = replaced.and_then(|replaced| self.sessions.remove(&replaced)) {
+                info!(
+                    "Kicking duplicate observer of {} in world {}",
+                    id, json.world
+                );
+                let _ = old.sender.send(encode_message(
+                    &Message::new(&MessageType::Error)
+                        .text("Another session connected with your account.")
+                        .build(),
+                ));
+                if let Some(world) = self.worlds.get_mut(&json.world) {
+                    world.do_send(ClientLeaveRequest {
+                        id: member_id.clone(),
+                    });
+                }
+            }
+            if let Some(old) = current_world.and_then(|old| self.worlds.get_mut(&old)) {
+                old.do_send(ClientLeaveRequest { id: current_member });
+            }
+        }
+
+        let world = self.worlds.get_mut(&json.world).unwrap();
+        world.do_send(ObserverJoinRequest {
+            member_id,
+            client_id: id,
+            sender,
+            portal,
+            registry_digest: json.registry_digest,
+        });
+        if let Some(session) = self.sessions.get_mut(token) {
+            session.world = Some(json.world);
+            session.role = role;
         }
         None
     }
@@ -1263,6 +1498,7 @@ impl Server {
                     id: Some(id.clone()),
                     ..identity
                 },
+                role: SessionRole::Player,
             },
         );
 
@@ -1279,9 +1515,11 @@ impl Server {
             .is_some_and(|session| session.id == id)
         {
             let session = self.sessions.remove(token).unwrap();
-            if let Some(world_name) = session.world {
-                if let Some(world) = self.worlds.get_mut(&world_name) {
-                    world.do_send(ClientLeaveRequest { id: id.to_owned() });
+            if let Some(world_name) = &session.world {
+                if let Some(world) = self.worlds.get_mut(world_name) {
+                    world.do_send(ClientLeaveRequest {
+                        id: session.member_id(),
+                    });
                 }
             }
         } else if self.sessions.values().any(|session| session.id == id) {

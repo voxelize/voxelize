@@ -1,0 +1,67 @@
+{
+  "frames": {
+    "near": { "center": [0, 2, 0], "normal": [0, 0, 1], "width": 2, "height": 3 },
+    "farSame": { "center": [100, 10, 50], "normal": [0, 0, 1], "width": 2, "height": 3 },
+    "farQuarter": { "center": [100, 10, 50], "normal": [1, 0, 0], "width": 2, "height": 3 },
+    "farHalf": { "center": [100, 10, 50], "normal": [0, 0, -1], "width": 2, "height": 3 }
+  },
+  "transforms": [
+    {
+      "name": "same facing",
+      "from": "near",
+      "to": "farSame",
+      "position": [0.5, 2.5, 3],
+      "direction": [0, 0, -1],
+      "velocity": [1, 0, -4],
+      "expected": {
+        "position": [99.5, 10.5, 47],
+        "direction": [0, 0, 1],
+        "velocity": [-1, 0, 4]
+      }
+    },
+    {
+      "name": "turned a quarter",
+      "from": "near",
+      "to": "farQuarter",
+      "position": [0.5, 2.5, 3],
+      "direction": [0, 0, -1],
+      "velocity": [1, 0, -4],
+      "expected": {
+        "position": [97, 10.5, 50.5],
+        "direction": [1, 0, 0],
+        "velocity": [4, 0, 1]
+      }
+    },
+    {
+      "name": "turned a half",
+      "from": "near",
+      "to": "farHalf",
+      "position": [0.5, 2.5, 3],
+      "direction": [0, 0, -1],
+      "velocity": [1, 0, -4],
+      "expected": {
+        "position": [100.5, 10.5, 53],
+        "direction": [0, 0, -1],
+        "velocity": [1, 0, -4]
+      }
+    }
+  ],
+  "crossings": [
+    { "name": "through the front", "frame": "near", "from": [0, 2, 0.5], "to": [0, 2, -0.5], "crosses": true },
+    { "name": "through from behind", "frame": "near", "from": [0, 2, -0.5], "to": [0, 2, 0.5], "crosses": true },
+    { "name": "stops in the frame from behind", "frame": "near", "from": [0, 2, -0.5], "to": [0, 2, 0], "crosses": true },
+    { "name": "leaves from the frame", "frame": "near", "from": [0, 2, 0], "to": [0, 2, 0.5], "crosses": false },
+    { "name": "past the side edge from behind", "frame": "near", "from": [1.2, 2, -0.5], "to": [1.2, 2, 0.5], "crosses": false },
+    { "name": "stays behind", "frame": "near", "from": [0, 2, -2], "to": [0, 2, -0.1], "crosses": false },
+    { "name": "past the side edge", "frame": "near", "from": [1.2, 2, 0.5], "to": [1.2, 2, -0.5], "crosses": false },
+    { "name": "over the top edge", "frame": "near", "from": [0, 3.6, 0.5], "to": [0, 3.6, -0.5], "crosses": false },
+    { "name": "stops in the frame", "frame": "near", "from": [0, 2, 0.5], "to": [0, 2, 0], "crosses": true },
+    { "name": "slants out on the edge", "frame": "near", "from": [0.5, 2, 1], "to": [1.5, 2, -1], "crosses": true },
+    { "name": "stays in front", "frame": "near", "from": [0, 2, 2], "to": [0, 2, 0.1], "crosses": false }
+  ],
+  "distances": [
+    { "name": "in front of the middle", "frame": "near", "position": [0, 2, 1.2], "distance": 1.2 },
+    { "name": "beside the edge", "frame": "near", "position": [2, 2, 0], "distance": 1 },
+    { "name": "on the frame", "frame": "near", "position": [0.5, 1, 0], "distance": 0 }
+  ]
+}
