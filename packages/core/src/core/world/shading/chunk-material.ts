@@ -527,8 +527,10 @@ export class ChunkMaterial extends NodeMaterial {
   /**
    * A glass material's optics as its program reads them
    * (`packGlassOptics`): (refraction, ior, tint, highlight) and
-   * (reflection, -, -, -). Replaced, never changed in place: a narrow
-   * refresh compares the property by identity.
+   * (reflection, -, -, -). One pair shared with every fork (the texel
+   * split's halves, a GPU bucket's material), written in place: the narrow
+   * refresh holds a copy of a material reference's value and compares by
+   * value, so a change reaches every fork's next draw.
    */
   glassOpticsA = new Vector4();
   glassOpticsB = new Vector4();
@@ -681,11 +683,7 @@ export class ChunkMaterial extends NodeMaterial {
    * draw, so changing them builds nothing.
    */
   setGlassOptics(optics: import("./glass").GlassOptics) {
-    const a = new Vector4();
-    const b = new Vector4();
-    packGlassOptics(optics, a, b);
-    this.glassOpticsA = a;
-    this.glassOpticsB = b;
+    packGlassOptics(optics, this.glassOpticsA, this.glassOpticsB);
   }
 
   get kind(): ChunkMaterialKind {
@@ -801,8 +799,9 @@ export class ChunkMaterial extends NodeMaterial {
     this._gpuCasterPosition = null;
     this.cutsSolidTexels = source.cutsSolidTexels;
     this.solidTexelCut = source.solidTexelCut;
-    this.glassOpticsA = source.glassOpticsA.clone();
-    this.glassOpticsB = source.glassOpticsB.clone();
+    // Shared, not copied: optics set on the block reach every fork.
+    this.glassOpticsA = source.glassOpticsA;
+    this.glassOpticsB = source.glassOpticsB;
     // A GPU bucket's forks (its water's depth draws) read its sections too.
     this.drawsGpuSections = source.drawsGpuSections;
     return this;
