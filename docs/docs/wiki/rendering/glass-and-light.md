@@ -100,3 +100,5 @@ With `translucentShadows` on, each near shadow cascade gets a second map at half
 - `agx`, `aces`, `neutral`: three's AgX, ACES filmic and Khronos PBR Neutral curves.
 
 The chunk shading already fits its light per fragment, so an 8-bit frame needs no tone map; a half-float one keeps the sun, its glints on glass and water, and emissive cores past white for the bloom and the shoulder.
+
+With half-float buffers, build the bloom with `new BloomEffect({ ..., isHdr: true })`. A half-float frame keeps what an 8-bit one clamps on write: a NaN (a 0/0 upstream) or an infinite texel (light past half float's 65504) would go down the bloom's mip chain and come back up over every pixel, blacking out the frame. `isHdr` makes the bloom's input finite (`finiteColor`) and caps it at 64; off, the bloom builds exactly as before.
