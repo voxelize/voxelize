@@ -14,6 +14,7 @@ import {
 import { raycast } from "@voxelize/raycast";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import {
+  BackSide,
   Box3,
   BatchedMesh,
   BufferAttribute,
@@ -223,6 +224,7 @@ import {
   DEFAULT_GLASS_OPTICS,
   GLASS,
   type GlassOptics,
+  isVolumeGlass,
   meanGlassTexel,
 } from "./shading/glass";
 import { applyTransmittanceBlending } from "./shading/transmittance-blending";
@@ -1096,6 +1098,15 @@ export class World<T = any> extends Scene implements NetIntercept {
   private readonly transmittanceForks = new WeakMap<Material, Material>();
   /** Each glass material's fork for the camera's glass layer. */
   private readonly glassLayerForks = new WeakMap<Material, Material>();
+  /** Each volume glass material's exit fork (`volumeExitOf`). */
+  private readonly glassVolumeExitForks = new WeakMap<Material, Material>();
+  /**
+   * See-through blocks declared glass that dim the light through them
+   * (`lightAttenuation` above 0, not standalone): they keep their own
+   * material (`hasCustomBlockMaterial`), not the shared cutouts, so their
+   * glass draws.
+   */
+  private readonly glassOwnMaterialIds = new Set<number>();
   private readonly translucentCasters: TranslucentCasterSource = {
     materialFor: (_object, material) => this.transmittanceForkOf(material),
   };
@@ -1851,6 +1862,31 @@ export class World<T = any> extends Scene implements NetIntercept {
   }
 
   /**
+   * A volume glass material's exit fork (`GlassOptics.volume`): its back
+   * faces, depth only, for the order-independent transparency's volume
+   * pass. Null for anything else, and while glass is off.
+   */
+  private glassVolumeExitForkOf(material: Material): Material | null {
+    if (!this.renderEffectsState.glass) return null;
+    if (!isChunkMaterial(material) || !material.isGlass) return null;
+    if (material.glassOpticsB.z <= 0) return null;
+    let fork = this.glassVolumeExitForks.get(material) as
+      | ChunkMaterial
+      | undefined;
+    if (!fork) {
+      fork = material.fork();
+      fork.setVariant({ depthOnly: true, glass: false });
+      fork.name = `${material.name || "glass"} (volume exit)`;
+      fork.side = BackSide;
+      fork.transparent = false;
+      fork.depthWrite = true;
+      fork.depthTest = true;
+      this.glassVolumeExitForks.set(material, fork);
+    }
+    return fork;
+  }
+
+  /**
    * What a pane draws into the accumulation's glass layer with (the camera's
    * counterpart of {@link transmittanceForkOf}): a fork of a glass block's
    * blended material that multiplies what its texels let through into the
@@ -1968,21 +2004,36 @@ export class World<T = any> extends Scene implements NetIntercept {
         );
         continue;
       }
-      // A see-through block that dims the light through it (or stands alone,
-      // as leaves do) draws with the shared cutouts, never with its own
-      // material: declared glass, it would silently draw as before.
+      // A see-through block that dims the light through it draws, declared
+      // glass, with its own material: a pane (no depth written, light
+      // through it cast by the sun's translucent layer, not as a solid
+      // shadow). Its dimming stays what the light floods with. One that
+      // stands alone (as leaves do) draws with the shared cutouts: declared
+      // glass, it would silently draw as before, so it is said.
+      const dimsAsPane =
+        !!optics &&
+        block.isSeeThrough &&
+        !block.isFluid &&
+        !block.transparentStandalone &&
+        block.lightAttenuation > 0;
+      if (dimsAsPane) this.glassOwnMaterialIds.add(block.id);
+      else this.glassOwnMaterialIds.delete(block.id);
       if (
         optics &&
         !this.hasCustomBlockMaterial(block.id) &&
         sharedCutoutMaterialKeyFor(block) !== null
       ) {
         console.warn(
-          `[glass] "${block.name}" draws with the shared cutouts (lightAttenuation > 0 or transparentStandalone), not as glass; it stays as it is`,
+          `[glass] "${block.name}" draws with the shared cutouts (transparentStandalone), not as glass; it stays as it is`,
         );
         continue;
       }
       const isGlass = optics !== null;
       if (optics) material.setGlassOptics(optics);
+      applyPaneDrawing(material, {
+        dimsAsPane,
+        isVolume: isVolumeGlass(optics),
+      });
       if (material.isGlass !== isGlass) {
         material.setVariant({ glass: isGlass });
         // A glass bucket always draws a blended layer (its clear texels).
@@ -6142,7 +6193,9 @@ export class World<T = any> extends Scene implements NetIntercept {
   }
 
   hasCustomBlockMaterial = (id: number) => {
-    return this.customMaterialBlockIds.has(id);
+    return (
+      this.customMaterialBlockIds.has(id) || this.glassOwnMaterialIds.has(id)
+    );
   };
 
   /**
@@ -9576,6 +9629,14 @@ export class World<T = any> extends Scene implements NetIntercept {
           uniforms.glassLayer.value = layer ?? placeholderTexture("color");
           uniforms.glassLayerReady.value = layer ? 1 : 0;
         },
+        // A solid drawn as glass (ice): its back faces' depth ends the
+        // view's path through it.
+        volumeExitOf: (material) => this.glassVolumeExitForkOf(material),
+        onVolumeExit: (depth) => {
+          const uniforms = this.chunkRenderer.uniforms;
+          uniforms.glassVolumeExit.value = depth ?? placeholderTexture("depth");
+          uniforms.glassVolumeReady.value = depth ? 1 : 0;
+        },
         separator: {
           depth: () => this.waterDepth.depthTexture,
           bias: WATER_DEPTH_BIAS_BLOCKS,
@@ -11720,4 +11781,49 @@ export class World<T = any> extends Scene implements NetIntercept {
       );
     }
   }
+}
+
+type PaneDefaults = {
+  depthWrite: boolean;
+  skipShadow: boolean;
+  side: Material["side"];
+};
+
+/**
+ * How a block's own material draws as glass (`applyGlassDeclarations`). A
+ * block that dims the light through it was made a cutout (its depth
+ * written, a solid shadow cast); declared glass it draws as a pane: no
+ * depth written (the accumulation blends it), and the sun's translucent
+ * layer casts its light, so it is left out of the solid shadows. A volume
+ * (`GlassOptics.volume`) draws its front faces only: its back faces end the
+ * view's path through it (the volume pass) and are never drawn as faces.
+ * What the material was made with comes back once neither holds.
+ */
+function applyPaneDrawing(
+  material: ChunkMaterial,
+  { dimsAsPane, isVolume }: { dimsAsPane: boolean; isVolume: boolean },
+) {
+  const userData = material.userData as {
+    paneDefaults?: PaneDefaults;
+    skipShadow?: boolean;
+  };
+  const defaults = (userData.paneDefaults ??= {
+    depthWrite: material.depthWrite,
+    skipShadow: userData.skipShadow === true,
+    side: material.side,
+  });
+  const depthWrite = dimsAsPane ? false : defaults.depthWrite;
+  const skipShadow = dimsAsPane ? true : defaults.skipShadow;
+  const side = isVolume ? FrontSide : defaults.side;
+  if (
+    material.depthWrite === depthWrite &&
+    userData.skipShadow === skipShadow &&
+    material.side === side
+  ) {
+    return;
+  }
+  material.depthWrite = depthWrite;
+  userData.skipShadow = skipShadow;
+  material.side = side;
+  material.needsUpdate = true;
 }

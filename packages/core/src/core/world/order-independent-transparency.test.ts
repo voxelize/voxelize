@@ -592,3 +592,69 @@ describe("OrderIndependentTransparency glass layer", () => {
     expect(layers).toEqual([null]);
   });
 });
+
+describe("OrderIndependentTransparency volume pass", () => {
+  /** A scene with an ice block and a pane: only the ice is a volume. */
+  function volumeScene() {
+    const scene = new Scene();
+    const exits: (Texture | null)[] = [];
+    const ice = blended();
+    const pane = blended();
+    const exitFork = new MeshBasicNodeMaterial({ name: "ice exit" });
+    const oit: OrderIndependentTransparency = new OrderIndependentTransparency(
+      scene,
+      defaultOrderIndependentTransparencyOptions,
+      {
+        volumeExitOf: (material) => (material === ice ? exitFork : null),
+        onVolumeExit: (depth) => exits.push(depth),
+      },
+    );
+    const fake = fakeRenderer(() => oit);
+    for (const material of [ice, pane]) {
+      scene.add(new Mesh(new PlaneGeometry(), material));
+    }
+    return { oit, scene, fake, exits, ice, pane, exitFork };
+  }
+
+  it("draws the volumes' exit forks, before the accumulation, into a depth of their own", () => {
+    const { oit, scene, fake, exits, exitFork } = volumeScene();
+    const camera = new PerspectiveCamera(70, 2, 0.5, 400);
+    const target = sceneTarget();
+    oit.render(fake.renderer, scene, camera, target);
+
+    const forked = fake.draws.filter((draw) => draw.material === exitFork);
+    // The ice once, with its fork; the pane is no volume.
+    expect(forked).toHaveLength(1);
+    const exit = forked[0].target as RenderTarget;
+    expect(fake.draws.filter((draw) => draw.target === exit)).toHaveLength(1);
+    expect(exit.texture.name).toBe("glass-volume-exit");
+    // Its own depth, sized as the scene's, never the scene's own.
+    expect(exit.depthTexture).not.toBe(target.depthTexture);
+    expect([exit.width, exit.height]).toEqual([target.width, target.height]);
+    expect(forked[0].mrt).toBeNull();
+    const firstAccumulated = fake.draws.findIndex(
+      (draw) => draw.phase === OIT_PHASE_ALL,
+    );
+    expect(firstAccumulated).toBeGreaterThan(fake.draws.indexOf(forked[0]));
+    expect(exits).toEqual([exit.depthTexture]);
+    oit.dispose();
+  });
+
+  it("draws no exit depth, and says so, in a frame without volumes", () => {
+    const { oit, scene, fake, exits, ice } = volumeScene();
+    for (const child of scene.children) {
+      const mesh = child as Mesh;
+      if (mesh.material === ice) mesh.visible = false;
+    }
+    const camera = new PerspectiveCamera(70, 2, 0.5, 400);
+    oit.render(fake.renderer, scene, camera, sceneTarget());
+    expect(
+      fake.draws.some(
+        (draw) =>
+          (draw.target as RenderTarget | null)?.texture?.name ===
+          "glass-volume-exit",
+      ),
+    ).toBe(false);
+    expect(exits).toEqual([null]);
+  });
+});

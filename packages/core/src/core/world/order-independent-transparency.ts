@@ -26,6 +26,8 @@ import {
   type Camera,
   Color,
   CustomBlending,
+  DepthTexture,
+  FloatType,
   HalfFloatType,
   type Material,
   Mesh,
@@ -39,6 +41,7 @@ import {
   type PerspectiveCamera,
   QuadMesh,
   type Renderer,
+  RedFormat,
   RenderTarget,
   RGBAFormat,
   RGFormat,
@@ -324,6 +327,9 @@ export class OrderIndependentTransparency {
   /** Kept draws with their transmittance forks, for `drawTransmittance`. */
   private readonly transmitting: RecordedDraw[] = [];
   private transmittance: RenderTarget | null = null;
+  /** Kept draws with their volume exit forks, for `drawVolumeExit`. */
+  private readonly exiting: RecordedDraw[] = [];
+  private volumeExit: RenderTarget | null = null;
 
   constructor(
     /** The scene whose renders accumulate. */
@@ -367,6 +373,17 @@ export class OrderIndependentTransparency {
        */
       transmittanceOf?: (material: Material) => Material | null;
       onTransmittance?: (layer: Texture | null) => void;
+      /**
+       * A solid drawn as glass (ice). A blended material's exit fork: its
+       * back faces, depth only (null for anything that is not a volume).
+       * Where a frame's kept draws have any, they draw again with their
+       * forks, before the accumulation, into a depth of their own cleared
+       * to far: per pixel the nearest back face of the volumes in view,
+       * where the view's path through each solid ends. {@link onVolumeExit}
+       * gets that depth, or null for a frame without one.
+       */
+      volumeExitOf?: (material: Material) => Material | null;
+      onVolumeExit?: (depth: Texture | null) => void;
     } = {},
   ) {
     this.setWeights(options.weights);
@@ -577,6 +594,7 @@ export class OrderIndependentTransparency {
       if (this.blendedCount > 0) {
         this.stats.opened += 1;
         this.drawTransmittance(renderer, camera, target);
+        this.drawVolumeExit(renderer, camera, target);
         const accumulation = this.accumulationFor(target);
         const separatorDepth = this.hooks.separator?.depth() ?? null;
         if (separatorDepth) {
@@ -642,6 +660,7 @@ export class OrderIndependentTransparency {
   dispose() {
     this.releaseAccumulation();
     this.releaseTransmittance();
+    this.releaseVolumeExit();
     this.compositeMaterial.dispose();
     this.composite.geometry.dispose();
     this.marker.geometry.dispose();
@@ -971,6 +990,81 @@ export class OrderIndependentTransparency {
     layer.texture.name = "glass-transmittance";
     this.transmittance = layer;
     return layer;
+  }
+
+  /**
+   * The kept draws that are volumes (`volumeExitOf`), again, with their
+   * exit forks (back faces, depth only): into a depth of their own cleared
+   * to far, so per pixel the nearest back face of a volume in view is
+   * where the view's path through it ends. The scene's depth is not read:
+   * the panes clamp the path by it themselves. Skipped, and reported as
+   * null, in a frame with none.
+   */
+  private drawVolumeExit(
+    renderer: Renderer,
+    camera: Camera,
+    target: RenderTarget,
+  ) {
+    const exitOf = this.hooks.volumeExitOf;
+    const onVolumeExit = this.hooks.onVolumeExit;
+    if (!exitOf || !onVolumeExit) return;
+    let count = 0;
+    for (let i = 0; i < this.blendedCount; i++) {
+      const draw = this.blended[i];
+      const fork = exitOf(draw.material);
+      if (!fork) continue;
+      const kept = this.exiting[count];
+      if (kept) {
+        Object.assign(kept, draw);
+        kept.material = fork;
+      } else {
+        this.exiting.push({ ...draw, material: fork });
+      }
+      count += 1;
+    }
+    if (count === 0) {
+      onVolumeExit(null);
+      return;
+    }
+    const exit = this.volumeExitFor(target);
+    renderer.setRenderTarget(exit);
+    try {
+      this.replay(renderer, camera, this.exiting, count, {
+        color: true,
+        depth: true,
+      });
+    } finally {
+      renderer.setRenderTarget(target);
+      this.release(this.exiting, count);
+    }
+    onVolumeExit(exit.depthTexture);
+  }
+
+  /** The volumes' exit depth, sized as `target`. */
+  private volumeExitFor(target: RenderTarget) {
+    const current = this.volumeExit;
+    if (current?.width === target.width && current.height === target.height) {
+      return current;
+    }
+    current?.dispose();
+    const depthTexture = new DepthTexture(target.width, target.height, FloatType);
+    depthTexture.minFilter = NearestFilter;
+    depthTexture.magFilter = NearestFilter;
+    const exit = new RenderTarget(target.width, target.height, {
+      format: RedFormat,
+      type: UnsignedByteType,
+      depthBuffer: true,
+      depthTexture,
+    });
+    exit.texture.name = "glass-volume-exit";
+    this.volumeExit = exit;
+    return exit;
+  }
+
+  /** Frees the volumes' exit depth (its own, unlike the layers above). */
+  private releaseVolumeExit() {
+    this.volumeExit?.dispose();
+    this.volumeExit = null;
   }
 
   /** Frees the transmittance layer, never the depth texture it borrows. */

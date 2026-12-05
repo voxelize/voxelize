@@ -34,7 +34,7 @@ vi.mock("../../libs/workers/interval-worker?worker&inline", () => ({
   default: SilentWorker,
 }));
 
-import type { Material } from "three";
+import { BackSide, FrontSide, type Material } from "three";
 
 import { isChunkMaterial } from "./chunk-materials";
 import { defaultOrderIndependentTransparencyOptions } from "./order-independent-transparency";
@@ -91,6 +91,14 @@ const registry = () => ({
     lightAttenuation: 1,
   }),
   Ice: block(4, "Ice", { occludesFluid: true }),
+  // A world's see-through ice: it dims the light through it, as water does.
+  "Frost Ice": block(5, "Frost Ice", {
+    isSeeThrough: true,
+    isOpaque: false,
+    isTransparent: [true, true, true, true, true, true],
+    lightAttenuation: 2,
+    occludesFluid: true,
+  }),
 });
 
 const TALL = { chunkSize: 16, maxHeight: 512, subChunks: 16 };
@@ -300,8 +308,9 @@ describe("glass panes on: a glass bucket draws split", () => {
       orderIndependentTransparency: defaultOrderIndependentTransparencyOptions,
       renderEffects: { glass: true },
     });
-    // Leaves dim the light through them: they draw with the shared
-    // cutouts, never with their own material, so no glass reaches them.
+    // Leaves stand alone (the faces between them meshed): they draw with
+    // the shared cutouts, never with their own material, so no glass
+    // reaches them.
     world.setBlockGlass("Leaves", {});
     world.setBlockGlass("Glass", {});
     world.onMessage(init(registry(), TALL) as never);
@@ -312,5 +321,72 @@ describe("glass panes on: a glass bucket draws split", () => {
     const leaves = world.getBlockByName("Leaves");
     const own = leaves && world.chunkRenderer.materials.get(`${leaves.id}`);
     if (own && isChunkMaterial(own)) expect(own.isGlass).toBe(false);
+  });
+
+  it("draws a see-through block that dims the light as glass, with its own material, as a pane", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const world = new World({
+      orderIndependentTransparency: defaultOrderIndependentTransparencyOptions,
+      renderEffects: { glass: true },
+    });
+    world.setBlockGlass("Frost Ice", { ior: 1.31 });
+    world.onMessage(init(registry(), TALL) as never);
+    await world.initialize();
+    const said = warn.mock.calls.map((call) => String(call[0]));
+    expect(said.some((line) => line.includes('"Frost Ice"'))).toBe(false);
+    const ice = world.getBlockByName("Frost Ice")!;
+    // Its own bucket, not the shared cutouts'.
+    expect(world.hasCustomBlockMaterial(ice.id)).toBe(true);
+    const own = world.chunkRenderer.materials.get(`${ice.id}`);
+    expect(own && isChunkMaterial(own) && own.isGlass).toBe(true);
+    if (!own || !isChunkMaterial(own)) return;
+    // A pane: no depth written, no solid shadow (the translucent layer
+    // casts its light); its dimming stays the light's.
+    expect(own.depthWrite).toBe(false);
+    expect(own.userData.skipShadow).toBe(true);
+    expect(ice.lightAttenuation).toBe(2);
+    // Undeclared, it draws as it was made again.
+    world.setBlockGlass("Frost Ice", null);
+    expect(world.hasCustomBlockMaterial(ice.id)).toBe(false);
+    expect(own.depthWrite).toBe(true);
+    expect(own.userData.skipShadow).toBe(false);
+  });
+
+  it("draws a volume's front faces only, and hands its back faces to the volume pass", async () => {
+    const world = new World({
+      orderIndependentTransparency: defaultOrderIndependentTransparencyOptions,
+      renderEffects: { glass: true },
+    });
+    world.setBlockGlass("Frost Ice", { volume: 0.9, veins: 0.5, glow: 0.3 });
+    world.setBlockGlass("Glass", {});
+    world.onMessage(init(registry(), TALL) as never);
+    await world.initialize();
+    const materialOf = (name: string) => {
+      const block = world.getBlockByName(name)!;
+      const material = world.chunkRenderer.materials.get(`${block.id}`);
+      if (!material || !isChunkMaterial(material)) throw new Error(name);
+      return material;
+    };
+    const ice = materialOf("Frost Ice");
+    const glass = materialOf("Glass");
+    expect(ice.side).toBe(FrontSide);
+    expect(ice.glassOpticsB.z).toBeCloseTo(0.9);
+    expect(ice.glassOpticsB.w).toBeCloseTo(0.5);
+    expect(ice.glassOpticsC.x).toBeCloseTo(0.3);
+    expect(glass.glassOpticsB.z).toBe(0);
+    const exitOf = (material: Material) =>
+      (
+        world as unknown as {
+          glassVolumeExitForkOf(material: Material): Material | null;
+        }
+      ).glassVolumeExitForkOf(material);
+    const exit = exitOf(ice);
+    expect(exit?.side).toBe(BackSide);
+    expect(exit?.depthWrite).toBe(true);
+    expect(exitOf(ice)).toBe(exit);
+    // A pane is no volume; with glass off, nothing is.
+    expect(exitOf(glass)).toBeNull();
+    world.setRenderEffects({ glass: false });
+    expect(exitOf(ice)).toBeNull();
   });
 });

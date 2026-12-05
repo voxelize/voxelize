@@ -190,6 +190,14 @@ export function createChunkUniforms() {
      */
     glassLayer: textureSlot("color"),
     glassLayerReady: worldUniform(0),
+    /**
+     * Per pixel, the nearest back face of the glass volumes in view
+     * (`GlassOptics.volume`: the order-independent transparency's volume
+     * pass), while `ready` is 1 this frame: where the view's path through
+     * a solid of ice ends. Read only by a volume's own panes.
+     */
+    glassVolumeExit: textureSlot("depth"),
+    glassVolumeReady: worldUniform(0),
     // Baked once per world, at construction: measured 20-30ms of CPU, in
     // the load phase, shared by every fluid material.
     waterNormalMap: textureSlot(

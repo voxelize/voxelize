@@ -545,14 +545,15 @@ export class ChunkMaterial extends NodeMaterial {
   solidTexelCut = 1;
   /**
    * A glass material's optics as its program reads them
-   * (`packGlassOptics`): (refraction, ior, tint, highlight) and
-   * (reflection, -, -, -). One pair shared with every fork (the texel
-   * split's halves, a GPU bucket's material), written in place: the narrow
-   * refresh holds a copy of a material reference's value and compares by
-   * value, so a change reaches every fork's next draw.
+   * (`packGlassOptics`): (refraction, ior, tint, highlight), (reflection,
+   * smooth, volume, veins) and (glow, -, -, -). Shared with every fork
+   * (the texel split's halves, a GPU bucket's material), written in place:
+   * the narrow refresh holds a copy of a material reference's value and
+   * compares by value, so a change reaches every fork's next draw.
    */
   glassOpticsA = new Vector4();
   glassOpticsB = new Vector4();
+  glassOpticsC = new Vector4();
   /**
    * The mean texel a smooth surface draws instead of its texels (linear
    * rgb, alpha): a smooth glass pane (`GlassOptics.smooth`) and the smooth
@@ -724,7 +725,12 @@ export class ChunkMaterial extends NodeMaterial {
    * draw, so changing them builds nothing.
    */
   setGlassOptics(optics: import("./glass").GlassOptics) {
-    packGlassOptics(optics, this.glassOpticsA, this.glassOpticsB);
+    packGlassOptics(
+      optics,
+      this.glassOpticsA,
+      this.glassOpticsB,
+      this.glassOpticsC,
+    );
   }
 
   get kind(): ChunkMaterialKind {
@@ -853,6 +859,7 @@ export class ChunkMaterial extends NodeMaterial {
     // Shared, not copied: optics set on the block reach every fork.
     this.glassOpticsA = source.glassOpticsA;
     this.glassOpticsB = source.glassOpticsB;
+    this.glassOpticsC = source.glassOpticsC;
     this.meanTexel = source.meanTexel;
     // A GPU bucket's forks (its water's depth draws) read its sections too.
     this.drawsGpuSections = source.drawsGpuSections;
@@ -1704,6 +1711,7 @@ export class ChunkMaterial extends NodeMaterial {
           sunExposure: lighting.sunExposure,
           opticsA: materialValue("glassOpticsA", "vec4"),
           opticsB: materialValue("glassOpticsB", "vec4"),
+          opticsC: materialValue("glassOpticsC", "vec4"),
           depth: c.glassDepth,
         });
         color.assign(pane.color);

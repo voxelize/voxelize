@@ -5,12 +5,15 @@ import {
   cameraViewMatrix,
   clamp,
   dot,
+  exp,
   float,
   floor,
   If,
+  length,
   max,
   min,
   mix,
+  mx_noise_float,
   normalize,
   pow,
   reflect,
@@ -65,6 +68,26 @@ export type GlassOptics = {
    * draws the texels.
    */
   smooth: number;
+  /**
+   * Above 0 the block is a solid of its kind, not a pane: ice, not window
+   * glass. It draws only its front faces, and how much of what lies behind
+   * comes through follows the view's path through the whole solid (to its
+   * nearest back face behind the pixel, or the scene if nearer), not one
+   * face's alpha: this much light is lost per block of path (Beer-Lambert),
+   * the rest scattered as the solid's own lit colour, so a thin edge is
+   * clear and a thick pillar milky. Its back faces feed the path (the
+   * volume pass of the order-independent transparency). 0 (the default)
+   * draws a pane as before.
+   */
+  volume: number;
+  /**
+   * With `volume`: faint veins inside the solid (0..1), ridges of a
+   * world-space noise read along the view's way in, so they never repeat
+   * block by block; they scatter a little more light.
+   */
+  veins: number;
+  /** With `volume`: a glow toward the solid's grazing rims (0..1). */
+  glow: number;
 };
 
 export const DEFAULT_GLASS_OPTICS: Readonly<GlassOptics> = Object.freeze({
@@ -74,6 +97,9 @@ export const DEFAULT_GLASS_OPTICS: Readonly<GlassOptics> = Object.freeze({
   tint: 1,
   highlight: 1,
   smooth: 0,
+  volume: 0,
+  veins: 0,
+  glow: 0,
 });
 
 /** The constants of the pane model below. */
@@ -128,19 +154,54 @@ export const GLASS = Object.freeze({
   highlightCore: 6,
   highlightSheenPower: 180,
   highlightSheen: 0.25,
+  /**
+   * A volume's path (`GlassOptics.volume`), clamped to this range in blocks:
+   * an edge seen through still scatters a little, and a path the volume
+   * pass cannot end (nothing behind) counts at most this.
+   */
+  volumePathMin: 0.1,
+  volumePathMax: 8,
+  /**
+   * How strongly a volume's hue absorbs over its path (an exponent per
+   * block on its colour over its peak): a long path through blue ice reads
+   * bluer, white ice stays white.
+   */
+  volumeAbsorb: 0.35,
+  /** The veins' noise, cycles per block: a broad web and a finer one. */
+  veinScale: 0.9,
+  veinFineScale: 2.6,
+  /** How thin a vein is (power on the noise's distance from its zero). */
+  veinSharpness: 10,
+  /** The light a vein scatters, at full `veins`. */
+  veinScatter: 0.45,
+  /** The rim glow's falloff (power of 1 - cos incidence). */
+  glowPower: 3,
 });
 
 /**
- * A material's glass values as the shader reads them: two vec4s,
- * (refraction, ior, tint, highlight) and (reflection, smooth, -, -).
+ * A material's glass values as the shader reads them: three vec4s,
+ * (refraction, ior, tint, highlight), (reflection, smooth, volume, veins)
+ * and (glow, -, -, -).
  */
 export function packGlassOptics(
   optics: GlassOptics,
   a: Vector4,
   b: Vector4,
+  c?: Vector4,
 ) {
   a.set(optics.refraction, optics.ior, optics.tint, optics.highlight);
-  b.set(optics.reflection, optics.smooth > 0.5 ? 1 : 0, 0, 0);
+  b.set(
+    optics.reflection,
+    optics.smooth > 0.5 ? 1 : 0,
+    Math.max(optics.volume ?? 0, 0),
+    Math.min(Math.max(optics.veins ?? 0, 0), 1),
+  );
+  c?.set(Math.min(Math.max(optics.glow ?? 0, 0), 1), 0, 0, 0);
+}
+
+/** Whether a glass declaration draws a solid (`GlassOptics.volume`). */
+export function isVolumeGlass(optics: Partial<GlassOptics> | null): boolean {
+  return (optics?.volume ?? 0) > 0;
 }
 
 /**
@@ -199,9 +260,13 @@ export type GlassPaneInputs = {
   shadow: FloatNode;
   /** The voxel's sunlight, 0..1: how open the face is to the sky. */
   sunExposure: FloatNode;
-  /** (refraction, ior, tint, highlight) and (reflection, -, -, -). */
+  /**
+   * (refraction, ior, tint, highlight), (reflection, smooth, volume, veins)
+   * and (glow, -, -, -) (`packGlassOptics`).
+   */
   opticsA: Vec4Node;
   opticsB: Vec4Node;
+  opticsC?: Vec4Node;
   /**
    * 1 for the depth pass (`renderEffects.glassDepth`): the tint deepens
    * with the view's path through the block, and a Fresnel rim of sky.
@@ -290,12 +355,71 @@ export function glassPane(i: GlassPaneInputs): {
     });
   }
 
-  // What lies behind, shifted as a slab one block thick shifts it.
   const screenUv = screenCoordinate
     .div(max(c.sceneTextureSize, vec2(1)))
     .toVar("glassScreenUv");
   const toZ = (depth: FloatNode) =>
     perspectiveDepthToViewZ(depth, c.waterDepthClip.x, c.waterDepthClip.y);
+
+  // A volume (`GlassOptics.volume`): the face of a solid of its kind, seen
+  // from its front only. Its back faces are drawn into the volume's exit
+  // depth (`glassVolumeExit`), so the view's path through the whole solid
+  // runs from this face to the nearest of them behind the pixel (or to the
+  // scene, if that is nearer). Beer-Lambert over that path: what lies
+  // behind comes through `exp(-volume * path)`, the rest is scattered as
+  // the solid's own lit colour (`frost`), and its hue absorbs a little per
+  // block. Faint veins of world-space noise, read halfway along the way
+  // in, scatter more; nothing repeats block by block.
+  const volume = i.opticsB.z;
+  const isVolume = volume.greaterThan(0);
+  If(isVolume, () => {
+    const path = glassPathLength(i.worldPosition, normal, viewDir).toVar(
+      "glassVolumePath",
+    );
+    If(c.glassVolumeReady.greaterThan(0.5), () => {
+      const exitZ = toZ(c.glassVolumeExit.sample(screenUv).level(float(0)).r);
+      const sceneZ = select(
+        c.sceneDepthReady.greaterThan(0.5),
+        toZ(c.sceneDepth.sample(screenUv).level(float(0)).r),
+        float(1e9),
+      );
+      // View-axis depths to a distance along this pixel's ray. Only a back
+      // face before the scene ends the path; a pixel with none (the solid
+      // pressed against the scene, or a silhouette's last texel the back
+      // faces missed) keeps its block's own path, never the way to the
+      // scene behind (a bright rim of milk along every outline).
+      const alongRay = length(toCamera).div(max(i.viewDepth, 1e-3));
+      If(exitZ.lessThan(sceneZ), () => {
+        path.assign(exitZ.sub(i.viewDepth).mul(alongRay));
+      });
+    });
+    path.assign(clamp(path, GLASS.volumePathMin, GLASS.volumePathMax));
+    const through = exp(volume.mul(path).negate());
+    const inside = i.worldPosition.sub(viewDir.mul(min(path, 1.5).mul(0.5)));
+    const ridge = (p: Vec3Node, sharpness: number) =>
+      pow(float(1).sub(abs(mx_noise_float(p))), sharpness);
+    const veins = ridge(inside.mul(GLASS.veinScale), GLASS.veinSharpness)
+      .mul(0.65)
+      .add(
+        ridge(
+          inside.mul(GLASS.veinFineScale).add(vec3(17.3, 5.1, 9.7)),
+          GLASS.veinSharpness + 4,
+        ).mul(0.35),
+      )
+      .mul(i.opticsB.w);
+    frost.assign(
+      clamp(through.oneMinus().add(veins.mul(GLASS.veinScatter)), 0, 1),
+    );
+    const peak = max(max(max(i.albedo.x, i.albedo.y), i.albedo.z), 0.05);
+    transmitTint.assign(
+      pow(
+        clamp(i.albedo.div(peak), vec3(1e-3), vec3(1)),
+        vec3(path.mul(GLASS.volumeAbsorb)),
+      ),
+    );
+  });
+
+  // What lies behind, shifted as a slab one block thick shifts it.
   const sampleUv = vec2(screenUv).toVar("glassSampleUv");
   If(i.opticsA.x.greaterThan(0).and(c.sceneDepthReady.greaterThan(0.5)), () => {
     const incident = viewDir.negate();
@@ -384,10 +508,20 @@ export function glassPane(i: GlassPaneInputs): {
     .mul(others)
     .mul(fresnel.oneMinus());
   const pane = transmitted.add(reflection.mul(fresnel));
+  // A volume's rims glow faintly toward grazing (`GlassOptics.glow`).
+  const glow = i.opticsC
+    ? select(isVolume, i.opticsC.x, float(0))
+    : float(0);
+  const rimGlow = pow(cosIncidence.oneMinus(), GLASS.glowPower).mul(glow);
   const color = mix(pane, i.lit, frost)
     .add(i.lit.mul(filterAmount).mul(GLASS.stainedSheen))
+    .add(mix(i.lit, reflection, 0.5).mul(rimGlow))
     .add(highlight);
-  const weight = max(i.alpha.mul(i.alpha), GLASS.clearWeight);
+  // A volume weighs in its pixel as much as it hides.
+  const weight = max(
+    max(i.alpha.mul(i.alpha), select(isVolume, frost, float(0))),
+    GLASS.clearWeight,
+  );
   return { color, weight };
 }
 
