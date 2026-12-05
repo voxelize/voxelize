@@ -43,6 +43,13 @@ pub struct BlockOverride {
     /// draws a joined wall's panes, so a glass shader has a surface there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connected_clear_interior: Option<bool>,
+    /// For a connected block with a clear interior: a texel of its texture
+    /// known to be clear (`ConnectedFrame::clear_texel`). The joined faces'
+    /// clear inside is then drawn as quads sampling only that texel: the
+    /// same look, and a surface for a glass shading, without the texture's
+    /// glints repeating on every block.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connected_clear_texel: Option<[u32; 2]>,
 }
 
 impl BlockOverride {
@@ -83,6 +90,11 @@ impl BlockOverride {
         self
     }
 
+    pub fn connected_clear_texel(mut self, texel: [u32; 2]) -> Self {
+        self.connected_clear_texel = Some(texel);
+        self
+    }
+
     /// Writes the override's fields into `block`.
     pub fn apply_to(&self, block: &mut Block) {
         if let Some(value) = self.is_see_through {
@@ -110,6 +122,11 @@ impl BlockOverride {
             (self.connected_clear_interior, block.connected.as_mut())
         {
             connected.clear_interior = value;
+        }
+        if let (Some(texel), Some(connected)) =
+            (self.connected_clear_texel, block.connected.as_mut())
+        {
+            connected.clear_texel = Some(texel);
         }
     }
 }

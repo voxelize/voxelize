@@ -128,6 +128,8 @@ type ConnectedFrame = {
   texelsPerBlock: number;
   clearInterior: boolean;
   interiorOneIn?: number;
+  /** A clear texel the joined clear inside samples (`clear_texel`). */
+  clearTexel?: [number, number] | null;
 };
 
 type WasmRegistry = {

@@ -43,6 +43,7 @@ fn frame(key: u32) -> ConnectedFrame {
         texels_per_block: 16,
         clear_interior: key != CLEAR,
         interior_one_in: if key == CLEAR { 0 } else { 3 },
+        clear_texel: None,
     }
 }
 

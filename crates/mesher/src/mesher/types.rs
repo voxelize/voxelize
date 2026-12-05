@@ -155,6 +155,15 @@ pub struct ConnectedFrame {
     /// inside its outline. A face nothing joins always keeps its own.
     #[serde(default = "every_interior")]
     pub interior_one_in: u32,
+    /// With a clear interior, a texel of the face texture known to be clear
+    /// (`[u, v]` in texels): where the clear inside is left undrawn, the
+    /// joined face draws it instead as quads that sample only this texel.
+    /// The sheet then has a surface everywhere, clear (an alpha-tested hole,
+    /// so it looks exactly as before), for a glass shading to refract and
+    /// mirror, and no glint repeats on it. `None` (the default) leaves the
+    /// clear inside undrawn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clear_texel: Option<[u32; 2]>,
 }
 
 fn every_interior() -> u32 {

@@ -24,6 +24,12 @@ export type BlockOverride = {
   occludesFluid?: boolean;
   /** For a connected block: whether a joined face's clear interior is left undrawn. */
   connectedClearInterior?: boolean;
+  /**
+   * For a connected block with a clear interior: a clear texel `[u, v]` of
+   * its texture; the joined faces' clear inside draws as quads sampling only
+   * it (a surface for the glass shading, no repeated glints).
+   */
+  connectedClearTexel?: [number, number];
 };
 
 /** INIT key the server writes a world's overrides under. */
@@ -88,6 +94,12 @@ export function overriddenBlock(block: Block, entry: BlockOverride): Block {
     .connected;
   if (entry.connectedClearInterior !== undefined && connected) {
     next.connected = { ...connected, clearInterior: entry.connectedClearInterior };
+  }
+  if (entry.connectedClearTexel !== undefined && connected) {
+    next.connected = {
+      ...(next.connected ?? connected),
+      clearTexel: [...entry.connectedClearTexel],
+    } as typeof connected;
   }
   return next;
 }
