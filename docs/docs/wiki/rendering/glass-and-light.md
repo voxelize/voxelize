@@ -13,6 +13,8 @@ Four optional effects, grouped into quality presets so a game can offer them as 
 | Lens flare | `LensFlareEffect` | a one-pixel pass and a few dozen operations per pixel, only while the sun is in view |
 | God rays | `GodRaysEffect` | two half-size passes (the sky around the sun, then a 24-step gather toward it), only while the sun is in view or near it |
 | Half-float frame + tone map | `EffectComposer({ frameBufferType: HalfFloatType })` + `ToneMapEffect` | twice the frame's bandwidth |
+| Translucent foliage (experimental, in no preset) | `renderEffects.foliage` | a few operations per lit cutout fragment, in a program built only while it is on |
+| Coloured torchlight (light filters) | `BlockBuilder::light_filter`, or a world's `BlockOverride` | none per frame: it runs where block light already floods, per edit |
 
 ## Presets
 
@@ -110,3 +112,29 @@ With `translucentShadows` on, each near shadow cascade gets a second map at half
 The chunk shading already fits its light per fragment, so an 8-bit frame needs no tone map; a half-float one keeps the sun, its glints on glass and water, and emissive cores past white for the bloom and the shoulder.
 
 With half-float buffers, build the bloom with `new BloomEffect({ ..., isHdr: true })`. A half-float frame keeps what an 8-bit one clamps on write: a NaN (a 0/0 upstream) or an infinite texel (light past half float's 65504) would go down the bloom's mip chain and come back up over every pixel, blacking out the frame. `isHdr` makes the bloom's input finite (`finiteColor`) and caps it at 64; off, the bloom builds exactly as before.
+
+## Coloured Torchlight
+
+Block light is flooded per channel (red, green, blue, 0-15) on the server and again by the client's light workers. A block's `light_filter: [r, g, b]` (`BlockBuilder::light_filter`; `Block.lightFilter` on the client) takes that many levels off each channel as light enters it, on top of the usual step. A ruby pane `[0, 6, 6]` lets red through; amber `[0, 2, 8]` and azure `[8, 3, 0]` in a row leave green in either order: a level taken off is a factor of light let through, so filters multiply. Sunlight is a single channel and is never filtered (the translucent sun shadows above colour the sun). Both propagators apply the same step (`filtered_light_level`, `LightUtils.filteredLightLevel`), and a pane swapped for another colour relights like a fresh flood.
+
+## A World's Own Blocks
+
+The server keeps one registry for all its worlds. A world that wants a block drawn differently declares overrides for itself before it is added:
+
+```rust title="Ice you can see into, a glass wall that draws its panes, coloured torchlight"
+world.set_block_overrides(vec![
+    BlockOverride::new("Ice").see_through().light_attenuation(1),
+    BlockOverride::new("Glass").connected_clear_interior(false),
+    BlockOverride::new("Ruby Glass").light_filter([0, 6, 6]),
+]);
+```
+
+The world meshes and lights with its changed copy, and its INIT carries the list (`blockOverrides`); the client applies it to copies of its registry entries before its materials and its mesh and light workers read them, so a local remesh matches the server's mesh. A host that preloads the registry (`world.preloadRegistry`) declares the same list first with `world.setBlockOverrides(list)`; a different list in the INIT is refused like another registry. Other worlds keep the blocks as registered.
+
+## Translucent Foliage (experimental)
+
+With `renderEffects.foliage` (in no preset), leaves, plants and tufts let the sun through: seen against a low sun a canopy glows in its own colour, a forward lobe toward the eye plus a diffuse share for a face lit from behind, gated by the leaf's own cascade shadow. It is a program variant of the shared cutout materials, built when the flag first turns on; with it off they build exactly as before.
+
+## Transparent Neighbours
+
+Which faces two transparent blocks keep where they meet, on the server's mesher and the client's wasm remesh alike, inside a chunk and across a chunk border: a kind against itself draws nothing between them (a cutout mass keeps both faces within its standalone depth); two different double-sided see-through blocks keep one face, the lower id's (two coplanar faces would fight over one depth where their solid texels write it); a cutout mass keeps its face over a pane's; water keeps its window face against a pane (faded head-on by the water shader) and loses it to a solid that occludes fluid, such as ice; an opaque block keeps its face and hides the see-through face pressed to it.

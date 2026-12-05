@@ -1,6 +1,6 @@
 ---
 name: voxelize-glass-and-light
-description: Make a Voxelize game's glass, sunlight and sky read like a shader pack without costing frames at its default setting - glass blocks that refract the scene behind them, mirror the sky by Fresnel and filter it by their colour (World.setBlockGlass; experimental, in no preset), stained glass that colours the sun's light on the floor (translucent sun shadows), a lens flare on the sun, half-float frames with a tone map, and one low/medium/high/ultra graphics setting over all of it. Use when adding glass, stained glass or windows, coloured light through glass, a sun flare or starburst, HDR or tone mapping, or a graphics quality setting, or when glass looks flat, stained glass casts no coloured light, or a quality step costs frames.
+description: Make a Voxelize game's glass, sunlight and sky read like a shader pack (stained glass that colours torchlight too, ice a world can make see-through, leaves that glow against the sun) without costing frames at its default setting - glass blocks that refract the scene behind them, mirror the sky by Fresnel and filter it by their colour (World.setBlockGlass; experimental, in no preset), stained glass that colours the sun's light on the floor (translucent sun shadows), a lens flare on the sun, half-float frames with a tone map, and one low/medium/high/ultra graphics setting over all of it. Use when adding glass, stained glass or windows, coloured light through glass, a sun flare or starburst, HDR or tone mapping, or a graphics quality setting, or when glass looks flat, stained glass casts no coloured light, or a quality step costs frames.
 library: "@voxelize/core"
 library_version: "3.0.0"
 sources:
@@ -9,6 +9,9 @@ sources:
   - packages/core/src/core/world/shading/shadows.ts
   - packages/core/src/core/world/csm-renderer.ts
   - packages/core/src/core/world/oit-covering.ts
+  - packages/core/src/core/world/block-overrides.ts
+  - packages/core/src/core/world/shading/foliage.ts
+  - packages/core/src/utils/light-utils.ts
   - packages/core/src/core/world/index.ts
   - packages/postprocessing/src/effects/lens-flare.ts
   - packages/postprocessing/src/effects/tone-map.ts
@@ -105,6 +108,25 @@ With `renderEffects.translucentShadows`, see-through meshes in the two near casc
 ## Half-float frame and tone map
 
 `EffectComposer`'s `frameBufferType: HalfFloatType` keeps light past white for the bloom and the tone map (twice the frame's bandwidth). Build the bloom with `isHdr: true` (`BloomOptions`): a NaN or an infinite texel otherwise spreads through its mip chain and blacks out the frame. Put `ToneMapEffect` after the bloom and before a grade. Its operators (`ToneMapOperator`): `highlights`, the one the presets pick, is the identity up to a 0.9 knee with a soft shoulder above, so a look graded for 8 bits is unchanged; `agx`, `aces` and `neutral` are three's curves.
+
+## Coloured torchlight through stained glass (light filters)
+
+Torchlight is voxel light: red, green and blue levels flooded per voxel on the server and again by the client's light workers. A block's `light_filter: [r, g, b]` (`BlockBuilder::light_filter`, client `Block.lightFilter`) takes that many levels off each channel as the light enters it, on top of the usual step. A ruby pane `[0, 6, 6]` passes red; amber `[0, 2, 8]` then azure `[8, 3, 0]` leave green in either order (levels taken off add, so filters multiply). Sunlight is one channel and is never filtered (the translucent sun shadows colour the sun). It costs no frame: it runs where light already floods, per edit. Declaring filters changes how a world is lit at every quality, so ship it as its own change with before/after stills.
+
+## A world's own blocks (block overrides)
+
+One server, one registry: a world that wants a block drawn another way declares `World::set_block_overrides(vec![BlockOverride::new("Ice").see_through().light_attenuation(1), ...])` before the server adds it. Its copy of the registry is changed (meshing, lighting, the mesher's copy), its INIT carries the list (`blockOverrides`), and the client applies the same list to its copy before materials and workers read a block, so a local remesh agrees with the server's mesh. Fields: `is_see_through`, `is_opaque`, `is_transparent`, `transparent_standalone`, `light_attenuation`, `light_filter`, `occludes_fluid`, `connected_clear_interior` (`false` draws a joined glass wall's panes, so the glass shader has a surface there). Other worlds keep the blocks as registered.
+
+- A host that preloads the registry (`preloadRegistry`) declares the same list first with `world.setBlockOverrides(list)`; a preloaded registry whose list differs from the INIT's is refused like another registry (`world-definition-changed`).
+- An ice block made see-through draws its translucent texels blended; declare it glass too (`setBlockGlass("Ice", { ior: 1.31 })`) for refraction and Fresnel.
+
+## Translucent foliage (experimental)
+
+`renderEffects: { foliage: true }` (in no preset) gives the shared cutout materials (leaves, plants, tufts) a program of their own that lets the sun through: seen against a low sun, a canopy glows in its own colour, gated by the leaf's cascade shadow and the translucent sun tint. Off, the cutouts build exactly as before (no new program key); switching it on builds that one program once.
+
+## Which faces a pair of transparent blocks keeps
+
+Pinned on both meshers (`crates/mesher/src/mesher/transparency_tests.rs`, `workers/transparency-parity.test.ts`), inside a chunk and across a border: a kind against itself draws nothing between (a cutout mass keeps both faces within its depth); two different double-sided see-through blocks keep exactly one face, the lower id's; a cutout mass keeps its face over a pane's; water keeps its window face against a pane and loses it to a solid that occludes fluid; an opaque neighbour keeps its face and hides the see-through one.
 
 ## Proving it
 

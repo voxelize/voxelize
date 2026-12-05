@@ -53,12 +53,17 @@ const postQuality = POST_QUALITY_PRESETS[graphicsQuality];
 // `?glass=1`: the experimental glass panes, in no preset.
 const isGlassOn =
   new URLSearchParams(window.location.search).get("glass") === "1";
+// `?foliage=1`: experimental translucent leaves (the sun through them), in
+// no preset.
+const isFoliageOn =
+  new URLSearchParams(window.location.search).get("foliage") === "1";
 
 const world = new VOXELIZE.World({
   textureUnitDimension: 8,
   renderEffects: {
     ...VOXELIZE.WORLD_QUALITY_PRESETS[graphicsQuality],
     glass: isGlassOn,
+    foliage: isFoliageOn,
   },
   // Sized for the local-lights benchmark scenes (10k registered emitters).
   localLights: { maxRegisteredLights: 12288 },
