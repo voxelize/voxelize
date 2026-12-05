@@ -18,6 +18,7 @@ describe("world quality presets", () => {
       translucentShadows: false,
       foliage: false,
       smoothWater: false,
+      glassDepth: false,
     });
   });
 
@@ -45,10 +46,11 @@ describe("world quality presets", () => {
     expect(WORLD_QUALITY_PRESETS.ultra.translucentShadows).toBe(true);
   });
 
-  it("keeps translucent foliage and smooth water out of every preset", () => {
+  it("keeps translucent foliage, smooth water and the glass depth pass out of every preset", () => {
     for (const quality of RENDER_QUALITIES) {
       expect(WORLD_QUALITY_PRESETS[quality].foliage).toBe(false);
       expect(WORLD_QUALITY_PRESETS[quality].smoothWater).toBe(false);
+      expect(WORLD_QUALITY_PRESETS[quality].glassDepth).toBe(false);
     }
   });
 

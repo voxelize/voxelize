@@ -1704,6 +1704,7 @@ export class ChunkMaterial extends NodeMaterial {
           sunExposure: lighting.sunExposure,
           opticsA: materialValue("glassOpticsA", "vec4"),
           opticsB: materialValue("glassOpticsB", "vec4"),
+          depth: c.glassDepth,
         });
         color.assign(pane.color);
         paneAlpha.assign(pane.weight.add(OIT_COVERING_ALPHA));

@@ -39,6 +39,16 @@ export type WorldRenderEffects = {
    * off, they build exactly as before.
    */
   smoothWater?: boolean;
+  /**
+   * Experimental, and on in no preset; needs `glass`. Glass panes draw
+   * their depth: a block's tint deepens with the view's path through it
+   * (Beer-Lambert, so a side seen edge-on reads deeper than one face-on),
+   * and every face mirrors a little sky, more toward its rim (Fresnel), so
+   * the faces of a glass cube read apart. A uniform branch in the glass
+   * pane program alone (built only for declared glass): a ray-box exit and
+   * a `pow` per glass pixel.
+   */
+  glassDepth?: boolean;
 };
 
 export type RenderQuality = "low" | "medium" | "high" | "ultra";
@@ -73,24 +83,28 @@ export const WORLD_QUALITY_PRESETS: Readonly<
     translucentShadows: false,
     foliage: false,
     smoothWater: false,
+    glassDepth: false,
   }),
   medium: Object.freeze({
     glass: false,
     translucentShadows: false,
     foliage: false,
     smoothWater: false,
+    glassDepth: false,
   }),
   high: Object.freeze({
     glass: false,
     translucentShadows: true,
     foliage: false,
     smoothWater: false,
+    glassDepth: false,
   }),
   ultra: Object.freeze({
     glass: false,
     translucentShadows: true,
     foliage: false,
     smoothWater: false,
+    glassDepth: false,
   }),
 });
 

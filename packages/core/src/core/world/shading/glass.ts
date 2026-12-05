@@ -1,10 +1,12 @@
 import {
+  abs,
   cameraPosition,
   cameraProjectionMatrix,
   cameraViewMatrix,
   clamp,
   dot,
   float,
+  floor,
   If,
   max,
   min,
@@ -16,6 +18,7 @@ import {
   screenCoordinate,
   select,
   smoothstep,
+  step,
   vec2,
   vec3,
   vec4,
@@ -93,6 +96,18 @@ export const GLASS = Object.freeze({
   colouredTo: 0.45,
   /** The share of a filtering texel's own lit colour kept over the filter. */
   stainedSheen: 0.15,
+  /**
+   * The depth pass (`renderEffects.glassDepth`): the path through a block
+   * the tint deepens over is clamped to this range, in blocks (a ray
+   * clipping an edge still tints a little; a grazing one at most this).
+   */
+  depthPathMin: 0.35,
+  depthPathMax: 2.5,
+  /** The sky every face mirrors at least, with the depth pass on. */
+  depthSkyFloor: 0.05,
+  /** The Fresnel rim's strength and falloff (power of 1 - cos incidence). */
+  depthRim: 0.35,
+  depthRimPower: 3,
   /** The texel alpha at and above which a texel lets no light through. */
   solidAlpha: 0.99,
   /** The weight a clear pane takes among the layers in its pixel. */
@@ -183,7 +198,38 @@ export type GlassPaneInputs = {
   /** (refraction, ior, tint, highlight) and (reflection, -, -, -). */
   opticsA: Vec4Node;
   opticsB: Vec4Node;
+  /**
+   * 1 for the depth pass (`renderEffects.glassDepth`): the tint deepens
+   * with the view's path through the block, and a Fresnel rim of sky.
+   */
+  depth?: FloatNode;
 };
+
+/**
+ * The view's path through the block behind a glass face, in blocks: from
+ * the face along the view to where the ray leaves the block's unit cell.
+ */
+export function glassPathLength(
+  worldPosition: Vec3Node,
+  normal: Vec3Node,
+  viewDir: Vec3Node,
+): FloatNode {
+  const dir = viewDir.negate();
+  const cell = floor(worldPosition.sub(normal.mul(0.5)));
+  // No axis divides by zero: a component too small to cross the cell
+  // takes a tiny one of its sign (the ray never leaves through that side).
+  const nonZero = (d: FloatNode) =>
+    select(
+      abs(d).lessThan(1e-4),
+      select(d.lessThan(0), float(-1e-4), float(1e-4)),
+      d,
+    );
+  const safe = vec3(nonZero(dir.x), nonZero(dir.y), nonZero(dir.z));
+  const far = cell.add(step(vec3(0), safe));
+  const t = far.sub(worldPosition).div(safe);
+  const exit = min(min(t.x, t.y), t.z);
+  return clamp(exit, GLASS.depthPathMin, GLASS.depthPathMax);
+}
 
 /**
  * A glass face drawn from the front while the blended layers accumulate: a
@@ -217,11 +263,28 @@ export function glassPane(i: GlassPaneInputs): {
 
   // A frame line (a pale texel) blends as it always has; a coloured texel
   // filters what lies behind it.
-  const { filterAmount, frost, transmitTint } = glassTexel(
-    i.albedo,
-    i.alpha,
-    i.opticsA.z,
-  );
+  const texel = glassTexel(i.albedo, i.alpha, i.opticsA.z);
+  const filterAmount = texel.filterAmount;
+  const frost = texel.frost.toVar("glassFrost");
+  const transmitTint = texel.transmitTint.toVar("glassTransmitTint");
+
+  // The depth pass: a block's tint deepens along the view's path through it
+  // (Beer-Lambert: the face-on block keeps its tint, a grazing path or a
+  // side seen edge-on reads deeper), and every face mirrors a little sky,
+  // more toward its rim, so the faces of a glass cube read apart.
+  if (i.depth) {
+    If(i.depth.greaterThan(0.5), () => {
+      const path = glassPathLength(i.worldPosition, normal, viewDir);
+      transmitTint.assign(pow(max(transmitTint, vec3(1e-4)), vec3(path)));
+      frost.assign(frost.oneMinus().pow(path).oneMinus());
+      const rim = pow(cosIncidence.oneMinus(), GLASS.depthRimPower).mul(
+        GLASS.depthRim,
+      );
+      fresnel.assign(
+        clamp(fresnel.add(rim.add(GLASS.depthSkyFloor).mul(i.opticsB.x)), 0, 1),
+      );
+    });
+  }
 
   // What lies behind, shifted as a slab one block thick shifts it.
   const screenUv = screenCoordinate

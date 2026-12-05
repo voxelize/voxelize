@@ -177,6 +177,12 @@ export function createChunkUniforms() {
      */
     glassPanes: worldUniform(1),
     /**
+     * 1 while glass panes draw their depth (`renderEffects.glassDepth`): the
+     * tint deepens with the path through the block (Beer-Lambert) and the
+     * faces catch a Fresnel rim of sky, so a glass cube's faces separate.
+     */
+    glassDepth: worldUniform(0),
+    /**
      * Per pixel, the product of what every pane in front of the scene lets
      * through (the accumulation's transmittance layer), while `ready` is 1
      * this frame: a pane filters what lies behind it by every pane in the

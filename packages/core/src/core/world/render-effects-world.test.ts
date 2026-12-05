@@ -277,6 +277,23 @@ describe("glass panes on: a glass bucket draws split", () => {
     expect(planOf(world, "Glass")).not.toBe("split");
   });
 
+  it("draws the glass depth pass only while glass panes draw", async () => {
+    const world = new World({
+      orderIndependentTransparency: defaultOrderIndependentTransparencyOptions,
+    });
+    world.onMessage(init(registry(), TALL) as never);
+    await world.initialize();
+    const { glassDepth } = world.chunkRenderer.uniforms;
+    expect(glassDepth.value).toBe(0);
+    // Asked for without the panes: nothing to deepen.
+    world.setRenderEffects({ glassDepth: true });
+    expect(glassDepth.value).toBe(0);
+    world.setRenderEffects({ glass: true });
+    expect(glassDepth.value).toBe(1);
+    world.setRenderEffects({ glassDepth: false });
+    expect(glassDepth.value).toBe(0);
+  });
+
   it("says so when a block declared glass draws with the shared cutouts", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const world = new World({
