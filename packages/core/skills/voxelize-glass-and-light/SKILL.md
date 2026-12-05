@@ -66,7 +66,7 @@ if (lensFlare) world.getCelestialLight(lensFlare.light);
 | --- | --- | --- |
 | `low` | as before | as before |
 | `medium` | as before | lens flare |
-| `high` | translucent sun shadows | lens flare, half-float buffers, `highlights` tone map |
+| `high` | translucent sun shadows | lens flare, god rays, half-float buffers, `highlights` tone map |
 | `ultra` | as `high` | as `high` |
 
 `world.setRenderEffects(...)` switches the world's half at run time. No chunk program is rebuilt, but what then draws in a new way builds once (the glass buckets' blended layer, the caster forks on the first translucent-shadow cast), so apply it at a pause such as a settings screen. The frame's buffers are made with the composer: a new frame quality applies on the next join.
@@ -97,6 +97,10 @@ With `renderEffects.translucentShadows`, see-through meshes in the two near casc
 ## Lens flare
 
 `new LensFlareEffect(camera)` adds a starburst, glow, chromatic halo and ghosts around the sun, faded by a one-pixel visibility pass (depth on a ring around the light; the frame's colour there, so a cloud dims it and a stained pane in front of the sun tints it). Feed it every frame with `world.getCelestialLight(lensFlare.light)`: the sky's disc, its colour, and a beam that follows the weather, daylight and the horizon. With the sun behind the camera or off the frame it skips its pass and is one uniform branch. `lensFlare.enabled = false` turns it off without a rebuild. It builds its pipeline in the first frame drawn, so warm the composer during load.
+
+## God rays
+
+`new GodRaysEffect(camera)` adds shafts of sunlight through gaps in trees, terrain and clouds: two half-size passes (the open sky around the sun, then a gather toward it) while the sun is near the view, nothing otherwise. Feed it like the flare, `world.getCelestialLight(godRays.light)`, and put it before the flare in the pass.
 
 ## Half-float frame and tone map
 

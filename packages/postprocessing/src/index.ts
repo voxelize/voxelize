@@ -16,6 +16,7 @@ export * from "./effect";
 export * from "./effect-pass";
 export * from "./effects/bloom";
 export * from "./effects/fxaa";
+export * from "./effects/god-rays";
 export * from "./effects/grade";
 export * from "./effects/lens-flare";
 export * from "./effects/overlay";

@@ -7,6 +7,7 @@ import {
   EffectComposer,
   EffectPass,
   FxaaEffect,
+  GodRaysEffect,
   LensFlareEffect,
   POST_QUALITY_PRESETS,
   SceneOverlayEffect,
@@ -1842,6 +1843,8 @@ const armOverlay = new SceneOverlayEffect(armScene, armCamera);
 // The sun through the lens, fed from the sky each frame, and the tone map
 // for a half-float frame (both free while off).
 const lensFlare = postQuality.lensFlare ? new LensFlareEffect(camera) : null;
+// Shafts of light before a low sun (high and up).
+const godRays = postQuality.godRays ? new GodRaysEffect(camera) : null;
 const toneMap = postQuality.toneMap
   ? new ToneMapEffect({ operator: postQuality.toneMap })
   : null;
@@ -1849,6 +1852,7 @@ composer.addPass(
   new EffectPass(
     new FxaaEffect(),
     new BlockOverlay(overlayEffect),
+    ...(godRays ? [godRays] : []),
     ...(lensFlare ? [lensFlare] : []),
     ...(toneMap ? [toneMap] : []),
     armOverlay,
@@ -1877,6 +1881,7 @@ const animate = (timestamp?: number) => {
   if (world.isInitialized && SHADOWS_ENABLED) {
     world.updateShaderLighting(camera, controls.object.position);
     if (lensFlare) world.getCelestialLight(lensFlare.light);
+    if (godRays) world.getCelestialLight(godRays.light);
     world.renderShadowMaps(renderer, collectShadowCasters());
   }
   composer.render(frameSeconds);

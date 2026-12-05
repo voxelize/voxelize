@@ -11,6 +11,7 @@ Four optional effects, grouped into quality presets so a game can offer them as 
 | Glass panes (experimental, in no preset) | `World.setBlockGlass` + `renderEffects.glass` | one or two extra reads of the scene, on glass pixels only, and one replay of the frame's pane draws while glass is in view |
 | Translucent sun shadows | `renderEffects.translucentShadows` | one caster pass per near cascade when the cascade redraws (a still scene keeps it), two reads per lit fragment in the near cascades |
 | Lens flare | `LensFlareEffect` | a one-pixel pass and a few dozen operations per pixel, only while the sun is in view |
+| God rays | `GodRaysEffect` | two half-size passes (the sky around the sun, then a 24-step gather toward it), only while the sun is in view or near it |
 | Half-float frame + tone map | `EffectComposer({ frameBufferType: HalfFloatType })` + `ToneMapEffect` | twice the frame's bandwidth |
 
 ## Presets
@@ -57,7 +58,7 @@ if (lensFlare) world.getCelestialLight(lensFlare.light);
 | --- | --- | --- |
 | `low` | as before | as before |
 | `medium` | as before | lens flare |
-| `high` | translucent shadows | lens flare, half-float buffers, `highlights` tone map |
+| `high` | translucent shadows | lens flare, god rays, half-float buffers, `highlights` tone map |
 | `ultra` | as `high` | as `high` |
 
 `world.setRenderEffects({ glass, translucentShadows })` switches the world's half at run time. No chunk program is rebuilt (each effect is a uniform the chunk shading branches on); what a switch builds, once, is what then draws in a new way: the glass blocks' blended pane layer when `glass` turns on, the see-through materials' caster forks when `translucentShadows` first does. Apply it at a pause, such as a settings screen. The frame's buffers are made for the quality the composer was created with, so a host applies a new frame quality on its next join.
@@ -94,6 +95,10 @@ With `translucentShadows` on, each near shadow cascade gets a second map at half
 `LensFlareEffect(camera)` adds what a lens adds around a bright light: a starburst (screen-aligned spikes), a glow, a faint chromatic halo, and ghosts along the line from the light through the frame's centre. A one-pixel pass a frame tests the scene's depth on a ring around the light (sky where nothing was drawn) and the frame's colour there: a cloud dims it, and a pane of stained glass in front of the sun (blended, so the depth still reads sky) tints the whole flare its hue. It is eased over `smoothing` seconds. With the light behind the camera or off the frame, that pass is skipped and the fragment is a branch on one uniform.
 
 `world.getCelestialLight(lensFlare.light)` feeds it the disc the sky draws, its colour, and its beam: the direct share the weather lets through, squared daylight (the moon barely flares), faded out below the horizon.
+
+## God Rays
+
+`GodRaysEffect(camera)` draws crepuscular rays: shafts of the sun's light through gaps in what stands before it. A half-size pass keeps the open sky around the sun (where the scene drew nothing, in the frame's own colour there, so a cloud dims it); a second gathers that sky along the line toward the sun at each pixel, fading along the way. The composite adds the shafts in the light's colour, fed like the flare: `world.getCelestialLight(godRays.light)`. With the sun behind the camera or well off the frame both passes are skipped. `enabled` turns it off without a rebuild; `intensity`, `length`, `decay` and `coreRadius` shape it.
 
 ## Tone Map
 

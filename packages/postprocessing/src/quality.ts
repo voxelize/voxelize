@@ -13,6 +13,11 @@ export type PostQualityPreset = {
   hdr: boolean;
   /** A `LensFlareEffect` on the sun: free while the sun is out of view. */
   lensFlare: boolean;
+  /**
+   * A `GodRaysEffect`: shafts of light through gaps before the sun. Two
+   * half-size passes while the sun is near the view; free otherwise.
+   */
+  godRays: boolean;
   /** A `ToneMapEffect` operator, or null for none (an 8-bit frame needs none). */
   toneMap: ToneMapOperator | null;
 };
@@ -41,8 +46,8 @@ export type PostQualityPreset = {
 export const POST_QUALITY_PRESETS: Readonly<
   Record<PostQuality, Readonly<PostQualityPreset>>
 > = Object.freeze({
-  low: Object.freeze({ hdr: false, lensFlare: false, toneMap: null }),
-  medium: Object.freeze({ hdr: false, lensFlare: true, toneMap: null }),
-  high: Object.freeze({ hdr: true, lensFlare: true, toneMap: "highlights" }),
-  ultra: Object.freeze({ hdr: true, lensFlare: true, toneMap: "highlights" }),
+  low: Object.freeze({ hdr: false, lensFlare: false, godRays: false, toneMap: null }),
+  medium: Object.freeze({ hdr: false, lensFlare: true, godRays: false, toneMap: null }),
+  high: Object.freeze({ hdr: true, lensFlare: true, godRays: true, toneMap: "highlights" }),
+  ultra: Object.freeze({ hdr: true, lensFlare: true, godRays: true, toneMap: "highlights" }),
 });
