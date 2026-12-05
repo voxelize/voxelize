@@ -530,6 +530,7 @@ fn block(id: u32, name: &str) -> Block {
         standalone_face_depth: 0,
         occludes_fluid: false,
         is_plant: false,
+        smooth_light: false,
         stack_group: 0,
         is_animated: false,
         faces: vec![],

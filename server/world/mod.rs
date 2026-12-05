@@ -224,6 +224,10 @@ pub struct World {
 
     extra_init_data: HashMap<String, serde_json::Value>,
 
+    /// This world's changes to the server's blocks ([`World::set_block_overrides`]),
+    /// applied to its copy of the registry when the server adds it.
+    block_overrides: Vec<BlockOverride>,
+
     /// The block registry exactly as the INIT packet carries it, serialized
     /// once on the first join and shared by every world of the server (see
     /// [`SharedInitRegistry`]). The registry is fixed when the server is built
@@ -543,6 +547,7 @@ impl World {
             transport_handle: None,
             command_handle: None,
             extra_init_data: HashMap::default(),
+            block_overrides: Vec::new(),
             init_registry: SharedInitRegistry::default(),
             items: None,
             addr: None,

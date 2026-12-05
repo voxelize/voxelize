@@ -547,6 +547,7 @@ fn full_block_diagonal_block() -> Block {
         standalone_face_depth: 0,
         occludes_fluid: false,
         is_plant: true,
+        smooth_light: false,
         stack_group: 0,
         is_animated: false,
         faces: vec![BlockFace::new(
@@ -1191,6 +1192,7 @@ fn upward_stair_face_samples_light_from_opaque_block_above() {
         standalone_face_depth: 0,
         occludes_fluid: false,
         is_plant: false,
+        smooth_light: false,
         stack_group: 0,
         is_animated: false,
         faces: vec![],
@@ -1221,6 +1223,7 @@ fn upward_stair_face_samples_light_from_opaque_block_above() {
         standalone_face_depth: 0,
         occludes_fluid: false,
         is_plant: false,
+        smooth_light: false,
         stack_group: 0,
         is_animated: false,
         faces: vec![],
@@ -1333,6 +1336,7 @@ fn plain_block(id: u32, name: &str) -> Block {
         standalone_face_depth: 0,
         occludes_fluid: false,
         is_plant: false,
+        smooth_light: false,
         stack_group: 0,
         is_animated: false,
         faces: vec![],
@@ -1491,6 +1495,7 @@ fn water_exposed_bit_marks_faces_touching_fluid_or_waterlogged_blocks() {
     };
     let seagrass = Block {
         is_plant: true,
+        smooth_light: false,
         is_waterloggable: true,
         is_see_through: true,
         is_transparent: [true; 6],
@@ -1861,6 +1866,7 @@ fn a_fluid_run_is_measured_down_from_its_surface() {
     };
     let kelp = Block {
         is_plant: true,
+        smooth_light: false,
         is_waterloggable: true,
         is_see_through: true,
         is_transparent: [true; 6],

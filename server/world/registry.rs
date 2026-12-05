@@ -46,6 +46,9 @@ pub struct LightPassInfo {
     pub is_opaque: bool,
     pub is_transparent: [bool; 6],
     pub light_attenuation: u8,
+    /// Torch-light levels taken off red, green and blue on entering the
+    /// block ([`Block::light_filter`]).
+    pub light_filter: [u8; 3],
     pub emits_torch_light: bool,
     pub red_light_level: u32,
     pub green_light_level: u32,
@@ -344,6 +347,26 @@ impl Registry {
         self.record_block(&block);
     }
 
+    /// Applies a world's block overrides ([`BlockOverride`]) to this copy of
+    /// the registry: each named block is changed and recorded again, so the
+    /// light table and the mesher's copy follow. Fails, changing nothing, on
+    /// a name the registry does not hold.
+    pub fn apply_overrides(&mut self, overrides: &[super::voxels::BlockOverride]) -> Result<(), String> {
+        let mut changed = Vec::with_capacity(overrides.len());
+        for entry in overrides {
+            let Some(block) = self.try_get_block_by_name(&entry.name) else {
+                return Err(format!("block override names an unknown block: {}", entry.name));
+            };
+            let mut block = block.clone();
+            entry.apply_to(&mut block);
+            changed.push(block);
+        }
+        for block in changed {
+            self.record_block(&block);
+        }
+        Ok(())
+    }
+
     /// Get a block reference by block name. Panics on unknown names, so it is
     /// only suitable for world-build/terrain paths where a typo should fail
     /// fast. Runtime paths fed by client input (method handlers, commands)
@@ -604,6 +627,7 @@ impl Registry {
             is_opaque: block.is_opaque,
             is_transparent: block.is_transparent,
             light_attenuation: block.light_attenuation,
+            light_filter: block.light_filter,
             emits_torch_light: block.is_light
                 || block.red_light_level > 0
                 || block.green_light_level > 0

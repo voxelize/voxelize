@@ -144,12 +144,18 @@ describe("Peers.collectShadowCasters", () => {
     for (let n = 0; n < 256; n++) message(join(`peer-${n}`));
 
     const scratch: Object3D[] = [];
-    const start = performance.now();
-    for (let frame = 0; frame < 1000; frame++) {
-      scratch.length = 0;
-      peers.collectShadowCasters(scratch);
+    // The best of three passes: a pass the host's other work interrupted
+    // measures the host, not the walk (one pass read 252 ms on a machine
+    // also compiling Rust), while an O(n^2) walk is slow every time.
+    let elapsed = Number.POSITIVE_INFINITY;
+    for (let pass = 0; pass < 3; pass++) {
+      const start = performance.now();
+      for (let frame = 0; frame < 1000; frame++) {
+        scratch.length = 0;
+        peers.collectShadowCasters(scratch);
+      }
+      elapsed = Math.min(elapsed, performance.now() - start);
     }
-    const elapsed = performance.now() - start;
     expect(scratch).toHaveLength(257);
     // 1,000 frames × 257 roots; generous CI bound (~0.25 ms/frame).
     expect(elapsed).toBeLessThan(250);

@@ -27,6 +27,7 @@ import {
 
 import { Effect, type EffectInputs } from "../effect";
 import {
+  finiteColor,
   floatUniform,
   luminance,
   textureInput,
@@ -48,6 +49,15 @@ export type BloomOptions = {
   radius: number;
   /** Mip levels of the blur, each half the size of the one before. */
   levels: number;
+  /**
+   * For a half-float frame (`EffectComposer`'s `frameBufferType:
+   * HalfFloatType`): light past `BLOOM_INPUT_LIMIT` blooms as that much and
+   * a NaN or infinite texel as none. An 8-bit frame clamps on write and
+   * holds neither; in half float one such pixel, carried down the mip chain,
+   * reaches every pixel of the frame and blacks it out. Off by default,
+   * where it would only cost.
+   */
+  isHdr: boolean;
 };
 
 const DEFAULT_BLOOM: BloomOptions = {
@@ -56,9 +66,13 @@ const DEFAULT_BLOOM: BloomOptions = {
   intensity: 1,
   radius: 0.85,
   levels: 8,
+  isHdr: false,
 };
 
 type BlurLevel = { target: RenderTarget; storage: StorageTexture };
+
+/** The brightest light (linear) the bloom takes from a half-float frame. */
+const BLOOM_INPUT_LIMIT = 64;
 
 /** Threads a side of a compute level's workgroup. */
 const TILE = 8;
@@ -93,6 +107,7 @@ export class BloomEffect extends Effect {
   readonly smoothing: ReturnType<typeof floatUniform>;
   readonly intensity: ReturnType<typeof floatUniform>;
   readonly radius: ReturnType<typeof floatUniform>;
+  private readonly isHdr: boolean;
 
   private readonly luminanceTarget: RenderTarget;
   private readonly luminanceStorage: StorageTexture;
@@ -122,6 +137,7 @@ export class BloomEffect extends Effect {
     this.smoothing = floatUniform(o.luminanceSmoothing);
     this.intensity = floatUniform(o.intensity);
     this.radius = floatUniform(o.radius);
+    this.isHdr = o.isHdr;
 
     const target = (name: string) => {
       const t = new RenderTarget(1, 1, {
@@ -173,12 +189,16 @@ export class BloomEffect extends Effect {
     );
   }
 
-  /** The frame's bright part: a luminance high pass. */
+  /**
+   * The frame's bright part: a luminance high pass (on a half-float frame,
+   * made finite first: see `BloomOptions.isHdr`).
+   */
   private highPass(read: Read, uv: Vec2Node): Vec4Node {
-    const texel = read(uv);
-    const raw = luminance(texel.rgb);
+    const texelRgb = read(uv).rgb;
+    const rgb = this.isHdr ? finiteColor(texelRgb, BLOOM_INPUT_LIMIT) : texelRgb;
+    const raw = luminance(rgb);
     const l = smoothstep(this.threshold, this.threshold.add(this.smoothing), raw).mul(raw);
-    return vec4(texel.rgb.mul(clamp(l, 0, 1)), l);
+    return vec4(rgb.mul(clamp(l, 0, 1)), l);
   }
 
   /**

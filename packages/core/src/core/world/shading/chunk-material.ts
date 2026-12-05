@@ -2,6 +2,7 @@ import {
   cameraFar,
   cameraNear,
   abs,
+  depth as fragmentDepth,
   attribute,
   batch,
   batchColor,
@@ -31,6 +32,7 @@ import {
   screenUV,
   select,
   smoothstep,
+  sqrt,
   uniform,
   varyingProperty,
   vec2,
@@ -43,6 +45,7 @@ import {
   type InstancedMesh,
   Matrix4,
   NodeMaterial,
+  type Node,
   type NodeBuilder,
   type Object3D,
   type Texture,
@@ -83,12 +86,20 @@ import {
 } from "./chunk-vertex";
 import { perspectiveDepthToViewZ } from "./conventions";
 import { markMaterialPropertyRead, narrowRefresh } from "./draw-refresh";
+import { OIT_COVERING_ALPHA, OIT_PHASE_IDLE } from "../oit-covering";
 import { farSeam } from "./far-seam";
+import { foliageTransmission } from "./foliage";
+import {
+  DEFAULT_GLASS_OPTICS,
+  glassPane,
+  glassTransmittance,
+  packGlassOptics,
+} from "./glass";
 import { lightConeShading } from "./light-cones";
 import { type LocalLightInputs, localLightShading } from "./local-lights";
 import { simplexNoise3Node } from "./noise";
 import { shadeSkyTint } from "./shade-tint";
-import { sunShadow } from "./shadows";
+import { sunShadow, sunTransmittance } from "./shadows";
 import { skyFog } from "./sky-fog";
 import { surfaceWeather } from "./surface-weather";
 import {
@@ -223,7 +234,10 @@ export type ChunkShadingInputs = {
 
 /** See {@link ChunkShadingInputs.blended}. */
 export type BlendedPassInputs = {
-  /** 0 all, 1 what lies behind the separating surface, 2 the rest. */
+  /**
+   * 0 all, 1 what lies behind the separating surface, 2 the rest; -1 in
+   * every render that is not an accumulation pass (`OIT_PHASE_IDLE`).
+   */
   phase: FloatNode;
   separatorDepth: { sample(uv: Vec2Node): { level(level: FloatNode): Vec4Node } };
   separatorBias: FloatNode;
@@ -238,6 +252,37 @@ export type ChunkMaterialOptions = {
    * stage that writes nothing but depth: the water's depth passes.
    */
   depthOnly?: boolean;
+  /**
+   * A see-through block declared glass (`World.setBlockGlass`): drawn from
+   * the front while blended layers accumulate, its faces refract the scene
+   * behind them, mirror the sky and catch the sun (`glassPane`), its clear
+   * texels included. Its own program; other see-through blocks pay nothing.
+   */
+  glass?: boolean;
+  /**
+   * The light a see-through texel lets through the sun's translucent caster
+   * layer (`CSMRenderer.setTranslucentCasters`): rgb transmittance per
+   * face, multiplied into the layer with the nearest depth kept
+   * (`applyTransmittanceBlending`), nothing lit. Holes are dropped; a solid
+   * texel lets nothing through.
+   */
+  transmittance?: boolean;
+  /**
+   * A cutout (leaves, grass, tufts) lets the sun through: seen against the
+   * light, its texels glow in their own colour, the way a leaf does held up
+   * to the sun (`foliageTransmission`). Off, the program is built without
+   * it. The world sets it on its shared cutout materials while
+   * `renderEffects.foliage` is on.
+   */
+  foliage?: boolean;
+  /**
+   * The water is shaded continuously in world space (`waterSurface`'s
+   * `isSmooth`) and draws its mean colour instead of its texture's texels:
+   * no 1/16-block step, no lattice repeated block by block. Off, the
+   * program is built without it. Set on fluid materials while
+   * `renderEffects.smoothWater` is on.
+   */
+  smoothWater?: boolean;
 };
 
 const vChunk = [0, 1, 2, 3, 4, 5, 6, 7].map((i) =>
@@ -313,6 +358,8 @@ type FragmentState = {
    * heavy steps are branched on this instead.
    */
   isKept: FloatNode | null;
+  /** A glass face drawn as a pane this fragment (`glassPane`), or null. */
+  isPane: Node<"bool"> | null;
   weatherRainHere: FloatNode;
   weatherFootprint: FloatNode;
   water: ReturnType<ReturnType<typeof waterSurface>["prepare"]> | null;
@@ -497,6 +544,22 @@ export class ChunkMaterial extends NodeMaterial {
   cutsSolidTexels = false;
   solidTexelCut = 1;
   /**
+   * A glass material's optics as its program reads them
+   * (`packGlassOptics`): (refraction, ior, tint, highlight) and
+   * (reflection, -, -, -). One pair shared with every fork (the texel
+   * split's halves, a GPU bucket's material), written in place: the narrow
+   * refresh holds a copy of a material reference's value and compares by
+   * value, so a change reaches every fork's next draw.
+   */
+  glassOpticsA = new Vector4();
+  glassOpticsB = new Vector4();
+  /**
+   * The mean texel a smooth surface draws instead of its texels (linear
+   * rgb, alpha): a smooth glass pane (`GlassOptics.smooth`) and the smooth
+   * water (`smoothWater`). Shared with every fork, written in place.
+   */
+  meanTexel = new Vector4(1, 1, 1, 0.5);
+  /**
    * Drawn by a GPU terrain bucket (`gpu-terrain-bucket.ts`): a vertex takes
    * its section's origin and reveal from the bucket's records by its
    * `sectionId`. A flag of its own, so such a material keys its own graph.
@@ -509,6 +572,10 @@ export class ChunkMaterial extends NodeMaterial {
     sway: ChunkSwayConstants | null;
     hooks: ChunkShadingHooks | null;
     depthOnly: boolean;
+    glass: boolean;
+    transmittance: boolean;
+    foliage: boolean;
+    smoothWater: boolean;
   };
   // What the build hands from one setup stage to the next. Underscored, so
   // three's material key (which skips `_` properties) reads a built and an
@@ -531,6 +598,7 @@ export class ChunkMaterial extends NodeMaterial {
     this.variant = ChunkMaterial.resolveVariant(options);
     this.applySway();
     this.hookValues = { ...(options.hooks?.values ?? {}) };
+    this.setGlassOptics(DEFAULT_GLASS_OPTICS);
     // Its lighting takes the light cones per pixel.
     markLightConesCovered(this);
     this.fog = false;
@@ -615,6 +683,10 @@ export class ChunkMaterial extends NodeMaterial {
       sway: options.sway ? { ...DEFAULT_CHUNK_SWAY, ...options.sway } : null,
       hooks: options.hooks ?? null,
       depthOnly: options.depthOnly === true,
+      glass: options.glass === true && options.kind === "seeThrough",
+      transmittance: options.transmittance === true,
+      foliage: options.foliage === true && options.kind === "cutout",
+      smoothWater: options.smoothWater === true && options.kind === "fluid",
     };
   }
 
@@ -624,8 +696,35 @@ export class ChunkMaterial extends NodeMaterial {
     sway: ChunkSwayConstants | null;
     hooks: ChunkShadingHooks | null;
     depthOnly: boolean;
+    glass: boolean;
+    transmittance: boolean;
+    foliage: boolean;
+    smoothWater: boolean;
   }> {
     return this.variant;
+  }
+
+  /** Whether this water is shaded continuously (see `smoothWater`). */
+  get isSmoothWater(): boolean {
+    return this.variant.smoothWater;
+  }
+
+  /** Whether this cutout lets the sun through (see `foliage`). */
+  get isFoliage(): boolean {
+    return this.variant.foliage;
+  }
+
+  /** Whether this material draws its faces as glass panes. */
+  get isGlass(): boolean {
+    return this.variant.glass;
+  }
+
+  /**
+   * The optics a glass material draws with (see `GlassOptics`). Read per
+   * draw, so changing them builds nothing.
+   */
+  setGlassOptics(optics: import("./glass").GlassOptics) {
+    packGlassOptics(optics, this.glassOpticsA, this.glassOpticsB);
   }
 
   get kind(): ChunkMaterialKind {
@@ -657,6 +756,10 @@ export class ChunkMaterial extends NodeMaterial {
       sway: options.sway === undefined ? this.variant.sway : options.sway,
       hooks: options.hooks === undefined ? this.variant.hooks : options.hooks,
       depthOnly: options.depthOnly ?? this.variant.depthOnly,
+      glass: options.glass ?? this.variant.glass,
+      transmittance: options.transmittance ?? this.variant.transmittance,
+      foliage: options.foliage ?? this.variant.foliage,
+      smoothWater: options.smoothWater ?? this.variant.smoothWater,
     });
     if (options.hooks !== undefined) {
       this.hookValues = { ...(options.hooks?.values ?? {}) };
@@ -688,13 +791,22 @@ export class ChunkMaterial extends NodeMaterial {
 
   /** The program this material compiles to: same key, same program. */
   get variantKey(): string {
-    const { kind, sway, hooks, depthOnly } = this.chunkOptions;
+    const {
+      kind,
+      sway,
+      hooks,
+      depthOnly,
+      glass,
+      transmittance,
+      foliage,
+      smoothWater,
+    } = this.chunkOptions;
     // The sway's values are read per draw (`FIXED_SWAY`): one program for
     // every sway.
     const swayKey = sway ? "sway" : "-";
     // A blended draw reads the accumulation's pass (`setupDiffuseColor`).
     const isBlended = this.transparent && !this.depthWrite;
-    return `${kind}|${swayKey}|${hooks?.key ?? "-"}|${depthOnly ? "depth" : "color"}|${isBlended ? "blended" : "written"}`;
+    return `${kind}|${swayKey}|${hooks?.key ?? "-"}|${depthOnly ? "depth" : "color"}|${isBlended ? "blended" : "written"}${glass ? "|glass" : ""}${transmittance ? "|transmit" : ""}${foliage ? "|foliage" : ""}${smoothWater ? "|smoothWater" : ""}`;
   }
 
   override customProgramCacheKey(): string {
@@ -738,6 +850,10 @@ export class ChunkMaterial extends NodeMaterial {
     this._gpuCasterPosition = null;
     this.cutsSolidTexels = source.cutsSolidTexels;
     this.solidTexelCut = source.solidTexelCut;
+    // Shared, not copied: optics set on the block reach every fork.
+    this.glassOpticsA = source.glassOpticsA;
+    this.glassOpticsB = source.glassOpticsB;
+    this.meanTexel = source.meanTexel;
     // A GPU bucket's forks (its water's depth draws) read its sections too.
     this.drawsGpuSections = source.drawsGpuSections;
     return this;
@@ -804,8 +920,11 @@ export class ChunkMaterial extends NodeMaterial {
 
     // A blended pane draws twice, once on each side of the water, and each
     // draw drops what the other one owns. Compared as distances along the
-    // view, so the bias stays a block-scale constant far off.
-    if (kind === "seeThrough") {
+    // view, so the bias stays a block-scale constant far off. Only the
+    // sorted pipeline splits panes so: drawn order-independently, the
+    // water's depth is not read here (one sampled texture fewer, against
+    // WebGPU's sixteen per stage).
+    if (kind === "seeThrough" && !this.shading.blended) {
       const side = materialValue("waterDepthSide", "float");
       If(side.greaterThan(0.5), () => {
         const waterDepthAt = select(
@@ -899,6 +1018,7 @@ export class ChunkMaterial extends NodeMaterial {
             }),
             weather,
             local: localLightShading(this.shading.local, chunk),
+            isSmooth: this.variant.smoothWater,
           }).prepare(v)
         : null;
 
@@ -916,6 +1036,20 @@ export class ChunkMaterial extends NodeMaterial {
       .sample(sampleUv)
       .grad(sampleDx, sampleDy)
       .toVar("chunkTexel");
+
+    // A smooth glass pane (and its translucent caster) draws its texture's
+    // mean texel, not the texels: no lattice, no lead nodes, no speckle.
+    // Only glass and caster programs read it, behind the pane's own optics.
+    if (this.variant.glass || this.variant.transmittance) {
+      If(materialValue("glassOpticsB", "vec4").y.greaterThan(0.5), () => {
+        sampled.assign(materialValue("meanTexel", "vec4"));
+      });
+    }
+    // The smooth water's program draws the water's mean colour: the
+    // texture's lattice repeated block by block gives way to one body.
+    if (this.variant.smoothWater && kind === "fluid") {
+      sampled.assign(materialValue("meanTexel", "vec4"));
+    }
 
     const albedo = sampled.rgb.toVar("chunkAlbedo");
     If(chunk.showGreedyDebug.greaterThan(0.5), () => {
@@ -966,6 +1100,22 @@ export class ChunkMaterial extends NodeMaterial {
     let isKept: FloatNode | null = null;
     const blended =
       this.transparent && !this.depthWrite ? this.shading.blended : null;
+    // A glass face seen from the front while the layers accumulate is a
+    // pane over the scene drawn before it (`glassPane`): its clear texels
+    // draw too, refracting what lies behind them.
+    const isPane =
+      this.variant.glass && kind === "seeThrough" && blended
+        ? blended.phase
+            .greaterThan(OIT_PHASE_IDLE + 0.5)
+            .and(chunk.glassPanes.greaterThan(0.5))
+            .and(chunk.waterRefractionReady.greaterThan(0.5))
+            .and(
+              dot(v.worldNormal, cameraPosition.sub(v.worldPosition)).greaterThan(
+                0,
+              ),
+            )
+            .toVar("isGlassPane")
+        : null;
     if (this.alphaTest > 0 || this.cutsSolidTexels || blended) {
       const kept = float(1).toVar("isKeptTexel");
       if (blended) {
@@ -986,8 +1136,9 @@ export class ChunkMaterial extends NodeMaterial {
       }
       if (this.alphaTest > 0) {
         const isHole = diffuseColor.a.lessThan(materialAlphaTest);
-        isHole.discard();
-        kept.assign(select(isHole, float(0), kept));
+        const isDropped = isPane ? isHole.and(isPane.not()) : isHole;
+        isDropped.discard();
+        kept.assign(select(isDropped, float(0), kept));
       }
       if (this.cutsSolidTexels) {
         const isSolid = diffuseColor.a.greaterThanEqual(
@@ -1006,6 +1157,7 @@ export class ChunkMaterial extends NodeMaterial {
       v,
       sampled,
       isKept,
+      isPane,
       weatherRainHere: rainHere,
       weatherFootprint,
       water,
@@ -1013,6 +1165,9 @@ export class ChunkMaterial extends NodeMaterial {
   }
 
   override setupLighting(/* builder */) {
+    // A translucent caster lights nothing: its output is what it lets
+    // through (`setupOutput`).
+    if (this.variant.transmittance) return vec3(0);
     const state = this._fragmentState!;
     const { v } = state;
     const { chunk: c, lighting: l, cones } = this.shading;
@@ -1056,12 +1211,48 @@ export class ChunkMaterial extends NodeMaterial {
 
     const rawNdotL = dot(normal, l.sunDirection);
     const ndotl = max(rawNdotL.mul(0.85).add(0.15), 0);
+    // What see-through casters between the face and the sun let through: a
+    // stained pane's hue on the floor below it (1, and nothing read, while
+    // the translucent layer is off).
+    // Only where the sun reaches at all, and only for a texel that draws.
+    const sunTint = vec3(1).toVar("sunTint");
+    if (kind !== "fluid") {
+      const isLit = shadow.greaterThan(0.001);
+      If(isKept ? isLit.and(isKept) : isLit, () => {
+        sunTint.assign(
+          sunTransmittance(l)({
+            worldPosition: v.worldPosition,
+            normal,
+            viewDepth: v.viewDepth,
+          }),
+        );
+      });
+    }
     const sunContribution = l.sunColor
       .mul(ndotl)
       .mul(shadow)
+      .mul(sunTint)
       .mul(c.sunlightIntensity)
       .mul(sunExposure)
       .toVar();
+    // Foliage against the light (`foliage`, only in its own program): the
+    // sun through a leaf lights its far side in the texel's own colour.
+    if (this.variant.foliage && kind === "cutout") {
+      sunContribution.addAssign(
+        l.sunColor
+          .mul(
+            foliageTransmission({
+              toCamera: normalize(cameraPosition.sub(v.worldPosition)),
+              sunDirection: l.sunDirection,
+              normal,
+            }),
+          )
+          .mul(shadow)
+          .mul(sunTint)
+          .mul(c.sunlightIntensity)
+          .mul(sunExposure),
+      );
+    }
 
     // Flood level to light: a geometric per-level decay that keeps a
     // coloured light's hue while its channels are alive. A lamp's ceiling
@@ -1373,6 +1564,7 @@ export class ChunkMaterial extends NodeMaterial {
         sky,
         weather,
         local,
+        isSmooth: this.variant.smoothWater,
       });
       const surface = water.shade(
         {
@@ -1414,6 +1606,17 @@ export class ChunkMaterial extends NodeMaterial {
 
   override setupOutput(builder: NodeBuilder, outputNode: Vec4Node) {
     if (this.variant.depthOnly) return outputNode;
+    if (this.variant.transmittance) {
+      // The light this face lets through, and its depth in the cascade.
+      // The layer multiplies casters together and keeps the nearest depth
+      // (`applyTransmittanceBlending`): a ray crosses a block's two faces,
+      // so each passes the square root and the block filters once, and a
+      // yellow pane behind a blue one lets green through.
+      return vec4(
+        sqrt(glassTransmittance(diffuseColor.rgb, diffuseColor.a)),
+        fragmentDepth,
+      );
+    }
     const state = this._fragmentState!;
     const lighting = this._lightingState!;
     const { v } = state;
@@ -1483,7 +1686,33 @@ export class ChunkMaterial extends NodeMaterial {
       );
     });
 
-    return super.setupOutput(builder, vec4(color, outputNode.a));
+    let alpha: FloatNode = outputNode.a;
+    if (state.isPane) {
+      const paneAlpha = float(outputNode.a).toVar("chunkAlpha");
+      If(state.isPane, () => {
+        const pane = glassPane({
+          chunk: c,
+          lighting: l,
+          sky,
+          worldPosition: v.worldPosition,
+          normal: v.worldNormal,
+          viewDepth: v.viewDepth,
+          albedo: diffuseColor.rgb,
+          alpha: diffuseColor.a,
+          lit: color,
+          shadow: lighting.shadow,
+          sunExposure: lighting.sunExposure,
+          opticsA: materialValue("glassOpticsA", "vec4"),
+          opticsB: materialValue("glassOpticsB", "vec4"),
+          depth: c.glassDepth,
+        });
+        color.assign(pane.color);
+        paneAlpha.assign(pane.weight.add(OIT_COVERING_ALPHA));
+      });
+      alpha = paneAlpha;
+    }
+
+    return super.setupOutput(builder, vec4(color, alpha));
   }
 }
 

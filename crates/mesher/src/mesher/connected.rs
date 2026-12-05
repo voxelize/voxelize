@@ -30,6 +30,10 @@ use super::*;
 /// A texel-aligned position lands within this of a texel boundary.
 const TEXEL_SNAP: f32 = 1e-3;
 
+/// The offset a texel takes when it is drawn as the frame's clear texel
+/// (`ConnectedFrame::clear_texel`) rather than as a texel of its own window.
+const CLEAR_TEXEL_OFFSET: [i32; 2] = [i32::MIN, i32::MIN];
+
 /// How far inside its texels a piece's UVs are pulled. A fragment on a
 /// piece's edge must never read the texel beside it — the frame, next to a
 /// joined border — once the client has quantized the UVs.
@@ -469,6 +473,10 @@ fn face_pieces(
                 .iter()
                 .any(|&n| n < width || n > per_block - 1 - width);
             if frame.clear_interior && !is_frame && (on_joined_border || !keeps_inside) {
+                // Drawn as the clear texel instead, when the frame names one.
+                if frame.clear_texel.is_some() {
+                    offsets[(j * ns + i) as usize] = Some(CLEAR_TEXEL_OFFSET);
+                }
                 continue;
             }
             offsets[(j * ns + i) as usize] = Some([u - natural[0], v - natural[1]]);
@@ -514,6 +522,27 @@ fn face_pieces(
     let pieces = rects
         .into_iter()
         .map(|(i, j, w, h, [du, dv])| {
+            let (s0, s1) = (i as f32 / ns as f32, (i + w) as f32 / ns as f32);
+            let (t0, t1) = (j as f32 / nt as f32, (j + h) as f32 / nt as f32);
+            if [du, dv] == CLEAR_TEXEL_OFFSET {
+                // Every corner samples the middle of the clear texel.
+                let [cu, cv] = frame.clear_texel.unwrap_or([0, 0]);
+                let uv = [(cu as f32 + 0.5) * texel, (cv as f32 + 0.5) * texel];
+                let corner = |cs: f32, ct: f32| CornerData {
+                    pos: [0, 1, 2]
+                        .map(|a| map.origin[a] + cs * map.edge_s[a] + ct * map.edge_t[a]),
+                    uv,
+                };
+                return BlockFace {
+                    corners: [
+                        corner(s0, t0),
+                        corner(s1, t0),
+                        corner(s0, t1),
+                        corner(s1, t1),
+                    ],
+                    ..face.clone()
+                };
+            }
             let corner = |cs: f32, ct: f32| CornerData {
                 pos: [0, 1, 2].map(|a| map.origin[a] + cs * map.edge_s[a] + ct * map.edge_t[a]),
                 uv: [
@@ -521,8 +550,6 @@ fn face_pieces(
                     map.uv_origin[1] + cs * map.uv_s[1] + ct * map.uv_t[1] + dv as f32 * texel,
                 ],
             };
-            let (s0, s1) = (i as f32 / ns as f32, (i + w) as f32 / ns as f32);
-            let (t0, t1) = (j as f32 / nt as f32, (j + h) as f32 / nt as f32);
             let mut corners = [
                 corner(s0, t0),
                 corner(s1, t0),

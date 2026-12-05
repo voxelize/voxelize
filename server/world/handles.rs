@@ -138,6 +138,39 @@ impl World {
         self.extra_init_data.insert(key.to_owned(), value);
     }
 
+    /// Changes blocks of the server's registry for this world alone
+    /// ([`BlockOverride`]): see-through ice, a joined glass wall that draws
+    /// its panes, stained glass that colours torchlight. Declare before the
+    /// world is added to the server, which applies the list to the world's
+    /// copy of the registry (an unknown name fails the add). The world's
+    /// INIT carries the list as `blockOverrides`, and the client applies it
+    /// to its own copy before its materials and mesh workers read a block,
+    /// so the world meshes and lights the same on both sides. Other worlds
+    /// keep the blocks as registered.
+    ///
+    /// ```ignore
+    /// world.set_block_overrides(vec![
+    ///     BlockOverride::new("Ice").see_through().light_attenuation(1),
+    ///     BlockOverride::new("Red Pane").light_filter([0, 6, 6]),
+    /// ]);
+    /// ```
+    pub fn set_block_overrides(&mut self, overrides: Vec<BlockOverride>) {
+        if overrides.is_empty() {
+            self.extra_init_data.remove(BLOCK_OVERRIDES_INIT_KEY);
+        } else {
+            self.extra_init_data.insert(
+                BLOCK_OVERRIDES_INIT_KEY.to_owned(),
+                serde_json::to_value(&overrides).unwrap_or(serde_json::Value::Null),
+            );
+        }
+        self.block_overrides = overrides;
+    }
+
+    /// The overrides [`World::set_block_overrides`] declared.
+    pub fn block_overrides(&self) -> &[BlockOverride] {
+        &self.block_overrides
+    }
+
     pub fn set_item_registry(&mut self, registry: ItemRegistry) {
         self.items = Some(registry);
     }

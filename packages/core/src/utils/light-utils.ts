@@ -292,6 +292,22 @@ export class LightUtils {
     return Math.max(level - 1, 0);
   }
 
+  /**
+   * A torch-light level after the coloured filter of the block it enters
+   * (`Block.lightFilter`): the channel's levels come off on top of the usual
+   * step. Mirrors the server's `filtered_light_level`. Sunlight passes.
+   */
+  static filteredLightLevel(
+    level: number,
+    filter: readonly number[] | undefined,
+    color: "SUNLIGHT" | "RED" | "GREEN" | "BLUE",
+  ): number {
+    if (!filter || color === "SUNLIGHT") return level;
+    const taken =
+      color === "RED" ? filter[0] : color === "GREEN" ? filter[1] : filter[2];
+    return taken > 0 ? Math.max(level - taken, 0) : level;
+  }
+
   static readonly BEER_LAMBERT_TRANSMITTANCE_NUM = 222;
   static readonly BEER_LAMBERT_TRANSMITTANCE_DEN = 256;
 

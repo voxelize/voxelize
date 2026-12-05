@@ -13,6 +13,9 @@
 //!                           registry.wasm.json)
 //!   --only <name>           run the scenes whose name contains this
 //!   --seconds <n>           time budget per scene (default 1.5)
+//!   --smooth-light          the see-through blocks (leaves, water, glass)
+//!                           take `smooth_light`, to price it against a run
+//!                           without (`--save` one, `--compare` the other)
 //! ```
 //!
 //! Every scene is nine 32x256x32 chunks; the middle one's lowest section
@@ -225,6 +228,7 @@ fn base_block(id: u32, name: &str) -> Block {
         transparent_standalone: false,
         standalone_face_depth: 0,
         occludes_fluid: false,
+        smooth_light: false,
         is_plant: false,
         stack_group: 0,
         is_animated: false,
@@ -240,7 +244,8 @@ fn base_block(id: u32, name: &str) -> Block {
     }
 }
 
-fn stress_registry() -> Registry {
+/// The scenes' blocks; `smooth_light` lights the see-through ones smoothly.
+fn stress_registry(smooth_light: bool) -> Registry {
     let mut blocks = vec![Block {
         is_empty: true,
         faces: vec![],
@@ -259,6 +264,7 @@ fn stress_registry() -> Registry {
         is_transparent: [true; 6],
         transparent_standalone: true,
         standalone_face_depth: 2,
+        smooth_light,
         ..base_block(LEAVES, "Leaves")
     });
     blocks.push(Block {
@@ -266,11 +272,13 @@ fn stress_registry() -> Registry {
         is_waterlogging_fluid: true,
         is_see_through: true,
         is_transparent: [true; 6],
+        smooth_light,
         ..base_block(WATER, "Water")
     });
     blocks.push(Block {
         is_see_through: true,
         is_transparent: [true; 6],
+        smooth_light,
         ..base_block(GLASS, "Glass")
     });
     blocks.push(Block {
@@ -942,7 +950,11 @@ fn main() {
     let seconds: f64 = value_of("--seconds").and_then(|s| s.parse().ok()).unwrap_or(1.5);
     let only = value_of("--only");
 
-    let registry = stress_registry();
+    let is_smooth_light = args.iter().any(|a| a == "--smooth-light");
+    if is_smooth_light {
+        println!("smooth light on the leaves, the water and the glass");
+    }
+    let registry = stress_registry(is_smooth_light);
     let mut all = scenes(&registry);
     if let Some(dir) = value_of("--dump") {
         let dir = PathBuf::from(dir);

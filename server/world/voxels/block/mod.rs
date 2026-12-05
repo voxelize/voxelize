@@ -5,6 +5,7 @@ mod builder;
 mod connected_parity_tests;
 mod coupled;
 mod faces;
+mod overrides;
 mod rules;
 #[cfg(test)]
 mod stage_faces_parity_tests;
@@ -20,6 +21,7 @@ use crate::{BlockUtils, LightColor, Registry, Vec3, VoxelAccess, VoxelUpdate, AA
 pub use builder::*;
 pub use coupled::*;
 pub use faces::*;
+pub use overrides::*;
 pub use rules::*;
 
 pub use voxelize_core::{
@@ -141,6 +143,13 @@ pub struct Block {
 
     pub is_plant: bool,
 
+    /// A see-through block whose faces take light averaged at each corner,
+    /// as an opaque block's do, instead of its own voxel's light on every
+    /// corner (the mesher's `smooth_light`): a lake, a sheet of ice or a
+    /// canopy lit continuously instead of block by block. Off by default.
+    #[serde(default)]
+    pub smooth_light: bool,
+
     /// Groups this block into vertical stacks with any block sharing the same
     /// non-zero value, so the mesher can tell a vertex where it sits in the
     /// run. Zero means the block never stacks.
@@ -196,6 +205,16 @@ pub struct Block {
     /// Transmission per unit is ≈ e^(-0.143) (222/256).
     #[serde(default)]
     pub light_attenuation: u8,
+
+    /// Coloured-light filter: block-light levels taken off each torch-light
+    /// channel (red, green, blue) on entering this block, on top of the
+    /// usual step. A stained pane removes the channels it does not pass, so a
+    /// torch behind amber glass lights the far side amber, and light through
+    /// amber then azure keeps only green (a level taken off is a factor of
+    /// light let through, so filters in a row multiply). Sunlight, one
+    /// channel, is untouched. `[0, 0, 0]` (the default) filters nothing.
+    #[serde(default)]
+    pub light_filter: [u8; 3],
 
     pub is_entity: bool,
 
@@ -596,6 +615,7 @@ impl Block {
             standalone_face_depth: self.standalone_face_depth,
             occludes_fluid: self.occludes_fluid,
             is_plant: self.is_plant,
+            smooth_light: self.smooth_light,
             stack_group: self.stack_group,
             is_animated: self.is_animated,
             faces: self.faces.iter().map(|f| f.to_mesher_face()).collect(),

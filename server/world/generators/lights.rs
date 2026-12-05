@@ -77,6 +77,20 @@ fn flood_light_next_level(
     }
 }
 
+/// A torch-light level after the coloured filter of the block it enters
+/// (`Block::light_filter`): the channel's levels come off on top of the
+/// usual step, so a red pane (`[0, n, n]`) passes red and stops the rest.
+/// Sunlight passes unfiltered.
+pub fn filtered_light_level(level: u32, filter: &[u8; 3], color: &LightColor) -> u32 {
+    let taken = match color {
+        LightColor::Red => filter[0],
+        LightColor::Green => filter[1],
+        LightColor::Blue => filter[2],
+        LightColor::Sunlight => 0,
+    };
+    level.saturating_sub(taken as u32)
+}
+
 // TODO: RIGHT NOW, A TOP SLAB WILL STILL LET LIGHT TRAVEL INTO A BOTTOM SLAB...
 
 impl Lights {
@@ -178,12 +192,16 @@ impl Lights {
                 } else {
                     n_info.is_transparent
                 };
-                let next_level = flood_light_next_level(
-                    is_sunlight,
-                    n_info.light_attenuation,
-                    *oy,
-                    level,
-                    *max_light_level,
+                let next_level = filtered_light_level(
+                    flood_light_next_level(
+                        is_sunlight,
+                        n_info.light_attenuation,
+                        *oy,
+                        level,
+                        *max_light_level,
+                    ),
+                    &n_info.light_filter,
+                    color,
                 );
 
                 if next_level == 0 {

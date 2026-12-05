@@ -7,8 +7,12 @@ import {
   EffectComposer,
   EffectPass,
   FxaaEffect,
+  GodRaysEffect,
+  LensFlareEffect,
+  POST_QUALITY_PRESETS,
   SceneOverlayEffect,
   ScenePass,
+  ToneMapEffect,
   type EffectInputs,
   type Vec4Node,
 } from "@voxelize/postprocessing";
@@ -38,8 +42,35 @@ const canvas = document.getElementById("main") as HTMLCanvasElement;
 /* -------------------------------------------------------------------------- */
 /*                               VOXELIZE WORLD                               */
 /* -------------------------------------------------------------------------- */
+// `?graphics=low|medium|high|ultra`: the world's optional effects (glass
+// panes, translucent sun shadows) and the frame's (half-float buffers, lens
+// flare, tone map). `low` draws as the engine did before them.
+const graphicsQuality =
+  VOXELIZE.parseRenderQuality(
+    new URLSearchParams(window.location.search).get("graphics"),
+  ) ?? "medium";
+const postQuality = POST_QUALITY_PRESETS[graphicsQuality];
+// `?glass=1`: the experimental glass panes, in no preset.
+const isGlassOn =
+  new URLSearchParams(window.location.search).get("glass") === "1";
+// `?foliage=1`: experimental translucent leaves (the sun through them), in
+// no preset.
+const isFoliageOn =
+  new URLSearchParams(window.location.search).get("foliage") === "1";
+// `?fixtureshadows=1`: experimental fixture shadows (a light declared
+// `fixtureShadow` starts its shadow maps at 0.2 block), in no preset and not
+// effective yet (the glass and light docs page has why).
+const isFixtureShadowsOn =
+  new URLSearchParams(window.location.search).get("fixtureshadows") === "1";
+
 const world = new VOXELIZE.World({
   textureUnitDimension: 8,
+  renderEffects: {
+    ...VOXELIZE.WORLD_QUALITY_PRESETS[graphicsQuality],
+    glass: isGlassOn,
+    foliage: isFoliageOn,
+    fixtureShadows: isFixtureShadowsOn,
+  },
   // Sized for the local-lights benchmark scenes (10k registered emitters).
   localLights: { maxRegisteredLights: 12288 },
   // `?transparency=sorted` draws the sorted pipeline instead, for A/B.
@@ -48,6 +79,9 @@ const world = new VOXELIZE.World({
       ? null
       : VOXELIZE.defaultOrderIndependentTransparencyOptions,
 });
+// Glass panes (experimental): refracted, mirrored, sunlit, while the
+// blended layers accumulate.
+if (isGlassOn) world.setBlockGlass("Glass", {});
 // actual world setup code handled later after network and world are initialized
 
 /* -------------------------------------------------------------------------- */
@@ -427,6 +461,8 @@ world.localLights.setBlockProfile("Ember Lamp", {
   range: 14,
   analyticShare: 0.85,
   shadowPolicy: "shadowMap",
+  // A full glowing cube: no `fixtureShadow` (its own faces, half a block
+  // out, would shade it).
 });
 world.localLights.setBlockProfile("Azure Lamp", {
   color: [0.3, 0.55, 1],
@@ -1787,7 +1823,10 @@ class BlockOverlay extends Effect {
   }
 }
 
-const composer = new EffectComposer(renderer);
+const composer = new EffectComposer(
+  renderer,
+  postQuality.hdr ? { frameBufferType: THREE.HalfFloatType } : {},
+);
 // The world draws its own frame: shadows already rendered, the scene pass,
 // then its blended layers accumulated against the scene's own depth.
 composer.addPass(
@@ -1814,8 +1853,23 @@ const overlayEffect = new VOXELIZE.BlockOverlayEffect(world, camera);
 overlayEffect.addOverlay("water", new THREE.Color("#5F9DF7"), 0.001);
 // The arm draws over the finished frame with a depth buffer of its own.
 const armOverlay = new SceneOverlayEffect(armScene, armCamera);
+// The sun through the lens, fed from the sky each frame, and the tone map
+// for a half-float frame (both free while off).
+const lensFlare = postQuality.lensFlare ? new LensFlareEffect(camera) : null;
+// Shafts of light before a low sun (high and up).
+const godRays = postQuality.godRays ? new GodRaysEffect(camera) : null;
+const toneMap = postQuality.toneMap
+  ? new ToneMapEffect({ operator: postQuality.toneMap })
+  : null;
 composer.addPass(
-  new EffectPass(new FxaaEffect(), new BlockOverlay(overlayEffect), armOverlay),
+  new EffectPass(
+    new FxaaEffect(),
+    new BlockOverlay(overlayEffect),
+    ...(godRays ? [godRays] : []),
+    ...(lensFlare ? [lensFlare] : []),
+    ...(toneMap ? [toneMap] : []),
+    armOverlay,
+  ),
 );
 composer.setSize(
   ...renderer.getDrawingBufferSize(new THREE.Vector2()).toArray(),
@@ -1839,6 +1893,8 @@ const animate = (timestamp?: number) => {
   // plus the local-light atlas) exactly the way a production host does.
   if (world.isInitialized && SHADOWS_ENABLED) {
     world.updateShaderLighting(camera, controls.object.position);
+    if (lensFlare) world.getCelestialLight(lensFlare.light);
+    if (godRays) world.getCelestialLight(godRays.light);
     world.renderShadowMaps(renderer, collectShadowCasters());
   }
   composer.render(frameSeconds);

@@ -278,6 +278,15 @@ export type Block = {
   lightAttenuation: number;
 
   /**
+   * Coloured-light filter: block-light levels taken off each torch-light
+   * channel `[red, green, blue]` on entering the block, on top of the usual
+   * step (`Block::light_filter` on the server). A stained pane removes the
+   * channels it does not pass; filters in a row multiply. Absent or
+   * `[0, 0, 0]` filters nothing; sunlight is never filtered.
+   */
+  lightFilter?: [number, number, number];
+
+  /**
    * Whether or not does the block generate dynamic faces or AABB's. If this is true, the block will use
    * `dynamicFn` to generate the faces and AABB's.
    */

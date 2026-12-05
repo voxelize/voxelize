@@ -309,12 +309,16 @@ export function floodLight(
         nBlock,
         nRotation,
       );
-      const nextLevel = LightUtils.floodLightNextLevel(
-        isSunlight,
-        nBlock.lightAttenuation,
-        oy,
-        level,
-        maxLightLevel,
+      const nextLevel = LightUtils.filteredLightLevel(
+        LightUtils.floodLightNextLevel(
+          isSunlight,
+          nBlock.lightAttenuation,
+          oy,
+          level,
+          maxLightLevel,
+        ),
+        nBlock.lightFilter,
+        color,
       );
 
       if (nextLevel <= 0) {
@@ -593,6 +597,20 @@ function transparencyAsTurned(
   return BlockUtils.getBlockRotatedTransparency(block, rotation);
 }
 
+/** Whether a block's coloured-light filter takes anything off. */
+function hasLightFilter(filter: readonly number[] | undefined): boolean {
+  return !!filter && (filter[0] > 0 || filter[1] > 0 || filter[2] > 0);
+}
+
+/** Whether two blocks filter torch light alike (absent = none). */
+function isSameLightFilter(
+  a: readonly number[] | undefined,
+  b: readonly number[] | undefined,
+): boolean {
+  if (!hasLightFilter(a) && !hasLightFilter(b)) return true;
+  return !!a && !!b && a[0] === b[0] && a[1] === b[1] && a[2] === b[2];
+}
+
 function isSameTransparency(a: boolean[], b: boolean[]): boolean {
   for (let side = 0; side < 6; side += 1) {
     if (a[side] !== b[side]) return false;
@@ -773,12 +791,19 @@ export function analyzeLightOperations(
       !newBlock.dynamicPatterns &&
       oldBlock.isOpaque === newBlock.isOpaque &&
       oldBlock.lightAttenuation === newBlock.lightAttenuation &&
+      isSameLightFilter(oldBlock.lightFilter, newBlock.lightFilter) &&
       isSameTransparency(currentTransparency, updatedTransparency);
     if (lightInvariant) {
       continue;
     }
 
-    if (newBlock.isOpaque || newBlock.lightAttenuation > 0) {
+    // A coloured filter takes torch light off like attenuation does (the
+    // server's `process_pending_updates` mirrors this).
+    if (
+      newBlock.isOpaque ||
+      newBlock.lightAttenuation > 0 ||
+      hasLightFilter(newBlock.lightFilter)
+    ) {
       if (world.getSunlightAt(vx, vy, vz) > 0) {
         sunlightRemoval.push(voxel);
       }

@@ -16,11 +16,15 @@ export * from "./effect";
 export * from "./effect-pass";
 export * from "./effects/bloom";
 export * from "./effects/fxaa";
+export * from "./effects/god-rays";
 export * from "./effects/grade";
+export * from "./effects/lens-flare";
 export * from "./effects/overlay";
+export * from "./effects/tone-map";
 export * from "./encoding";
 export {
   depthInput,
+  finiteColor,
   floatUniform,
   luminance,
   textureInput,
@@ -31,3 +35,4 @@ export {
   type Vec4Node,
 } from "./nodes";
 export * from "./pass";
+export * from "./quality";
