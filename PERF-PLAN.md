@@ -87,7 +87,8 @@ cargo run --release -p voxelize-mesher --example stress -- --save off.json
 cargo run --release -p voxelize-mesher --example stress -- --smooth-light --compare off.json
 ```
 
-Results on the agent host (EPYC, one core): see the table in section 7.
+Results on the agent host (EPYC, one core): section 7. A dense leaf
+canopy meshes about 2.3x slower with smooth light (35 to 80 ms a section).
 
 `light_filter` (tinted torchlight) costs a per-channel subtraction where
 light already floods (server and the client's light workers), per edit, not
@@ -119,5 +120,62 @@ per frame.
 
 ## 7. Measurements so far (agent host, software WebGPU)
 
-(Filled in from this host's runs; numbers are CPU-rendered, for the shape
-of the costs only.)
+Software WebGPU (SwiftShader) on a shared 48-vCPU host, 600x390, render
+radius 6, the showcase's overview pose; frame times follow the host's load,
+so read them for the shape of the costs, not as a player's numbers. Each
+effect alone on one page, switched at run time, two rounds in reverse order
+(ABBA), 2 runs of 20 s per configuration per round.
+
+**Before the smooth-water fix** (round 7):
+
+| configuration | runs | frames | frame ms, mean of runs (min-max) | frame p95 ms (median of runs) | FPS (mean) | GPU-process CPU ms/frame, median (min-max) | renderer CPU ms/frame, median | host load (1 min) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| off | 4 | 92 | 914 (862-1026) | 1325 | 1.10 | 11516 (10141-12107) | 47 | 23-36 |
+| glass | 4 | 64 | 1299 (1060-1458) | 2750 | 0.78 | 13615 (10640-15743) | 74 | 41-51 |
+| shadows | 4 | 62 | 1345 (1188-1562) | 2875 | 0.75 | 13309 (11938-15895) | 72 | 49-58 |
+| foliage | 4 | 65 | 1349 (1066-1793) | 2425 | 0.77 | 13126 (12202-15657) | 70 | 52-59 |
+| smoothWater | 4 | 47 | 1806 (1730-1905) | 3837 | 0.55 | 15819 (13157-16358) | 72 | 53-57 |
+| all | 4 | 43 | 1964 (1867-2095) | 3566 | 0.51 | 15918 (15154-16678) | 86 | 25-44 |
+
+**After it** (round 8, with the glass depth pass; host load lower):
+
+| configuration | runs | frames | frame ms, mean of runs (min-max) | frame p95 ms (median of runs) | FPS (mean) | GPU-process CPU ms/frame, median (min-max) | renderer CPU ms/frame, median | host load (1 min) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| off | 4 | 89 | 934 (797-1004) | 1478 | 1.08 | 13225 (11199-14238) | 60 | 28-32 |
+| glass | 4 | 79 | 1064 (943-1164) | 1952 | 0.95 | 14090 (11692-15005) | 56 | 27-38 |
+| glassDepth | 4 | 84 | 982 (882-1042) | 1599 | 1.02 | 13608 (13122-14146) | 60 | 27-31 |
+| shadows | 4 | 85 | 975 (935-1011) | 1482 | 1.03 | 13326 (12517-14308) | 46 | 29-32 |
+| foliage | 4 | 84 | 987 (847-1129) | 1807 | 1.03 | 13175 (12047-14107) | 52 | 28-35 |
+| smoothWater | 4 | 88 | 948 (826-1222) | 1052 | 1.08 | 12151 (11209-16038) | 50 | 27-37 |
+| all | 4 | 89 | 913 (836-976) | 1711 | 1.10 | 12383 (10895-13240) | 42 | 26-29 |
+
+Smooth water went from about 2x the frame time of `off` to within the
+noise of it; the glass depth pass sits within the noise of plain glass.
+
+**Every new effect off vs the base this branch is built on** (the showcase
+host's `test` world, the same server; sessions branch, base, base, branch;
+3 runs of 25 s each): pooled frame medians 1059 ms (branch) vs 1068 ms
+(base): indistinguishable.
+
+| configuration | runs | frames | frame ms, mean of runs (min-max) | frame p95 ms (median of runs) | FPS (mean) | GPU-process CPU ms/frame, median (min-max) | renderer CPU ms/frame, median | host load (1 min) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| branch | 6 | 130 | 1408 (797-2535) | 2071 | 0.85 | 14290 (5785-20013) | 106 | 31-58 |
+| base | 6 | 104 | 1971 (796-2677) | 3641 | 0.66 | 16077 (5728-18018) | 149 | 53-79 |
+
+**Mesher, smooth light** (the stress bench, one core, release, median ms
+per 32x64x32 section; `--smooth-light` lights the leaves, the water and the
+glass smoothly; the scenes without them mesh the same and move only by the
+host's noise, about +/-30%):
+
+| scene | off | smooth light | |
+| --- | --- | --- | --- |
+| canopy (dense leaves) | 35.0 | 80.1 | 2.3x slower |
+| terrain (with water and leaves) | 3.1 | 5.0 | 1.6x slower |
+| glass and lamps | 36.2 | 40.5 | 1.1x slower |
+| sea | 6.1 | 5.1 | within noise |
+
+Smooth light costs mesher time, not frame time: a canopy section remeshes
+in about twice the time (on a worker, per edit or load). Candidates if that
+shows in chunk-load times: smooth light on water and ice only (where the
+block-by-block squares showed), or a leaf path that averages the four
+corner lights without the occlusion queries a solid face's AO takes.
