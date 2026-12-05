@@ -1,0 +1,33 @@
+---
+description: Everything built in Voxelize is a general, extensible engine API, never a one-off feature for the case at hand
+alwaysApply: true
+---
+
+# Build The Mechanism, Not The Instance
+
+Voxelize is an engine. Whatever you add will be used by games you have never seen, for things you did not plan for. The case in front of you is one user of the feature, not its definition.
+
+## the shape of every feature
+
+- **a mechanism plus a default policy.** the engine does the hard, shared part (streaming, crossing, saving, drawing); the decisions a game would make differently (where it leads, who may use it, what it costs, when it opens) are config, a hook, or a registry the game fills in, with a default that works out of the box.
+- **data in, not code paths.** a game describes what it wants (a struct, a config object, a registered entry) and the engine acts on it. a new case should be a new entry, never a new branch in engine source.
+- **runtime as well as startup.** if what a feature refers to can come and go while the server runs, the feature can too. worlds are created and destroyed at runtime, so anything that names a world (portals, spawn rules, routing) can be added, changed and removed at runtime, and clients hear about it. a setter that only works before `start()` is a demo, not an API.
+- **composes with the rest of the engine.** when the engine can remove a thing, every feature that points at it handles the removal: it unlinks, refuses with a reason, or errors loudly (`honest-failures`). a reference that silently outlives its target is a defect.
+- **observable.** a game can ask what exists and what happened: list it, look one up, be told when it changes or is refused.
+
+## before you call it done
+
+answer these from the public API alone. a "no" means the design is not finished.
+
+1. could a second game, very different from the one that asked for this, use it without forking the engine?
+2. can a game do this at runtime, in response to play, not only at startup?
+3. if the things it refers to disappear, does it say so instead of breaking quietly?
+4. can a game override every decision the engine makes for it, and is each default right without being overridden?
+5. can a game read back the state it set?
+
+## what this is not
+
+- not speculative generality. add the extension points a real game would reach for (the questions above), not a plugin system for its own sake. one obvious entry point stays the rule (`agent-facing-api`).
+- not a license to know the game. general means neutral: names, fixtures and defaults stay game-free (`engine-boundary`).
+
+when you find an existing feature that fails one of the checks above, say so in your report, and fix it if it is in reach.
