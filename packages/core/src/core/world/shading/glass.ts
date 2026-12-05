@@ -182,13 +182,18 @@ export const GLASS = Object.freeze({
    */
   volumeMilk: 0.25,
   /**
-   * How strongly the light a volume scatters takes its hue over the path
-   * (an exponent per block on its colour over its peak, the path capped at
-   * `volumeScatterPathMax`): light scattered deep in thick ice has lost its
-   * red, so a pillar glows bluer than its thin edge.
+   * How strongly the light a volume scatters takes its hue (an exponent on
+   * its colour over its peak), reached as the path grows past a block or so
+   * (`1 - exp(-path * volumeScatterSaturate)`): light scattered in thick
+   * ice has lost its red, so a pillar glows bluer than its thin edge, while
+   * a solid more than a block or two deep is one even colour. Scattered
+   * light carries no image of the path it took: tied to the straight path
+   * itself, the thickness's ridge along a pillar's diagonal (its far edge,
+   * where the view leaves through two back faces at once) drew through the
+   * ice as a hard vertical line.
    */
-  volumeScatterAbsorb: 0.8,
-  volumeScatterPathMax: 3,
+  volumeScatterAbsorb: 1.6,
+  volumeScatterSaturate: 1.5,
   /**
    * The scene's depth the volume pass measures a solid's run against, at
    * most (blocks): with the sky behind, the sums it adds stay within half
@@ -438,9 +443,9 @@ export function glassPane(i: GlassPaneInputs): {
           pow(
             hue,
             vec3(
-              min(path, GLASS.volumeScatterPathMax).mul(
-                GLASS.volumeScatterAbsorb,
-              ),
+              exp(path.mul(GLASS.volumeScatterSaturate).negate())
+                .oneMinus()
+                .mul(GLASS.volumeScatterAbsorb),
             ),
           ),
         ),
