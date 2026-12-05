@@ -124,6 +124,16 @@ One server, one registry: a world that wants a block drawn another way declares 
 
 `renderEffects: { foliage: true }` (in no preset) gives the shared cutout materials (leaves, plants, tufts) a program of their own that lets the sun through: seen against a low sun, a canopy glows in its own colour, gated by the leaf's cascade shadow and the translucent sun tint. Off, the cutouts build exactly as before (no new program key); switching it on builds that one program once.
 
+## No grid on transparent surfaces
+
+Three things draw a block-sized or texel-sized pattern on a transparent surface; each has an opt-in fix that costs nothing while off:
+
+- **A texture's lattice** (stained glass is coloured cells between lead nodes; ice is mottled, both repeat every block): declare the glass smooth, `setBlockGlass("Ruby Pane", { smooth: 1 })` (needs `renderEffects.glass`). The pane, and the light it lets through, take the texture's mean texel (`meanGlassTexel`: its translucent texels' colour in linear light, every kept texel's opacity); no lead node draws as a cutout.
+- **Water shaded per 1/16-block texel** (the ripples, the Snell window, rain rings, stepped Fresnel and glint) and its texture repeated per block: `renderEffects.smoothWater` (in no preset) builds a fluid program that samples all of it at the fragment and draws the water's mean colour.
+- **Flat light**: a see-through block's faces take its own voxel's light, so where light varies a lake or a canopy shows as squares. `BlockBuilder::smooth_light(true)` (or a world's `BlockOverride::smooth_light`) averages the light at each corner instead.
+
+A joined glass sheet with a clear interior draws nothing inside its outline; name a clear texel of its texture (`ConnectedFrame::clear_texel`, or `BlockOverride::connected_clear_texel`) and the inside is drawn as quads sampling only that texel: the same look, a surface for the glass panes, no glint repeated.
+
 ## Which faces a pair of transparent blocks keeps
 
 Pinned on both meshers (`crates/mesher/src/mesher/transparency_tests.rs`, `workers/transparency-parity.test.ts`), inside a chunk and across a border: a kind against itself draws nothing between (a cutout mass keeps both faces within its depth); two different double-sided see-through blocks keep exactly one face, the lower id's; a cutout mass keeps its face over a pane's; water keeps its window face against a pane and loses it to a solid that occludes fluid; an opaque neighbour keeps its face and hides the see-through one.

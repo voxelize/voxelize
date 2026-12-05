@@ -138,3 +138,14 @@ With `renderEffects.foliage` (in no preset), leaves, plants and tufts let the su
 ## Transparent Neighbours
 
 Which faces two transparent blocks keep where they meet, on the server's mesher and the client's wasm remesh alike, inside a chunk and across a chunk border: a kind against itself draws nothing between them (a cutout mass keeps both faces within its standalone depth); two different double-sided see-through blocks keep one face, the lower id's (two coplanar faces would fight over one depth where their solid texels write it); a cutout mass keeps its face over a pane's; water keeps its window face against a pane (faded head-on by the water shader) and loses it to a solid that occludes fluid, such as ice; an opaque block keeps its face and hides the see-through face pressed to it.
+
+## No Grid on Transparent Surfaces
+
+Nothing in the engine's transparency is screen-door or dithered: blended surfaces accumulate order-independently. What can read as a grid is a pattern repeated per block or per texel, and each has an opt-in fix that builds and draws nothing while off:
+
+| Pattern | Cause | Fix |
+| --- | --- | --- |
+| A checkerboard on stained glass, mottling on ice | the texture drawn texel for texel, its solid texels (lead) drawn as cutouts and black casters | `GlassOptics.smooth: 1` (with `renderEffects.glass`): the pane and its coloured light take the texture's mean texel |
+| A mosaic on water | ripples, the Snell window, rain rings, Fresnel and the glint stepped per 1/16-block texel; the water texture repeated per block | `renderEffects.smoothWater` (in no preset): a fluid program that samples them at the fragment and draws the water's mean colour |
+| Block-sized squares on water, ice or leaves where the light varies | see-through blocks are flat-lit (each face in its own voxel's light) | `BlockBuilder::smooth_light(true)` or a world's `BlockOverride::smooth_light`: light averaged at each corner |
+| Glints repeated on every block of a joined glass wall | drawing a joined sheet's inside draws the texture's glints too | `ConnectedFrame::clear_texel` (or `BlockOverride::connected_clear_texel`): the clear inside drawn sampling one clear texel |
