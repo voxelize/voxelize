@@ -908,4 +908,53 @@ describe("CSMRenderer translucent caster layer", () => {
     csm.render(renderer, scene);
     expect(draws).toEqual([]);
   });
+
+  it("moves a coloured pool with the shadows: a slow sun redraws the near cascades and the layer in the same frames", () => {
+    const csm = new CSMRenderer();
+    const scene = new Scene();
+    const glass = pane("glass");
+    scene.add(glass, pane("stone"));
+    const transmittance = new MeshBasicNodeMaterial();
+    transmittance.name = "transmittance";
+    csm.setTranslucentCasters({
+      materialFor: (object) => (object === glass ? transmittance : null),
+    });
+    const { draws, renderer } = makeLayerRenderer();
+    const camera = makeCamera(new Vector3(0, 40, 0), new Vector3(10, 40, 0));
+    // A day of 1200 s (a showcase's): the sun turns 0.3 degrees a second,
+    // seen at 30 frames a second.
+    const perSecond = (2 * Math.PI) / 1200;
+    const dt = 1 / 30;
+    const sunAt = (seconds: number) => {
+      const angle = Math.PI / 3 + perSecond * seconds;
+      return new Vector3(Math.cos(angle), -Math.sin(angle), 0.3).normalize();
+    };
+    for (let i = 0; i < 8; i++) {
+      csm.update(camera, sunAt(0), camera.position, 1, dt);
+      csm.render(renderer, scene);
+    }
+    let layerFrames = 0;
+    let apart = 0;
+    let maxLag = 0;
+    for (let frame = 1; frame <= 30 * 20; frame++) {
+      draws.length = 0;
+      const before = csm.getDebugState().cascadeDrawCounts;
+      csm.update(camera, sunAt(frame * dt), camera.position, 1, dt);
+      csm.render(renderer, scene);
+      const after = csm.getDebugState().cascadeDrawCounts;
+      const isNearDrawn = after[0] > before[0] || after[1] > before[1];
+      const isLayerDrawn = draws.some((d) => d.target === "csm-translucent");
+      if (isNearDrawn !== isLayerDrawn) apart++;
+      if (isLayerDrawn) layerFrames++;
+      maxLag = Math.max(maxLag, csm.getDebugState().lightLagRadians);
+    }
+    // The pool redraws exactly when the shadows do, never a frame apart.
+    expect(apart).toBe(0);
+    // 0.105 rad of sun in 20 s, a redraw per 0.01: the pool keeps moving.
+    expect(layerFrames).toBeGreaterThanOrEqual(9);
+    // The drawn light never trails the sun by more than that step: a pool
+    // five blocks under its window is never 0.06 block from where the sun
+    // puts it (under a texel of a 16-texel block).
+    expect(maxLag).toBeLessThan(0.0105);
+  });
 });
