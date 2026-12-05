@@ -212,6 +212,13 @@ import {
   defaultOrderIndependentTransparencyOptions,
   OrderIndependentTransparency,
 } from "./order-independent-transparency";
+import { DEFAULT_GLASS_OPTICS, type GlassOptics } from "./shading/glass";
+import { applyTransmittanceBlending } from "./shading/transmittance-blending";
+import {
+  DEFAULT_WORLD_RENDER_EFFECTS,
+  type WorldRenderEffects,
+} from "./render-effects";
+import type { TranslucentCasterSource } from "./csm-renderer";
 import {
   ChunkPipeline,
   MeshPipeline,
@@ -346,6 +353,7 @@ export * from "./loader";
 export * from "./memory-pressure";
 export * from "./order-independent-transparency";
 export * from "./pipelines";
+export * from "./render-effects";
 export * from "./lone-cube-light";
 export * from "./quad-light";
 export * from "./registry";
@@ -1054,6 +1062,19 @@ export class World<T = any> extends Scene implements NetIntercept {
   >();
   /** The blocks drawn by each chunk material bucket; rebuilt on demand. */
   private bucketBlocks: Map<string, Block[]> | null = null;
+  /** Blocks declared glass, by name or id (`setBlockGlass`). */
+  private readonly glassDeclarations = new Map<string | number, GlassOptics>();
+  /** The optional effects on now (`setRenderEffects`). */
+  private renderEffectsState: WorldRenderEffects = {
+    ...DEFAULT_WORLD_RENDER_EFFECTS,
+  };
+  /** Each see-through material's translucent-caster fork, made on first cast. */
+  private readonly transmittanceForks = new WeakMap<Material, Material>();
+  /** Each glass material's fork for the camera's glass layer. */
+  private readonly glassLayerForks = new WeakMap<Material, Material>();
+  private readonly translucentCasters: TranslucentCasterSource = {
+    materialFor: (_object, material) => this.transmittanceForkOf(material),
+  };
   private orderIndependentSort: {
     camera: Camera;
     sort: ReturnType<typeof TRANSPARENT_SORT>;
@@ -1321,6 +1342,15 @@ export class World<T = any> extends Scene implements NetIntercept {
     }
     const classes: TexelClasses = { solid: false, translucent: false };
     for (const block of this.blocksInBucket(bucket)) {
+      // A glass block's clear texels draw as panes in the blended layer,
+      // while the effect is on (off, the block draws as it always did).
+      if (
+        this.orderIndependent &&
+        this.renderEffectsState.glass &&
+        this.glassOpticsOf(block)
+      ) {
+        classes.translucent = true;
+      }
       for (const face of everyFaceOf(block)) {
         if (isOwnTextureFace(face)) continue;
         mergeTexelClasses(classes, atlas.rangeTexelClasses(face.range, cuts));
@@ -1591,6 +1621,196 @@ export class World<T = any> extends Scene implements NetIntercept {
   /** See {@link TransparentMediumSource.orderIndependentBandOf}. */
   orderIndependentBandOf(object: Object3D, material: Material | undefined) {
     return this.orderIndependent?.bandOf(object, material);
+  }
+
+  /**
+   * Draws a see-through block as glass: while the blended layers accumulate
+   * ({@link WorldClientOptions.orderIndependentTransparency}), each face seen
+   * from the front refracts the scene behind it as a slab of the glass would,
+   * mirrors the sky by Fresnel, catches the sun, and filters what lies
+   * behind it by the hue of its coloured texels (`glassPane`). Its clear
+   * texels draw as panes too, where they were holes. `optics` scales the
+   * defaults (`DEFAULT_GLASS_OPTICS`); `null` turns the block back into an
+   * ordinary see-through block. Declared by name before the registry
+   * loads, it resolves as the block materials are made, so the warmup
+   * compiles the glass program; declared later, the block's materials are
+   * rebuilt then. Without the accumulation (the sorted pipeline) nothing
+   * changes. A block that is not see-through is left alone, and said so.
+   * The panes draw while `renderEffects.glass` is on ({@link setRenderEffects});
+   * that flag is experimental and in no quality preset.
+   *
+   * @example
+   * ```ts
+   * const world = new VOXELIZE.World({
+   *   orderIndependentTransparency: VOXELIZE.defaultOrderIndependentTransparencyOptions,
+   *   renderEffects: { glass: true }, // experimental: in no preset
+   * });
+   * world.setBlockGlass("Glass", {});
+   * world.setBlockGlass("Stained Pane", { tint: 1, refraction: 0.8 });
+   * ```
+   */
+  setBlockGlass(block: string | number, optics: Partial<GlassOptics> | null) {
+    if (optics) {
+      this.glassDeclarations.set(block, {
+        ...DEFAULT_GLASS_OPTICS,
+        ...optics,
+      });
+    } else {
+      this.glassDeclarations.delete(block);
+    }
+    if (this.isRegistryLoaded) this.applyGlassDeclarations();
+  }
+
+  /**
+   * The bright light in the sky as a camera lens sees it (a lens flare's
+   * input): the disc the sky draws (the sun by day, the moon by night, as
+   * `celestialDirection`), its colour, and how much of it reaches the eye as
+   * a beam: the direct share the weather lets through, squared daylight (so
+   * the moon barely flares), faded out as the disc sinks below the horizon.
+   * Writes into `into` and returns it.
+   *
+   * @example
+   * ```ts
+   * const lensFlare = new LensFlareEffect(camera); // @voxelize/postprocessing
+   * // Each frame, before the composer renders:
+   * world.getCelestialLight(lensFlare.light);
+   * ```
+   */
+  getCelestialLight<
+    T extends { direction: Vector3; color: Color; intensity: number },
+  >(into: T): T {
+    const lighting = this.chunkRenderer.shaderLightingUniforms;
+    const direction = lighting.celestialDirection.value as Vector3;
+    into.direction.copy(direction);
+    into.color.copy(lighting.sunColor.value as Color);
+    const daylight = Math.min(Math.max(lighting.sunlightIntensity.value, 0), 1);
+    const horizon = ThreeMathUtils.smoothstep(direction.y, -0.02, 0.08);
+    into.intensity =
+      Math.min(Math.max(lighting.directSunlight.value, 0), 1) *
+      daylight *
+      daylight *
+      horizon;
+    return into;
+  }
+
+  /** The optional rendering effects on now (see {@link setRenderEffects}). */
+  get renderEffects(): Readonly<WorldRenderEffects> {
+    return this.renderEffectsState;
+  }
+
+  /**
+   * Switches the world's optional rendering effects (`WorldRenderEffects`;
+   * `WORLD_QUALITY_PRESETS` groups them by quality). Takes effect from the
+   * next frame. Each is a uniform the chunk shading branches on, so no
+   * chunk program is rebuilt; what a switch can build is what then draws in
+   * a new way, once: the glass blocks' blended pane layer when `glass` turns
+   * on, and the see-through materials' caster forks (and the layer's maps,
+   * made or freed here) when `translucentShadows` first does. Apply a new
+   * quality at a pause, such as a settings screen, not mid-play.
+   *
+   * @example
+   * ```ts
+   * world.setRenderEffects(VOXELIZE.WORLD_QUALITY_PRESETS.high);
+   * world.setRenderEffects({ translucentShadows: false });
+   * ```
+   */
+  setRenderEffects(effects: Partial<WorldRenderEffects>) {
+    const wasGlass = this.renderEffectsState.glass;
+    this.renderEffectsState = { ...this.renderEffectsState, ...effects };
+    const { glass, translucentShadows } = this.renderEffectsState;
+    if (glass !== wasGlass && this.glassDeclarations.size > 0) {
+      // A glass bucket draws a blended layer only while panes are on.
+      this.bucketTexelClasses.clear();
+      this.seeThroughPlanGeneration = -1;
+    }
+    this.chunkRenderer.uniforms.glassPanes.value = glass ? 1 : 0;
+    this.chunkRenderer.shaderLightingUniforms.translucentShadowStrength.value =
+      translucentShadows && this.csmRenderer ? 1 : 0;
+    this.csmRenderer?.setTranslucentCasters(
+      translucentShadows ? this.translucentCasters : null,
+    );
+  }
+
+  /**
+   * What a see-through chunk material casts into the sun's translucent
+   * layer with: a fork of it that writes the light its texels let through
+   * (`ChunkMaterialOptions.transmittance`). Null for everything else.
+   */
+  private transmittanceForkOf(material: Material): Material | null {
+    if (!isChunkMaterial(material) || material.kind !== "seeThrough") {
+      return null;
+    }
+    let fork = this.transmittanceForks.get(material) as
+      | ChunkMaterial
+      | undefined;
+    if (!fork) {
+      fork = material.fork();
+      fork.setVariant({ transmittance: true, glass: false });
+      fork.name = `${material.name || "see-through"} (transmittance)`;
+      // Stacked casters multiply (a yellow pane behind a blue one lets
+      // green through); the layer keeps the nearest caster's depth.
+      applyTransmittanceBlending(fork);
+      this.transmittanceForks.set(material, fork);
+    }
+    return fork;
+  }
+
+  /**
+   * What a pane draws into the accumulation's glass layer with (the camera's
+   * counterpart of {@link transmittanceForkOf}): a fork of a glass block's
+   * blended material that multiplies what its texels let through into the
+   * pixel, on the scene's depth. Null for anything but glass drawn as panes.
+   */
+  private glassLayerForkOf(material: Material): Material | null {
+    if (!this.renderEffectsState.glass) return null;
+    if (!isChunkMaterial(material) || !material.isGlass) return null;
+    let fork = this.glassLayerForks.get(material) as ChunkMaterial | undefined;
+    if (!fork) {
+      fork = material.fork();
+      fork.setVariant({ transmittance: true, glass: false });
+      fork.name = `${material.name || "glass"} (glass layer)`;
+      applyTransmittanceBlending(fork, { isDepthTested: true });
+      this.glassLayerForks.set(material, fork);
+    }
+    return fork;
+  }
+
+  /** The optics a block draws with, when it was declared glass. */
+  glassOpticsOf(block: Block): GlassOptics | null {
+    return (
+      this.glassDeclarations.get(block.id) ??
+      this.glassDeclarations.get(block.name) ??
+      null
+    );
+  }
+
+  /**
+   * Points every see-through block material at its glass declaration (or
+   * away from one). A material whose program changes rebuilds on its next
+   * draw; before the warmup, that is its first.
+   */
+  private applyGlassDeclarations() {
+    if (!this.orderIndependent) return;
+    const materials = this.chunkRenderer.materials;
+    for (const block of this.registry.blocksById.values()) {
+      const optics = this.glassOpticsOf(block);
+      const material = materials.get(`${block.id}`);
+      if (!isChunkMaterial(material)) continue;
+      if (optics && (!block.isSeeThrough || material.kind !== "seeThrough")) {
+        console.warn(
+          `[glass] "${block.name}" is not drawn as a see-through block; it stays as it is`,
+        );
+        continue;
+      }
+      const isGlass = optics !== null;
+      if (optics) material.setGlassOptics(optics);
+      if (material.isGlass !== isGlass) {
+        material.setVariant({ glass: isGlass });
+        // A glass bucket always draws a blended layer (its clear texels).
+        this.bucketTexelClasses.delete(`${block.id}`);
+        this.seeThroughPlanGeneration = -1;
+      }
+    }
   }
 
   /**
@@ -5950,6 +6170,7 @@ export class World<T = any> extends Scene implements NetIntercept {
       this.chunkPositionUnits = positionUnitsPerBlock(this.options);
       this.loadBlockRegistry(blocks);
       await loadChunkMaterials(this);
+      this.applyGlassDeclarations();
       this.postRegistryToWorkers();
       this.preloadedRegistry = {
         digest,
@@ -6174,6 +6395,7 @@ export class World<T = any> extends Scene implements NetIntercept {
       this.requantizePreloadedMaterials(preloaded.positionUnits);
     } else {
       await loadChunkMaterials(this);
+      this.applyGlassDeclarations();
       this.postRegistryToWorkers();
     }
 
@@ -7656,6 +7878,14 @@ export class World<T = any> extends Scene implements NetIntercept {
         this.chunkRenderer.shaderLightingUniforms.shadowMap2.value =
           csmUniforms.uShadowMaps[2];
       }
+      if (this.renderEffectsState.translucentShadows) {
+        const lighting = this.chunkRenderer.shaderLightingUniforms;
+        const layer = this.csmRenderer.getTranslucentMap();
+        if (layer) {
+          lighting.translucentShadowAtlas.value = layer.atlas;
+          lighting.translucentShadowLayers.value = layer.layers;
+        }
+      }
 
       this.chunkRenderer.shaderLightingUniforms.shadowMatrix0.value.copy(
         csmUniforms.uShadowMatrices[0],
@@ -9108,6 +9338,14 @@ export class World<T = any> extends Scene implements NetIntercept {
         // Water refracts what lies beyond it: glass, particles and farther
         // water behind its nearest face join the scene it reads before it
         // draws.
+        // Glass behind glass multiplies (yellow over blue shows green):
+        // the panes' forks draw a per-pixel product the panes then read.
+        transmittanceOf: (material) => this.glassLayerForkOf(material),
+        onTransmittance: (layer) => {
+          const uniforms = this.chunkRenderer.uniforms;
+          uniforms.glassLayer.value = layer ?? placeholderTexture("color");
+          uniforms.glassLayerReady.value = layer ? 1 : 0;
+        },
         separator: {
           depth: () => this.waterDepth.depthTexture,
           bias: WATER_DEPTH_BIAS_BLOCKS,
@@ -9233,6 +9471,9 @@ export class World<T = any> extends Scene implements NetIntercept {
       this.localLights.options.csmNearCascadeUnits,
       this.localLights.options.csmFarCascadeUnits,
     );
+    // The optional effects the host asked for (glass panes, translucent
+    // shadows), once the cascades they ride exist.
+    this.setRenderEffects(this.options.renderEffects ?? {});
 
     const chunkUniforms = this.chunkRenderer.uniforms;
     for (const [key, value] of Object.entries(

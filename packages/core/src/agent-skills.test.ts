@@ -15,6 +15,10 @@ import * as VOXELIZE from "./index";
 const PACKAGE_ROOT = path.resolve(__dirname, "..");
 const REPO_ROOT = path.resolve(PACKAGE_ROOT, "../..");
 const SKILLS_DIR = path.join(PACKAGE_ROOT, "skills");
+/// Sibling packages a skill teaches alongside the core (the frame's effects
+/// for a quality setting), checked against their source: the core does not
+/// depend on them, so it cannot import them.
+const SIBLING_SOURCES = [path.join(REPO_ROOT, "packages/postprocessing/src")];
 
 /// Names a skill may use that are not TypeScript exports: the server's Rust
 /// types (and the example's), which the crate's own docs cover.
@@ -105,10 +109,11 @@ describe("shipped agent skills", () => {
             name in VOXELIZE ||
             name in THREE ||
             NON_TS_NAMES.has(name) ||
-            isDeclaredType(name);
+            isDeclaredType(name) ||
+            SIBLING_SOURCES.some((dir) => isDeclaredType(name, dir));
           assert.ok(
             isKnown,
-            `${skill.name} names ${name}, which @voxelize/core does not export`,
+            `${skill.name} names ${name}, which neither @voxelize/core nor @voxelize/postprocessing exports`,
           );
         }
       });

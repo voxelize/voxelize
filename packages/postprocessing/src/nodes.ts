@@ -7,7 +7,7 @@ import {
   type UniformNode,
   Vector2,
 } from "three/webgpu";
-import { dot, texture, uniform, vec3 } from "three/tsl";
+import { dot, max, select, texture, uniform, vec3 } from "three/tsl";
 
 /** Typed TSL node aliases. */
 export type FloatNode = Node<"float">;
@@ -54,3 +54,21 @@ export const luminance = (rgb: Vec3Node): FloatNode =>
 
 /** Linear colour to sRGB-encoded (the output's transfer). */
 export { linearToSrgb } from "./encoding";
+
+/**
+ * `rgb` with what a half-float frame can hold but no effect should spread
+ * made safe: NaN (a 0/0 upstream) to 0, +Inf and anything at or past
+ * `limit` to `limit`, negatives to 0. An 8-bit frame clamps on write and
+ * never holds them; in half float one such pixel, blurred by the bloom's
+ * mip chain, reaches every pixel of the frame and blacks it out.
+ */
+export const finiteColor = (rgb: Vec3Node, limit = 60000): Vec3Node => {
+  // Both comparisons are false for NaN.
+  const channel = (c: FloatNode) =>
+    select(
+      c.lessThan(limit),
+      max(c, 0),
+      select(c.greaterThanEqual(limit), limit, 0),
+    );
+  return vec3(channel(rgb.x), channel(rgb.y), channel(rgb.z)) as unknown as Vec3Node;
+};

@@ -175,6 +175,17 @@ export interface CSMShadowLedger {
   requestCsmFar(units: number): boolean;
 }
 
+/**
+ * What draws the sun's translucent caster layer
+ * ({@link CSMRenderer.setTranslucentCasters}): for each object the scene
+ * would draw from a near cascade, the material it casts its transmittance
+ * with (rgb: the light it lets through, written with depth), or null to
+ * leave it out. Opaque casters stay in the depth pass.
+ */
+export interface TranslucentCasterSource {
+  materialFor(object: Object3D, material: THREE.Material): THREE.Material | null;
+}
+
 export class CSMRenderer {
   private config: CSMConfig;
   private cascades: Cascade[] = [];
@@ -221,6 +232,13 @@ export class CSMRenderer {
   private reachSphere = new Sphere();
   private cascadeMatrix = new Matrix4();
   private hiddenObjects: VisibilitySnapshot[] = [];
+  /** The translucent caster layer, per near cascade (`setTranslucentCasters`). */
+  private translucentSource: TranslucentCasterSource | null = null;
+  /** Both near cascades' layers side by side: rgb light let through, a depth. */
+  private translucentTarget: RenderTarget | null = null;
+  private translucentLayerSize = 0;
+  private readonly translucentScratchColor = new THREE.Color();
+  private readonly renderedThisFrame: number[] = [];
   private hiddenEntities: VisibilitySnapshot[] = [];
   private activePoolsScratch: Group[] = [];
   private poolOriginalMaterials = new Map<
@@ -820,6 +838,7 @@ export class CSMRenderer {
     }
 
     const originalOverrideMaterial = scene.overrideMaterial;
+    this.renderedThisFrame.length = 0;
 
     const hiddenObjects = this.hiddenObjects;
     hiddenObjects.length = 0;
@@ -932,6 +951,7 @@ export class CSMRenderer {
       );
       this.cascadeNeedsRender[i] = false;
       this.cascadeDrawCounts[i] += 1;
+      this.renderedThisFrame.push(i);
       if (i > 0) {
         hasRenderedFarCascade = true;
       }
@@ -953,7 +973,106 @@ export class CSMRenderer {
     }
 
     scene.overrideMaterial = originalOverrideMaterial;
+    if (
+      this.translucentSource &&
+      this.renderedThisFrame.some((index) => index < NEAR_CASTER_CASCADES)
+    ) {
+      this.renderTranslucentCasters(renderer, scene);
+    }
     renderer.setRenderTarget(null);
+  }
+
+  /**
+   * Casts the sun through see-through blocks: per near cascade, a layer
+   * holding, where a see-through caster stands, the light it lets through
+   * (rgb) and its depth (a), both near cascades side by side in one
+   * half-float texture (one binding for the chunk shading, which is close to
+   * WebGPU's sixteen sampled textures per stage). `source` picks each
+   * caster's material. Drawn when a near cascade redraws (both halves: a
+   * clear wipes the whole texture), so a still scene keeps it; receivers
+   * read it with `sunTransmittance`. `null` frees it.
+   */
+  setTranslucentCasters(source: TranslucentCasterSource | null) {
+    this.translucentSource = source;
+    if (source && !this.translucentTarget) {
+      // Half the near depth map's texels: a pane's tint has soft edges
+      // anyway, and the layer costs a quarter of the fill.
+      const size = Math.max(256, Math.floor(this.config.shadowMapSize / 2));
+      const layers = Math.min(NEAR_CASTER_CASCADES, this.cascades.length);
+      const target = new RenderTarget(size * layers, size, {
+        type: THREE.HalfFloatType,
+        depthBuffer: true,
+        generateMipmaps: false,
+      });
+      target.texture.name = "csm-translucent";
+      this.translucentTarget = target;
+      this.translucentLayerSize = size;
+    } else if (!source && this.translucentTarget) {
+      this.translucentTarget.dispose();
+      this.translucentTarget = null;
+    }
+    this.markAllCascadesDirty();
+  }
+
+  /**
+   * The translucent layer (see {@link setTranslucentCasters}): `layers`
+   * cascades side by side, cascade `i` in `[i / layers, (i + 1) / layers)`
+   * of u. Null while there is none.
+   */
+  getTranslucentMap(): { atlas: Texture; layers: number } | null {
+    const target = this.translucentTarget;
+    if (!target || this.translucentLayerSize === 0) return null;
+    return {
+      atlas: target.texture,
+      layers: Math.round(target.width / this.translucentLayerSize),
+    };
+  }
+
+  private renderTranslucentCasters(renderer: Renderer, scene: Scene) {
+    const target = this.translucentTarget;
+    const source = this.translucentSource;
+    if (!target || !source) return;
+    const size = this.translucentLayerSize;
+    const layers = Math.round(target.width / size);
+    renderer.setRenderTarget(target);
+    const clearColor = renderer.getClearColor(this.translucentScratchColor);
+    const clearAlpha = renderer.getClearAlpha();
+    const previous = renderer.getRenderObjectFunction();
+    // Nothing in the way: all light through, at the far end of the depth.
+    renderer.setClearColor(0xffffff, 1);
+    // Only see-through casters draw, each with its transmittance material.
+    renderer.setRenderObjectFunction(
+      (object, drawScene, drawCamera, geometry, material, group, lightsNode, clippingContext, passId) => {
+        const caster = source.materialFor(object, material);
+        if (!caster) return;
+        renderer.renderObject(
+          object,
+          drawScene,
+          drawCamera,
+          geometry,
+          caster,
+          group,
+          lightsNode,
+          clippingContext,
+          passId,
+        );
+      },
+    );
+    try {
+      for (let index = 0; index < layers; index++) {
+        target.viewport.set(index * size, 0, size, size);
+        renderClearing(
+          renderer,
+          scene,
+          this.cascades[index].camera,
+          index === 0 ? { color: true, depth: true } : {},
+        );
+      }
+    } finally {
+      target.viewport.set(0, 0, target.width, target.height);
+      renderer.setRenderObjectFunction(previous);
+      renderer.setClearColor(clearColor, clearAlpha);
+    }
   }
 
   /**
@@ -1207,6 +1326,8 @@ export class CSMRenderer {
       cascade.renderTarget.dispose();
       cascade.renderTarget.depthTexture?.dispose();
     }
+    this.translucentTarget?.dispose();
+    this.translucentTarget = null;
     this.depthMaterial.dispose();
     this.cascades = [];
   }
