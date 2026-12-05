@@ -3,7 +3,7 @@
 What the lighting engine upgrade (coloured light through glass, leaves and
 water; smooth light on see-through blocks; tinted torchlight; glass panes
 with depth) costs, how to measure it on a machine with a GPU, and what to
-make cheaper or put behind a toggle. Branch `agent/exp-glass`; the consumer
+make cheaper or put behind a toggle. Branch this branch; the consumer
 game's PR pins it and carries the showcase world and the bench page.
 
 Ian's rule (2026-12-04) stands: zero frame-time cost at defaults. Every
@@ -19,7 +19,8 @@ runs on:
 1. Run the consumer game locally as usual (server + client), with a staff
    account (the showcase world is staff-only).
 2. Open
-   `http://localhost:<client port>/exp-glass?glass=1&foliage=1&graphics=high&glassbench=1`
+   the showcase world's page on the local client with
+   `?glass=1&foliage=1&graphics=high&glassbench=1`
    (add `&benchpose=court`, `pond` or `cave` to stand at a fixed spot; by
    default it times the view you are in, so stand where the glass, the
    water and the trees are in view).

@@ -1,7 +1,7 @@
 # Lighting engine upgrade: coloured light through glass, leaves and water; smooth light on see-through blocks; tinted torchlight
 
 Draft PR body (held for Ian's end-to-end review; do not merge). Branch
-`agent/exp-glass`, on top of the render-upgrade merge (glass optics,
+of this PR, on top of the render-upgrade merge (glass optics,
 translucent sun shadows, lens flare, god rays, tone map). A consumer game shows it in a
 staff-only showcase world (its own PR pins this branch).
 
@@ -39,7 +39,7 @@ Off by default: every new effect is behind a flag in no preset;
 
 ## Proof
 
-The consumer PR's `screenshots/dev/exp-glass/` (README, 1200x780 pairs, 200% crops):
+The consumer PR's proof stills (README, 1200x780 pairs, 200% crops):
 chapel pools, the Checker Window (ruby/azure checker cast square for square
 beside a plain pane's smooth light), the lantern court's tinted torchlight,
 the ice cave, the pond tunnel, the glasshouse, filter-through with and
@@ -50,7 +50,7 @@ without the depth pass.
 See `PERF-PLAN.md`: what each effect adds per frame, memory (the coloured
 light's layer: 24 MiB at the default shadow map size, only while on), the
 mesher cost of smooth light, and the one-URL GPU bench the consumer ships
-(`/exp-glass?glass=1&foliage=1&graphics=high&glassbench=1`) to price each
+(its showcase world's page with `?glass=1&foliage=1&graphics=high&glassbench=1`) to price each
 effect on a machine with a GPU. With every new flag off, frame time is
 indistinguishable from the base it is built on (ABBA sessions, this host).
 
