@@ -626,7 +626,8 @@ pub(super) fn hides_side<S: VoxelAccess>(
     // A block that covers all six sides covers this one, on a voxel left on
     // the quarter grid and drawn the way the bit was worked out for (the
     // window's rule, `Window::new`).
-    if let Some(bits) = registry.tables().map(|tables| tables.flags_of(block.id)) {
+    if let Some(tables) = registry.tables() {
+        let bits = tables.flags_of(block.id);
         if bits & F_SOLID != 0
             && (bits & F_TURNS == 0 || is_on_quarter_grid(&rotation))
             && (bits & F_GREEDY == 0 || matches!(rotation, BlockRotation::PY(r) if r == 0.0))
@@ -635,9 +636,8 @@ pub(super) fn hides_side<S: VoxelAccess>(
         }
         // A dynamic block's voxel that matches a part covering every side.
         if bits & F_SHAPED != 0
-            && registry
-                .tables()
-                .and_then(|tables| tables.shaped_cover(block.id))
+            && tables
+                .shaped_cover(block.id)
                 .is_some_and(|cover| shaped_covers_every_side(block, cover, at, space))
         {
             return true;
