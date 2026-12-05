@@ -42,7 +42,7 @@ pub fn compute_section_connectivity<S: VoxelAccess>(
             &built
         }
     };
-    window_connectivity(min, max, &Window::new(space, min, max, tables))
+    window_connectivity(min, max, &Window::new(space, min, max, tables, registry))
 }
 
 /// [`compute_section_connectivity`] over a window already read.

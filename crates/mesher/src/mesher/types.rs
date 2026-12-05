@@ -244,6 +244,11 @@ pub(super) const F_SOLID: u16 = 1 << 9;
 /// Turns about the vertical by its voxel's rotation (`y_rotatable`), so a
 /// voxel of it may stand off the quarter grid.
 pub(super) const F_TURNS: u16 = 1 << 10;
+/// Opaque, and its faces come from its dynamic patterns: whether a voxel of
+/// it covers all six sides is worked out voxel by voxel, from which parts
+/// match there (`BlockTables::shaped`, `shaped_covers_every_side`). The
+/// window sets `F_SOLID` on the voxels that do.
+pub(super) const F_SHAPED: u16 = 1 << 11;
 /// The access holds this cell (`VoxelAccess::contains`).
 pub(super) const F_PRESENT: u16 = 1 << 12;
 pub(super) const F_WATERLOGGED: u16 = 1 << 13;
@@ -263,6 +268,22 @@ pub(super) struct BlockTables {
     /// in a greedy quad, i.e. shares its name, `independent` and texture
     /// range. Two faces of one block in the same class key the same.
     face_classes: Vec<Vec<u8>>,
+    /// By place in `blocks_by_id`, for an `F_SHAPED` block: which of its
+    /// dynamic parts, and whether its own faces, cover all six sides alone.
+    shaped: Vec<Option<ShapedCover>>,
+}
+
+/// Which outcomes of a block's dynamic patterns cover all six sides of its
+/// cell: per pattern, per part, whether that part's faces do on their own,
+/// and whether the block's own faces do (what a voxel no part matches
+/// wears). A voxel covers them when one part that matches there does.
+#[derive(Clone, Default)]
+pub(super) struct ShapedCover {
+    pub(super) parts: Vec<Vec<bool>>,
+    pub(super) own: bool,
+    /// Whether any part is kept to a stage of its voxel, so the stage is
+    /// read at all.
+    pub(super) is_staged: bool,
 }
 
 impl BlockTables {
@@ -276,6 +297,7 @@ impl BlockTables {
         let mut flags = vec![0u16; max_id + 1];
         let mut index = vec![u32::MAX; max_id + 1];
         let mut face_classes = Vec::with_capacity(registry.blocks_by_id.len());
+        let mut shaped = Vec::with_capacity(registry.blocks_by_id.len());
         let upright = BlockRotation::PY(0.0);
 
         for (at, (id, block)) in registry.blocks_by_id.iter().enumerate() {
@@ -311,6 +333,11 @@ impl BlockTables {
             if block.y_rotatable {
                 bits |= F_TURNS;
             }
+            let cover = shaped_cover(block);
+            if cover.is_some() {
+                bits |= F_SHAPED;
+            }
+            shaped.push(cover);
             // As in `build_cache`: of two entries under one id, the later.
             flags[*id as usize] = bits;
             index[*id as usize] = at as u32;
@@ -351,6 +378,7 @@ impl BlockTables {
             flags,
             index,
             face_classes,
+            shaped,
         }
     }
 
@@ -360,6 +388,15 @@ impl BlockTables {
             Some(bits) => *bits,
             None => 0,
         }
+    }
+
+    /// What a voxel of an `F_SHAPED` block needs to match to cover all six
+    /// sides.
+    #[inline]
+    pub(super) fn shaped_cover(&self, id: u32) -> Option<&ShapedCover> {
+        self.index_of(id)
+            .and_then(|at| self.shaped.get(at))
+            .and_then(Option::as_ref)
     }
 
     /// The block's place in `blocks_by_id`.
@@ -553,6 +590,23 @@ impl NeighborCache {
         let mut mask = 0u32;
         for (slot, cell) in self.data.iter().enumerate() {
             mask |= (registry.is_opaque_id(extract_id(cell[0])) as u32) << slot;
+        }
+        mask
+    }
+
+    /// Which of the neighbourhood's cells hold a block that is `F_SOLID` as
+    /// a block (a window knows it of each voxel; this is for a face meshed
+    /// without one, where an unknown cell is asked face by face).
+    #[cfg(test)]
+    pub(super) fn solid_mask(&self, registry: &Registry) -> u32 {
+        let Some(tables) = registry.tables() else {
+            return 0;
+        };
+        let mut mask = 0u32;
+        for (slot, cell) in self.data.iter().enumerate() {
+            let bits = tables.flags_of(extract_id(cell[0]));
+            let is_solid = bits & F_SOLID != 0 && bits & (F_TURNS | F_GREEDY) == 0;
+            mask |= (is_solid as u32) << slot;
         }
         mask
     }

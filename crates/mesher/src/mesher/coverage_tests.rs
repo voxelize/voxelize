@@ -333,7 +333,10 @@ struct Triangle {
 /// Every section of chunk `(cx, cz)`, meshed the way a client meshes one,
 /// from the nine chunks round it.
 fn mesh_chunk_sections(world: &World, cx: i32, cz: i32) -> Vec<Triangle> {
-    let registry = registry();
+    mesh_chunk_sections_with(world, &registry(), cx, cz)
+}
+
+fn mesh_chunk_sections_with(world: &World, registry: &Registry, cx: i32, cz: i32) -> Vec<Triangle> {
     let mut chunks = Vec::with_capacity(9);
     for dz in -1..=1 {
         for dx in -1..=1 {
@@ -349,7 +352,7 @@ fn mesh_chunk_sections(world: &World, cx: i32, cz: i32) -> Vec<Triangle> {
             min,
             max,
             MeshConfig { chunk_size: CHUNK },
-            &registry,
+            registry,
         );
         for geometry in &output.geometries {
             let at = |index: i32| {
@@ -570,4 +573,101 @@ fn only_a_block_that_covers_its_six_sides_is_solid() {
         "a fluid's surface is lowered"
     );
     assert_eq!(tables.flags_of(AIR) & F_SOLID, 0);
+}
+
+/// Ground that leans where it meets the air above and toward -x, and is a
+/// cube elsewhere: a dynamic pattern, so whether a voxel of it is solid is
+/// its own question.
+fn soft_registry() -> Registry {
+    let air_at = |offset: [i32; 3]| {
+        voxelize_core::BlockRule::Simple(voxelize_core::BlockSimpleRule {
+            offset,
+            id: Some(AIR),
+            rotation: None,
+            stage: None,
+        })
+    };
+    let mut registry = Registry::new(vec![
+        (
+            AIR,
+            Block {
+                is_empty: true,
+                aabbs: vec![],
+                ..block(AIR, "Air")
+            },
+        ),
+        (
+            SAND,
+            Block {
+                is_opaque: true,
+                faces: cube_faces(),
+                dynamic_patterns: Some(vec![voxelize_core::BlockDynamicPattern {
+                    parts: vec![voxelize_core::BlockConditionalPart {
+                        rule: voxelize_core::BlockRule::Combination {
+                            logic: voxelize_core::BlockRuleLogic::And,
+                            rules: vec![air_at([0, 1, 0]), air_at([-1, 0, 0])],
+                        },
+                        faces: wedge_faces(),
+                        aabbs: vec![],
+                        is_transparent: [false; 6],
+                        world_space: false,
+                    }],
+                }]),
+                ..block(SAND, "Soft sand")
+            },
+        ),
+    ]);
+    registry.build_cache();
+    registry
+}
+
+#[test]
+fn a_dynamic_voxel_is_solid_where_it_wears_a_cube_and_open_where_it_leans() {
+    // A 4x2x4 mass with one more column at x = -1, z = 3: the top row at
+    // x = 0 meets air above and toward -x and leans, except at z = 3, where
+    // the extra column stands toward -x and the voxel wears the cube.
+    // Everything below the top wears the cube. The window decides it voxel
+    // by voxel, so the bulk of such ground is buried like a cube's.
+    let mass = |x: i32, y: i32, z: i32| {
+        let is_mass = (0..4).contains(&x) && (0..4).contains(&z);
+        let is_column = x == -1 && z == 3;
+        u32::from((is_mass || is_column) && (0..2).contains(&y))
+    };
+    let registry = soft_registry();
+    let chunks: Vec<Option<ChunkData>> = (-1..=1)
+        .flat_map(|dz| (-1..=1).map(move |dx| (dx, dz)))
+        .map(|(dx, dz)| Some(chunk_at(&mass, dx, dz)))
+        .collect();
+    let space = VoxelSpace::new(&chunks, CHUNK, [0, 0]);
+    let tables = BlockTables::build(&registry);
+    assert_ne!(tables.flags_of(SAND) & F_SHAPED, 0);
+    assert_eq!(tables.flags_of(SAND) & F_SOLID, 0);
+    let window = Window::new(&space, &[0, 0, 0], &[4, 2, 4], &tables, &registry);
+    let is_solid =
+        |x: i32, y: i32, z: i32| window.flags[window.index_inside(x, y, z)] & F_SOLID != 0;
+    for z in 0..3 {
+        assert!(!is_solid(0, 1, z), "the leaning top at z {z} is not solid");
+    }
+    assert!(is_solid(0, 1, 3), "the top beside the column wears a cube");
+    for z in 0..4 {
+        assert!(
+            is_solid(1, 1, z),
+            "the top behind the lean at z {z} wears a cube"
+        );
+        assert!(is_solid(0, 0, z), "the bottom at z {z} wears a cube");
+    }
+
+    // The cube at (0, 1, 3) has the leaning voxel's end pressed to its -z
+    // side: above the slope that side is open, and the cube draws it.
+    let triangles = mesh_chunk_sections_with(&mass, &registry, 0, 0);
+    assert!(
+        is_drawn(&triangles, &[SAND], 2, 3.0, -1, [0.25, 1.75, 3.0]),
+        "the side above the slope's end is not drawn"
+    );
+    // Where the slope's end covers it, nothing more is needed; the lean's
+    // whole back still hides the cube behind it.
+    assert!(
+        !is_drawn(&triangles, &[SAND], 0, 1.0, -1, [1.0, 1.5, 1.5]),
+        "a face is drawn against the lean's whole back"
+    );
 }

@@ -468,16 +468,111 @@ pub(super) fn covers_every_side(block: &Block) -> bool {
                 .all(|side| faces.iter().any(|face| face.dir == *side))
         });
     }
-    looks().all(|faces| {
-        CARDINAL_DIRECTIONS.iter().all(|&side| {
-            outlines_cover_side(&outlines_on_side(
-                faces.iter().map(|face| (face, false)),
-                block,
-                side,
-                &upright,
-            ))
-        })
+    looks().all(|faces| faces_cover_every_side(faces, block, false))
+}
+
+/// Whether `faces` of `block`, laid as they stand, cover all six sides of
+/// the cell between them.
+fn faces_cover_every_side(faces: &[BlockFace], block: &Block, world_space: bool) -> bool {
+    let upright = BlockRotation::PY(0.0);
+    CARDINAL_DIRECTIONS.iter().all(|&side| {
+        outlines_cover_side(&outlines_on_side(
+            faces.iter().map(|face| (face, world_space)),
+            block,
+            side,
+            &upright,
+        ))
     })
+}
+
+/// For an opaque block whose faces come from its dynamic patterns (and so
+/// is never `F_SOLID` as a block), which outcomes cover all six sides: each
+/// part's faces on their own, and the block's own faces. `None` for any
+/// other block. A voxel's faces are every part that matches it in the first
+/// pattern any part matches, or its own faces (`get_dynamic_faces`).
+pub(super) fn shaped_cover(block: &Block) -> Option<ShapedCover> {
+    let patterns = block.dynamic_patterns.as_ref()?;
+    if !block.is_opaque
+        || block.is_fluid
+        || block.is_animated
+        || block.branch.is_some()
+        || block.branch_shell
+    {
+        return None;
+    }
+    Some(ShapedCover {
+        parts: patterns
+            .iter()
+            .map(|pattern| {
+                pattern
+                    .parts
+                    .iter()
+                    .map(|part| faces_cover_every_side(&part.faces, block, part.world_space))
+                    .collect()
+            })
+            .collect(),
+        own: faces_cover_every_side(&block.faces, block, false),
+        is_staged: patterns
+            .iter()
+            .flat_map(|pattern| &pattern.parts)
+            .any(|part| self_stage_guard(&part.rule).is_some()),
+    })
+}
+
+/// Whether the voxel of an `F_SHAPED` block at `at` covers all six sides
+/// of its cell: a part that covers them matches there, or none matches and
+/// its own faces do, the way `get_dynamic_faces` picks them, without
+/// building a face. A voxel turned off the quarter grid covers none.
+pub(super) fn shaped_covers_every_side<S: VoxelAccess>(
+    block: &Block,
+    cover: &ShapedCover,
+    at: [i32; 3],
+    space: &S,
+) -> bool {
+    // Read only what the rules read: a block that does not turn ignores its
+    // voxel's rotation, and only a staged part reads the stage.
+    let rotation = if block.rotatable || block.y_rotatable {
+        let rotation = space.get_voxel_rotation(at[0], at[1], at[2]);
+        if !is_on_quarter_grid(&rotation) {
+            return false;
+        }
+        rotation
+    } else {
+        BlockRotation::PY(0.0)
+    };
+    let Some(patterns) = &block.dynamic_patterns else {
+        return cover.own;
+    };
+    let stage = if cover.is_staged {
+        space.get_voxel_stage(at[0], at[1], at[2])
+    } else {
+        0
+    };
+    for (pattern, covers) in patterns.iter().zip(&cover.parts) {
+        let mut any_matched = false;
+        for (part, &part_covers) in pattern.parts.iter().zip(covers) {
+            if self_stage_guard(&part.rule).is_some_and(|guard| guard != stage) {
+                continue;
+            }
+            if evaluate_block_rule(
+                &part.rule,
+                at,
+                space,
+                &rotation,
+                block.y_rotatable,
+                part.world_space,
+            ) {
+                if part_covers {
+                    return true;
+                }
+                any_matched = true;
+            }
+        }
+        if any_matched {
+            return false;
+        }
+    }
+    cover.own
 }
 
 /// Whether a voxel's rotation leaves its faces on the cell's sides: a turn
@@ -535,6 +630,15 @@ pub(super) fn hides_side<S: VoxelAccess>(
         if bits & F_SOLID != 0
             && (bits & F_TURNS == 0 || is_on_quarter_grid(&rotation))
             && (bits & F_GREEDY == 0 || matches!(rotation, BlockRotation::PY(r) if r == 0.0))
+        {
+            return true;
+        }
+        // A dynamic block's voxel that matches a part covering every side.
+        if bits & F_SHAPED != 0
+            && registry
+                .tables()
+                .and_then(|tables| tables.shaped_cover(block.id))
+                .is_some_and(|cover| shaped_covers_every_side(block, cover, at, space))
         {
             return true;
         }
@@ -950,6 +1054,7 @@ pub(super) fn process_face<S: VoxelAccess>(
         space,
         neighbors,
         neighbors.opaque_mask(registry),
+        neighbors.solid_mask(registry),
         see_through,
         is_fluid,
         positions,
@@ -977,6 +1082,7 @@ pub(super) fn process_face_in<S: VoxelAccess>(
     space: &S,
     neighbors: &NeighborCache,
     opaque: u32,
+    solid: u32,
     see_through: bool,
     is_fluid: bool,
     positions: &mut Vec<f32>,
@@ -1064,14 +1170,19 @@ pub(super) fn process_face_in<S: VoxelAccess>(
         && n_block_type.is_opaque
         && !n_block_type.is_fluid
         && match &outline {
-            Some(outline) => !hides_side(
-                n_block_type,
-                [nvx, nvy, nvz],
-                [-dir[0], -dir[1], -dir[2]],
-                Some(outline),
-                space,
-                registry,
-            ),
+            Some(outline) => {
+                // The window's answer for the neighbour's own cell first:
+                // most opaque neighbours are solid.
+                solid & (1 << NeighborCache::offset_to_index(dir[0], dir[1], dir[2])) == 0
+                    && !hides_side(
+                        n_block_type,
+                        [nvx, nvy, nvz],
+                        [-dir[0], -dir[1], -dir[2]],
+                        Some(outline),
+                        space,
+                        registry,
+                    )
+            }
             None => !is_fluid,
         };
 
@@ -1159,6 +1270,7 @@ pub(super) fn process_face_in<S: VoxelAccess>(
                         space,
                         neighbors,
                         opaque,
+                        solid,
                         see_through,
                         is_fluid,
                         positions,

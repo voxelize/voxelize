@@ -519,7 +519,7 @@ fn face_cell<S: VoxelAccess>(
     } else if block_bits & F_OPAQUE != 0 && window.flags[center] & F_OPAQUE != 0 {
         opaque_cube_ao_and_light(center, sweep, window)
     } else {
-        let (neighbors, opaque) = window.neighborhood(center);
+        let (neighbors, opaque, _) = window.neighborhood(center);
         face_ao_and_light(dir, block, &neighbors, opaque)
     };
     let ahead = window.flags[(center as isize + toward) as usize];
@@ -588,7 +588,7 @@ pub fn mesh_space_greedy<S: VoxelAccess>(
             &built
         }
     };
-    let window = Window::new(space, min, max, tables);
+    let window = Window::new(space, min, max, tables, registry);
     mesh_window(min, max, &window, registry, tables)
 }
 
@@ -608,7 +608,7 @@ pub fn mesh_section<S: VoxelAccess>(
             &built
         }
     };
-    let window = Window::new(space, min, max, tables);
+    let window = Window::new(space, min, max, tables, registry);
     (
         mesh_window(min, max, &window, registry, tables),
         window_connectivity(min, max, &window),
@@ -1139,7 +1139,7 @@ pub(super) fn mesh_window<S: VoxelAccess>(
             }
 
             // Faces of one voxel arrive together and read one neighbourhood.
-            let mut around: Option<([i32; 3], NeighborCache, u32)> = None;
+            let mut around: Option<([i32; 3], NeighborCache, u32, u32)> = None;
             for LooseFace {
                 voxel,
                 voxel_id,
@@ -1154,12 +1154,12 @@ pub(super) fn mesh_window<S: VoxelAccess>(
             {
                 let [vx, vy, vz] = voxel;
                 let uv_range = &face.range;
-                if around.as_ref().is_none_or(|(at, _, _)| *at != voxel) {
-                    let (neighbors, opaque) =
+                if around.as_ref().is_none_or(|(at, ..)| *at != voxel) {
+                    let (neighbors, opaque, solid) =
                         window.neighborhood(window.index_inside(vx, vy, vz));
-                    around = Some((voxel, neighbors, opaque));
+                    around = Some((voxel, neighbors, opaque, solid));
                 }
-                let Some((_, neighbors, opaque)) = around.as_ref() else {
+                let Some((_, neighbors, opaque, solid)) = around.as_ref() else {
                     continue;
                 };
                 // An own-texture face (isolated per voxel, independent per
@@ -1248,6 +1248,7 @@ pub(super) fn mesh_window<S: VoxelAccess>(
                         window,
                         neighbors,
                         *opaque,
+                        *solid,
                         is_see_through,
                         is_fluid,
                         &mut scratch.positions,
@@ -1295,6 +1296,7 @@ pub(super) fn mesh_window<S: VoxelAccess>(
                     window,
                     neighbors,
                     *opaque,
+                    *solid,
                     is_see_through,
                     is_fluid,
                     &mut geometry.positions,
