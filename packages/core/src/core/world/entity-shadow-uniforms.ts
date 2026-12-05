@@ -48,6 +48,15 @@ export function createEntityShadowUniforms(
     uSunDirection: make(new Vector3(0.5, 1.0, 0.3).normalize()),
     uSunColor: make(new Color(1, 1, 1)),
     uShadowDepthPerBlock: make(0.0),
+    /**
+     * The sun's translucent layer (`renderEffects.translucentShadows`): the
+     * near cascades side by side, rgb the light the see-through casters
+     * let through and a their depth. A body in a stained window's pool
+     * takes its colour where the sun reaches it. Strength 0 while off.
+     */
+    uTranslucentAtlas: textureSlot("color"),
+    uTranslucentLayers: make(1),
+    uTranslucentStrength: make(0),
   };
 }
 
@@ -80,6 +89,9 @@ export function updateEntityShadowUniforms(
   target.uSunDirection.value.copy(source.sunDirection.value);
   target.uSunColor.value.copy(source.sunColor.value);
   target.uShadowDepthPerBlock.value = source.shadowDepthPerBlock.value;
+  target.uTranslucentAtlas.value = source.translucentShadowAtlas.value;
+  target.uTranslucentLayers.value = source.translucentShadowLayers.value;
+  target.uTranslucentStrength.value = source.translucentShadowStrength.value;
 }
 
 /**

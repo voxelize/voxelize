@@ -260,7 +260,7 @@ export function sunShadow(u: ShaderLightingUniforms) {
  * receiver must lie to take its tint: the layer keeps depth in half float,
  * a few times coarser than the depth map, so its bias is its own.
  */
-const TRANSLUCENT_BIAS = [0.0015, 0.0025] as const;
+export const TRANSLUCENT_BIAS = [0.0015, 0.0025] as const;
 
 /** A tap's offset in the translucent layer, in its texels (a 2x2 box). */
 const TRANSLUCENT_TAPS: readonly [number, number][] = [
