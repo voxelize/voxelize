@@ -16,6 +16,7 @@ import { BorrowedCasterScene, markShadowView } from "../shadow-casters";
 
 import {
   LIGHT_FLAG_SHADOW_REQUEST,
+  LIGHT_FLAG_FIXTURE_SHADOW,
   LIGHT_FLAG_STATIC,
   LIGHT_SHAPE_SPOT,
   LightSourceRegistry,
@@ -65,6 +66,16 @@ const MOVE_EPSILON = 0.01;
  */
 const SHADOW_NEAR = 0.5;
 
+/**
+ * The near plane of a fixture-shadowed light (`fixtureShadow`, while the
+ * world's `renderEffects.fixtureShadows` is on): just outside a lantern's
+ * glowing core, so the core (inside it) is not drawn and the cap, the bars
+ * and the base (outside it) are, and occlude the light they hold. The
+ * shading takes a near plane under `SHADOW_NEAR` as a fixture's and widens
+ * its penumbra.
+ */
+export const FIXTURE_SHADOW_NEAR = 0.16;
+
 /** Scratch views for the face-render camera calls; zero per-face allocation. */
 const pointViewScratch = {
   light: [0, 0, 0] as [number, number, number],
@@ -112,6 +123,8 @@ export interface ShadowTexelRecord {
 interface ShadowSlot {
   /** Registry slot index of the owner, or -1 when empty. */
   index: number;
+  /** Where its faces start: `SHADOW_NEAR`, or a fixture's nearer plane. */
+  near: number;
   generation: number;
   /** Anchor position the cached static faces were rendered from. */
   x: number;
@@ -353,6 +366,37 @@ export class LocalShadowScheduler {
       this.slots.length = 0;
       for (let s = 0; s < newMax; s++) this.slots.push(makeEmptySlot());
     }
+  }
+
+  /** Whether fixture-shadowed lights draw their own fixture (`fixtureShadows`). */
+  private isFixtureShadowOn = false;
+
+  private nearOf(flags: number): number {
+    return this.isFixtureShadowOn && (flags & LIGHT_FLAG_FIXTURE_SHADOW) !== 0
+      ? FIXTURE_SHADOW_NEAR
+      : SHADOW_NEAR;
+  }
+
+  /**
+   * Turns fixture shadows on or off (`renderEffects.fixtureShadows`): a
+   * fixture-shadowed light's faces then start just outside its core and
+   * are drawn again; every other light is untouched.
+   */
+  setFixtureShadows(isOn: boolean): void {
+    if (this.isFixtureShadowOn === isOn) return;
+    this.isFixtureShadowOn = isOn;
+    const { flags } = this.registry;
+    for (const slot of this.slots) {
+      if (slot.index < 0) continue;
+      const near = this.nearOf(flags[slot.index]);
+      if (near === slot.near) continue;
+      slot.near = near;
+      slot.staticMask = 0;
+      slot.dynamicMask = 0;
+      slot.staticPending = slot.allowedMask;
+      slot.overlayHashes.fill(0);
+    }
+    this.onShadowDataChanged?.();
   }
 
   invalidateAll(cause: ShadowInvalidationCause): void {
@@ -799,6 +843,7 @@ export class LocalShadowScheduler {
     slot.y = positions[index * 3 + 1];
     slot.z = positions[index * 3 + 2];
     slot.far = Math.max(ranges[index], SHADOW_NEAR + 0.5);
+    slot.near = this.nearOf(flags[index]);
     slot.isSpot = shapes[index] === LIGHT_SHAPE_SPOT;
     slot.isMovingLight = (flags[index] & LIGHT_FLAG_STATIC) === 0;
     if (slot.isSpot) {
@@ -877,7 +922,7 @@ export class LocalShadowScheduler {
       record.slot = s;
       record.staticMask = slot.staticMask;
       record.dynamicMask = slot.dynamicMask;
-      record.near = SHADOW_NEAR;
+      record.near = slot.near;
       record.far = slot.far;
       record.tanHalf = slot.tanHalf;
       record.weight = slot.shadowWeight;
@@ -1209,7 +1254,7 @@ export class LocalShadowScheduler {
       view.direction[1] = this.registry.aux[i * 4 + 1];
       view.direction[2] = this.registry.aux[i * 4 + 2];
       view.tanHalf = slot.tanHalf;
-      view.near = SHADOW_NEAR;
+      view.near = slot.near;
       view.far = slot.far;
       orientSpotCamera(camera, view);
     } else {
@@ -1219,7 +1264,7 @@ export class LocalShadowScheduler {
       view.light[2] = slot.z;
       view.face = face;
       view.tanHalf = slot.tanHalf;
-      view.near = SHADOW_NEAR;
+      view.near = slot.near;
       view.far = slot.far;
       orientPointFaceCamera(camera, view);
     }
@@ -1479,6 +1524,7 @@ export class LocalShadowScheduler {
 function makeEmptySlot(): ShadowSlot {
   return {
     index: -1,
+    near: SHADOW_NEAR,
     generation: 0,
     x: 0,
     y: 0,

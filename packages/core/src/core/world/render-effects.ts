@@ -49,6 +49,15 @@ export type WorldRenderEffects = {
    * a `pow` per glass pixel.
    */
   glassDepth?: boolean;
+  /**
+   * Experimental, and on in no preset. Lights declared `fixtureShadow`
+   * (with `shadowPolicy: "shadowMap"`) are occluded by their own fixture:
+   * a lantern's cap keeps the ceiling over it dark and its bars stripe the
+   * pool of light below, with a penumbra that widens with distance. Off,
+   * their shadow maps start half a block out as every light's do; on, only
+   * those lights redraw their faces, and their lookups take eight more taps.
+   */
+  fixtureShadows?: boolean;
 };
 
 export type RenderQuality = "low" | "medium" | "high" | "ultra";
@@ -84,6 +93,7 @@ export const WORLD_QUALITY_PRESETS: Readonly<
     foliage: false,
     smoothWater: false,
     glassDepth: false,
+    fixtureShadows: false,
   }),
   medium: Object.freeze({
     glass: false,
@@ -91,6 +101,7 @@ export const WORLD_QUALITY_PRESETS: Readonly<
     foliage: false,
     smoothWater: false,
     glassDepth: false,
+    fixtureShadows: false,
   }),
   high: Object.freeze({
     glass: false,
@@ -98,6 +109,7 @@ export const WORLD_QUALITY_PRESETS: Readonly<
     foliage: false,
     smoothWater: false,
     glassDepth: false,
+    fixtureShadows: false,
   }),
   ultra: Object.freeze({
     glass: false,
@@ -105,6 +117,7 @@ export const WORLD_QUALITY_PRESETS: Readonly<
     foliage: false,
     smoothWater: false,
     glassDepth: false,
+    fixtureShadows: false,
   }),
 });
 

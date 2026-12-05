@@ -57,6 +57,17 @@ export interface LocalLightDescriptor {
   flicker?: FlickerProfile;
   /** Additive selection-score bias for gameplay-critical lights. */
   priorityBias?: number;
+  /**
+   * The light's own fixture (a lantern's cap, bars and base) occludes it:
+   * its shadow maps start just outside the emitter's core
+   * (`FIXTURE_SHADOW_NEAR`) instead of half a block out, so the cap keeps
+   * the ceiling over a floor lantern dark and the bars stripe the pool
+   * below, and its lookups take a wider penumbra (sharp by the fixture,
+   * widening with distance). Needs `shadowPolicy: "shadowMap"`, a fixture
+   * whose glowing core sits within that radius of the emitter origin, and
+   * the world's `renderEffects.fixtureShadows` (experimental, in no preset).
+   */
+  fixtureShadow?: boolean;
 }
 
 /**

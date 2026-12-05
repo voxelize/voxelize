@@ -19,6 +19,7 @@ describe("world quality presets", () => {
       foliage: false,
       smoothWater: false,
       glassDepth: false,
+      fixtureShadows: false,
     });
   });
 
@@ -51,6 +52,7 @@ describe("world quality presets", () => {
       expect(WORLD_QUALITY_PRESETS[quality].foliage).toBe(false);
       expect(WORLD_QUALITY_PRESETS[quality].smoothWater).toBe(false);
       expect(WORLD_QUALITY_PRESETS[quality].glassDepth).toBe(false);
+      expect(WORLD_QUALITY_PRESETS[quality].fixtureShadows).toBe(false);
     }
   });
 

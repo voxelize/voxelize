@@ -1816,6 +1816,9 @@ export class World<T = any> extends Scene implements NetIntercept {
     this.chunkRenderer.uniforms.glassPanes.value = glass ? 1 : 0;
     this.chunkRenderer.uniforms.glassDepth.value =
       glass && this.renderEffectsState.glassDepth === true ? 1 : 0;
+    this.localLights.shadows.setFixtureShadows(
+      this.renderEffectsState.fixtureShadows === true,
+    );
     this.chunkRenderer.shaderLightingUniforms.translucentShadowStrength.value =
       translucentShadows && this.csmRenderer ? 1 : 0;
     this.csmRenderer?.setTranslucentCasters(

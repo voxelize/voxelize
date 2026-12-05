@@ -30,7 +30,7 @@ import {
   projectPointLightFragment,
 } from "./shadow-atlas";
 import { ShadowFrameLedger } from "./shadow-ledger";
-import { LocalShadowScheduler } from "./shadow-scheduler";
+import { FIXTURE_SHADOW_NEAR, LocalShadowScheduler } from "./shadow-scheduler";
 import { LocalLightDescriptor, LocalLightStats } from "./types";
 
 import { LocalLights } from "./index";
@@ -338,6 +338,26 @@ describe("LocalShadowScheduler", () => {
       scheduler.recordForIndex(indexOf(registry, shadowed)),
     ).not.toBeNull();
     expect(scheduler.recordForIndex(indexOf(registry, plain))).toBeNull();
+  });
+
+  it("starts a fixture-shadowed light's faces just outside its core, only while fixture shadows are on", () => {
+    const registry = new LightSourceRegistry(16);
+    const scheduler = makeScheduler(registry);
+    const stats = makeStats();
+    const lantern = registry.add(shadowLight({ fixtureShadow: true }), 4, 60, 4);
+    const torch = registry.add(shadowLight(), 8, 60, 8);
+    const selection = selectionOf(registry, [lantern, torch]);
+    scheduler.update(selection, 2, 0, 60, 0, stats);
+    const nearOf = (handle: number) =>
+      scheduler.recordForIndex(indexOf(registry, handle))?.near;
+    // Off (the default): every light starts half a block out.
+    expect(nearOf(lantern)).toBe(0.5);
+    expect(nearOf(torch)).toBe(0.5);
+    scheduler.setFixtureShadows(true);
+    expect(nearOf(lantern)).toBe(FIXTURE_SHADOW_NEAR);
+    expect(nearOf(torch)).toBe(0.5);
+    scheduler.setFixtureShadows(false);
+    expect(nearOf(lantern)).toBe(0.5);
   });
 
   it("releases a slot when its light dies or leaves the clustered set", () => {

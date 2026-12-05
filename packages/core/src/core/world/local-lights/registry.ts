@@ -16,6 +16,8 @@ export const LIGHT_FLAG_STATIC = 1;
 export const LIGHT_FLAG_MASKED = 2;
 export const LIGHT_FLAG_FLICKER = 4;
 export const LIGHT_FLAG_SHADOW_REQUEST = 8;
+/** Its own fixture occludes it (`LocalLightDescriptor.fixtureShadow`). */
+export const LIGHT_FLAG_FIXTURE_SHADOW = 16;
 
 export const LIGHT_SHAPE_POINT = 0;
 export const LIGHT_SHAPE_SPOT = 1;
@@ -165,6 +167,7 @@ export class LightSourceRegistry {
     }
     if (descriptor.shadowPolicy === "shadowMap") {
       flags |= LIGHT_FLAG_SHADOW_REQUEST;
+      if (descriptor.fixtureShadow) flags |= LIGHT_FLAG_FIXTURE_SHADOW;
     }
 
     const shape =
