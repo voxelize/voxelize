@@ -1,6 +1,6 @@
 use super::*;
-use crate::world::{PortalFrame, WorldConfig, PORTALS_INIT_KEY};
-use crate::{decode_message, GetWorldStats};
+use crate::world::{PortalEnd, PortalError, PortalFrame, WorldConfig, PORTALS_INIT_KEY};
+use crate::{decode_message, GcPolicy, GetWorldStats};
 
 const NEAR: &str = "near";
 const FAR: &str = "far";
@@ -234,6 +234,148 @@ fn an_observer_socket_becomes_the_player_when_it_joins_as_one() {
         let leave = Message::new(&MessageType::Leave).text(FAR).build();
         assert_eq!(request(&mut server, &id, &token, leave), None);
         assert_eq!(member_count(&server, FAR).await, 0);
+    });
+}
+
+#[test]
+fn a_running_server_links_and_unlinks_portals_by_message() {
+    actix::System::new().block_on(async {
+        let addr = Server::new().debug(false).build().start();
+        for name in [NEAR, FAR] {
+            addr.send(CreateWorld {
+                name: name.to_owned(),
+                config: WorldConfig::new().saving(false).build(),
+                gc_policy: GcPolicy::Never,
+            })
+            .await
+            .unwrap()
+            .expect("the world is created");
+        }
+        let add = || AddPortal {
+            id: "gate".to_owned(),
+            a: PortalEnd::new(NEAR, frame()),
+            b: PortalEnd::new(FAR, frame()),
+        };
+        let remove = || RemovePortal {
+            id: "gate".to_owned(),
+        };
+
+        assert_eq!(addr.send(add()).await.unwrap(), Ok(()));
+        assert!(matches!(
+            addr.send(add()).await.unwrap(),
+            Err(PortalError::DuplicateId { .. })
+        ));
+        assert_eq!(addr.send(remove()).await.unwrap(), Ok(()));
+        assert_eq!(
+            addr.send(remove()).await.unwrap(),
+            Err(PortalError::UnknownPortal {
+                portal: "gate".to_owned(),
+                linked: vec![],
+            })
+        );
+    });
+}
+
+#[test]
+fn removing_a_portal_lets_its_observers_go_and_keeps_their_sockets_open() {
+    actix::System::new().block_on(async {
+        let mut server = linked_server();
+        let (sender, _rx) = fake_socket();
+        let (id, token) =
+            server.register_session(SessionIdentity::for_client("walker"), false, sender);
+        assert_eq!(
+            request(&mut server, &id, &token, observe(FAR, "gate")),
+            None
+        );
+        assert_eq!(member_count(&server, FAR).await, 1);
+
+        server.remove_portal("gate").unwrap();
+        assert_eq!(member_count(&server, FAR).await, 0);
+
+        // Until its client hears the portal is gone, the socket goes on
+        // asking for chunks; an error here would close it.
+        let load = Message::new(&MessageType::Load).json("{}").build();
+        assert_eq!(request(&mut server, &id, &token, load), None);
+        let leave = Message::new(&MessageType::Leave).text(FAR).build();
+        assert_eq!(request(&mut server, &id, &token, leave), None);
+
+        server
+            .add_portal(
+                "gate",
+                PortalEnd::new(NEAR, frame()),
+                PortalEnd::new(FAR, frame()),
+            )
+            .unwrap();
+        assert_eq!(
+            request(&mut server, &id, &token, observe(FAR, "gate")),
+            None
+        );
+        assert_eq!(member_count(&server, FAR).await, 1);
+    });
+}
+
+#[test]
+fn a_portal_moved_under_its_own_id_lets_go_of_who_watched_the_old_frame() {
+    actix::System::new().block_on(async {
+        let mut server = linked_server();
+        let (sender, _rx) = fake_socket();
+        let (id, token) =
+            server.register_session(SessionIdentity::for_client("walker"), false, sender);
+        request(&mut server, &id, &token, observe(FAR, "gate"));
+        assert_eq!(member_count(&server, FAR).await, 1);
+
+        server.remove_portal("gate").unwrap();
+        let moved = PortalFrame::new([20.0, 70.0, 0.0], [1.0, 0.0], 2.0, 3.0);
+        server
+            .add_portal(
+                "gate",
+                PortalEnd::new(NEAR, frame()),
+                PortalEnd::new(FAR, moved),
+            )
+            .unwrap();
+        assert_eq!(member_count(&server, FAR).await, 0);
+    });
+}
+
+#[test]
+fn destroying_a_world_removes_the_portals_into_it() {
+    actix::System::new().block_on(async {
+        let addr = Server::new().debug(false).build().start();
+        for name in [NEAR, FAR] {
+            addr.send(CreateWorld {
+                name: name.to_owned(),
+                config: WorldConfig::new().saving(false).build(),
+                gc_policy: GcPolicy::Never,
+            })
+            .await
+            .unwrap()
+            .expect("the world is created");
+        }
+        addr.send(AddPortal {
+            id: "gate".to_owned(),
+            a: PortalEnd::new(NEAR, frame()),
+            b: PortalEnd::new(FAR, frame()),
+        })
+        .await
+        .unwrap()
+        .expect("the gate links");
+
+        addr.send(DestroyWorld {
+            name: FAR.to_owned(),
+            force: true,
+        })
+        .await
+        .unwrap()
+        .expect("the far world is destroyed");
+
+        assert!(matches!(
+            addr.send(RemovePortal {
+                id: "gate".to_owned()
+            })
+            .await
+            .unwrap(),
+            Err(PortalError::UnknownPortal { .. })
+        ));
     });
 }
 

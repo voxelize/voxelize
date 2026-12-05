@@ -1,13 +1,16 @@
 //! Portals: a frame in one world that opens onto a frame in another.
 //!
-//! A game links two frames with [`crate::Server::add_portal`]. Each world
-//! then holds its own end ([`Portal`]) and lists it in every INIT, so its
-//! clients can draw the opening. Seeing through is an observer: a second
-//! socket that joins the far world at the far frame (`role: "observer"` in
-//! its JOIN) and receives what someone standing there would, without being a
-//! player there. Walking through is the [`PORTAL_CROSS_METHOD`] call: the
-//! world checks the body is at the frame, carries its pose through, and
-//! leaves the pose for the far world to place the player at when it joins.
+//! A game links two frames with [`crate::Server::add_portal`] (or the
+//! [`crate::AddPortal`] message once the server runs) and unlinks them with
+//! [`crate::Server::remove_portal`]. Each world then holds its own end
+//! ([`Portal`]), lists it in every INIT and pushes [`PORTALS_CHANGED`] when
+//! its ends change, so its clients can draw the opening. Seeing through is
+//! an observer: a second socket that joins the far world at the far frame
+//! (`role: "observer"` in its JOIN) and receives what someone standing
+//! there would, without being a player there. Walking through is the
+//! [`PORTAL_CROSS_METHOD`] call: the world checks the body is at the frame,
+//! asks the game's [`PortalGuard`], carries its pose through, and leaves the
+//! pose for the far world to place the player at when it joins.
 
 mod frame;
 #[cfg(test)]
@@ -26,8 +29,9 @@ pub use frame::{PortalFrame, PortalPose};
 
 use super::World;
 use crate::{
-    AddrComp, ChunkRequestsComp, ChunkUtils, ClientFlag, CurrentChunkComp, DirectionComp, IDComp,
-    MetadataComp, PositionComp, RigidBodyComp, Vec2, Vec3, WsSender,
+    AddrComp, ChunkRequestsComp, ChunkUtils, ClientFilter, ClientFlag, CurrentChunkComp,
+    DirectionComp, IDComp, Message, MessageType, MetadataComp, MethodProtocol, PositionComp,
+    RigidBodyComp, Vec2, Vec3, WsSender,
 };
 
 /// Method a player calls with `{"portal": "<id>"}` as its body passes
@@ -41,6 +45,10 @@ pub const PORTAL_CROSSED_REPLY: &str = "vox-builtin:portal-crossed";
 
 /// INIT key listing the world's portal ends, when it has any.
 pub const PORTALS_INIT_KEY: &str = "portals";
+
+/// Pushed to every member of a world when a portal end there is added or
+/// removed: `{"portals": [...]}`, the whole list as INIT carries it.
+pub const PORTALS_CHANGED: &str = "vox-builtin:portals-changed";
 
 /// How long an accepted crossing waits for its player to join the far world.
 const ARRIVAL_TTL: Duration = Duration::from_secs(30);
@@ -77,11 +85,34 @@ pub struct Portal {
     pub target_frame: PortalFrame,
 }
 
-/// Why two frames could not be linked.
+/// The game's say over each crossing, asked once the engine has found the
+/// player at the frame: `Err` refuses it, and its text is the reason the
+/// player is told. Installed with `ServerBuilder::portal_guard`, it guards
+/// every portal of every world the server runs.
+///
+/// ```no_run
+/// # use std::sync::Arc;
+/// # use voxelize::Server;
+/// let server = Server::new()
+///     .portal_guard(Arc::new(|_world, client_id, portal| {
+///         if portal.id == "vault" && client_id != "keeper" {
+///             return Err("the vault opens for its keeper only".to_owned());
+///         }
+///         Ok(())
+///     }))
+///     .build();
+/// ```
+pub type PortalGuard = Arc<dyn Fn(&mut World, &str, &Portal) -> Result<(), String> + Send + Sync>;
+
+/// Why two frames could not be linked, or a link could not be removed.
 #[derive(Debug, PartialEq)]
 pub enum PortalError {
     DuplicateId {
         portal: String,
+    },
+    UnknownPortal {
+        portal: String,
+        linked: Vec<String>,
     },
     UnknownWorld {
         portal: String,
@@ -107,7 +138,12 @@ impl std::fmt::Display for PortalError {
         match self {
             Self::DuplicateId { portal } => write!(
                 f,
-                "portal \"{portal}\" is already linked; give each portal its own id"
+                "portal \"{portal}\" is already linked; give each portal its own id, or remove \
+                 it first to move it"
+            ),
+            Self::UnknownPortal { portal, linked } => write!(
+                f,
+                "no portal \"{portal}\" is linked on this server; its portals are {linked:?}"
             ),
             Self::UnknownWorld { portal, world } => write!(
                 f,
@@ -150,10 +186,11 @@ struct Arrival {
 struct Directory {
     ends: HashMap<String, Vec<Portal>>,
     arrivals: HashMap<(String, String), Arrival>,
+    guard: Option<PortalGuard>,
 }
 
-/// Every portal on the server, and the crossings on their way, shared by
-/// the server and all of its worlds.
+/// Every portal on the server, the crossings on their way and the game's
+/// guard over them, shared by the server and all of its worlds.
 #[derive(Clone, Default)]
 pub struct PortalDirectory(Arc<RwLock<Directory>>);
 
@@ -166,6 +203,22 @@ impl PortalDirectory {
             .values()
             .flatten()
             .any(|portal| portal.id == id)
+    }
+
+    /// Every linked portal's id, sorted, each once.
+    pub(crate) fn ids(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self
+            .0
+            .read()
+            .unwrap()
+            .ends
+            .values()
+            .flatten()
+            .map(|portal| portal.id.clone())
+            .collect();
+        ids.sort();
+        ids.dedup();
+        ids
     }
 
     /// Links two ends both ways. The caller has checked them.
@@ -183,6 +236,29 @@ impl PortalDirectory {
                     target_frame: there.frame.clone(),
                 });
         }
+    }
+
+    /// Removes both ends of `id`, returning the worlds they stood in.
+    pub(crate) fn unlink(&self, id: &str) -> Vec<String> {
+        let mut directory = self.0.write().unwrap();
+        let mut worlds = vec![];
+        directory.ends.retain(|world, portals| {
+            let count = portals.len();
+            portals.retain(|portal| portal.id != id);
+            if portals.len() != count {
+                worlds.push(world.clone());
+            }
+            !portals.is_empty()
+        });
+        worlds
+    }
+
+    pub(crate) fn set_guard(&self, guard: PortalGuard) {
+        self.0.write().unwrap().guard = Some(guard);
+    }
+
+    fn guard(&self) -> Option<PortalGuard> {
+        self.0.read().unwrap().guard.clone()
     }
 
     /// The portal ends standing in `world`.
@@ -429,6 +505,38 @@ impl World {
         log::info!("{member_id} stopped observing world {}", self.name);
     }
 
+    /// Catches this world up with its portal ends: lets go of the observers
+    /// watching through an end in `removed` (by id, since a portal moved
+    /// under the same id is a removal and a new link), then sends every
+    /// member the ends now standing here as [`PORTALS_CHANGED`].
+    pub(crate) fn refresh_portals(&mut self, removed: &[String]) {
+        let stranded: Vec<String> = {
+            let observers = self.read_component::<ObserverComp>();
+            self.clients()
+                .iter()
+                .filter(|(_, client)| {
+                    observers
+                        .get(client.entity)
+                        .is_some_and(|observer| removed.contains(&observer.portal))
+                })
+                .map(|(member_id, _)| member_id.clone())
+                .collect()
+        };
+        for member_id in stranded {
+            self.remove_observer(&member_id);
+        }
+        let payload = json!({ PORTALS_INIT_KEY: self.portals() });
+        self.broadcast(
+            Message::new(&MessageType::Method)
+                .method(MethodProtocol {
+                    name: PORTALS_CHANGED.to_owned(),
+                    payload: payload.to_string(),
+                })
+                .build(),
+            ClientFilter::All,
+        );
+    }
+
     /// Places a player who crossed into this world at the pose the crossing
     /// carried through, before its INIT is built.
     pub(crate) fn place_portal_arrival(&mut self, client_id: &str, entity: Entity) {
@@ -516,6 +624,11 @@ impl World {
                     portal.id, distance, tolerance
                 ),
             );
+        }
+        if let Some(guard) = self.portal_directory().guard() {
+            if let Err(reason) = guard(self, client_id, &portal) {
+                return self.reject_method(client_id, PORTAL_CROSS_METHOD, &reason);
+            }
         }
 
         let exit = portal.frame.transform_pose_to(

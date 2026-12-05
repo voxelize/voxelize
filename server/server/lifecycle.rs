@@ -583,11 +583,15 @@ impl Server {
 
         // Step 5 (server side): eject sessions bound to this world so a stale
         // reconnect can't resurrect a dead world; it takes the clean
-        // non-existent path instead.
+        // non-existent path instead. An observer's socket is kept: it goes on
+        // asking for chunks until its client hears the portal is gone, and
+        // an error for those would close a socket that client reuses.
         let before = self.sessions.len();
-        self.sessions
-            .retain(|_, session| session.world.as_deref() != Some(name));
+        self.sessions.retain(|_, session| {
+            session.world.as_deref() != Some(name) || !session.is_player()
+        });
         let ejected = before - self.sessions.len();
+        self.remove_portals_of(name);
 
         let mut entry = self.world_entries.remove(name);
         if let Some(entry) = &mut entry {

@@ -27,6 +27,28 @@ export type Portal = {
   targetFrame: PortalFrame;
 };
 
+const isSameCoords = (a: Coords3, b: Coords3) =>
+  a[0] === b[0] && a[1] === b[1] && a[2] === b[2];
+
+const isSameFrame = (a: PortalFrame, b: PortalFrame) =>
+  a.width === b.width &&
+  a.height === b.height &&
+  isSameCoords(a.center, b.center) &&
+  isSameCoords(a.normal, b.normal);
+
+/**
+ * Whether two ends are one: the same id, frame, world and far frame. A
+ * portal moved under its own id is not the same end.
+ */
+export function isSamePortal(a: Portal, b: Portal) {
+  return (
+    a.id === b.id &&
+    a.targetWorld === b.targetWorld &&
+    isSameFrame(a.frame, b.frame) &&
+    isSameFrame(a.targetFrame, b.targetFrame)
+  );
+}
+
 const dot = (a: Coords3, b: Coords3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 
 const sub = (a: Coords3, b: Coords3): Coords3 => [

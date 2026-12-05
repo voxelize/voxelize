@@ -15,6 +15,7 @@ mod models;
 /// may send, and an observer socket becoming the player when it crosses.
 #[cfg(test)]
 mod portal_tests;
+mod portals;
 /// Preload completion against a real `SyncWorld` actor: the completion check
 /// must only count in-bounds chunks, so a preload radius larger than the
 /// world bounds still finishes instead of leaving `preloading` true forever.
@@ -55,8 +56,8 @@ use crate::{
     perf,
     world::{
         check_protocol, observer_member_id, Chunks, ClientPreferencesPatch, InboundStateBuffer,
-        MethodGuard, MethodIndex, MotionProtocol, ObserverJoinRequest, PortalDirectory, PortalEnd,
-        PortalError, Registry, SharedInitRegistry, World, PROTOCOL_MISMATCH_CLOSE_CODE,
+        MethodGuard, MethodIndex, MotionProtocol, ObserverJoinRequest, PortalDirectory, Registry,
+        SharedInitRegistry, World, PROTOCOL_MISMATCH_CLOSE_CODE,
         PROTOCOL_VERSION,
     },
     ClientJoinRequest, ClientLeaveRequest, ClientRequest, GetInfo, LogRateLimiter, Preload,
@@ -65,6 +66,7 @@ use crate::{
 
 pub use lifecycle::*;
 pub use models::*;
+pub use portals::*;
 
 use lifecycle::{PoolConfig, PooledSlot, WorldEntry, WorldLifecycleMetrics};
 
@@ -835,70 +837,6 @@ impl Server {
         );
 
         Ok(self.worlds.get_mut(&name).unwrap())
-    }
-
-    /// Links a frame in one world to a frame in another, both ways: a
-    /// player on either side of either frame sees the other world through
-    /// it and walks out of the same side of the other frame by walking into
-    /// this one. Both worlds must be added first and cut their chunks the
-    /// same way.
-    ///
-    /// ```no_run
-    /// # use voxelize::{PortalEnd, PortalFrame, Server};
-    /// # let mut server = Server::new().build();
-    /// server
-    ///     .add_portal(
-    ///         "gate",
-    ///         PortalEnd::new("meadow", PortalFrame::new([0.5, 66.5, 4.0], [0.0, -1.0], 3.0, 4.0)),
-    ///         PortalEnd::new("canyon", PortalFrame::new([10.5, 80.5, 0.0], [1.0, 0.0], 3.0, 4.0)),
-    ///     )
-    ///     .expect("the gate links");
-    /// ```
-    pub fn add_portal(&mut self, id: &str, a: PortalEnd, b: PortalEnd) -> Result<(), PortalError> {
-        if self.portal_directory.has_id(id) {
-            return Err(PortalError::DuplicateId {
-                portal: id.to_owned(),
-            });
-        }
-        for end in [&a, &b] {
-            if !self.worlds.contains_key(&end.world) {
-                return Err(PortalError::UnknownWorld {
-                    portal: id.to_owned(),
-                    world: end.world.clone(),
-                });
-            }
-            if let Some(reason) = end.frame.defect() {
-                return Err(PortalError::BadFrame {
-                    portal: id.to_owned(),
-                    world: end.world.clone(),
-                    reason,
-                });
-            }
-        }
-        if a.world == b.world {
-            return Err(PortalError::SameWorld {
-                portal: id.to_owned(),
-                world: a.world.clone(),
-            });
-        }
-        let is_same_shape = match (
-            self.world_entries.get(&a.world),
-            self.world_entries.get(&b.world),
-        ) {
-            (Some(ea), Some(eb)) => ea
-                .config_fingerprint
-                .has_chunk_shape_of(&eb.config_fingerprint),
-            _ => false,
-        };
-        if !is_same_shape {
-            return Err(PortalError::MismatchedWorlds {
-                portal: id.to_owned(),
-                worlds: [a.world.clone(), b.world.clone()],
-            });
-        }
-        info!("Portal {} links {} and {}", id, a.world, b.world);
-        self.portal_directory.link(id, a, b);
-        Ok(())
     }
 
     // /// Create a world in the server. Different worlds have different configurations, and can hold

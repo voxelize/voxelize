@@ -6,7 +6,10 @@ use voxelize::{
 };
 use worlds::{
     flat::setup_flat_world,
-    portal_test::{add_portal_test_gate, setup_portal_far_world, setup_portal_near_world},
+    portal_test::{
+        add_portal_test_actions, add_portal_test_gate, setup_portal_far_world,
+        setup_portal_near_world, GateSeal,
+    },
     terrain::setup_terrain_world,
     test::setup_test_world,
 };
@@ -59,11 +62,13 @@ impl ChunkStage for LimitedStage {
 async fn main() -> std::io::Result<()> {
     let registry = setup_registry();
 
+    let gate_seal = GateSeal::default();
     let mut server = Server::new()
         .port(4000)
         .secret("test")
         // .serve("./examples/client/dist")
         .registry(&registry)
+        .portal_guard(gate_seal.guard())
         .build();
 
     server
@@ -86,6 +91,7 @@ async fn main() -> std::io::Result<()> {
         .add_world(setup_portal_far_world())
         .expect("Could not create portal-far world.");
     add_portal_test_gate(&mut server).expect("Could not link the portal test worlds.");
+    add_portal_test_actions(&mut server, &gate_seal);
 
     server.set_action_handle("create_world", |value, server| {
         info!("World creating...");

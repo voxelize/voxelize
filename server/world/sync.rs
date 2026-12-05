@@ -136,6 +136,15 @@ impl Handler<ClientLeaveRequest> for SyncWorld {
     }
 }
 
+impl Handler<PortalsChanged> for SyncWorld {
+    type Result = ();
+
+    fn handle(&mut self, msg: PortalsChanged, _: &mut SyncContext<Self>) {
+        let _mailbox = MailboxTimer::start();
+        self.0.write().unwrap().refresh_portals(&msg.removed);
+    }
+}
+
 impl Handler<TransportJoinRequest> for SyncWorld {
     type Result = ();
 

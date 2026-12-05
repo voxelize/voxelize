@@ -4,10 +4,19 @@
 //!
 //! The surface is at a known height in both, so each frame stands on the
 //! ground and a player walks out of the far one onto it.
+//!
+//! Two actions change the gate while the server runs, sent by any client
+//! (`network.action("portal-test:toggle")`): `portal-test:toggle` removes the
+//! portal or links it again, and `portal-test:seal` has the server's portal
+//! guard turn crossings away or let them through again.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+use log::{info, warn};
 use voxelize::{
-    Chunk, ChunkStage, PortalEnd, PortalError, PortalFrame, Resources, Server, Space, Vec3,
-    VoxelAccess, World, WorldConfig,
+    Chunk, ChunkStage, PortalEnd, PortalError, PortalFrame, PortalGuard, Resources, Server, Space,
+    Vec3, VoxelAccess, World, WorldConfig,
 };
 
 pub const NEAR_WORLD: &str = "portal-near";
@@ -43,6 +52,44 @@ pub fn add_portal_test_gate(server: &mut Server) -> Result<(), PortalError> {
         PortalEnd::new(NEAR_WORLD, frame(1.0)),
         PortalEnd::new(FAR_WORLD, frame(-1.0)),
     )
+}
+
+/// Whether the gate turns crossings away, flipped by `portal-test:seal`.
+#[derive(Clone, Default)]
+pub struct GateSeal(Arc<AtomicBool>);
+
+impl GateSeal {
+    /// The server's portal guard: every crossing goes through unless the
+    /// gate is sealed.
+    pub fn guard(&self) -> PortalGuard {
+        let is_sealed = Arc::clone(&self.0);
+        Arc::new(move |_, _, portal| {
+            if portal.id == PORTAL_ID && is_sealed.load(Ordering::Relaxed) {
+                return Err("the gate is sealed; portal-test:seal opens it".to_owned());
+            }
+            Ok(())
+        })
+    }
+}
+
+/// Registers the actions that change the gate while the server runs.
+pub fn add_portal_test_actions(server: &mut Server, seal: &GateSeal) {
+    server.set_action_handle("portal-test:toggle", |_, server| {
+        if server.remove_portal(PORTAL_ID).is_ok() {
+            return;
+        }
+        if let Err(error) = add_portal_test_gate(server) {
+            warn!("[portal-test] the gate could not link again: {error}");
+        }
+    });
+    let is_sealed = Arc::clone(&seal.0);
+    server.set_action_handle("portal-test:seal", move |_, _| {
+        let was_sealed = is_sealed.fetch_xor(true, Ordering::Relaxed);
+        info!(
+            "[portal-test] the gate is {}",
+            if was_sealed { "open" } else { "sealed" }
+        );
+    });
 }
 
 pub fn setup_portal_near_world() -> World {

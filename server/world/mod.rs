@@ -91,8 +91,8 @@ pub use perf_toggles::{perf_toggle, perf_toggles, set_perf_toggle, PerfToggle, P
 pub use physics::*;
 pub(crate) use portals::observer_member_id;
 pub use portals::{
-    ObserverComp, Portal, PortalDirectory, PortalEnd, PortalError, PortalFrame, PortalPose,
-    PORTALS_INIT_KEY, PORTAL_CROSSED_REPLY, PORTAL_CROSS_METHOD,
+    ObserverComp, Portal, PortalDirectory, PortalEnd, PortalError, PortalFrame, PortalGuard,
+    PortalPose, PORTALS_CHANGED, PORTALS_INIT_KEY, PORTAL_CROSSED_REPLY, PORTAL_CROSS_METHOD,
 };
 pub use registry::*;
 pub use replication::*;
@@ -380,6 +380,14 @@ pub(crate) struct ObserverJoinRequest {
 #[rtype(result = "()")]
 pub(crate) struct ClientLeaveRequest {
     pub id: String,
+}
+
+/// The world's portal ends changed (see [`World::refresh_portals`]).
+#[derive(ActixMessage)]
+#[rtype(result = "()")]
+pub(crate) struct PortalsChanged {
+    /// The portals whose end in this world was removed.
+    pub removed: Vec<String>,
 }
 
 #[derive(ActixMessage)]

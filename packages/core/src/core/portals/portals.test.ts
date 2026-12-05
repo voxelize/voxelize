@@ -13,6 +13,7 @@ import { METHOD_REJECTED_REPLY } from "../method";
 import { sideOf, transformPointThrough, type Portal } from "./frame";
 
 import {
+  PORTALS_CHANGED,
   PORTAL_CROSSED_REPLY,
   PORTAL_CROSS_METHOD,
   Portals,
@@ -204,6 +205,41 @@ describe("Portals opening and closing", () => {
     await walkTo(25);
     expect(ahead.leave).toHaveBeenCalledTimes(1);
     expect(behind.leave).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes the window when the server removes its portal, and reopens it when it is added back", async () => {
+    const { init, reply, walkTo } = setup({ keepWayBack: false });
+    init([gate]);
+    await walkTo(10);
+    const [socket] = sockets;
+
+    reply(PORTALS_CHANGED, { portals: [] });
+    await walkTo(10);
+    expect(socket.leave).toHaveBeenCalledTimes(1);
+
+    reply(PORTALS_CHANGED, { portals: [gate] });
+    await walkTo(10);
+    expect(socket.joins).toEqual([
+      { world: "there", observe: "gate" },
+      { world: "there", observe: "gate" },
+    ]);
+  });
+
+  it("follows a portal moved under its own id to its new far side", async () => {
+    const { init, reply, walkTo } = setup({ keepWayBack: false });
+    init([gate]);
+    await walkTo(10);
+    const [socket] = sockets;
+    const moved: Portal = { ...gate, targetWorld: "elsewhere" };
+
+    reply(PORTALS_CHANGED, { portals: [moved] });
+    await walkTo(10);
+    expect(socket.leave).toHaveBeenCalledTimes(1);
+    await walkTo(10);
+    expect(socket.joins.at(-1)).toEqual({
+      world: "elsewhere",
+      observe: "gate",
+    });
   });
 
   it("refuses a close distance that is not past the open one", () => {

@@ -1,6 +1,6 @@
 use hashbrown::{HashMap, HashSet};
 
-use crate::world::{MethodIndex, Registry};
+use crate::world::{MethodIndex, PortalDirectory, PortalGuard, Registry};
 
 use super::lifecycle::{PoolConfig, WorldLifecycleMetrics};
 use super::{
@@ -24,6 +24,7 @@ pub struct ServerBuilder {
     secret: Option<String>,
     transport_secret: Option<String>,
     session_authenticator: Option<SessionAuthenticator>,
+    portal_guard: Option<PortalGuard>,
     registry: Option<Registry>,
     build_identity: BuildIdentity,
     pub(super) max_worlds: Option<usize>,
@@ -42,6 +43,7 @@ impl ServerBuilder {
             secret: None,
             transport_secret: None,
             session_authenticator: None,
+            portal_guard: None,
             registry: None,
             build_identity: BuildIdentity::default(),
             max_worlds: None,
@@ -104,6 +106,14 @@ impl ServerBuilder {
         self
     }
 
+    /// Install the game's say over every portal crossing (see
+    /// [`PortalGuard`]). Without one, a player at a portal's frame always
+    /// goes through.
+    pub fn portal_guard(mut self, guard: PortalGuard) -> Self {
+        self.portal_guard = Some(guard);
+        self
+    }
+
     /// Configure the block registry of the server. Once a registry is configured, mutating it wouldn't
     /// change the server's block list.
     pub fn registry(mut self, registry: &Registry) -> Self {
@@ -127,6 +137,11 @@ impl ServerBuilder {
             Server::setup_logger();
         }
 
+        let portal_directory = PortalDirectory::default();
+        if let Some(guard) = self.portal_guard {
+            portal_directory.set_guard(guard);
+        }
+
         Server {
             port: self.port,
             addr: self.addr,
@@ -138,7 +153,7 @@ impl ServerBuilder {
             session_authenticator: self.session_authenticator,
             registry,
             init_registry: Default::default(),
-            portal_directory: Default::default(),
+            portal_directory,
 
             started: false,
 

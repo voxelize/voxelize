@@ -183,6 +183,67 @@ fn a_crossing_names_the_portals_when_it_names_none_that_stands_here() {
 }
 
 #[test]
+fn the_guard_decides_a_crossing_the_engine_found_at_the_frame() {
+    let (mut here, _) = linked();
+    let asked: Arc<RwLock<Vec<(String, String)>>> = Arc::default();
+    let record = Arc::clone(&asked);
+    here.portal_directory()
+        .set_guard(Arc::new(move |_, client_id, portal| {
+            record
+                .write()
+                .unwrap()
+                .push((client_id.to_owned(), portal.target_world.clone()));
+            if client_id == "stranger" {
+                return Err("the gate does not know you".to_owned());
+            }
+            Ok(())
+        }));
+    add_member(&mut here, "walker", [0.5, 66.5, 0.4], None);
+    add_member(&mut here, "stranger", [0.5, 66.5, 0.4], None);
+    add_member(&mut here, "far-off", [0.0, 66.0, 6.0], None);
+
+    assert_eq!(cross(&mut here, "walker").0, PORTAL_CROSSED_REPLY);
+    let (reply, body) = cross(&mut here, "stranger");
+    assert_eq!(reply, METHOD_REJECTED_REPLY);
+    assert_eq!(body["reason"], "the gate does not know you");
+    assert_eq!(cross(&mut here, "far-off").0, METHOD_REJECTED_REPLY);
+
+    assert_eq!(
+        *asked.read().unwrap(),
+        [
+            ("walker".to_owned(), "there".to_owned()),
+            ("stranger".to_owned(), "there".to_owned()),
+        ],
+        "a crossing the engine refuses never reaches the guard"
+    );
+}
+
+#[test]
+fn a_refresh_lets_go_of_the_observers_of_a_removed_end_and_tells_everyone_else() {
+    let (_, mut there) = linked();
+    add_member(&mut there, "player", [0.0, 80.0, 0.0], None);
+    add_member(&mut there, "observer:walker", [40.0, 80.0, 8.0], Some("gate"));
+
+    there.portal_directory().unlink("gate");
+    there.refresh_portals(&["gate".to_owned()]);
+
+    assert!(!there.clients().contains_key("observer:walker"));
+    assert!(there.clients().contains_key("player"));
+    let pushed: Vec<(String, Value)> = there
+        .write_resource::<MessageQueues>()
+        .drain_prioritized()
+        .into_iter()
+        .filter(|(_, filter)| matches!(filter, ClientFilter::All))
+        .filter_map(|(message, _)| message.method)
+        .map(|method| (method.name, serde_json::from_str(&method.payload).unwrap()))
+        .collect();
+    assert_eq!(
+        pushed,
+        [(PORTALS_CHANGED.to_owned(), json!({ "portals": [] }))]
+    );
+}
+
+#[test]
 fn an_observer_cannot_cross() {
     let (mut here, _) = linked();
     add_member(&mut here, "observer:walker", [0.0, 66.0, 0.0], Some("gate"));

@@ -17,6 +17,7 @@ import type { World } from "../world";
 
 import {
   distanceToFrame,
+  isSamePortal,
   segmentCrosses,
   sideOf,
   throughMatrix,
@@ -38,6 +39,9 @@ export const PORTAL_CROSS_METHOD = "vox-builtin:portal-cross";
 
 /** The server's answer to {@link PORTAL_CROSS_METHOD} when it lets the player through. */
 export const PORTAL_CROSSED_REPLY = "vox-builtin:portal-crossed";
+
+/** Sent by the server when a portal end in the player's world is added or removed: `{ portals }`. */
+export const PORTALS_CHANGED = "vox-builtin:portals-changed";
 
 export type PortalsOptions = {
   /** Within this many blocks of a portal, the world behind it is joined and drawn. */
@@ -131,8 +135,10 @@ const forwardScratch = new Vector3();
 const upScratch = new Vector3();
 
 /**
- * See-through portals between worlds of one server. The server places them
- * (`Server::add_portal`) and each world lists its own ends in its INIT.
+ * See-through portals between worlds of one server. The server places and
+ * removes them (`Server::add_portal`, `Server::remove_portal`); each world
+ * lists its own ends in its INIT and sends {@link PORTALS_CHANGED} when they
+ * change, and a window onto a removed portal closes.
  * Near a portal, a second socket of this client joins the world behind it
  * as an observer and a second `World` draws it into the portal's opening;
  * walking through asks the server, which moves the player's own socket
@@ -166,7 +172,7 @@ const upScratch = new Vector3();
 export class Portals implements NetIntercept {
   packets: MessageProtocol[] = [];
 
-  /** The portal ends standing in the world the player is in. */
+  /** The portal ends standing in the world the player is in, as the server last listed them. */
   list: Portal[] = [];
 
   /** The window: the far world's camera, its drawing and the opening it is painted on. */
@@ -330,20 +336,15 @@ export class Portals implements NetIntercept {
       case "INIT": {
         const json = message.json as { portals?: Portal[] } | undefined;
         this.list = json?.portals ?? [];
-        const { shown } = this;
-        if (this.handoff?.phase === "arriving") {
-          this.handoff.hasInit = true;
-        } else if (
-          shown &&
-          !this.list.some((portal) => portal.id === shown.id)
-        ) {
-          void this.show(null);
-        }
+        if (this.handoff?.phase === "arriving") this.handoff.hasInit = true;
         break;
       }
       case "METHOD": {
         const { name, payload } = message.method ?? {};
-        if (name === PORTAL_CROSSED_REPLY) {
+        if (name === PORTALS_CHANGED) {
+          const json = JSON.parse(payload ?? "{}") as { portals?: Portal[] };
+          this.list = json.portals ?? [];
+        } else if (name === PORTAL_CROSSED_REPLY) {
           this.onCrossed(JSON.parse(payload ?? "{}") as CrossedReply);
         } else if (name === METHOD_REJECTED_REPLY) {
           const reply = JSON.parse(payload ?? "{}") as {
@@ -449,8 +450,13 @@ export class Portals implements NetIntercept {
 
   private updateShown(eye: Coords3) {
     if (this.isShowing) return;
-    if (this.shown) {
-      if (distanceToFrame(this.shown.frame, eye) > this.options.closeDistance)
+    const { shown } = this;
+    if (shown) {
+      const isListed = this.list.some((portal) => isSamePortal(portal, shown));
+      if (
+        !isListed ||
+        distanceToFrame(shown.frame, eye) > this.options.closeDistance
+      )
         void this.show(null);
       return;
     }
