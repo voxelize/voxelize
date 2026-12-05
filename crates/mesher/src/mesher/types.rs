@@ -37,6 +37,15 @@ pub struct Block {
     pub occludes_fluid: bool,
     #[serde(default)]
     pub is_plant: bool,
+    /// A see-through block whose faces take light averaged at each corner
+    /// from the voxels around it, as an opaque block's do, instead of its
+    /// own voxel's light on every corner (`uses_center_voxel_light`). Flat
+    /// light draws each block of a lake, a sheet of ice or a canopy in one
+    /// constant brightness, so where the light varies (a cave mouth, the
+    /// shade of a roof) the blocks show as a grid of squares; averaged, the
+    /// light runs on across the sheet. Off by default.
+    #[serde(default)]
+    pub smooth_light: bool,
     /// Vertically contiguous voxels whose blocks share a non-zero group are
     /// shaded as one object: each vertex learns its index in the run and the
     /// run's length. The library assigns no groups itself — a game decides

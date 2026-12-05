@@ -216,6 +216,22 @@ describe("transparent neighbours mesh the same on the client as on the server", 
     expect(failures).toEqual([]);
   });
 
+  it("hands the mesher a block's smooth light (a world's override), never dropping it", async () => {
+    const { convertRegistryToWasm } = await import("./mesh-worker");
+    const smooth = { ...BLOCKS[WATER], smoothLight: true } as unknown as Block;
+    const converted = convertRegistryToWasm({
+      blocksById: [
+        [WATER, smooth as never],
+        [ICE, BLOCKS[ICE] as never],
+      ],
+      blocksByName: [],
+    });
+    const byId = new Map(converted.blocksById);
+    expect(byId.get(WATER)?.smoothLight).toBe(true);
+    // Absent on the INIT's block: flat, as the server's default.
+    expect(byId.get(ICE)?.smoothLight).toBe(false);
+  });
+
   it("meshes a world's overridden block as the server's world does", async () => {
     // As the server's registry has it: opaque, so water against it is sealed
     // and it hides the glass face pressed to it.

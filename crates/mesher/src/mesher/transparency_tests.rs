@@ -24,7 +24,7 @@
 //!   see-through face flush against it goes, and so does the water's.
 
 use super::*;
-use voxelize_core::{BlockFace, CornerData, UV};
+use voxelize_core::{BlockFace, CornerData, VoxelAccess, UV};
 
 const AIR: u32 = 0;
 const STONE: u32 = 1;
@@ -85,6 +85,7 @@ fn block(id: u32, name: &str) -> Block {
         standalone_face_depth: 0,
         occludes_fluid: false,
         is_plant: false,
+        smooth_light: false,
         stack_group: 0,
         is_animated: false,
         faces: cube_faces(),
@@ -340,4 +341,103 @@ fn a_lone_transparent_block_draws_all_six_faces_and_a_chunk_edge_changes_nothing
             assert_eq!(quads, want, "{name} at x = {at}");
         }
     }
+}
+
+/// A space whose sunlight falls off along x (15 at x <= 0, one level less a
+/// block east), so a water surface across it is lit unevenly.
+struct GradedLight<'a> {
+    voxels: &'a [([i32; 3], u32)],
+}
+
+impl VoxelAccess for GradedLight<'_> {
+    fn get_voxel(&self, vx: i32, vy: i32, vz: i32) -> u32 {
+        self.voxels
+            .iter()
+            .find(|(p, _)| *p == [vx, vy, vz])
+            .map_or(AIR, |(_, id)| *id)
+    }
+    fn get_raw_voxel(&self, vx: i32, vy: i32, vz: i32) -> u32 {
+        self.get_voxel(vx, vy, vz)
+    }
+    fn get_voxel_rotation(&self, _vx: i32, _vy: i32, _vz: i32) -> voxelize_core::BlockRotation {
+        voxelize_core::BlockRotation::default()
+    }
+    fn get_voxel_stage(&self, _vx: i32, _vy: i32, _vz: i32) -> u32 {
+        0
+    }
+    fn get_voxel_waterlogged(&self, _vx: i32, _vy: i32, _vz: i32) -> bool {
+        false
+    }
+    fn get_voxel_fluid_level(&self, _vx: i32, _vy: i32, _vz: i32) -> u32 {
+        0
+    }
+    fn get_sunlight(&self, vx: i32, _vy: i32, _vz: i32) -> u32 {
+        (15 - vx.max(0)).clamp(0, 15) as u32
+    }
+    fn get_torch_light(&self, _vx: i32, _vy: i32, _vz: i32, _c: voxelize_core::LightColor) -> u32 {
+        0
+    }
+    fn get_all_lights(&self, vx: i32, vy: i32, vz: i32) -> (u32, u32, u32, u32) {
+        (self.get_sunlight(vx, vy, vz), 0, 0, 0)
+    }
+    fn get_max_height(&self, _vx: i32, _vz: i32) -> u32 {
+        0
+    }
+    fn contains(&self, vx: i32, vy: i32, vz: i32) -> bool {
+        (-4..12).contains(&vx) && (-4..8).contains(&vy) && (-4..8).contains(&vz)
+    }
+}
+
+/// The sunlight packed on the up faces of `id`'s geometry, per quad.
+fn up_face_sunlight(geometries: &[GeometryProtocol], id: u32) -> Vec<Vec<u32>> {
+    geometries
+        .iter()
+        .filter(|g| g.voxel == id)
+        .flat_map(|g| {
+            g.indices
+                .chunks_exact(6)
+                .filter_map(|quad| {
+                    let ys: Vec<f32> = quad.iter().map(|&i| g.positions[i as usize * 3 + 1]).collect();
+                    let flat = ys.iter().all(|y| (y - ys[0]).abs() < 1e-3);
+                    let corners: Vec<u32> = quad
+                        .iter()
+                        .map(|&i| voxelize_core::LightUtils::extract_sunlight(g.lights[i as usize] as u32))
+                        .collect();
+                    flat.then_some(corners)
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+#[test]
+fn smooth_light_lights_a_see_through_sheet_at_its_corners_not_block_by_block() {
+    // A row of ice (a see-through solid) on stone, open above, under light
+    // that falls off eastward.
+    let mut voxels = vec![];
+    for x in 0..6 {
+        voxels.push(([x, 0, 0], STONE));
+        voxels.push(([x, 1, 0], ICE));
+    }
+    let space = GradedLight { voxels: &voxels };
+    let flat = mesh_space_greedy(&[-2, -2, -2], &[10, 6, 6], &space, &transparent_registry());
+    // Flat (the default): every corner of a block's face takes that block's
+    // own light, so neighbouring faces meet at a step.
+    for corners in up_face_sunlight(&flat, ICE) {
+        assert!(corners.iter().all(|&c| c == corners[0]), "flat: {corners:?}");
+    }
+    let mut registry = transparent_registry();
+    for (_, block) in registry.blocks_by_id.iter_mut() {
+        block.smooth_light = block.id == ICE;
+    }
+    registry.build_cache();
+    let smooth = mesh_space_greedy(&[-2, -2, -2], &[10, 6, 6], &space, &registry);
+    let quads = up_face_sunlight(&smooth, ICE);
+    assert!(!quads.is_empty());
+    // Smooth: the corners average the voxels around them, so a face's east
+    // and west corners differ where the light falls off.
+    assert!(
+        quads.iter().any(|corners| corners.iter().any(|&c| c != corners[0])),
+        "smooth: {quads:?}"
+    );
 }

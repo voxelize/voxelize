@@ -143,6 +143,13 @@ pub struct Block {
 
     pub is_plant: bool,
 
+    /// A see-through block whose faces take light averaged at each corner,
+    /// as an opaque block's do, instead of its own voxel's light on every
+    /// corner (the mesher's `smooth_light`): a lake, a sheet of ice or a
+    /// canopy lit continuously instead of block by block. Off by default.
+    #[serde(default)]
+    pub smooth_light: bool,
+
     /// Groups this block into vertical stacks with any block sharing the same
     /// non-zero value, so the mesher can tell a vertex where it sits in the
     /// run. Zero means the block never stacks.
@@ -608,6 +615,7 @@ impl Block {
             standalone_face_depth: self.standalone_face_depth,
             occludes_fluid: self.occludes_fluid,
             is_plant: self.is_plant,
+            smooth_light: self.smooth_light,
             stack_group: self.stack_group,
             is_animated: self.is_animated,
             faces: self.faces.iter().map(|f| f.to_mesher_face()).collect(),

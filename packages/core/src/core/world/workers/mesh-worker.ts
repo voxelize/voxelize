@@ -39,6 +39,7 @@ type WasmBlock = {
   standaloneFaceDepth: number;
   occludesFluid: boolean;
   isPlant: boolean;
+  smoothLight: boolean;
   stackGroup: number;
   isAnimated: boolean;
   faces: {
@@ -191,6 +192,7 @@ type RawWasmBlock = {
   lightAttenuation?: number;
   occludesFluid?: boolean;
   isPlant?: boolean;
+  smoothLight?: boolean;
   stackGroup?: number;
   isAnimated?: boolean;
   faces: RawWasmFace[];
@@ -408,6 +410,7 @@ export function convertRegistryToWasm(rawRegistry: {
         standaloneFaceDepth: block.standaloneFaceDepth ?? 0,
         occludesFluid: block.occludesFluid ?? false,
         isPlant: block.isPlant ?? false,
+        smoothLight: block.smoothLight ?? false,
         stackGroup: block.stackGroup ?? 0,
         isAnimated: block.isAnimated ?? false,
         faces: convertFaces(block.faces),

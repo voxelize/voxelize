@@ -37,6 +37,7 @@ pub struct BlockBuilder {
     is_see_through: bool,
     occludes_fluid: bool,
     is_plant: bool,
+    smooth_light: bool,
     stack_group: u16,
     is_animated: bool,
     casts_shadow: Option<bool>,
@@ -176,6 +177,13 @@ impl BlockBuilder {
     /// Configure whether or not this block can be passed through. Default is false.
     pub fn is_passable(mut self, is_passable: bool) -> Self {
         self.is_passable = is_passable;
+        self
+    }
+
+    /// Light the block's faces continuously, averaged at each corner, not
+    /// with its own voxel's light ([`Block::smooth_light`]). Default false.
+    pub fn smooth_light(mut self, smooth_light: bool) -> Self {
+        self.smooth_light = smooth_light;
         self
     }
 
@@ -978,6 +986,7 @@ impl BlockBuilder {
             is_see_through: self.is_see_through,
             occludes_fluid: self.occludes_fluid,
             is_plant: self.is_plant,
+            smooth_light: self.smooth_light,
             stack_group: self.stack_group,
             is_animated: self.is_animated,
             casts_shadow: self.casts_shadow,

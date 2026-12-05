@@ -22,6 +22,8 @@ export type BlockOverride = {
   /** Torch-light levels taken off red, green and blue on entering. */
   lightFilter?: [number, number, number];
   occludesFluid?: boolean;
+  /** Faces lit continuously, averaged at each corner (`smooth_light`). */
+  smoothLight?: boolean;
   /** For a connected block: whether a joined face's clear interior is left undrawn. */
   connectedClearInterior?: boolean;
   /**
@@ -89,6 +91,9 @@ export function overriddenBlock(block: Block, entry: BlockOverride): Block {
   }
   if (entry.occludesFluid !== undefined) {
     (next as { occludesFluid?: boolean }).occludesFluid = entry.occludesFluid;
+  }
+  if (entry.smoothLight !== undefined) {
+    (next as { smoothLight?: boolean }).smoothLight = entry.smoothLight;
   }
   const connected = (block as { connected?: { clearInterior?: boolean } | null })
     .connected;

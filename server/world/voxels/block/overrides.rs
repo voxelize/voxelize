@@ -38,6 +38,9 @@ pub struct BlockOverride {
     pub light_filter: Option<[u8; 3]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub occludes_fluid: Option<bool>,
+    /// Light the block's faces continuously ([`Block::smooth_light`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smooth_light: Option<bool>,
     /// For a connected block: whether its frame's clear interior is left
     /// undrawn where faces join (`ConnectedFrame::clear_interior`). `false`
     /// draws a joined wall's panes, so a glass shader has a surface there.
@@ -80,6 +83,11 @@ impl BlockOverride {
         self
     }
 
+    pub fn smooth_light(mut self, smooth_light: bool) -> Self {
+        self.smooth_light = Some(smooth_light);
+        self
+    }
+
     pub fn occludes_fluid(mut self, occludes_fluid: bool) -> Self {
         self.occludes_fluid = Some(occludes_fluid);
         self
@@ -117,6 +125,9 @@ impl BlockOverride {
         }
         if let Some(value) = self.occludes_fluid {
             block.occludes_fluid = value;
+        }
+        if let Some(value) = self.smooth_light {
+            block.smooth_light = value;
         }
         if let (Some(value), Some(connected)) =
             (self.connected_clear_interior, block.connected.as_mut())
