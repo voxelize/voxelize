@@ -17,7 +17,7 @@ The lighting engine upgrade: coloured light through glass, leaves and water (tra
 | Glass depth (experimental, in no preset) | `renderEffects.glassDepth` (with `glass`) | a ray-box exit and a `pow` per glass pixel, in a branch of the glass pane program |
 | Smooth water (experimental, in no preset) | `renderEffects.smoothWater` | its own fluid program: three ripple reads at one isotropic level per water pixel, as the stepped water reads them |
 | Smooth light on see-through blocks | `BlockBuilder::smooth_light`, or a world's `BlockOverride` | none per frame: per-corner light averaged while meshing (a dense leaf section meshes about 2x slower) |
-| Fixture shadows (experimental, in no preset) | `renderEffects.fixtureShadows` + a light profile's `fixtureShadow` | a fixture light's six faces redraw when it turns; eight more shadow taps per pixel that light reaches |
+| Fixture shadows (experimental, in no preset; no visible effect yet, see below) | `renderEffects.fixtureShadows` + a light profile's `fixtureShadow` | a fixture light's six faces redraw when it turns; eight more shadow taps per pixel that light reaches |
 | Coloured torchlight (light filters) | `BlockBuilder::light_filter`, or a world's `BlockOverride` | none per frame: it runs where block light already floods, per edit |
 
 ## Presets
@@ -123,14 +123,21 @@ The chunk shading already fits its light per fragment, so an 8-bit frame needs n
 
 With half-float buffers, build the bloom with `new BloomEffect({ ..., isHdr: true })`. A half-float frame keeps what an 8-bit one clamps on write: a NaN (a 0/0 upstream) or an infinite texel (light past half float's 65504) would go down the bloom's mip chain and come back up over every pixel, blacking out the frame. `isHdr` makes the bloom's input finite (`finiteColor`) and caps it at 64; off, the bloom builds exactly as before.
 
-## Fixture Shadows (experimental)
+## Fixture Shadows (experimental, not effective yet)
 
-A shadow-mapped light (`shadowPolicy: "shadowMap"`) normally starts its cube faces half a block out, so its own model never shades it. A light whose block profile sets `fixtureShadow: true`, while `renderEffects.fixtureShadows` is on, starts them at `FIXTURE_SHADOW_NEAR` (0.2 block) instead: the glowing core inside that radius is not drawn, and the cap, bars and base beyond it occlude the light they hold. The ceiling over a floor lantern stays dark, a hanging lantern's base shades the floor under it, and its lookups take eight more taps so a bar's shadow is sharp by the lantern and widens with distance, as an area light's does. Shadow-mapped lights stay capped by `maxShadowedLights`, nearest first.
+A shadow-mapped light (`shadowPolicy: "shadowMap"`) starts its cube faces half a block out, so its own model never shades it. With `renderEffects.fixtureShadows` on, a light whose block profile sets `fixtureShadow: true` starts them at `FIXTURE_SHADOW_NEAR` (0.2 block) instead, and its lookups take eight more taps. The aim is a lantern shaded by its own frame: the ceiling over a floor lantern dark, a bar's shadow sharp by the lantern and wider with distance.
 
-```ts title="A lantern shaded by its own frame"
+It does not get there yet; keep it off. On a lamp with a glowing core (0.34 x 0.28 block) under a roof and over a base, both flush on the core, and three variants (on the ground, on a post, hanging), the frame with the flag on matches the frame with it off. Two causes:
+
+- **The anchor.** A light without a declared `offset` sits at the centroid of its block's emissive faces, and a dynamic-pattern block's faces join every variant's: this lamp's light sits at the mean of its three cores (0.47 up the block), on top of the ground lamp's roof and within 0.2 block of the hanging lamp's frame. Nothing of the fixture between the light and the room lies past the near plane.
+- **Flush caps want an area light.** Anchored at its own core's centre, the roof's underside and the base's top are 0.14 block away and 0.22 wide each side: from that one point they cut cones of about 57 degrees. A cube shadow from the anchor would black out the ceiling over a floor lamp and the floor under a hanging one, which the real core's glowing sides still light; their real shadow is dark only near the cap's axis and soft far past the point light's edge, a penumbra set by the core's size against the cap's distance, not by a few shadow texels.
+
+What remains: an anchor per dynamic-pattern variant, and an area-light penumbra for the light's own fixture. Until then a fixture that casts, anchors inside its core (a declared `offset`) and keeps its cap and bars well clear of the core is the only case the flag can shade, and none is measured.
+
+```ts title="The flag and the profile field (experimental)"
 world.localLights.setBlockProfile("Lantern", {
   shadowPolicy: "shadowMap",
-  fixtureShadow: true, // its glowing core within 0.2 block of the emitter
+  fixtureShadow: true,
 });
 world.setRenderEffects({ fixtureShadows: true });
 ```

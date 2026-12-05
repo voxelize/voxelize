@@ -26,11 +26,18 @@ staff-only showcase world (its own PR pins this branch).
 - **Continuous water** (`renderEffects.smoothWater`, experimental, in no
   preset): no per-texel steps, no block lattice; its ripple reads are now
   isotropic (4d0d5f91e), the cost it carried on this host.
-- **Fixture-shadowed lights** (`renderEffects.fixtureShadows` + a light
-  profile's `fixtureShadow`, experimental, in no preset): a lantern's own
-  cap, bars and base occlude the light it holds (its cube faces start 0.2
-  block out instead of 0.5), with a penumbra that widens with distance;
-  shadow-mapped lights stay capped by `maxShadowedLights`.
+- **Fixture shadows: shipped disabled, not effective yet**
+  (`renderEffects.fixtureShadows` + a light profile's `fixtureShadow`,
+  experimental, in no preset): a fixture light's cube faces start 0.2 block
+  out instead of 0.5, with eight more shadow taps. On a lamp whose roof and
+  base sit flush on its glowing core, the frame with the flag on matches the
+  frame with it off. Root causes: a light's anchor is the centroid of its
+  block's emissive faces, and a dynamic-pattern block's faces join every
+  variant's (the lamp's light sits on its ground variant's roof, past
+  everything the near plane keeps); and flush caps cut ~57 degree cones from
+  one point, so a point light's shadow of them would black out what the
+  core's glowing sides still light (an area-light penumbra is needed). The
+  docs page says so; no preset or game should turn it on.
 - **A world's own blocks** (`World::set_block_overrides`): one server, one
   registry; a world changes blocks for itself (see-through ice, a glass
   wall that draws its clear inside, filters) and its clients apply the same
@@ -91,7 +98,7 @@ automated test per item; a gap is listed plainly.
 | lights inside glass | the lantern court (lanterns in stained cubes: tinted light at each foot) | pass |
 | lights under water | no proof shot | gap |
 | lanterns on the floor | the ice cave (floor lanterns) | pass (no fixture shadows yet) |
-| lanterns hanging, in alcoves; fixture-shadowed lanterns | not built | gap |
+| lanterns hanging, in alcoves; fixture-shadowed lanterns | the consumer's lamp grotto (a floor lamp and a hanging lamp in a dark room): both light it; with `fixtureShadows` on the frame matches the frame with it off (root causes above) | gap (fixture shadows not effective) |
 | lights placed and broken rapidly | light-filter flood and removal tests (`server/world/generators/lights_tests.rs`, `light-seams.test.ts`); no live soak | partial |
 | chunk borders and load/unload with lights near edges | face matrix and parity across chunk borders (tests); no live load/unload proof | partial |
 | night, day, dawn | the lantern court (midnight), golden hour and noon pairs; no dawn shot | partial |

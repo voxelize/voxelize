@@ -57,8 +57,9 @@ const isGlassOn =
 // no preset.
 const isFoliageOn =
   new URLSearchParams(window.location.search).get("foliage") === "1";
-// `?fixtureshadows=1`: experimental fixture shadows (a lamp declared
-// `fixtureShadow` is shaded by its own cap and base), in no preset.
+// `?fixtureshadows=1`: experimental fixture shadows (a light declared
+// `fixtureShadow` starts its shadow maps at 0.2 block), in no preset and not
+// effective yet (the glass and light docs page has why).
 const isFixtureShadowsOn =
   new URLSearchParams(window.location.search).get("fixtureshadows") === "1";
 
@@ -461,9 +462,7 @@ world.localLights.setBlockProfile("Ember Lamp", {
   analyticShare: 0.85,
   shadowPolicy: "shadowMap",
   // A full glowing cube: no `fixtureShadow` (its own faces, half a block
-  // out, would shade it). A caged lantern whose glowing core sits within
-  // 0.2 block of its emitter origin declares `fixtureShadow: true`, and
-  // with `?fixtureshadows=1` its cap and bars shade the light it holds.
+  // out, would shade it).
 });
 world.localLights.setBlockProfile("Azure Lamp", {
   color: [0.3, 0.55, 1],

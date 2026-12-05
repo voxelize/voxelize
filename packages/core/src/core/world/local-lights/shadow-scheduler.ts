@@ -68,12 +68,12 @@ const SHADOW_NEAR = 0.5;
 
 /**
  * The near plane of a fixture-shadowed light (`fixtureShadow`, while the
- * world's `renderEffects.fixtureShadows` is on): just outside a lantern's
- * glowing core, so the core (each of its faces within this distance of the
- * emitter origin along the face's axis) is not drawn, and the cap, the
- * bars and the base beyond it are, and occlude the light they hold. The
- * shading takes a near plane under `SHADOW_NEAR` as a fixture's and widens
- * its penumbra.
+ * world's `renderEffects.fixtureShadows` is on; experimental): a fixture's
+ * cap and bars past it could occlude the light they hold. Not effective on
+ * a lamp whose caps sit flush on its core (0.14 block from its centre):
+ * clipped here, and a point light's shadow of them would be far too wide
+ * (the glass and light docs page). The shading takes a near plane under
+ * `SHADOW_NEAR` as a fixture's and adds eight taps.
  */
 export const FIXTURE_SHADOW_NEAR = 0.2;
 

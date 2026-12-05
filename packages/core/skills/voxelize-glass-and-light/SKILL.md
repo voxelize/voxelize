@@ -97,9 +97,9 @@ Pitfalls:
 
 `renderEffects.glassDepth` (with `glass`; in no preset) gives glass panes their depth: the tint deepens with the view's path through the block (Beer-Lambert from a ray-box exit: face-on keeps the tint, a side seen edge-on reads deeper), and every face mirrors a floor of sky plus a Fresnel rim toward grazing, so a glass cube's faces read apart. A branch of the glass pane program: off, nothing changes.
 
-## Fixture shadows (experimental)
+## Fixture shadows (experimental, not effective yet)
 
-`renderEffects.fixtureShadows` (in no preset) lets a shadow-mapped light be shaded by its own fixture: declare `fixtureShadow: true` on its block profile (`world.localLights.setBlockProfile(name, { shadowPolicy: "shadowMap", fixtureShadow: true })`) and its cube faces start at `FIXTURE_SHADOW_NEAR` (0.2 block) instead of half a block out, so the cap, bars and base occlude it (the ceiling over a floor lantern stays dark) while the glowing core inside that radius does not; its lookups take eight more taps for a penumbra that widens with distance. Keep the core's faces within 0.2 block of the emitter origin (the anchor derived from the emissive faces), or the core shades itself. Off, every light renders and samples as before.
+`renderEffects.fixtureShadows` (in no preset) with `fixtureShadow: true` on a shadow-mapped light's block profile starts that light's cube faces at `FIXTURE_SHADOW_NEAR` (0.2 block) instead of half a block out and adds eight shadow taps, so its own cap and bars could shade it. It does not yet: measured on a lamp whose roof and base sit flush on its glowing core, the frame with the flag on matches the frame with it off. A light without a declared `offset` anchors at the centroid of its block's emissive faces, which for a dynamic-pattern block joins every variant's (the lamp's light sits on top of its ground variant's roof), and flush caps cut ~57 degree cones from one point: a point shadow would black out what the core's glowing sides still light. It needs a per-variant anchor and an area-light penumbra. Do not turn it on for a game; do not promise it in a changelog.
 
 ## Translucent sun shadows
 

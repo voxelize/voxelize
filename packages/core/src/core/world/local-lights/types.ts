@@ -58,15 +58,15 @@ export interface LocalLightDescriptor {
   /** Additive selection-score bias for gameplay-critical lights. */
   priorityBias?: number;
   /**
-   * The light's own fixture (a lantern's cap, bars and base) occludes it:
-   * its shadow maps start just outside the emitter's core
-   * (`FIXTURE_SHADOW_NEAR`, 0.2 block) instead of half a block out, so the cap keeps
-   * the ceiling over a floor lantern dark and the bars stripe the pool
-   * below, and its lookups take a wider penumbra (sharp by the fixture,
-   * widening with distance). Needs `shadowPolicy: "shadowMap"`, a fixture
-   * whose glowing core's faces sit within 0.2 block of the emitter origin
-   * (the anchor derived from the emissive faces), and
-   * the world's `renderEffects.fixtureShadows` (experimental, in no preset).
+   * Experimental, not effective yet: with the world's
+   * `renderEffects.fixtureShadows` on (in no preset), this light's shadow
+   * maps start at `FIXTURE_SHADOW_NEAR` (0.2 block) instead of half a block
+   * out and its lookups take eight more taps, so its own cap and bars could
+   * occlude it. Measured on a lamp whose roof and base sit flush on its
+   * glowing core, it changes nothing: the anchor (the centroid of every
+   * dynamic-pattern variant's emissive faces) sits on the ground variant's
+   * roof, and flush caps would need an area light's penumbra. See the glass
+   * and light docs page. Needs `shadowPolicy: "shadowMap"`.
    */
   fixtureShadow?: boolean;
 }

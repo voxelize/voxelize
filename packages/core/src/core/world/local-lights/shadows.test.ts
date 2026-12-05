@@ -340,7 +340,7 @@ describe("LocalShadowScheduler", () => {
     expect(scheduler.recordForIndex(indexOf(registry, plain))).toBeNull();
   });
 
-  it("starts a fixture-shadowed light's faces just outside its core, only while fixture shadows are on", () => {
+  it("starts a fixture-shadowed light's faces at the fixture near plane, only while fixture shadows are on", () => {
     const registry = new LightSourceRegistry(16);
     const scheduler = makeScheduler(registry);
     const stats = makeStats();

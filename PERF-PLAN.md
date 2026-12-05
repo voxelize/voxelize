@@ -45,7 +45,7 @@ calls. Configurations:
 | `glassDepth` | glass panes + the depth pass (Beer-Lambert tint, Fresnel rim) |
 | `smoothWater` | continuous water shading |
 | `foliage` | translucent foliage |
-| `fixtureShadows` | lamps shaded by their own cap and base |
+| `fixtureShadows` | fixture-shadowed lights' near plane and extra taps (no visible effect yet: the docs page's Fixture Shadows) |
 | `all` | everything, plus lens flare and god rays |
 
 `smooth_light` is meshed in, not drawn, so it has no runtime switch: its
@@ -75,7 +75,7 @@ per minute (a leak is a heap or texture slope).
 | glass depth (`glassDepth`) | none | per glass pixel: a ray-box exit, a `pow`, the rim term | `?glassdepth=1` |
 | smooth water (`smoothWater`) | none | per water pixel: 3 ripple-layer reads at one isotropic level (was: anisotropic gradient reads, see 5) | `?glass=1` in the Glass Garden |
 | translucent foliage (`foliage`) | none | per leaf pixel: the transmission lobe | `?foliage=1` |
-| fixture shadows (`fixtureShadows`) | none per frame: a fixture-shadowed light's six cube faces redraw once when the flag turns (and as any shadow-mapped light's do on an edit); shadow-mapped lights stay capped by `maxShadowedLights` (nearest first) | per pixel lit by a fixture light: 8 more shadow taps (12 in all) | `?fixtureshadows=1` |
+| fixture shadows (`fixtureShadows`; not effective yet) | none per frame: a fixture-shadowed light's six cube faces redraw once when the flag turns (and as any shadow-mapped light's do on an edit); shadow-mapped lights stay capped by `maxShadowedLights` (nearest first) | per pixel lit by a fixture light: 8 more shadow taps (12 in all) | `?fixtureshadows=1` |
 | smooth light (`smooth_light`) | none | none (per-vertex light, interpolated as before) | per block, per world |
 | tinted torchlight (`light_filter`) | none | none (voxel light, per channel) | per block |
 

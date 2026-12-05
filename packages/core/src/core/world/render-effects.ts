@@ -50,12 +50,13 @@ export type WorldRenderEffects = {
    */
   glassDepth?: boolean;
   /**
-   * Experimental, and on in no preset. Lights declared `fixtureShadow`
-   * (with `shadowPolicy: "shadowMap"`) are occluded by their own fixture:
-   * a lantern's cap keeps the ceiling over it dark and its bars stripe the
-   * pool of light below, with a penumbra that widens with distance. Off,
-   * their shadow maps start half a block out as every light's do; on, only
-   * those lights redraw their faces, and their lookups take eight more taps.
+   * Experimental, on in no preset, and not effective yet. Lights declared
+   * `fixtureShadow` (with `shadowPolicy: "shadowMap"`) start their shadow
+   * maps at 0.2 block instead of half a block, so their own fixture could
+   * occlude them; on a lamp whose caps sit flush on its core it changes
+   * nothing visible (the docs page has the causes). Off, every light's maps
+   * start half a block out; on, only those lights redraw their faces, and
+   * their lookups take eight more taps.
    */
   fixtureShadows?: boolean;
 };
