@@ -13,7 +13,10 @@ staff-only showcase world (its own PR pins this branch).
   and lead node for lead node (an authored pattern is cast as drawn), stacked
   filters multiply (yellow then blue lands green, in either order), leaves
   dapple, ice and water tint what lies under them. A glass bucket now always
-  draws split, so smooth panes cast too (27394aedd).
+  draws split, so smooth panes cast too (27394aedd). A body (creature,
+  character, the arm) standing in a pool takes its colour where the sun
+  lights it, its shadow inside the pool (f2b1a68cd: the layer was read by
+  the chunk shading only; a body's sun was a grey scalar).
 - **Smooth light on see-through blocks.** `Block::smooth_light` (or a world's
   `BlockOverride::smooth_light`): a lake, a sheet of ice or a canopy is lit
   continuously at its corners instead of block by block.
@@ -32,12 +35,22 @@ staff-only showcase world (its own PR pins this branch).
   depths into the glass layer's alpha (now half float), so each pixel reads
   the view's path through the whole solid, and Beer-Lambert over it makes a
   thin edge clear and a pillar milky; faint world-space noise veins and a
-  rim glow (8ca282d44, e7df2f5ff). A see-through block that dims the light
-  now draws as glass when declared glass (it was a cutout, so glass ice had
-  to let daylight through undimmed). Root causes of the review's flat,
-  bright ice cave in the commits: undimmed ice skylights poured full
-  daylight into it (which washes out analytic lantern light), a pane's
-  opacity was its texel alpha, and glass drew both sides.
+  rim glow (8ca282d44, e7df2f5ff). It is lit as a solid: lamps by distance
+  alone, no face shade, a side's sky share, the sun half wrapped
+  (54d73b56d, 19b2f2077). A see-through block that dims the light now draws
+  as glass when declared glass. Root causes of Ian's ice reviews, one per
+  commit: a flat, bright cave (undimmed ice skylights poured full daylight
+  in, which washes out lantern light: the consumer's ice dims light); a
+  hollow glass box (a pane's opacity was its texel alpha, and glass drew
+  both sides); the slab's per-block checker (where ice meets a wall its
+  face is culled, and a per-block path took over there: 4cffec250); a ridge
+  down a pillar (the scattered hue followed the straight path: 72125fe60);
+  the "inner corner" down a 2x2 pillar (no face between ice voxels is drawn:
+  it is the pillar's own near corner, the pose looking along its diagonal,
+  lit as two surfaces, a lantern 1.5 blocks off one face lighting it three
+  times the other and the per-axis face shade splitting them again:
+  54d73b56d); the ceiling recess's separate cubes (each facet of a skylight's
+  column took its own face shade and sky share: 19b2f2077).
 - **Fixture shadows: shipped disabled, not effective yet**
   (`renderEffects.fixtureShadows` + a light profile's `fixtureShadow`,
   experimental, in no preset): a fixture light's cube faces start 0.2 block
