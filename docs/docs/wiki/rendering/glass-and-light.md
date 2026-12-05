@@ -15,6 +15,7 @@ The lighting engine upgrade: coloured light through glass, leaves and water (tra
 | Half-float frame + tone map | `EffectComposer({ frameBufferType: HalfFloatType })` + `ToneMapEffect` | twice the frame's bandwidth |
 | Translucent foliage (experimental, in no preset) | `renderEffects.foliage` | a few operations per lit cutout fragment, in a program built only while it is on |
 | Glass depth (experimental, in no preset) | `renderEffects.glassDepth` (with `glass`) | a ray-box exit and a `pow` per glass pixel, in a branch of the glass pane program |
+| Solid glass: ice (experimental, with `glass`) | `GlassOptics.volume` (`veins`, `glow`) on a block declared glass | for blocks declared so, while glass is on: one depth-only redraw of their back faces per frame into a scene-sized float depth, and per pixel of them a depth read, two noise reads and an `exp` |
 | Smooth water (experimental, in no preset) | `renderEffects.smoothWater` | its own fluid program: three ripple reads at one isotropic level per water pixel, as the stepped water reads them |
 | Smooth light on see-through blocks | `BlockBuilder::smooth_light`, or a world's `BlockOverride` | none per frame: per-corner light averaged while meshing (a dense leaf section meshes about 2x slower) |
 | Fixture shadows (experimental, in no preset; no visible effect yet, see below) | `renderEffects.fixtureShadows` + a light profile's `fixtureShadow` | a fixture light's six faces redraw when it turns; eight more shadow taps per pixel that light reaches |
@@ -96,6 +97,26 @@ The clear texels of a glass block (alpha-test holes in an ordinary see-through b
 
 With `renderEffects.glassDepth` (and `glass`) on, a glass block shows its depth: the tint deepens with the view's path through the block (Beer-Lambert: the face-on tint raised to the path length in blocks, so a side seen edge-on reads deeper than a face seen square), and every face mirrors a floor of sky plus a Fresnel rim toward grazing, so the faces of a glass cube catch different amounts of sky and read apart. It is a branch of the glass pane program, in no preset.
 
+### Solid Glass: Ice (experimental)
+
+A pane's opacity is its texel's alpha and its depth pass stops at its own block, so a pillar of ice two blocks deep draws as one thin tinted sheet, and through its clear faces every back face and inner edge of the solid shows: a hollow glass box. `GlassOptics.volume` makes a glass block a solid of its kind instead:
+
+```ts title="Frosted ice: milky by its thickness"
+world.setBlockGlass("Ice", {
+  ior: 1.31,
+  smooth: 1, // one even colour, not its art's mottling block by block
+  volume: 0.85, // light lost per block of the view's path through the ice
+  veins: 0.5, // faint internal veins, world-space noise
+  glow: 0.3, // a soft glow toward grazing rims
+});
+```
+
+- It draws only its front faces. Before the blended layers accumulate, the order-independent transparency draws the volumes' back faces again, depth only, into a depth of their own: per pixel the nearest back face, where the view's path through the solid ends. A pixel with no back face in front of the scene keeps its block's own path.
+- Beer-Lambert over that path: `exp(-volume * path)` of what lies behind comes through, the rest scatters as the face's own lit colour (so a lantern beside it lights it warm), and its hue absorbs a little per block. A thin edge stays clear, a pillar reads milky and solid.
+- `veins` (0..1) adds ridges of world-space Perlin noise read halfway along the way in, which scatter a little more: no per-block repeat. `glow` (0..1) brightens grazing rims.
+
+Every default is 0 (a pane, as before), and it draws only while `renderEffects.glass` is on. Faces between two blocks of one kind are culled as for any see-through block that is not standalone. The glass programs sit at 16 sampled textures with the volume's depth: WebGPU's limit.
+
 ## Translucent Sun Shadows
 
 With `translucentShadows` on, each near shadow cascade gets a second map at half its resolution: the depth of the nearest see-through caster and the light it lets through. See-through meshes draw into it with a fork of their own material that writes their texels' transmittance (a stained texel's filter, a frame line's grey, nothing through a solid texel). It is drawn with its cascade, so a still scene never redraws it. Casters multiply into it (`applyTransmittanceBlending`): sunlight through a yellow pane and then a blue one lands green, whichever is nearer, and the layer keeps the nearest caster's depth for receivers to compare with. Each face passes the square root of its texel's transmittance, so a block, crossed through two faces, filters once. The chunk shading multiplies the sun by it (`sunTransmittance`), a 2x2 box so a pane's edge is not a stair of texels. Past the near cascades, see-through blocks cast nothing, as before.
@@ -156,7 +177,7 @@ The server keeps one registry for all its worlds. A world that wants a block dra
 
 ```rust title="Ice you can see into, a glass wall that draws its panes, coloured torchlight"
 world.set_block_overrides(vec![
-    BlockOverride::new("Ice").see_through(),
+    BlockOverride::new("Ice").see_through().light_attenuation(2),
     BlockOverride::new("Glass").connected_clear_interior(false),
     BlockOverride::new("Ruby Glass").light_filter([0, 6, 6]),
 ]);
@@ -164,7 +185,7 @@ world.set_block_overrides(vec![
 
 The world meshes and lights with its changed copy, and its INIT carries the list (`blockOverrides`); the client applies it to copies of its registry entries before its materials and its mesh and light workers read them, so a local remesh matches the server's mesh. A host that preloads the registry (`world.preloadRegistry`) declares the same list first with `world.setBlockOverrides(list)`; a different list in the INIT is refused like another registry. Other worlds keep the blocks as registered.
 
-To draw such a block as glass (`setBlockGlass`), keep it a pane: a see-through block that dims the light through it (`light_attenuation` above 0) or stands alone like leaves draws with the shared cutouts, never with its own material, so its glass never draws (the client warns). What it lets through is its texture's alpha: an opaque texture (ice's art usually is) draws solid even as glass, so give the world a translucent copy of it (`world.applyTextureGroup`).
+Such a block can be drawn as glass (`setBlockGlass`), dimming the light or not: a see-through block that dims the light through it (`light_attenuation` above 0) is otherwise a cutout, but declared glass it keeps its own material and draws as a pane (no depth written; the sun's translucent layer casts its light). Let ice dim the light: undimmed, sunlight falls at full strength straight down any column of it, so an ice skylight floods the cave under it with daylight, and daylight washes out the analytic light of its lanterns. One that stands alone like leaves still draws with the shared cutouts, never as glass (the client warns). What a pane lets through is its texture's alpha: an opaque texture (ice's art usually is) draws solid even as glass, so give the world a translucent copy of it (`world.applyTextureGroup`), or make it a volume (above), whose path sets its opacity.
 
 ## Translucent Foliage (experimental)
 

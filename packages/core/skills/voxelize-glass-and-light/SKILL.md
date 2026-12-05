@@ -91,7 +91,11 @@ Pitfalls:
 
 - A block that is not drawn see-through is left as it is, with a console warning naming it.
 - A connected block (`connected_frame` with `clear_interior` on the server) has no face inside its frame where blocks join: there is nothing there to refract or mirror. Give a window that should read as glass a full face.
-- WebGPU allows 16 sampled textures per fragment stage. See-through chunk programs sit at 13 and glass ones at 15; a texture added to the chunk shading breaks them with only a console GPU validation error.
+- WebGPU allows 16 sampled textures per fragment stage. See-through chunk programs sit at 13 and glass ones at 16 (the volume's exit depth is the 16th); a texture added to the glass shading breaks them with only a console GPU validation error.
+
+## Solid glass: ice (experimental)
+
+`GlassOptics.volume` (with `glass` on) makes a glass block a solid, not a pane: `setBlockGlass("Ice", { ior: 1.31, smooth: 1, volume: 0.85, veins: 0.5, glow: 0.3 })`. It draws only its front faces (no back faces or inner edges showing through); its back faces are redrawn depth-only into a depth of their own before the blended layers, so each pixel reads the view's path through the whole solid, and Beer-Lambert over it sets how much of what lies behind shows (`exp(-volume * path)`), the rest scattered as the face's own lit colour: a thin edge clear, a pillar milky. `veins` adds faint world-space noise veins inside (no per-block repeat), `glow` a rim glow. All default 0. Let the block dim the light too (`light_attenuation`): undimmed ice skylights flood a cave with daylight, which washes out its lanterns.
 
 ## Glass depth (experimental)
 
@@ -126,7 +130,7 @@ Torchlight is voxel light: red, green and blue levels flooded per voxel on the s
 One server, one registry: a world that wants a block drawn another way declares `World::set_block_overrides(vec![BlockOverride::new("Ice").see_through(), ...])` before the server adds it. Its copy of the registry is changed (meshing, lighting, the mesher's copy), its INIT carries the list (`blockOverrides`), and the client applies the same list to its copy before materials and workers read a block, so a local remesh agrees with the server's mesh. Fields: `is_see_through`, `is_opaque`, `is_transparent`, `transparent_standalone`, `light_attenuation`, `light_filter`, `occludes_fluid`, `connected_clear_interior` (`false` draws a joined glass wall's panes, so the glass shader has a surface there). Other worlds keep the blocks as registered.
 
 - A host that preloads the registry (`preloadRegistry`) declares the same list first with `world.setBlockOverrides(list)`; a preloaded registry whose list differs from the INIT's is refused like another registry (`world-definition-changed`).
-- An ice block made see-through draws its translucent texels blended; declare it glass too (`setBlockGlass("Ice", { ior: 1.31 })`) for refraction and Fresnel. Keep it a pane: with `light_attenuation` above 0 (or `transparent_standalone`) a see-through block draws with the shared cutouts, never with its own material, and its glass never draws (the client warns: `draws with the shared cutouts`). Its texture's alpha is what it lets through: opaque art (alpha 1 everywhere, as ice usually is) draws solid even as glass; apply a translucent copy (`world.applyTextureGroup`) in the world that makes it see-through.
+- An ice block made see-through draws its translucent texels blended; declare it glass too (`setBlockGlass("Ice", { ior: 1.31, volume: 0.85 })`) for refraction, Fresnel and a solid's milkiness. It may dim the light (`light_attenuation` above 0): declared glass it keeps its own material and draws as a pane. Only `transparent_standalone` blocks draw with the shared cutouts whatever they are declared (the client warns: `draws with the shared cutouts`). A pane's texture alpha is what it lets through: opaque art (alpha 1 everywhere, as ice usually is) draws solid even as a pane; apply a translucent copy (`world.applyTextureGroup`), or declare it a volume.
 
 ## Translucent foliage (experimental)
 
