@@ -116,7 +116,7 @@ fn see_through(id: u32, name: &str) -> Block {
 }
 
 /// Stone, three panes (clear, ruby, azure), water, ice (a see-through
-/// solid that seals water as Town's ice does), and leaves (a cutout mass).
+/// solid that seals water as a game's ice may), and leaves (a cutout mass).
 fn transparent_registry() -> Registry {
     let mut registry = Registry::new(vec![
         (

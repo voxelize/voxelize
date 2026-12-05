@@ -24,7 +24,7 @@ describe("smooth glass panes (GlassOptics.smooth)", () => {
 
   it("draws a stained lattice as its cells' colour, the lead counting only in its opacity", () => {
     // A lattice of red cells (alpha 150) between black lead nodes (255) and
-    // a hole, as Town's stained glass draws it.
+    // a hole, as a stained-glass texture draws it.
     const red = [200, 20, 20, 150];
     const lead = [10, 10, 10, 255];
     const hole = [0, 0, 0, 0];
