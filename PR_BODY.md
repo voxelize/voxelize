@@ -73,7 +73,35 @@ mesher cost of smooth light, and the one-URL GPU bench the consumer ships
 effect on a machine with a GPU. With every new flag off, frame time is
 indistinguishable from the base it is built on (ABBA sessions, this host).
 
+## Stress run and effects-off parity (this host, software WebGPU)
+
+`PERF-PLAN.md` section 7 has the series. Ten minutes over the consumer's
+Stress Yard with every effect on (fixture shadows included) while its stress
+run lit or darkened a lantern 6 times a second among 4-6 wanderers:
+
+- 0 GPU, shader or WGSL errors; no lost device, no crash.
+- JS heap flat (715-852 MiB, no trend); resident textures flat (1047-1048).
+- Resident geometries rise in some sessions and not others, and on main as
+  well (effects-off A/B: branch 45 and 0 a minute, main 78 and 0); a trace
+  of every geometry made and not disposed in a still scene named chunk
+  uploads, cloud cells and GPU-terrain index views, nothing from this
+  branch's paths. Not this branch's; left for its own investigation.
+- Under constant light edits this host's chunk loading starves (90 of 113
+  columns meshed after 8 minutes, the rest within 48 s of the run
+  stopping); first meshes already apply ahead of rebuilds, so the hold-up is
+  upstream (the light and mesh workers); not traced further.
+
+Every effect off against both repos' current main (the `test` world,
+`?graphics=low`, sessions branch, main, main, branch): frame time 1121 ms
+(branch) against 1099 and 1267 ms (main) at similar host load; one branch
+session under a heavier load read 2049 ms. The CPU-accounted GPU-process
+time per frame reads ~11% higher on the branch's sessions, which ran at the
+higher loads, with runs spreading 6.4-18.2 s: not resolvable here; a machine
+with a GPU decides it.
+
 ## Tests (merged with origin/main 5b6aa5466, run locally)
+
+Final run on this branch's head (no Rust changed after the cargo runs):
 
 - `cargo check --workspace --all-targets`: clean.
 - `cargo test --lib`: 550 passed, 1 ignored (fixed on the way: four parity
@@ -81,11 +109,14 @@ indistinguishable from the base it is built on (ABBA sessions, this host).
   a race between two physics tests sharing a process-wide toggle, present on
   main, serialized).
 - `cargo test -p voxelize-mesher`: 143 passed, 4 ignored.
-- vitest core + postprocessing: 1490 passed (fixed on the way:
-  `texture-slot-uv`, failing on main without a consumer's three patch, and a
-  wall-clock budget test that measured the host).
-- `tsc --noEmit` core and postprocessing: clean. Engine boundary gate (and
-  its tests): clean, also under the consumer's richer denylist.
+- `pnpm test` (vitest, every package, and the boundary gate's tests): 1900
+  passed, 1 skipped, 4 failed, all four in `packages/viewer/src/node/server.test.ts`
+  (untouched by this branch): the test serves on a free OS port and this
+  sandbox only reaches 5100-5999 (`connect ECONNREFUSED 127.0.0.1:44637`).
+  Fixed on the way earlier: `texture-slot-uv` (failing on main without a
+  consumer's three patch) and a wall-clock budget test that measured the host.
+- `tsc --noEmit` core and postprocessing: clean. Engine boundary gate: clean
+  (1562 files), also under the consumer's denylist.
 - Not run here: `cargo test -p voxelize-gen --release` (the CI's generator
   job; untouched by this branch).
 
@@ -106,7 +137,7 @@ automated test per item; a gap is listed plainly.
 | lights under water | no proof shot | gap |
 | lanterns on the floor | the ice cave (floor lanterns) | pass (no fixture shadows yet) |
 | lanterns hanging, in alcoves; fixture-shadowed lanterns | the consumer's lamp grotto (a floor lamp and a hanging lamp in a dark room): both light it; with `fixtureShadows` on the frame matches the frame with it off (root causes above) | gap (fixture shadows not effective) |
-| lights placed and broken rapidly | light-filter flood and removal tests (`server/world/generators/lights_tests.rs`, `light-seams.test.ts`); no live soak | partial |
+| lights placed and broken rapidly | light-filter flood and removal tests (`server/world/generators/lights_tests.rs`, `light-seams.test.ts`); the consumer's 10-minute stress run (6 lantern edits a second, every effect on): 0 errors, heap and textures flat; chunk loading starves on this host while it runs (see Stress run) | pass (with the loading caveat) |
 | chunk borders and load/unload with lights near edges | face matrix and parity across chunk borders (tests); no live load/unload proof | partial |
 | night, day, dawn | the lantern court (midnight), golden hour and noon pairs; no dawn shot | partial |
 | flowing water: waterfall into a pool | the waterfall + `crops-200/waterfall-junction-200.png` (no seam where the falling sheet meets the pool) | pass |
