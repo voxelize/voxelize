@@ -6,6 +6,8 @@ mod connected;
 mod connected_tests;
 mod connectivity;
 mod coplanar;
+#[cfg(test)]
+mod coverage_tests;
 mod faces;
 mod fluid;
 mod greedy;

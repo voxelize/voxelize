@@ -1,4 +1,4 @@
-use voxelize_core::{BlockRotation, BlockUtils, LightColor, VoxelAccess};
+use voxelize_core::{BlockRotation, BlockUtils, LightColor, VoxelAccess, Y_ROT_SEGMENTS};
 
 use super::*;
 
@@ -35,7 +35,13 @@ pub(super) struct Window<'a, S: VoxelAccess> {
 }
 
 impl<'a, S: VoxelAccess> Window<'a, S> {
-    pub(super) fn new(space: &'a S, min: &[i32; 3], max: &[i32; 3], tables: &BlockTables) -> Self {
+    pub(super) fn new(
+        space: &'a S,
+        min: &[i32; 3],
+        max: &[i32; 3],
+        tables: &BlockTables,
+        registry: &Registry,
+    ) -> Self {
         let origin = [
             min[0] - WINDOW_PAD,
             min[1] - WINDOW_PAD,
@@ -54,6 +60,9 @@ impl<'a, S: VoxelAccess> Window<'a, S> {
         let mut light = vec![0u16; cells];
         let mut flags = vec![0u16; cells];
         let mut present = vec![false; sz];
+        // Cells of dynamic blocks, whose cover is worked out once the window
+        // can answer their rules.
+        let mut shaped = Vec::new();
         // What a raw word of zero is: block zero, dry, upright.
         let air_bits = tables.flags_of(0) | F_UPRIGHT;
 
@@ -90,19 +99,57 @@ impl<'a, S: VoxelAccess> Window<'a, S> {
                         }
                         // `BlockRotation::encode` reads every axis value but
                         // one to five as upright.
-                        let axis = (word >> 16) & 0xF;
-                        if (axis == 0 || axis > 5) && (word >> 20) & 0xF == 0 {
+                        let turn = (word >> 16) & 0xFF;
+                        if turn == 0 {
                             bits |= F_UPRIGHT;
+                        } else {
+                            let axis = turn & 0xF;
+                            let y_rotation = turn >> 4;
+                            let is_upright = (axis == 0 || axis > 5) && y_rotation == 0;
+                            if is_upright {
+                                bits |= F_UPRIGHT;
+                            }
+                            // Turned about the vertical off the quarter grid,
+                            // a cube's faces leave the sides of its cell; a
+                            // greedy block not upright is drawn face by face,
+                            // by its corners. Either is asked face by face
+                            // (`hides_side`).
+                            if (bits & F_TURNS != 0 && y_rotation % (Y_ROT_SEGMENTS / 4) != 0)
+                                || (bits & F_GREEDY != 0 && !is_upright)
+                            {
+                                bits &= !F_SOLID;
+                            }
                         }
-                    } else if space.get_voxel_waterlogged(vx, vy, origin[2] + z as i32) {
-                        bits |= F_WATERLOGGED;
+                    } else {
+                        let vz = origin[2] + z as i32;
+                        if space.get_voxel_waterlogged(vx, vy, vz) {
+                            bits |= F_WATERLOGGED;
+                        }
+                        if bits & F_SOLID != 0 && bits & (F_TURNS | F_GREEDY) != 0 {
+                            let rotation = space.get_voxel_rotation(vx, vy, vz);
+                            let is_upright = matches!(rotation, BlockRotation::PY(r) if r == 0.0);
+                            if (bits & F_TURNS != 0 && !is_on_quarter_grid(&rotation))
+                                || (bits & F_GREEDY != 0 && !is_upright)
+                            {
+                                bits &= !F_SOLID;
+                            }
+                        }
+                    }
+                    // Only a cell next to the meshed range can bury a voxel in
+                    // it, hide one of its faces or wall its connectivity.
+                    if bits & F_SHAPED != 0
+                        && (vx >= min[0] - 1 && vx <= max[0])
+                        && (vy >= min[1] - 1 && vy <= max[1])
+                        && (origin[2] + z as i32 >= min[2] - 1 && origin[2] + z as i32 <= max[2])
+                    {
+                        shaped.push(base + z);
                     }
                     flags[base + z] = bits;
                 }
             }
         }
 
-        Self {
+        let mut window = Self {
             space,
             decodes,
             origin,
@@ -112,7 +159,30 @@ impl<'a, S: VoxelAccess> Window<'a, S> {
             raw,
             light,
             flags,
+        };
+        // A dynamic block's voxel is solid where the part it wears there
+        // covers every side: the bulk of a mass of it, buried as a cube's.
+        let solid: Vec<usize> = shaped
+            .into_iter()
+            .filter(|&i| {
+                let id = BlockUtils::extract_id(window.raw[i]);
+                let (Some(at), Some(cover)) = (tables.index_of(id), tables.shaped_cover(id)) else {
+                    return false;
+                };
+                let (x, rest) = (i / window.step_x, i % window.step_x);
+                let (y, z) = (rest / window.step_y, rest % window.step_y);
+                let voxel = [
+                    origin[0] + x as i32,
+                    origin[1] + y as i32,
+                    origin[2] + z as i32,
+                ];
+                shaped_covers_every_side(&registry.blocks_by_id[at].1, cover, voxel, &window)
+            })
+            .collect();
+        for i in solid {
+            window.flags[i] |= F_SOLID;
         }
+        window
     }
 
     /// The cell's place in the arrays, or `None` outside the window.
@@ -150,11 +220,13 @@ impl<'a, S: VoxelAccess> Window<'a, S> {
     }
 
     /// The 3x3x3 neighbourhood of a cell at least one cell inside the
-    /// window, with which of its cells hold an opaque block.
+    /// window, with which of its cells hold an opaque block, and which a
+    /// solid one (`F_SOLID`: it hides whatever is pressed against it).
     #[inline]
-    pub(super) fn neighborhood(&self, i: usize) -> (NeighborCache, u32) {
+    pub(super) fn neighborhood(&self, i: usize) -> (NeighborCache, u32, u32) {
         let mut data = [[0u32; 2]; 27];
         let mut opaque = 0u32;
+        let mut solid = 0u32;
         let mut slot = 0;
         // `NeighborCache::offset_to_index`: x fastest, then y, then z.
         for dz in [-1isize, 0, 1] {
@@ -166,11 +238,12 @@ impl<'a, S: VoxelAccess> Window<'a, S> {
                         + dz) as usize;
                     data[slot] = [self.raw[at], self.light[at] as u32];
                     opaque |= (((self.flags[at] & F_OPAQUE) != 0) as u32) << slot;
+                    solid |= (((self.flags[at] & F_SOLID) != 0) as u32) << slot;
                     slot += 1;
                 }
             }
         }
-        (NeighborCache { data }, opaque)
+        (NeighborCache { data }, opaque, solid)
     }
 }
 

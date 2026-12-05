@@ -519,7 +519,7 @@ fn face_cell<S: VoxelAccess>(
     } else if block_bits & F_OPAQUE != 0 && window.flags[center] & F_OPAQUE != 0 {
         opaque_cube_ao_and_light(center, sweep, window)
     } else {
-        let (neighbors, opaque) = window.neighborhood(center);
+        let (neighbors, opaque, _) = window.neighborhood(center);
         face_ao_and_light(dir, block, &neighbors, opaque)
     };
     let ahead = window.flags[(center as isize + toward) as usize];
@@ -588,7 +588,7 @@ pub fn mesh_space_greedy<S: VoxelAccess>(
             &built
         }
     };
-    let window = Window::new(space, min, max, tables);
+    let window = Window::new(space, min, max, tables, registry);
     mesh_window(min, max, &window, registry, tables)
 }
 
@@ -608,7 +608,7 @@ pub fn mesh_section<S: VoxelAccess>(
             &built
         }
     };
-    let window = Window::new(space, min, max, tables);
+    let window = Window::new(space, min, max, tables, registry);
     (
         mesh_window(min, max, &window, registry, tables),
         window_connectivity(min, max, &window),
@@ -651,15 +651,19 @@ pub(super) fn mesh_window<S: VoxelAccess>(
                     kind |= CELL_HOLDS_FLUID;
                 }
                 // An opaque voxel shut in by six that cover it draws nothing.
+                // A neighbour that is opaque but leaves part of its side open
+                // (`F_SOLID` unset) does not shut it in: the sweeps ask it
+                // face by face (`hides_side`).
                 let is_buried = bits & F_OPAQUE != 0
                     && VOXEL_NEIGHBORS.iter().all(|&[nx, ny, nz]| {
                         let at = (i as isize + nx as isize * steps[0] + ny as isize * steps[1] + nz as isize)
                             as usize;
                         let beside = window.flags[at];
-                        beside & F_OPAQUE != 0
-                            && beside & F_FLUID == 0
-                            && (beside & F_SHELL == 0
-                                || !registry
+                        beside & F_SOLID != 0
+                            || (beside & F_SHELL != 0
+                                && beside & F_OPAQUE != 0
+                                && beside & F_FLUID == 0
+                                && !registry
                                     .get_block_by_id(window.get_voxel(vx + nx, vy + ny, vz + nz))
                                     .is_some_and(|b| {
                                         is_hollow_shell(b, [vx + nx, vy + ny, vz + nz], window, registry)
@@ -833,9 +837,28 @@ pub(super) fn mesh_window<S: VoxelAccess>(
 
                         // An opaque cube against a neighbour that is not a
                         // branch shell is the whole of `should_render_face`
-                        // in four bits; anything else asks it.
+                        // in four bits; anything else asks it. An opaque
+                        // neighbour that is not `F_SOLID` (a slope, a skin
+                        // over a step, a block turned off the grid) hides
+                        // the face only where its own faces cover it.
                         let ahead_at = (i as isize + toward) as usize;
                         let ahead = window.flags[ahead_at];
+                        let ahead_hides = || {
+                            ahead & F_SOLID != 0
+                                || (ahead & F_OPAQUE != 0
+                                    && tables
+                                        .index_of(extract_id(window.raw[ahead_at]))
+                                        .is_some_and(|index| {
+                                            hides_side(
+                                                &registry.blocks_by_id[index].1,
+                                                [vx + dir[0], vy + dir[1], vz + dir[2]],
+                                                [-dir[0], -dir[1], -dir[2]],
+                                                None,
+                                                window,
+                                                registry,
+                                            )
+                                        }))
+                        };
                         let shape = bits & (F_OPAQUE | F_SEE_THROUGH | F_FLUID);
                         let should_render = if ahead & F_SHELL != 0 {
                             should_render_face(
@@ -858,12 +881,13 @@ pub(super) fn mesh_window<S: VoxelAccess>(
                             // fluid's lowered surface: every cube shows here.
                             true
                         } else if shape == F_OPAQUE {
-                            ahead & F_OPAQUE == 0
+                            !ahead_hides()
                         } else if shape == F_SEE_THROUGH {
                             // A see-through cube shows against anything that
-                            // is not opaque and not itself; against itself
-                            // only near the surface of a standalone mass.
-                            ahead & F_OPAQUE == 0
+                            // does not hide it and is not itself; against
+                            // itself only near the surface of a standalone
+                            // mass.
+                            !ahead_hides()
                                 && (extract_id(window.raw[ahead_at]) != voxel_id
                                     || (block.transparent_standalone
                                         && is_standalone_face_within_depth(
@@ -1115,7 +1139,7 @@ pub(super) fn mesh_window<S: VoxelAccess>(
             }
 
             // Faces of one voxel arrive together and read one neighbourhood.
-            let mut around: Option<([i32; 3], NeighborCache, u32)> = None;
+            let mut around: Option<([i32; 3], NeighborCache, u32, u32)> = None;
             for LooseFace {
                 voxel,
                 voxel_id,
@@ -1130,12 +1154,12 @@ pub(super) fn mesh_window<S: VoxelAccess>(
             {
                 let [vx, vy, vz] = voxel;
                 let uv_range = &face.range;
-                if around.as_ref().is_none_or(|(at, _, _)| *at != voxel) {
-                    let (neighbors, opaque) =
+                if around.as_ref().is_none_or(|(at, ..)| *at != voxel) {
+                    let (neighbors, opaque, solid) =
                         window.neighborhood(window.index_inside(vx, vy, vz));
-                    around = Some((voxel, neighbors, opaque));
+                    around = Some((voxel, neighbors, opaque, solid));
                 }
-                let Some((_, neighbors, opaque)) = around.as_ref() else {
+                let Some((_, neighbors, opaque, solid)) = around.as_ref() else {
                     continue;
                 };
                 // An own-texture face (isolated per voxel, independent per
@@ -1224,6 +1248,7 @@ pub(super) fn mesh_window<S: VoxelAccess>(
                         window,
                         neighbors,
                         *opaque,
+                        *solid,
                         is_see_through,
                         is_fluid,
                         &mut scratch.positions,
@@ -1271,6 +1296,7 @@ pub(super) fn mesh_window<S: VoxelAccess>(
                     window,
                     neighbors,
                     *opaque,
+                    *solid,
                     is_see_through,
                     is_fluid,
                     &mut geometry.positions,

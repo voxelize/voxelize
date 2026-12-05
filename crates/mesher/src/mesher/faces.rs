@@ -150,6 +150,25 @@ pub(super) fn should_render_face<S: VoxelAccess>(
         return false;
     }
 
+    // An opaque neighbour hides the face only where its own faces cover the
+    // side the two share: a slope, a slab or a skin laid over a step leaves
+    // the rest of it open, and nothing else would draw it there.
+    if dir != [0, 0, 0]
+        && !n_is_void
+        && n_block_type.is_opaque
+        && !n_block_type.is_fluid
+        && !hides_side(
+            n_block_type,
+            [nvx, nvy, nvz],
+            [-dir[0], -dir[1], -dir[2]],
+            None,
+            space,
+            registry,
+        )
+    {
+        return true;
+    }
+
     (n_is_void || n_block_type.is_empty)
         // An opaque fluid still has a lowered, sloped surface. It cannot
         // cover a whole neighbouring stone face (lava leaves an air strip).
@@ -222,37 +241,8 @@ pub(super) fn boundary_rect(
     rotates: bool,
     y_rotatable: bool,
 ) -> Option<[f32; 4]> {
-    let axis = (0..3).find(|&axis| dir[axis] != 0)?;
-    let boundary = if dir[axis] > 0 { 1.0 } else { 0.0 };
-    let [u, v] = match axis {
-        0 => [1, 2],
-        1 => [0, 2],
-        _ => [0, 1],
-    };
-    let mut points = Vec::with_capacity(face.corners.len());
-    for corner in &face.corners {
-        let mut pos = corner.pos;
-        if rotates {
-            rotation.rotate_node(&mut pos, y_rotatable, true);
-        }
-        if (pos[axis] - boundary).abs() >= 0.001 {
-            return None;
-        }
-        points.push([pos[u], pos[v]]);
-    }
-    let rect = points.iter().fold(
-        [f32::MAX, f32::MAX, f32::MIN, f32::MIN],
-        |[u0, v0, u1, v1], [pu, pv]| [u0.min(*pu), v0.min(*pv), u1.max(*pu), v1.max(*pv)],
-    );
-    let on_rim =
-        |value: f32, lo: f32, hi: f32| (value - lo).abs() < 0.001 || (value - hi).abs() < 0.001;
-    let is_rectangle = points.len() == 4
-        && rect[2] - rect[0] > 0.001
-        && rect[3] - rect[1] > 0.001
-        && points
-            .iter()
-            .all(|[pu, pv]| on_rim(*pu, rect[0], rect[2]) && on_rim(*pv, rect[1], rect[3]));
-    is_rectangle.then_some(rect)
+    side_outline(face, dir, rotation, rotates, y_rotatable)
+        .and_then(|outline| outline_rect(&outline))
 }
 
 /// What is left of `rect` once `cover` is cut out of it.
@@ -278,6 +268,398 @@ fn rect_minus(rect: [f32; 4], cover: [f32; 4]) -> Vec<[f32; 4]> {
         left.push([inner0, d1, inner1, v1]);
     }
     left
+}
+
+/// A cell's side, as the rectangle `boundary_rect` lays a face on it in.
+const WHOLE_SIDE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+
+/// A face lying flat on a side of its cell: its four corners in that side's
+/// plane, on the two axes across it (`boundary_rect`'s), in the order the
+/// mesher draws them (triangles 0-1-2 and 2-1-3, or 0-1-3 and 3-2-0).
+type SideOutline = [[f32; 2]; 4];
+
+/// The outline of `face` on its cell's side toward `dir`, after the voxel's
+/// rotation; `None` for a face that does not lie flat on that side.
+pub(super) fn side_outline(
+    face: &BlockFace,
+    dir: [i32; 3],
+    rotation: &BlockRotation,
+    rotates: bool,
+    y_rotatable: bool,
+) -> Option<SideOutline> {
+    let axis = (0..3).find(|&axis| dir[axis] != 0)?;
+    let boundary = if dir[axis] > 0 { 1.0 } else { 0.0 };
+    let [u, v] = match axis {
+        0 => [1, 2],
+        1 => [0, 2],
+        _ => [0, 1],
+    };
+    let mut outline = [[0.0f32; 2]; 4];
+    for (corner, point) in face.corners.iter().zip(outline.iter_mut()) {
+        let mut pos = corner.pos;
+        if rotates {
+            rotation.rotate_node(&mut pos, y_rotatable, true);
+        }
+        if (pos[axis] - boundary).abs() >= 0.001 {
+            return None;
+        }
+        *point = [pos[u], pos[v]];
+    }
+    Some(outline)
+}
+
+/// The outlines of the faces `faces` of `block`, on a voxel turned by
+/// `rotation`, lay flat on the cell's side toward `toward`. A face
+/// `world_space` is laid as it stands, unturned.
+fn outlines_on_side<'a>(
+    faces: impl IntoIterator<Item = (&'a BlockFace, bool)>,
+    block: &Block,
+    toward: [i32; 3],
+    rotation: &BlockRotation,
+) -> Vec<SideOutline> {
+    faces
+        .into_iter()
+        .filter_map(|(face, world_space)| {
+            let rotates = (block.rotatable || block.y_rotatable) && !world_space;
+            let mut face_dir = face.dir.map(|v| v as f32);
+            if rotates {
+                rotation.rotate_direction(&mut face_dir, block.y_rotatable);
+            }
+            if face_dir.map(|v| v.round() as i32) != toward {
+                return None;
+            }
+            side_outline(face, toward, rotation, rotates, block.y_rotatable)
+        })
+        .collect()
+}
+
+/// The rectangle an outline spans when it is one: each corner on its own
+/// corner of its bounding box. A triangle drawn as a quad with one corner
+/// repeated is not.
+fn outline_rect(outline: &SideOutline) -> Option<[f32; 4]> {
+    let rect = outline.iter().fold(
+        [f32::MAX, f32::MAX, f32::MIN, f32::MIN],
+        |[u0, v0, u1, v1], [pu, pv]| [u0.min(*pu), v0.min(*pv), u1.max(*pu), v1.max(*pv)],
+    );
+    let corner_of = |value: f32, lo: f32, hi: f32| {
+        if (value - lo).abs() < 0.001 {
+            Some(0)
+        } else if (value - hi).abs() < 0.001 {
+            Some(1)
+        } else {
+            None
+        }
+    };
+    let mut corners_met = 0u8;
+    for [pu, pv] in outline {
+        match (
+            corner_of(*pu, rect[0], rect[2]),
+            corner_of(*pv, rect[1], rect[3]),
+        ) {
+            (Some(i), Some(j)) => corners_met |= 1 << (i * 2 + j),
+            _ => return None,
+        }
+    }
+    (rect[2] - rect[0] > 0.001 && rect[3] - rect[1] > 0.001 && corners_met == 0b1111)
+        .then_some(rect)
+}
+
+/// Whether the rectangles among `outlines` cover the whole side between them.
+fn outlines_cover_side(outlines: &[SideOutline]) -> bool {
+    let mut open = vec![WHOLE_SIDE];
+    for cover in outlines.iter().filter_map(outline_rect) {
+        open = open
+            .into_iter()
+            .flat_map(|part| rect_minus(part, cover))
+            .collect();
+        if open.is_empty() {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether a point lies inside what an outline draws whichever diagonal the
+/// mesher splits it along (`quad_flips`): within triangles 0-1-2 or 2-1-3,
+/// and within 0-1-3 or 3-2-0. A convex quad is the same either way; a
+/// triangle drawn with a corner repeated is its one real triangle.
+fn outline_contains(outline: &SideOutline, point: [f32; 2]) -> bool {
+    const EPS: f32 = 1e-3;
+    let in_triangle = |a: [f32; 2], b: [f32; 2], c: [f32; 2]| {
+        let side = |p: [f32; 2], q: [f32; 2]| {
+            (q[0] - p[0]) * (point[1] - p[1]) - (q[1] - p[1]) * (point[0] - p[0])
+        };
+        let area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+        if area.abs() < 1e-6 {
+            return false;
+        }
+        let sign = area.signum();
+        side(a, b) * sign >= -EPS && side(b, c) * sign >= -EPS && side(c, a) * sign >= -EPS
+    };
+    let [a, b, c, d] = *outline;
+    (in_triangle(a, b, c) || in_triangle(c, b, d)) && (in_triangle(a, b, d) || in_triangle(d, c, a))
+}
+
+/// The faces `block` wears at `at` that lie flat on its cell's side toward
+/// `toward`: turned by its rotation there, picked by its stage or by its
+/// dynamic pattern there.
+fn worn_outlines_on_side<S: VoxelAccess>(
+    block: &Block,
+    at: [i32; 3],
+    toward: [i32; 3],
+    rotation: &BlockRotation,
+    space: &S,
+) -> Vec<SideOutline> {
+    if block.dynamic_patterns.is_some() {
+        let faces = get_dynamic_faces(block, at, space, rotation);
+        return outlines_on_side(
+            faces.iter().map(|(face, world_space)| (face, *world_space)),
+            block,
+            toward,
+            rotation,
+        );
+    }
+    let stage = if block.stage_faces.is_some() {
+        space.get_voxel_stage(at[0], at[1], at[2])
+    } else {
+        0
+    };
+    outlines_on_side(
+        block.faces_at(stage).iter().map(|face| (face, false)),
+        block,
+        toward,
+        rotation,
+    )
+}
+
+/// Whether every voxel of `block` hides any face pressed against any of its
+/// six sides (`F_SOLID`): it is opaque and not a fluid, its shape does not
+/// come from its surroundings (dynamic patterns, branches) or move with an
+/// animation, and its own faces, and its stage faces too, cover each side
+/// of its cell whole. A block that turns keeps this only on a voxel left on
+/// the quarter grid, which the window sees to.
+///
+/// `is_opaque` alone is not this. A block is opaque unless a side of it is
+/// declared transparent, which a block built as a slope, a slab or a skin
+/// laid over a step need not declare; trusting it hid every face pressed
+/// against such a block, and the part of that face its shape leaves open
+/// was drawn by neither voxel: a hole into the ground.
+pub(super) fn covers_every_side(block: &Block) -> bool {
+    if !block.is_opaque
+        || block.is_fluid
+        || block.is_animated
+        || block.dynamic_patterns.is_some()
+        || block.branch.is_some()
+        || block.branch_shell
+    {
+        return false;
+    }
+    let upright = BlockRotation::PY(0.0);
+    let looks =
+        || std::iter::once(&block.faces).chain(block.stage_faces.iter().map(|stage| &stage.faces));
+    // The greedy path lays a whole square on every side a block has a face
+    // toward, whatever that face's corners say: that is what it covers (a
+    // voxel of it turned off upright is drawn face by face, and the window
+    // takes the bit off it).
+    if can_greedy_mesh_block(block, &upright) {
+        return looks().all(|faces| {
+            CARDINAL_DIRECTIONS
+                .iter()
+                .all(|side| faces.iter().any(|face| face.dir == *side))
+        });
+    }
+    looks().all(|faces| faces_cover_every_side(faces, block, false))
+}
+
+/// Whether `faces` of `block`, laid as they stand, cover all six sides of
+/// the cell between them.
+fn faces_cover_every_side(faces: &[BlockFace], block: &Block, world_space: bool) -> bool {
+    let upright = BlockRotation::PY(0.0);
+    CARDINAL_DIRECTIONS.iter().all(|&side| {
+        outlines_cover_side(&outlines_on_side(
+            faces.iter().map(|face| (face, world_space)),
+            block,
+            side,
+            &upright,
+        ))
+    })
+}
+
+/// For an opaque block whose faces come from its dynamic patterns (and so
+/// is never `F_SOLID` as a block), which outcomes cover all six sides: each
+/// part's faces on their own, and the block's own faces. `None` for any
+/// other block. A voxel's faces are every part that matches it in the first
+/// pattern any part matches, or its own faces (`get_dynamic_faces`).
+pub(super) fn shaped_cover(block: &Block) -> Option<ShapedCover> {
+    let patterns = block.dynamic_patterns.as_ref()?;
+    if !block.is_opaque
+        || block.is_fluid
+        || block.is_animated
+        || block.branch.is_some()
+        || block.branch_shell
+    {
+        return None;
+    }
+    Some(ShapedCover {
+        parts: patterns
+            .iter()
+            .map(|pattern| {
+                pattern
+                    .parts
+                    .iter()
+                    .map(|part| faces_cover_every_side(&part.faces, block, part.world_space))
+                    .collect()
+            })
+            .collect(),
+        own: faces_cover_every_side(&block.faces, block, false),
+        is_staged: patterns
+            .iter()
+            .flat_map(|pattern| &pattern.parts)
+            .any(|part| self_stage_guard(&part.rule).is_some()),
+    })
+}
+
+/// Whether the voxel of an `F_SHAPED` block at `at` covers all six sides
+/// of its cell: a part that covers them matches there, or none matches and
+/// its own faces do, the way `get_dynamic_faces` picks them, without
+/// building a face. A voxel turned off the quarter grid covers none.
+pub(super) fn shaped_covers_every_side<S: VoxelAccess>(
+    block: &Block,
+    cover: &ShapedCover,
+    at: [i32; 3],
+    space: &S,
+) -> bool {
+    // Read only what the rules read: a block that does not turn ignores its
+    // voxel's rotation, and only a staged part reads the stage.
+    let rotation = if block.rotatable || block.y_rotatable {
+        let rotation = space.get_voxel_rotation(at[0], at[1], at[2]);
+        if !is_on_quarter_grid(&rotation) {
+            return false;
+        }
+        rotation
+    } else {
+        BlockRotation::PY(0.0)
+    };
+    let Some(patterns) = &block.dynamic_patterns else {
+        return cover.own;
+    };
+    let stage = if cover.is_staged {
+        space.get_voxel_stage(at[0], at[1], at[2])
+    } else {
+        0
+    };
+    for (pattern, covers) in patterns.iter().zip(&cover.parts) {
+        let mut any_matched = false;
+        for (part, &part_covers) in pattern.parts.iter().zip(covers) {
+            if self_stage_guard(&part.rule).is_some_and(|guard| guard != stage) {
+                continue;
+            }
+            if evaluate_block_rule(
+                &part.rule,
+                at,
+                space,
+                &rotation,
+                block.y_rotatable,
+                part.world_space,
+            ) {
+                if part_covers {
+                    return true;
+                }
+                any_matched = true;
+            }
+        }
+        if any_matched {
+            return false;
+        }
+    }
+    cover.own
+}
+
+/// Whether a voxel's rotation leaves its faces on the cell's sides: a turn
+/// about the vertical by whole quarters (the six axes are all quarters).
+pub(super) fn is_on_quarter_grid(rotation: &BlockRotation) -> bool {
+    let angle = match rotation {
+        BlockRotation::PX(angle)
+        | BlockRotation::NX(angle)
+        | BlockRotation::PY(angle)
+        | BlockRotation::NY(angle)
+        | BlockRotation::PZ(angle)
+        | BlockRotation::NZ(angle) => *angle,
+    };
+    let quarters = angle / std::f32::consts::FRAC_PI_2;
+    (quarters - quarters.round()).abs() < 1e-3
+}
+
+/// Whether `block`, standing at `at`, hides a whole face pressed against its
+/// side toward `toward`: it is opaque, not a fluid, and the faces it wears
+/// at that voxel (turned by its rotation, picked by its stage or by its
+/// dynamic pattern there) cover that side whole. An opaque block that
+/// leaves part of the side open, a slope or a skin laid over a step, hides
+/// none of the face: the part it does cover is behind its own faces anyway,
+/// and a face pressed against another from the other side is never seen
+/// through it.
+///
+/// With `outline`, the face is that outline on the side rather than all of
+/// it, and is hidden too by one face of the block that holds the whole of
+/// it: two slopes side by side, each end pressed to the other's.
+///
+/// A branch and a wide trunk's shell keep the rule they had
+/// (`is_hollow_shell` says when a shell shows what is behind it).
+pub(super) fn hides_side<S: VoxelAccess>(
+    block: &Block,
+    at: [i32; 3],
+    toward: [i32; 3],
+    outline: Option<&SideOutline>,
+    space: &S,
+    registry: &Registry,
+) -> bool {
+    if !block.is_opaque || block.is_fluid {
+        return false;
+    }
+    if block.branch.is_some() || block.branch_shell {
+        return true;
+    }
+    if block.is_animated {
+        return false;
+    }
+    let rotation = space.get_voxel_rotation(at[0], at[1], at[2]);
+    // A block that covers all six sides covers this one, on a voxel left on
+    // the quarter grid and drawn the way the bit was worked out for (the
+    // window's rule, `Window::new`).
+    if let Some(tables) = registry.tables() {
+        let bits = tables.flags_of(block.id);
+        if bits & F_SOLID != 0
+            && (bits & F_TURNS == 0 || is_on_quarter_grid(&rotation))
+            && (bits & F_GREEDY == 0 || matches!(rotation, BlockRotation::PY(r) if r == 0.0))
+        {
+            return true;
+        }
+        // A dynamic block's voxel that matches a part covering every side.
+        if bits & F_SHAPED != 0
+            && tables
+                .shaped_cover(block.id)
+                .is_some_and(|cover| shaped_covers_every_side(block, cover, at, space))
+        {
+            return true;
+        }
+    }
+    // Drawn on the greedy path, it lays a whole square on every side it has
+    // a face toward.
+    if can_greedy_mesh_block(block, &rotation) {
+        let stage = if block.stage_faces.is_some() {
+            space.get_voxel_stage(at[0], at[1], at[2])
+        } else {
+            0
+        };
+        return block.faces_at(stage).iter().any(|face| face.dir == toward);
+    }
+    let covers = worn_outlines_on_side(block, at, toward, &rotation, space);
+    outlines_cover_side(&covers)
+        || outline.is_some_and(|outline| {
+            covers
+                .iter()
+                .any(|cover| outline.iter().all(|&point| outline_contains(cover, point)))
+        })
 }
 
 /// What is left of a see-through face drawn from both sides, lying on its
@@ -440,31 +822,6 @@ pub(super) fn face_piece(
         );
     }
     piece
-}
-
-/// Whether a face lies on its cell's boundary in the direction it points,
-/// after the voxel's rotation — the only position where an opaque neighbour
-/// on that side genuinely covers it. Corners are compared with the same
-/// tolerance the mesher uses to snap a rotated coordinate, so a leaf one
-/// sixteenth in from the jamb counts as inset and a pane in mid-cell too.
-pub(super) fn is_face_flush_with_boundary(
-    face: &BlockFace,
-    dir: [i32; 3],
-    rotation: &BlockRotation,
-    rotates: bool,
-    y_rotatable: bool,
-) -> bool {
-    let Some(axis) = (0..3).find(|&axis| dir[axis] != 0) else {
-        return false;
-    };
-    let boundary = if dir[axis] > 0 { 1.0 } else { 0.0 };
-    face.corners.iter().all(|corner| {
-        let mut pos = corner.pos;
-        if rotates {
-            rotation.rotate_node(&mut pos, y_rotatable, true);
-        }
-        (pos[axis] - boundary).abs() < 0.001
-    })
 }
 
 pub(super) fn rotate_offset_y(offset: &mut [f32; 3], rotation: &BlockRotation) {
@@ -697,6 +1054,7 @@ pub(super) fn process_face<S: VoxelAccess>(
         space,
         neighbors,
         neighbors.opaque_mask(registry),
+        neighbors.solid_mask(registry),
         see_through,
         is_fluid,
         positions,
@@ -724,6 +1082,7 @@ pub(super) fn process_face_in<S: VoxelAccess>(
     space: &S,
     neighbors: &NeighborCache,
     opaque: u32,
+    solid: u32,
     see_through: bool,
     is_fluid: bool,
     positions: &mut Vec<f32>,
@@ -779,26 +1138,58 @@ pub(super) fn process_face_in<S: VoxelAccess>(
         || n_block_type.is_empty
         || is_hollow_shell(n_block_type, [nvx, nvy, nvz], space, registry);
 
-    // A see-through block's face pointing at an opaque neighbour is hidden
-    // only when it lies on the cell boundary between them. A door leaf
-    // standing a sixteenth in from its jamb, a pane in the middle of its
-    // cell, a fence post: their faces point at the wall without being
-    // against it. Culling those drew an open door as nothing but its edges.
-    let is_inset_from_opaque_neighbor = see_through
-        && !is_opaque
-        && !n_is_empty
-        && n_block_type.is_opaque
-        && !is_face_flush_with_boundary(
+    // The face's outline on the side toward an opaque neighbour, when it
+    // lies flat on that side: what the neighbour may cover.
+    let outline = if dir != [0, 0, 0] && !n_is_empty && n_block_type.is_opaque {
+        side_outline(
             face,
             dir,
             rotation,
             (rotatable || y_rotatable) && !world_space,
             y_rotatable,
-        );
+        )
+    } else {
+        None
+    };
+
+    // A see-through block's face pointing at an opaque neighbour is hidden
+    // only when it lies on the cell boundary between them. A door leaf
+    // standing a sixteenth in from its jamb, a pane in the middle of its
+    // cell, a fence post: their faces point at the wall without being
+    // against it. Culling those drew an open door as nothing but its edges.
+    let is_inset_from_opaque_neighbor =
+        see_through && !is_opaque && !n_is_empty && n_block_type.is_opaque && outline.is_none();
+
+    // An opaque neighbour hides a face only where its own faces cover the
+    // side the two share (`hides_side`), and only a face lying on that side:
+    // one leaning across the cell, a slope's top under an overhang, is not
+    // pressed against it at all. A fluid keeps its own rules for its
+    // lowered surface below.
+    let is_open_beside_opaque_neighbor = dir != [0, 0, 0]
+        && !n_is_empty
+        && n_block_type.is_opaque
+        && !n_block_type.is_fluid
+        && match &outline {
+            Some(outline) => {
+                // The window's answer for the neighbour's own cell first:
+                // most opaque neighbours are solid.
+                solid & (1 << NeighborCache::offset_to_index(dir[0], dir[1], dir[2])) == 0
+                    && !hides_side(
+                        n_block_type,
+                        [nvx, nvy, nvz],
+                        [-dir[0], -dir[1], -dir[2]],
+                        Some(outline),
+                        space,
+                        registry,
+                    )
+            }
+            None => !is_fluid,
+        };
 
     let should_mesh = n_is_empty
         || (!is_fluid && n_block_type.is_fluid)
         || is_inset_from_opaque_neighbor
+        || is_open_beside_opaque_neighbor
         || (see_through
             && !is_opaque
             && !n_block_type.is_opaque
@@ -879,6 +1270,7 @@ pub(super) fn process_face_in<S: VoxelAccess>(
                         space,
                         neighbors,
                         opaque,
+                        solid,
                         see_through,
                         is_fluid,
                         positions,
