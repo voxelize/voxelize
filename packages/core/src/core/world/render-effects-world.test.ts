@@ -1,0 +1,235 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const { SilentWorker } = vi.hoisted(() => {
+  /** Takes every job and never answers: these tests run no worker. */
+  class SilentWorker extends EventTarget {
+    static posted: unknown[] = [];
+
+    onmessage: unknown = null;
+
+    postMessage(message: unknown): void {
+      SilentWorker.posted.push(message);
+    }
+
+    terminate(): void {}
+  }
+  return { SilentWorker };
+});
+
+vi.mock("./workers/light-worker.ts?worker", () => ({ default: SilentWorker }));
+vi.mock("./workers/mesh-worker.ts?worker", () => ({ default: SilentWorker }));
+vi.mock("./workers/clouds-worker.ts?worker&inline", () => ({
+  default: SilentWorker,
+}));
+vi.mock("./workers/far-terrain-worker.ts?worker&inline", () => ({
+  default: SilentWorker,
+}));
+vi.mock("../../libs/workers/cull-worker.ts?worker&inline", () => ({
+  default: SilentWorker,
+}));
+vi.mock("../../libs/workers/timeout-worker?worker&inline", () => ({
+  default: SilentWorker,
+}));
+vi.mock("../../libs/workers/interval-worker?worker&inline", () => ({
+  default: SilentWorker,
+}));
+
+import { isChunkMaterial } from "./chunk-materials";
+import { WORLD_QUALITY_PRESETS } from "./render-effects";
+
+import { World } from "./index";
+
+const DIGEST = "0123456789abcdef0123456789abcdef-1";
+
+const face = (name: string) => ({
+  name,
+  independent: false,
+  isolated: false,
+  textureGroup: null,
+  dir: [0, 1, 0],
+  corners: [],
+  range: { startU: 0, endU: 1, startV: 0, endV: 1 },
+});
+
+const block = (id: number, name: string, extra: Record<string, unknown>) => ({
+  id,
+  name,
+  faces: [face("py")],
+  aabbs: [{ minX: 0, minY: 0, minZ: 0, maxX: 1, maxY: 1, maxZ: 1 }],
+  isDynamic: false,
+  isFluid: false,
+  isSeeThrough: false,
+  transparentStandalone: false,
+  isOpaque: true,
+  isTransparent: [false, false, false, false, false, false],
+  ...extra,
+});
+
+/** A registry as the network hands it over: stone, glass, leaves, ice. */
+const registry = () => ({
+  Air: block(0, "Air", { isEmpty: true, aabbs: [], faces: [] }),
+  Stone: block(1, "Stone", {}),
+  Glass: block(2, "Glass", {
+    isSeeThrough: true,
+    isOpaque: false,
+    isTransparent: [true, true, true, true, true, true],
+  }),
+  Leaves: block(3, "Leaves", {
+    isSeeThrough: true,
+    isOpaque: false,
+    isTransparent: [true, true, true, true, true, true],
+    transparentStandalone: true,
+    standaloneFaceDepth: 1,
+    lightAttenuation: 1,
+  }),
+  Ice: block(4, "Ice", { occludesFluid: true }),
+});
+
+const TALL = { chunkSize: 16, maxHeight: 512, subChunks: 16 };
+const SHORT = { chunkSize: 16, maxHeight: 256, subChunks: 4 };
+
+/** The INIT the world sees, minus everything these tests do not read. */
+const init = (
+  blocks: Record<string, unknown>,
+  options: Record<string, unknown>,
+  extra: Record<string, unknown> = {},
+) => ({
+  type: "INIT" as const,
+  json: {
+    blocks,
+    items: [],
+    options,
+    stats: { time: 0 },
+    registryDigest: DIGEST,
+    ...extra,
+  },
+});
+
+const chunkMaterials = (world: World) =>
+  [...world.chunkRenderer.materials.values()].filter(isChunkMaterial);
+
+
+beforeEach(() => {
+  SilentWorker.posted = [];
+  // A canvas whose 2D context answers every call; the atlas only needs its
+  // own canvas back and pixels to read.
+  const makeCanvas = () => {
+    const canvas: Record<string, unknown> = { width: 0, height: 0, style: {} };
+    const context = new Proxy({} as Record<string | symbol, unknown>, {
+      get: (target, key) =>
+        key === "canvas"
+          ? canvas
+          : key in target
+            ? target[key]
+            : () => ({ data: new Uint8ClampedArray(4) }),
+    });
+    canvas.getContext = () => context;
+    return canvas;
+  };
+  vi.stubGlobal("document", { createElement: makeCanvas });
+  vi.stubGlobal("window", {
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+    navigator: { hardwareConcurrency: 4 },
+    devicePixelRatio: 1,
+  });
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe("every new effect off: nothing new is built or drawn", () => {
+  it("a world left at its defaults builds no glass, foliage or caster program and turns no layer on", async () => {
+    const world = new World({});
+    world.onMessage(init(registry(), TALL) as never);
+    await world.initialize();
+
+    expect(world.renderEffects).toEqual(WORLD_QUALITY_PRESETS.low);
+    const materials = chunkMaterials(world);
+    expect(materials.length).toBeGreaterThan(0);
+    for (const material of materials) {
+      expect(material.isGlass).toBe(false);
+      expect(material.isFoliage).toBe(false);
+      // The program key names no new variant: the same programs as before.
+      expect(material.variantKey).not.toMatch(/glass|foliage|transmit/);
+    }
+    // The glass panes and the translucent sun layer read as off.
+    expect(world.chunkRenderer.uniforms.glassPanes.value).toBe(0);
+    expect(
+      world.chunkRenderer.shaderLightingUniforms.translucentShadowStrength.value,
+    ).toBe(0);
+    // No world overrides: the registry is the server's.
+    expect(world.appliedBlockOverrides).toEqual([]);
+    expect(world.getBlockByName("ice")?.isOpaque).toBe(true);
+  });
+
+  it("translucent foliage, switched on, builds its program on the cutouts only, and off again", async () => {
+    const world = new World({ renderEffects: { foliage: true } });
+    world.onMessage(init(registry(), TALL) as never);
+    await world.initialize();
+    const foliage = chunkMaterials(world).filter((m) => m.isFoliage);
+    expect(foliage.length).toBeGreaterThan(0);
+    expect(foliage.every((m) => m.kind === "cutout")).toBe(true);
+    world.setRenderEffects({ foliage: false });
+    expect(chunkMaterials(world).some((m) => m.isFoliage)).toBe(false);
+  });
+});
+
+describe("a world's block overrides from its INIT", () => {
+  it("applies the server's list to the world's registry before its materials are made", async () => {
+    const world = new World({});
+    const overrides = [
+      {
+        name: "Ice",
+        isSeeThrough: true,
+        isOpaque: false,
+        isTransparent: [true, true, true, true, true, true],
+        lightAttenuation: 1,
+      },
+      { name: "Glass", lightFilter: [0, 6, 6] },
+    ];
+    world.onMessage(init(registry(), TALL, { blockOverrides: overrides }) as never);
+    await world.initialize();
+    const ice = world.getBlockByName("ice");
+    expect(ice?.isSeeThrough).toBe(true);
+    expect(ice?.isOpaque).toBe(false);
+    expect(ice?.lightAttenuation).toBe(1);
+    expect(world.getBlockByName("glass")?.lightFilter).toEqual([0, 6, 6]);
+    expect(world.appliedBlockOverrides).toHaveLength(2);
+    // Its material is a see-through one, made after the override.
+    const material = world.chunkRenderer.materials.get(`${ice?.id}`);
+    expect(isChunkMaterial(material) && material.kind).toBe("seeThrough");
+    // The workers were handed the overridden blocks.
+    const registryInit = SilentWorker.posted.find(
+      (message) => (message as { type?: string }).type === "init",
+    ) as { registryData: string } | undefined;
+    expect(registryInit?.registryData).toContain('"lightFilter":[0,6,6]');
+  });
+
+  it("refuses a preloaded registry loaded without the INIT's overrides", async () => {
+    const world = new World({});
+    await world.preloadRegistry(registry(), DIGEST, TALL);
+    const changes: unknown[] = [];
+    world.on("world-definition-changed", (change) => changes.push(change));
+    world.onMessage(
+      init(registry(), TALL, {
+        blockOverrides: [{ name: "Ice", isSeeThrough: true }],
+      }) as never,
+    );
+    await expect(world.initialize()).rejects.toThrow(/block overrides/);
+    expect(changes).toHaveLength(1);
+  });
+
+  it("keeps a preloaded registry declared with the same overrides", async () => {
+    const world = new World({});
+    const overrides = [{ name: "Ice", isSeeThrough: true, isOpaque: false }];
+    world.setBlockOverrides(overrides);
+    await world.preloadRegistry(registry(), DIGEST, TALL);
+    world.onMessage(init(registry(), TALL, { blockOverrides: overrides }) as never);
+    await world.initialize();
+    expect(world.getBlockByName("ice")?.isSeeThrough).toBe(true);
+    expect(() => world.setBlockOverrides([])).toThrow();
+  });
+});
