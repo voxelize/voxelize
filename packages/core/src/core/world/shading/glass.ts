@@ -103,11 +103,15 @@ export const GLASS = Object.freeze({
    */
   depthPathMin: 0.35,
   depthPathMax: 2.5,
-  /** The sky every face mirrors at least, with the depth pass on. */
-  depthSkyFloor: 0.05,
+  /**
+   * The sky every face mirrors at least, with the depth pass on: faint, so
+   * a face's own tint still reads first (a grazing side reads deeper by its
+   * path, not paler by its mirror).
+   */
+  depthSkyFloor: 0.03,
   /** The Fresnel rim's strength and falloff (power of 1 - cos incidence). */
-  depthRim: 0.35,
-  depthRimPower: 3,
+  depthRim: 0.15,
+  depthRimPower: 4,
   /** The texel alpha at and above which a texel lets no light through. */
   solidAlpha: 0.99,
   /** The weight a clear pane takes among the layers in its pixel. */
