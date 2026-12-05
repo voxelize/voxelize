@@ -105,14 +105,15 @@ A pane's opacity is its texel's alpha and its depth pass stops at its own block,
 world.setBlockGlass("Ice", {
   ior: 1.31,
   smooth: 1, // one even colour, not its art's mottling block by block
-  volume: 0.85, // light lost per block of the view's path through the ice
+  volume: 2.2, // extinction per block of the view's path: 11% through one block, 1% through two
   veins: 0.5, // faint internal veins, world-space noise
   glow: 0.3, // a soft glow toward grazing rims
 });
 ```
 
 - It draws only its front faces. Before the blended layers accumulate, the order-independent transparency draws the volumes' faces again into the alpha of the glass layer (the panes' transmittance, now half float): a face turned toward the camera adds the way from it to the scene, any other subtracts the way from it to the scene, so per pixel the alpha is the view's path through every solid of glass in front of the scene, including a run that ends against a wall, where the solid's face is culled (faces behind the scene are depth-tested out). The path is continuous across blocks: no block's own path is ever used while the pass draws.
-- Beer-Lambert over that path: `exp(-volume * path)` of what lies behind comes through, the rest scatters as the face's own lit colour (so a lantern beside it lights it warm), and its hue absorbs a little per block. A thin edge stays clear, a pillar reads milky and solid.
+- Beer-Lambert over that path: `exp(-volume * path)` of what lies behind comes through, the rest scatters as the face's own lit colour (so a lantern beside it lights it warm), on a hue that saturates within a block or two (scattered light carries no image of the straight path, so a pillar is one even colour, with no ridge where its path peaks). A thin edge stays clear, a pillar reads milky and solid.
+- It is lit as a solid, not a surface: the light it scatters entered wherever it reached the solid, so its faces take no direction of their own. Clustered lights reach it by distance alone (a Lambert wrap of 1), the room fill takes no facing, the sun is half wrapped and its sides share one face shade. Two faces of one pillar meet without a step of light down the corner between them; lit as surfaces, a lamp beside one face lit it three times its neighbour, and the corner read as an inner edge.
 - `veins` (0..1) adds ridges of world-space Perlin noise read halfway along the way in, which scatter a little more: no per-block repeat. `glow` (0..1) brightens grazing rims.
 
 Every default is 0 (a pane, as before), and it draws only while `renderEffects.glass` is on. Faces between two blocks of one kind are culled as for any see-through block that is not standalone. The glass programs already sit at WebGPU's limit of 16 sampled textures, so the thickness rides in a texture they read anyway: a depth texture of its own made them 17, and nothing drew.
@@ -120,6 +121,8 @@ Every default is 0 (a pane, as before), and it draws only while `renderEffects.g
 ## Translucent Sun Shadows
 
 With `translucentShadows` on, each near shadow cascade gets a second map at half its resolution: the depth of the nearest see-through caster and the light it lets through. See-through meshes draw into it with a fork of their own material that writes their texels' transmittance (a stained texel's filter, a frame line's grey, nothing through a solid texel). It is drawn with its cascade, so a still scene never redraws it. Casters multiply into it (`applyTransmittanceBlending`): sunlight through a yellow pane and then a blue one lands green, whichever is nearer, and the layer keeps the nearest caster's depth for receivers to compare with. Each face passes the square root of its texel's transmittance, so a block, crossed through two faces, filters once. The chunk shading multiplies the sun by it (`sunTransmittance`), a 2x2 box so a pane's edge is not a stair of texels. Past the near cascades, see-through blocks cast nothing, as before.
+
+Bodies read the same layer: a creature, a character or the first-person arm standing in a stained window's pool takes the pool's colour on the share of it the sun lights (above its shade floor), its shadowed side keeps its own colour, and its shadow on the floor lies inside the pool, since the floor's sun is both shadowed and tinted.
 
 The layer colours the **direct** sun only. Indoors (a chapel lit through its windows) that is nearly all the light on the floor and the pools read saturated; on an open floor outdoors the sky's light (voxel sky light, one untinted channel) is most of it, so the same glass lays a pastel pool, and near sunset, with the sun a few degrees up, a faint one. A stained texture's lead lattice is cast as drawn: dark nodes inside the coloured light.
 

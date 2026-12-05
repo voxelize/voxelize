@@ -26,6 +26,18 @@ staff-only showcase world (its own PR pins this branch).
 - **Continuous water** (`renderEffects.smoothWater`, experimental, in no
   preset): no per-texel steps, no block lattice; its ripple reads are now
   isotropic (4d0d5f91e), the cost it carried on this host.
+- **Solid ice** (`GlassOptics.volume`, `veins`, `glow`; with `glass`, all
+  default 0): a glass block can be a solid, not a pane. It draws only its
+  front faces; before the blended layers, its faces add their signed view
+  depths into the glass layer's alpha (now half float), so each pixel reads
+  the view's path through the whole solid, and Beer-Lambert over it makes a
+  thin edge clear and a pillar milky; faint world-space noise veins and a
+  rim glow (8ca282d44, e7df2f5ff). A see-through block that dims the light
+  now draws as glass when declared glass (it was a cutout, so glass ice had
+  to let daylight through undimmed). Root causes of the review's flat,
+  bright ice cave in the commits: undimmed ice skylights poured full
+  daylight into it (which washes out analytic lantern light), a pane's
+  opacity was its texel alpha, and glass drew both sides.
 - **Fixture shadows: shipped disabled, not effective yet**
   (`renderEffects.fixtureShadows` + a light profile's `fixtureShadow`,
   experimental, in no preset): a fixture light's cube faces start 0.2 block

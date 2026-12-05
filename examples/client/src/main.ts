@@ -90,7 +90,7 @@ if (isGlassOn) {
   world.setBlockGlass("Ice", {
     ior: 1.31,
     smooth: 1,
-    volume: 0.85,
+    volume: 2.2,
     veins: 0.5,
     glow: 0.3,
   });
