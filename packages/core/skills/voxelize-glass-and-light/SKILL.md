@@ -1,6 +1,6 @@
 ---
 name: voxelize-glass-and-light
-description: Make a Voxelize game's glass, sunlight and sky read like a shader pack (stained glass that colours torchlight too, ice a world can make see-through, leaves that glow against the sun) without costing frames at its default setting - glass blocks that refract the scene behind them, mirror the sky by Fresnel and filter it by their colour (World.setBlockGlass; experimental, in no preset), stained glass that colours the sun's light on the floor (translucent sun shadows), a lens flare on the sun, half-float frames with a tone map, and one low/medium/high/ultra graphics setting over all of it. Use when adding glass, stained glass or windows, coloured light through glass, a sun flare or starburst, HDR or tone mapping, or a graphics quality setting, or when glass looks flat, stained glass casts no coloured light, or a quality step costs frames.
+description: The lighting engine upgrade - make a Voxelize game's glass, sunlight and sky read like a shader pack (coloured light through glass, leaves and water; smooth light on see-through blocks; stained glass that tints torchlight; ice a world can make see-through; glass with depth) without costing frames at its default setting - glass blocks that refract the scene behind them, mirror the sky by Fresnel and filter it by their colour (World.setBlockGlass; experimental, in no preset), stained glass that colours the sun's light on the floor (translucent sun shadows), a lens flare on the sun, half-float frames with a tone map, and one low/medium/high/ultra graphics setting over all of it. Use when adding glass, stained glass or windows, coloured light through glass, a sun flare or starburst, HDR or tone mapping, or a graphics quality setting, or when glass looks flat, stained glass casts no coloured light, or a quality step costs frames.
 library: "@voxelize/core"
 library_version: "3.0.0"
 sources:
@@ -21,9 +21,9 @@ sources:
   - docs/docs/wiki/rendering/glass-and-light.md
 ---
 
-# Glass, sunlight and the lens in Voxelize
+# The lighting engine upgrade in Voxelize: coloured light, glass and the lens
 
-Four optional effects, grouped into one quality setting. Each costs nothing while it is off, and `low` draws exactly as the engine did before they existed: same passes, same buffers, uniform branches that are not taken. A game ships `low` as its default until it has measured the next step on the hardware its players use.
+The lighting engine upgrade: coloured light through glass, leaves and water; smooth light on see-through blocks; torchlight tinted by stained glass; glass panes with refraction, Fresnel and depth; the lens (flare, god rays, tone map). Optional effects, grouped into one quality setting. Each costs nothing while it is off, and `low` draws exactly as the engine did before they existed: same passes, same buffers, uniform branches that are not taken. A game ships `low` as its default until it has measured the next step on the hardware its players use.
 
 The worked version is `examples/client/src/main.ts` (`?graphics=low|medium|high|ultra`); the docs page is `docs/docs/wiki/rendering/glass-and-light.md`.
 
@@ -93,6 +93,10 @@ Pitfalls:
 - A connected block (`connected_frame` with `clear_interior` on the server) has no face inside its frame where blocks join: there is nothing there to refract or mirror. Give a window that should read as glass a full face.
 - WebGPU allows 16 sampled textures per fragment stage. See-through chunk programs sit at 13 and glass ones at 15; a texture added to the chunk shading breaks them with only a console GPU validation error.
 
+## Glass depth (experimental)
+
+`renderEffects.glassDepth` (with `glass`; in no preset) gives glass panes their depth: the tint deepens with the view's path through the block (Beer-Lambert from a ray-box exit: face-on keeps the tint, a side seen edge-on reads deeper), and every face mirrors a floor of sky plus a Fresnel rim toward grazing, so a glass cube's faces read apart. A branch of the glass pane program: off, nothing changes.
+
 ## Translucent sun shadows
 
 With `renderEffects.translucentShadows`, see-through meshes in the two near cascades draw into a half-resolution layer: the light their texels let through (a stained texel's colour, a frame line's grey) and their depth. Casters multiply into it, so light through a yellow pane and a blue one lands green, and lit fragments multiply the sun by it: a ruby pane lays a pink pool on the floor and clear glass casts its frame lines. The layer redraws only with its cascade (a still scene keeps it), but that redraw is real work while the sun or camera moves: keep it at `high` unless measured.
@@ -128,7 +132,8 @@ One server, one registry: a world that wants a block drawn another way declares 
 
 Three things draw a block-sized or texel-sized pattern on a transparent surface; each has an opt-in fix that costs nothing while off:
 
-- **A texture's lattice** (stained glass is coloured cells between lead nodes; ice is mottled, both repeat every block): declare the glass smooth, `setBlockGlass("Ruby Pane", { smooth: 1 })` (needs `renderEffects.glass`). The pane, and the light it lets through, take the texture's mean texel (`meanGlassTexel`: its translucent texels' colour in linear light, every kept texel's opacity); no lead node draws as a cutout.
+- **Authored patterns stay.** A checker of stained-glass blocks, or a stained texture's lead lattice, is art: it is drawn and cast as drawn (its coloured light lays the same pattern on the floor). Only a pattern the renderer makes on a surface meant to be continuous (water, ice, plain glass) is a defect.
+- **A texture's mottling repeated block by block on a surface meant to be continuous** (ice): declare the glass smooth, `setBlockGlass("Ice", { smooth: 1 })` (needs `renderEffects.glass`). The pane, and the light it lets through, take the texture's mean texel (`meanGlassTexel`: its translucent texels' colour in linear light, every kept texel's opacity). Never on stained glass whose lead lattice is the point: smooth erases it from the window and from its light.
 - **Water shaded per 1/16-block texel** (the ripples, the Snell window, rain rings, stepped Fresnel and glint) and its texture repeated per block: `renderEffects.smoothWater` (in no preset) builds a fluid program that samples all of it at the fragment and draws the water's mean colour.
 - **Flat light**: a see-through block's faces take its own voxel's light, so where light varies a lake or a canopy shows as squares. `BlockBuilder::smooth_light(true)` (or a world's `BlockOverride::smooth_light`) averages the light at each corner instead.
 

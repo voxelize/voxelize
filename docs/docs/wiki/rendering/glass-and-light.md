@@ -2,9 +2,9 @@
 sidebar_position: 3
 ---
 
-# Glass, Translucent Shadows and the Lens
+# Lighting Engine Upgrade: Coloured Light, Glass and the Lens
 
-Four optional effects, grouped into quality presets so a game can offer them as one setting. Each costs nothing while it is off, and `low` draws exactly as the engine did before they existed. Ship `low` as the default until the next step is measured (frame time and GPU frame time, same scene) on the hardware your players use.
+The lighting engine upgrade: coloured light through glass, leaves and water (translucent sun shadows); smooth light on see-through blocks; torchlight tinted by the stained glass it passes; glass panes that refract, mirror the sky and show their depth; and the frame's lens (flare, god rays, tone map). The effects are grouped into quality presets so a game can offer them as one setting. Each costs nothing while it is off, and `low` draws exactly as the engine did before they existed. Ship `low` as the default until the next step is measured (frame time and GPU frame time, same scene) on the hardware your players use.
 
 | Effect | Where | What it costs while on |
 | --- | --- | --- |
@@ -14,6 +14,9 @@ Four optional effects, grouped into quality presets so a game can offer them as 
 | God rays | `GodRaysEffect` | two half-size passes (the sky around the sun, then a 24-step gather toward it), only while the sun is in view or near it |
 | Half-float frame + tone map | `EffectComposer({ frameBufferType: HalfFloatType })` + `ToneMapEffect` | twice the frame's bandwidth |
 | Translucent foliage (experimental, in no preset) | `renderEffects.foliage` | a few operations per lit cutout fragment, in a program built only while it is on |
+| Glass depth (experimental, in no preset) | `renderEffects.glassDepth` (with `glass`) | a ray-box exit and a `pow` per glass pixel, in a branch of the glass pane program |
+| Smooth water (experimental, in no preset) | `renderEffects.smoothWater` | its own fluid program: three ripple reads at one isotropic level per water pixel, as the stepped water reads them |
+| Smooth light on see-through blocks | `BlockBuilder::smooth_light`, or a world's `BlockOverride` | none per frame: per-corner light averaged while meshing |
 | Coloured torchlight (light filters) | `BlockBuilder::light_filter`, or a world's `BlockOverride` | none per frame: it runs where block light already floods, per edit |
 
 ## Presets
@@ -88,6 +91,10 @@ The clear texels of a glass block (alpha-test holes in an ordinary see-through b
 
 `GlassOptics` scales the physical defaults: `refraction` (share of the slab's shift), `ior`, `reflection`, `tint` (how far a coloured texel filters) and `highlight`. Changing them builds nothing; declaring a block glass after its materials compiled rebuilds them once.
 
+### Depth (experimental)
+
+With `renderEffects.glassDepth` (and `glass`) on, a glass block shows its depth: the tint deepens with the view's path through the block (Beer-Lambert: the face-on tint raised to the path length in blocks, so a side seen edge-on reads deeper than a face seen square), and every face mirrors a floor of sky plus a Fresnel rim toward grazing, so the faces of a glass cube catch different amounts of sky and read apart. It is a branch of the glass pane program, in no preset.
+
 ## Translucent Sun Shadows
 
 With `translucentShadows` on, each near shadow cascade gets a second map at half its resolution: the depth of the nearest see-through caster and the light it lets through. See-through meshes draw into it with a fork of their own material that writes their texels' transmittance (a stained texel's filter, a frame line's grey, nothing through a solid texel). It is drawn with its cascade, so a still scene never redraws it. Casters multiply into it (`applyTransmittanceBlending`): sunlight through a yellow pane and then a blue one lands green, whichever is nearer, and the layer keeps the nearest caster's depth for receivers to compare with. Each face passes the square root of its texel's transmittance, so a block, crossed through two faces, filters once. The chunk shading multiplies the sun by it (`sunTransmittance`), a 2x2 box so a pane's edge is not a stair of texels. Past the near cascades, see-through blocks cast nothing, as before.
@@ -143,11 +150,11 @@ Which faces two transparent blocks keep where they meet, on the server's mesher 
 
 ## No Grid on Transparent Surfaces
 
-Nothing in the engine's transparency is screen-door or dithered: blended surfaces accumulate order-independently. What can read as a grid is a pattern repeated per block or per texel, and each has an opt-in fix that builds and draws nothing while off:
+Nothing in the engine's transparency is screen-door or dithered: blended surfaces accumulate order-independently. An authored pattern is drawn and cast as drawn: a checker of stained-glass blocks, or a stained glass texture's lead lattice, lays the same pattern in its coloured light on the floor. What must not show is a pattern the renderer makes on a surface meant to be continuous (water, ice, plain glass): a texture or a light step repeated per block or per texel. Each has an opt-in fix that builds and draws nothing while off:
 
 | Pattern | Cause | Fix |
 | --- | --- | --- |
-| A checkerboard on stained glass, mottling on ice | the texture drawn texel for texel, its solid texels (lead) drawn as cutouts and black casters | `GlassOptics.smooth: 1` (with `renderEffects.glass`): the pane and its coloured light take the texture's mean texel |
+| Mottling repeated block by block on ice, or on any glass meant to read as one sheet | the texture drawn texel for texel, every block alike | `GlassOptics.smooth: 1` (with `renderEffects.glass`): the pane and its coloured light take the texture's mean texel. Never on art whose pattern is the point (stained glass's lead lattice): that would erase it from the window and from its light |
 | A mosaic on water | ripples, the Snell window, rain rings, Fresnel and the glint stepped per 1/16-block texel; the water texture repeated per block | `renderEffects.smoothWater` (in no preset): a fluid program that samples them at the fragment and draws the water's mean colour |
 | Block-sized squares on water, ice or leaves where the light varies | see-through blocks are flat-lit (each face in its own voxel's light) | `BlockBuilder::smooth_light(true)` or a world's `BlockOverride::smooth_light`: light averaged at each corner |
 | Glints repeated on every block of a joined glass wall | drawing a joined sheet's inside draws the texture's glints too | `ConnectedFrame::clear_texel` (or `BlockOverride::connected_clear_texel`): the clear inside drawn sampling one clear texel |
