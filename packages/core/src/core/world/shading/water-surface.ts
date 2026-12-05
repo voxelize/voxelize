@@ -74,6 +74,13 @@ export type WaterSurfaceDeps = {
   sky: SkyFogShading;
   weather: SurfaceWeatherShading;
   local: LocalLightShading;
+  /**
+   * Shade continuously in world space (`renderEffects.smoothWater`): no
+   * step per 1/16-block texel in the ripples, the Snell window, the rain
+   * rings, the reflection's strength or the sun's glint. A program of its
+   * own; without it the water builds exactly as before.
+   */
+  isSmooth?: boolean;
 };
 
 /**
@@ -83,11 +90,18 @@ export type WaterSurfaceDeps = {
  * ripples flat as they go subpixel, which is the only distance fade the
  * ripple normal needs.
  */
-function rippleLayers(chunk: ChunkUniforms, worldPosition: Vec3Node) {
+function rippleLayers(
+  chunk: ChunkUniforms,
+  worldPosition: Vec3Node,
+  isSmooth: boolean,
+) {
   const seconds = chunk.time.mul(0.001);
   // The surface is drawn per 1/16-block texel: ripples sampled at texel
-  // centres, so they step like the block art.
-  const rippleXZ = floor(worldPosition.xz.mul(16)).add(0.5).div(16);
+  // centres, so they step like the block art. Smooth water samples them
+  // where the fragment is, continuous across texels and blocks.
+  const rippleXZ = isSmooth
+    ? worldPosition.xz
+    : floor(worldPosition.xz.mul(16)).add(0.5).div(16);
   return W.surfaceNormalLayers.map((layer) => {
     const c = Math.cos(layer.rotation);
     const s = Math.sin(layer.rotation);
@@ -115,13 +129,14 @@ function rippleLayers(chunk: ChunkUniforms, worldPosition: Vec3Node) {
  */
 export function waterSurface(deps: WaterSurfaceDeps) {
   const { chunk: c, lighting: l, sky, weather, local } = deps;
+  const isSmooth = deps.isSmooth === true;
   const extinctionMu = DOWNWELLING.mul(
     l.waterAbsorption.mul(W.surfaceAbsorptionScale),
   );
 
   /** Prepared at the top of the fragment, before any branch. */
   const prepare = (v: ChunkVaryings) => ({
-    layers: rippleLayers(c, v.worldPosition),
+    layers: rippleLayers(c, v.worldPosition, isSmooth),
   });
 
   const shade = (
@@ -305,7 +320,9 @@ export function waterSurface(deps: WaterSurfaceDeps) {
           );
         If(ringRain.greaterThan(0), () => {
           const seconds = c.time.mul(0.001);
-          const rippleXZ = floor(wPos.xz.mul(16)).add(0.5).div(16);
+          const rippleXZ = isSmooth
+            ? wPos.xz
+            : floor(wPos.xz.mul(16)).add(0.5).div(16);
           const rings = weather.rings(rippleXZ, seconds, rain);
           const keep = ringRain.div(max(rain, 1e-4));
           slope.addAssign(rings.xy.mul(S.ringSlope).mul(keep));
@@ -347,7 +364,7 @@ export function waterSurface(deps: WaterSurfaceDeps) {
     // Head-on tank walls keep none of the lake-surface gloss.
     const airSideWeight = airSideFace.mul(ndotv);
     const airSideGloss = mix(1, W.airSideFaceGlossScale, airSideWeight);
-    const fresnel = fresnelStep.mul(airSideGloss);
+    const fresnel = (isSmooth ? fresnelRaw : fresnelStep).mul(airSideGloss);
 
     const reflectDir = reflect(viewDir.negate(), waterNormal);
     // The dome the sky draws, along the reflected ray, with its own light.
@@ -437,15 +454,16 @@ export function waterSurface(deps: WaterSurfaceDeps) {
       W.sunGlintFullCos,
       sunAlignment,
     ).mul(W.sunGlintFarStrength);
-    // The glint in three flat steps: sparks, not a soft blob.
-    const glint = floor(
-      mix(glintFar, glintNear, rippleLod)
-        .div(W.sunGlintStrength)
-        .mul(3)
-        .add(0.5),
+    // The glint in three flat steps: sparks, not a soft blob (smooth water:
+    // the continuous glint, so no stepped edge rings it).
+    const glintLevel = mix(glintFar, glintNear, rippleLod);
+    const glint = (
+      isSmooth
+        ? glintLevel
+        : floor(glintLevel.div(W.sunGlintStrength).mul(3).add(0.5))
+            .div(3)
+            .mul(W.sunGlintStrength)
     )
-      .div(3)
-      .mul(W.sunGlintStrength)
       .mul(topFace)
       .mul(submersion.oneMinus());
     specular.addAssign(l.sunColor.mul(glint.mul(sunBeam)));
@@ -772,7 +790,9 @@ export function waterSurface(deps: WaterSurfaceDeps) {
     // below, broken by the sun's glitter. The rim is decided per texel, so
     // it is a ragged pixel edge the ripples keep moving.
     If(submersion.greaterThan(0.5).and(topFace.greaterThan(0.5)), () => {
-      const snellXZ = floor(wPos.xz.mul(16)).add(0.5).div(16);
+      const snellXZ = isSmooth
+        ? wPos.xz
+        : floor(wPos.xz.mul(16)).add(0.5).div(16);
       const ray = normalize(
         vec3(snellXZ.x, wPos.y, snellXZ.y).sub(cameraPosition),
       );
@@ -804,17 +824,17 @@ export function waterSurface(deps: WaterSurfaceDeps) {
       )
         .oneMinus()
         .mul(W.undersideShallowBedLift);
-      // The ripples as three flat steps of light and shade on the mirror.
-      const ripple = floor(
-        clamp(
-          dot(
-            waterNormal.xz,
-            normalize(l.celestialDirection.xz.add(vec2(1e-4))),
-          ).mul(6),
-          -1,
-          1,
-        ).add(0.5),
+      // The ripples as three flat steps of light and shade on the mirror
+      // (smooth water: the continuous shade).
+      const rippleFacing = clamp(
+        dot(
+          waterNormal.xz,
+          normalize(l.celestialDirection.xz.add(vec2(1e-4))),
+        ).mul(6),
+        -1,
+        1,
       );
+      const ripple = isSmooth ? rippleFacing : floor(rippleFacing.add(0.5));
       const rippleShade = ripple.mul(W.undersideReflectionRipple).add(1);
       const mirror = mix(
         c.underwaterAmbient

@@ -4,6 +4,7 @@ import { coveringAlpha, OIT_COVERING_ALPHA, OIT_PHASE_IDLE } from "./oit-coverin
 import { OIT_PHASE_ALL, OIT_PHASE_BEHIND } from "./order-independent-transparency";
 import {
   applyFoliageVariant,
+  applySmoothWaterVariant,
   DEFAULT_WORLD_RENDER_EFFECTS,
   parseRenderQuality,
   RENDER_QUALITIES,
@@ -16,6 +17,7 @@ describe("world quality presets", () => {
       glass: false,
       translucentShadows: false,
       foliage: false,
+      smoothWater: false,
     });
   });
 
@@ -43,9 +45,10 @@ describe("world quality presets", () => {
     expect(WORLD_QUALITY_PRESETS.ultra.translucentShadows).toBe(true);
   });
 
-  it("keeps translucent foliage out of every preset", () => {
+  it("keeps translucent foliage and smooth water out of every preset", () => {
     for (const quality of RENDER_QUALITIES) {
       expect(WORLD_QUALITY_PRESETS[quality].foliage).toBe(false);
+      expect(WORLD_QUALITY_PRESETS[quality].smoothWater).toBe(false);
     }
   });
 
@@ -110,5 +113,30 @@ describe("translucent foliage (renderEffects.foliage)", () => {
     expect(applyFoliageVariant(materials, true)).toBe(0);
     expect(applyFoliageVariant(materials, false)).toBe(2);
     expect(materials.every((m) => !m.isFoliage)).toBe(true);
+  });
+});
+
+describe("smooth water (renderEffects.smoothWater)", () => {
+  const material = (kind: string) => {
+    const m = {
+      kind,
+      isSmoothWater: false,
+      builds: 0,
+      setVariant(options: { smoothWater: boolean }) {
+        m.isSmoothWater = options.smoothWater;
+        m.builds++;
+      },
+    };
+    return m;
+  };
+
+  it("switches only the fluids, once, and back; nothing while off", () => {
+    const materials = [material("fluid"), material("seeThrough"), material("cutout")];
+    expect(applySmoothWaterVariant(materials, false)).toBe(0);
+    expect(applySmoothWaterVariant(materials, true)).toBe(1);
+    expect(materials.map((m) => m.isSmoothWater)).toEqual([true, false, false]);
+    expect(applySmoothWaterVariant(materials, true)).toBe(0);
+    expect(applySmoothWaterVariant(materials, false)).toBe(1);
+    expect(materials.every((m) => !m.isSmoothWater)).toBe(true);
   });
 });

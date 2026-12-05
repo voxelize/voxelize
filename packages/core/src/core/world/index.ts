@@ -228,6 +228,7 @@ import {
 import { applyTransmittanceBlending } from "./shading/transmittance-blending";
 import {
   applyFoliageVariant,
+  applySmoothWaterVariant,
   DEFAULT_WORLD_RENDER_EFFECTS,
   type WorldRenderEffects,
 } from "./render-effects";
@@ -1780,6 +1781,16 @@ export class World<T = any> extends Scene implements NetIntercept {
     const wasGlass = this.renderEffectsState.glass;
     this.renderEffectsState = { ...this.renderEffectsState, ...effects };
     const { glass, translucentShadows } = this.renderEffectsState;
+    // Smooth water is a program of its own on the fluid materials, built
+    // when first switched on, never while off.
+    applySmoothWaterVariant(
+      this.chunkRenderer.materials.values() as Iterable<{
+        isSmoothWater?: boolean;
+        kind?: string;
+        setVariant?: (options: { smoothWater: boolean }) => void;
+      }>,
+      this.renderEffectsState.smoothWater === true,
+    );
     this.meanTexelGeneration = -1;
     // Translucent leaves are a program of their own on the shared cutout
     // materials: built when first switched on, never while off.
@@ -1859,9 +1870,8 @@ export class World<T = any> extends Scene implements NetIntercept {
    */
   private refreshMeanTexels() {
     this.meanTexelGeneration = this.blockTextureGeneration;
-    const { glass } = this.renderEffectsState;
-    const smoothWater = false;
-    if (!glass) return;
+    const { glass, smoothWater } = this.renderEffectsState;
+    if (!glass && !smoothWater) return;
     const atlas = this.chunkRenderer.materials.get(SHARED_OPAQUE_MATERIAL_KEY)
       ?.map as AtlasTexture | undefined;
     if (!atlas) return;
@@ -1914,6 +1924,16 @@ export class World<T = any> extends Scene implements NetIntercept {
    * draw; before the warmup, that is its first.
    */
   private applyGlassDeclarations() {
+    // Smooth water is a program of its own on the fluid materials, built
+    // when first switched on, never while off.
+    applySmoothWaterVariant(
+      this.chunkRenderer.materials.values() as Iterable<{
+        isSmoothWater?: boolean;
+        kind?: string;
+        setVariant?: (options: { smoothWater: boolean }) => void;
+      }>,
+      this.renderEffectsState.smoothWater === true,
+    );
     this.meanTexelGeneration = -1;
     // The cutouts' foliage program follows `renderEffects.foliage` from the
     // moment the materials exist.

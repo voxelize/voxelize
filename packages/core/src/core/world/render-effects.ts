@@ -30,6 +30,15 @@ export type WorldRenderEffects = {
    * exactly as before.
    */
   foliage?: boolean;
+  /**
+   * Experimental, and on in no preset: water is shaded continuously in
+   * world space (its ripples, the Snell window, its glint and reflection do
+   * not step per 1/16-block texel) and draws its mean colour instead of its
+   * texture's texels, so no lattice repeats block by block across a lake.
+   * Its own program for the fluid materials, built when it first turns on;
+   * off, they build exactly as before.
+   */
+  smoothWater?: boolean;
 };
 
 export type RenderQuality = "low" | "medium" | "high" | "ultra";
@@ -59,14 +68,30 @@ export const RENDER_QUALITIES: readonly RenderQuality[] = [
 export const WORLD_QUALITY_PRESETS: Readonly<
   Record<RenderQuality, Readonly<WorldRenderEffects>>
 > = Object.freeze({
-  low: Object.freeze({ glass: false, translucentShadows: false, foliage: false }),
+  low: Object.freeze({
+    glass: false,
+    translucentShadows: false,
+    foliage: false,
+    smoothWater: false,
+  }),
   medium: Object.freeze({
     glass: false,
     translucentShadows: false,
     foliage: false,
+    smoothWater: false,
   }),
-  high: Object.freeze({ glass: false, translucentShadows: true, foliage: false }),
-  ultra: Object.freeze({ glass: false, translucentShadows: true, foliage: false }),
+  high: Object.freeze({
+    glass: false,
+    translucentShadows: true,
+    foliage: false,
+    smoothWater: false,
+  }),
+  ultra: Object.freeze({
+    glass: false,
+    translucentShadows: true,
+    foliage: false,
+    smoothWater: false,
+  }),
 });
 
 /** Every optional world effect off: the world as it drew before them. */
@@ -99,6 +124,28 @@ export function applyFoliageVariant(
     if (material.kind !== "cutout" || !material.setVariant) continue;
     if ((material.isFoliage === true) === isOn) continue;
     material.setVariant({ foliage: isOn });
+    rebuilt++;
+  }
+  return rebuilt;
+}
+
+/**
+ * The materials `smoothWater` switches: the fluid materials. Sets the
+ * variant where it differs and returns how many programs that rebuilds.
+ */
+export function applySmoothWaterVariant(
+  materials: Iterable<{
+    isSmoothWater?: boolean;
+    kind?: string;
+    setVariant?: (options: { smoothWater: boolean }) => void;
+  }>,
+  isOn: boolean,
+): number {
+  let rebuilt = 0;
+  for (const material of materials) {
+    if (material.kind !== "fluid" || !material.setVariant) continue;
+    if ((material.isSmoothWater === true) === isOn) continue;
+    material.setVariant({ smoothWater: isOn });
     rebuilt++;
   }
   return rebuilt;

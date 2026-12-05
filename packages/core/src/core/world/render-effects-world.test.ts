@@ -153,7 +153,10 @@ describe("every new effect off: nothing new is built or drawn", () => {
       expect(material.isGlass).toBe(false);
       expect(material.isFoliage).toBe(false);
       // The program key names no new variant: the same programs as before.
-      expect(material.variantKey).not.toMatch(/glass|foliage|transmit/);
+      expect(material.isSmoothWater).toBe(false);
+      expect(material.variantKey).not.toMatch(
+        /glass|foliage|transmit|smoothWater/,
+      );
     }
     // The glass panes and the translucent sun layer read as off.
     expect(world.chunkRenderer.uniforms.glassPanes.value).toBe(0);

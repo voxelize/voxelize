@@ -275,6 +275,14 @@ export type ChunkMaterialOptions = {
    * `renderEffects.foliage` is on.
    */
   foliage?: boolean;
+  /**
+   * The water is shaded continuously in world space (`waterSurface`'s
+   * `isSmooth`) and draws its mean colour instead of its texture's texels:
+   * no 1/16-block step, no lattice repeated block by block. Off, the
+   * program is built without it. Set on fluid materials while
+   * `renderEffects.smoothWater` is on.
+   */
+  smoothWater?: boolean;
 };
 
 const vChunk = [0, 1, 2, 3, 4, 5, 6, 7].map((i) =>
@@ -567,6 +575,7 @@ export class ChunkMaterial extends NodeMaterial {
     glass: boolean;
     transmittance: boolean;
     foliage: boolean;
+    smoothWater: boolean;
   };
   // What the build hands from one setup stage to the next. Underscored, so
   // three's material key (which skips `_` properties) reads a built and an
@@ -677,6 +686,7 @@ export class ChunkMaterial extends NodeMaterial {
       glass: options.glass === true && options.kind === "seeThrough",
       transmittance: options.transmittance === true,
       foliage: options.foliage === true && options.kind === "cutout",
+      smoothWater: options.smoothWater === true && options.kind === "fluid",
     };
   }
 
@@ -689,8 +699,14 @@ export class ChunkMaterial extends NodeMaterial {
     glass: boolean;
     transmittance: boolean;
     foliage: boolean;
+    smoothWater: boolean;
   }> {
     return this.variant;
+  }
+
+  /** Whether this water is shaded continuously (see `smoothWater`). */
+  get isSmoothWater(): boolean {
+    return this.variant.smoothWater;
   }
 
   /** Whether this cutout lets the sun through (see `foliage`). */
@@ -743,6 +759,7 @@ export class ChunkMaterial extends NodeMaterial {
       glass: options.glass ?? this.variant.glass,
       transmittance: options.transmittance ?? this.variant.transmittance,
       foliage: options.foliage ?? this.variant.foliage,
+      smoothWater: options.smoothWater ?? this.variant.smoothWater,
     });
     if (options.hooks !== undefined) {
       this.hookValues = { ...(options.hooks?.values ?? {}) };
@@ -782,13 +799,14 @@ export class ChunkMaterial extends NodeMaterial {
       glass,
       transmittance,
       foliage,
+      smoothWater,
     } = this.chunkOptions;
     // The sway's values are read per draw (`FIXED_SWAY`): one program for
     // every sway.
     const swayKey = sway ? "sway" : "-";
     // A blended draw reads the accumulation's pass (`setupDiffuseColor`).
     const isBlended = this.transparent && !this.depthWrite;
-    return `${kind}|${swayKey}|${hooks?.key ?? "-"}|${depthOnly ? "depth" : "color"}|${isBlended ? "blended" : "written"}${glass ? "|glass" : ""}${transmittance ? "|transmit" : ""}${foliage ? "|foliage" : ""}`;
+    return `${kind}|${swayKey}|${hooks?.key ?? "-"}|${depthOnly ? "depth" : "color"}|${isBlended ? "blended" : "written"}${glass ? "|glass" : ""}${transmittance ? "|transmit" : ""}${foliage ? "|foliage" : ""}${smoothWater ? "|smoothWater" : ""}`;
   }
 
   override customProgramCacheKey(): string {
@@ -1000,6 +1018,7 @@ export class ChunkMaterial extends NodeMaterial {
             }),
             weather,
             local: localLightShading(this.shading.local, chunk),
+            isSmooth: this.variant.smoothWater,
           }).prepare(v)
         : null;
 
@@ -1025,6 +1044,11 @@ export class ChunkMaterial extends NodeMaterial {
       If(materialValue("glassOpticsB", "vec4").y.greaterThan(0.5), () => {
         sampled.assign(materialValue("meanTexel", "vec4"));
       });
+    }
+    // The smooth water's program draws the water's mean colour: the
+    // texture's lattice repeated block by block gives way to one body.
+    if (this.variant.smoothWater && kind === "fluid") {
+      sampled.assign(materialValue("meanTexel", "vec4"));
     }
 
     const albedo = sampled.rgb.toVar("chunkAlbedo");
@@ -1540,6 +1564,7 @@ export class ChunkMaterial extends NodeMaterial {
         sky,
         weather,
         local,
+        isSmooth: this.variant.smoothWater,
       });
       const surface = water.shade(
         {
