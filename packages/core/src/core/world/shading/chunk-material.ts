@@ -1209,6 +1209,17 @@ export class ChunkMaterial extends NodeMaterial {
     const voxelLight = bilinearVoxelLight(v).toVar("voxelLight");
     const sunExposure = voxelLight.w;
     const normal = v.worldNormal;
+    // A solid of glass (`GlassOptics.volume`) shows the light it scatters,
+    // and that light entered wherever it reached the solid: it is lit as a
+    // solid, not a surface. Its faces take no direction of their own (a
+    // lamp lights them by distance alone, the sun half wrapped, the sides
+    // one face shade), so two faces of one pillar meet without a step of
+    // light down the corner between them. Only glass programs test it.
+    const isSolidLit = state.isPane
+      ? state.isPane
+          .and(materialValue("glassOpticsB", "vec4").z.greaterThan(0))
+          .toVar("isGlassSolidLit")
+      : null;
 
     // A texel the alpha test dropped takes none of the heavy steps: the
     // cascade taps here, the clustered lights below (`FragmentState.isKept`).
@@ -1233,7 +1244,10 @@ export class ChunkMaterial extends NodeMaterial {
     }
 
     const rawNdotL = dot(normal, l.sunDirection);
-    const ndotl = max(rawNdotL.mul(0.85).add(0.15), 0);
+    const surfaceNdotL = max(rawNdotL.mul(0.85).add(0.15), 0);
+    const ndotl = isSolidLit
+      ? select(isSolidLit, max(rawNdotL.mul(0.5).add(0.5), 0), surfaceNdotL)
+      : surfaceNdotL;
     // What see-through casters between the face and the sun let through: a
     // stained pane's hue on the floor below it (1, and nothing read, while
     // the translucent layer is off).
@@ -1299,6 +1313,7 @@ export class ChunkMaterial extends NodeMaterial {
       kind === "fluid" ? 0 : 8,
       true,
       isKept,
+      isSolidLit ? select(isSolidLit, float(1), float(0)) : null,
     );
     const clusterLight = vec3(cluster.total).toVar("clusterLight");
     const floodRemainder = cluster.floodRemainder;
@@ -1412,10 +1427,18 @@ export class ChunkMaterial extends NodeMaterial {
       c.faceShades.w,
       c.faceShades.z,
     );
+    // A solid's sides share one shade, the mean of the two.
+    const sideMean = c.faceShades.x.add(c.faceShades.y).mul(0.5);
+    const shadeX = isSolidLit
+      ? select(isSolidLit, sideMean, c.faceShades.x)
+      : c.faceShades.x;
+    const shadeZ = isSolidLit
+      ? select(isSolidLit, sideMean, c.faceShades.y)
+      : c.faceShades.y;
     const faceShade = mix(
       weights.x
-        .mul(c.faceShades.x)
-        .add(weights.z.mul(c.faceShades.y))
+        .mul(shadeX)
+        .add(weights.z.mul(shadeZ))
         .add(weights.y.mul(verticalShade)),
       1,
       crossShading,
@@ -1441,7 +1464,15 @@ export class ChunkMaterial extends NodeMaterial {
       .add(underwaterFill)
       // Room fill: the lamps the camera sees lift sky-less surfaces past
       // their flood's reach, like bounce light.
-      .add(local.roomFill(v.worldPosition, normal, sunExposure, cpuTorch))
+      .add(
+        local.roomFill(
+          v.worldPosition,
+          // No normal, no facing: a solid takes the room's fill evenly.
+          isSolidLit ? select(isSolidLit, vec3(0), normal) : normal,
+          sunExposure,
+          cpuTorch,
+        ),
+      )
       .toVar("sunTotal");
 
     const screen = (a: Vec3Node, b: Vec3Node) =>

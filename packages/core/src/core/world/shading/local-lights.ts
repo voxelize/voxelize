@@ -411,6 +411,7 @@ export function localLightShading(
     slotWeight: FloatNode,
     claim: FloatNode,
     lightHue: Vec3Node,
+    wrapFloor: FloatNode | null,
   ): Vec3Node => {
     const lit = vec3(0).toVar();
     const t0 = record(rec, 0);
@@ -507,11 +508,14 @@ export function localLightShading(
         });
         // The wrap rises with distance: past its core a lamp's light has
         // lost its direction (`LAMBERT_REACH`).
-        const wrap = mix(
+        const reachWrap = mix(
           LAMBERT_WRAP,
           LAMBERT_REACH.farWrap,
           smoothstep(LAMBERT_REACH.start, LAMBERT_REACH.end, dist.div(range)),
         );
+        // A caller's floor (`surface`'s `wrapFloor`): 1 lights by distance
+        // alone, whatever way the face looks.
+        const wrap = wrapFloor ? max(reachWrap, wrapFloor) : reachWrap;
         const lambert = max(dot(normal, litDir), 0)
           .mul(wrap.oneMinus())
           .add(wrap);
@@ -597,6 +601,12 @@ export function localLightShading(
     slotLimit: number,
     useShadows: boolean,
     gate: BoolNode | null = null,
+    /**
+     * The least Lambert wrap the lights take here (null: their own): a
+     * solid that scatters what reaches it (a glass volume) passes 1, so a
+     * lamp lights each of its faces by distance alone.
+     */
+    wrapFloor: FloatNode | null = null,
   ) => {
     const total = vec3(0).toVar();
     const floodRemainder = float(1).toVar();
@@ -639,6 +649,7 @@ export function localLightShading(
             slot.weight,
             claim,
             lightHue,
+            wrapFloor,
           ).toVar();
           if (useShadows) {
             // Second rung of the occlusion ladder: a granted shadow slot's
@@ -684,6 +695,7 @@ export function localLightShading(
               slot.weight,
               claim,
               lightHue,
+              wrapFloor,
             ),
           );
         });
