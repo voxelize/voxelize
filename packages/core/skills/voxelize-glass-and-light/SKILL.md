@@ -91,11 +91,11 @@ Pitfalls:
 
 - A block that is not drawn see-through is left as it is, with a console warning naming it.
 - A connected block (`connected_frame` with `clear_interior` on the server) has no face inside its frame where blocks join: there is nothing there to refract or mirror. Give a window that should read as glass a full face.
-- WebGPU allows 16 sampled textures per fragment stage. See-through chunk programs sit at 13 and glass ones at 16 (the volume's exit depth is the 16th); a texture added to the glass shading breaks them with only a console GPU validation error.
+- WebGPU allows 16 sampled textures per fragment stage. See-through chunk programs sit at 13 and glass ones at 16 (measured: one more made them 17, "exceeds the maximum per-stage limit", and nothing glass drew); a texture added to the glass shading breaks them with only a console GPU validation error. Put new per-pixel data in a texture they read already (the volumes' thickness rides in the glass layer's alpha).
 
 ## Solid glass: ice (experimental)
 
-`GlassOptics.volume` (with `glass` on) makes a glass block a solid, not a pane: `setBlockGlass("Ice", { ior: 1.31, smooth: 1, volume: 0.85, veins: 0.5, glow: 0.3 })`. It draws only its front faces (no back faces or inner edges showing through); its back faces are redrawn depth-only into a depth of their own before the blended layers, so each pixel reads the view's path through the whole solid, and Beer-Lambert over it sets how much of what lies behind shows (`exp(-volume * path)`), the rest scattered as the face's own lit colour: a thin edge clear, a pillar milky. `veins` adds faint world-space noise veins inside (no per-block repeat), `glow` a rim glow. All default 0. Let the block dim the light too (`light_attenuation`): undimmed ice skylights flood a cave with daylight, which washes out its lanterns.
+`GlassOptics.volume` (with `glass` on) makes a glass block a solid, not a pane: `setBlockGlass("Ice", { ior: 1.31, smooth: 1, volume: 0.85, veins: 0.5, glow: 0.3 })`. It draws only its front faces (no back faces or inner edges showing through); before the blended layers its faces are redrawn into the glass layer's alpha, each adding its signed view depth, so each pixel reads the view's path through the whole solid, and Beer-Lambert over it sets how much of what lies behind shows (`exp(-volume * path)`), the rest scattered as the face's own lit colour: a thin edge clear, a pillar milky. `veins` adds faint world-space noise veins inside (no per-block repeat), `glow` a rim glow. All default 0. Let the block dim the light too (`light_attenuation`): undimmed ice skylights flood a cave with daylight, which washes out its lanterns.
 
 ## Glass depth (experimental)
 

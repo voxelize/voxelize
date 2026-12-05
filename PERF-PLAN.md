@@ -73,6 +73,7 @@ per minute (a leak is a heap or texture slope).
 | glass panes (`glass`) | one replay of the frame's pane draws into the glass transmittance layer while glass is in view; the panes' split (solid and translucent halves) is one extra draw per glass mesh | per glass pixel: 1-2 scene-depth reads, 1 scene-colour read, the glass layer read, Fresnel and sky | `?glass=1` |
 | smooth glass (`GlassOptics.smooth`) | none | none (the mean texel replaces the texture read) | per block |
 | glass depth (`glassDepth`) | none | per glass pixel: a ray-box exit, a `pow`, the rim term | `?glassdepth=1` |
+| solid glass: ice (`GlassOptics.volume`) | while volume blocks are in view: one redraw of their kept draws' faces into the glass layer's alpha (additive) | per volume pixel: a ray-box exit, two Perlin noise reads, an `exp` and a `pow` (the layer is read anyway); other glass pixels a uniform branch | blocks declared glass with `volume` (the consumer's ice with `?glass=1`) |
 | smooth water (`smoothWater`) | none | per water pixel: 3 ripple-layer reads at one isotropic level (was: anisotropic gradient reads, see 5) | `?glass=1` in the Glass Garden |
 | translucent foliage (`foliage`) | none | per leaf pixel: the transmission lobe | `?foliage=1` |
 | fixture shadows (`fixtureShadows`; not effective yet) | none per frame: a fixture-shadowed light's six cube faces redraw once when the flag turns (and as any shadow-mapped light's do on an edit); shadow-mapped lights stay capped by `maxShadowedLights` (nearest first) | per pixel lit by a fixture light: 8 more shadow taps (12 in all) | `?fixtureshadows=1` |
@@ -84,7 +85,7 @@ per minute (a leak is a heap or texture slope).
 | map | size | format | bytes |
 | --- | --- | --- | --- |
 | translucent sun layer (coloured light) | `max(256, shadowMapSize / 2)` square per near cascade, 2 side by side: 2048 x 1024 at the default `shadowMapSize` 2048 | RGBA16F + depth | 16 MiB colour + 8 MiB depth = 24 MiB, only while `translucentShadows` is on (freed when it turns off) |
-| glass transmittance layer | the frame's size (1920 x 1080: 2.07 Mpx) | RGBA8, sharing the frame's depth | 7.9 MiB at 1080p, made the first frame glass draws |
+| glass transmittance layer | the frame's size (1920 x 1080: 2.07 Mpx) | RGBA16F (its alpha adds up the volumes' thickness), sharing the frame's depth | 15.8 MiB at 1080p (was 7.9 at RGBA8), made the first frame glass draws |
 | caster and glass-layer material forks | one per see-through material | - | negligible (programs, built once) |
 | light filters, smooth light, overrides | - | - | none: same voxel light channels, same vertex format |
 

@@ -268,6 +268,14 @@ export type ChunkMaterialOptions = {
    */
   transmittance?: boolean;
   /**
+   * A glass volume's thickness (`GlassOptics.volume`), into the camera's
+   * glass layer's alpha: each face writes its view depth, negated on a face
+   * turned toward the camera, and the layer adds them
+   * (`applyThicknessBlending`), so per pixel it holds the view's path
+   * through every solid of glass in front of the scene. Nothing lit.
+   */
+  thickness?: boolean;
+  /**
    * A cutout (leaves, grass, tufts) lets the sun through: seen against the
    * light, its texels glow in their own colour, the way a leaf does held up
    * to the sun (`foliageTransmission`). Off, the program is built without
@@ -575,6 +583,7 @@ export class ChunkMaterial extends NodeMaterial {
     depthOnly: boolean;
     glass: boolean;
     transmittance: boolean;
+    thickness: boolean;
     foliage: boolean;
     smoothWater: boolean;
   };
@@ -686,6 +695,7 @@ export class ChunkMaterial extends NodeMaterial {
       depthOnly: options.depthOnly === true,
       glass: options.glass === true && options.kind === "seeThrough",
       transmittance: options.transmittance === true,
+      thickness: options.thickness === true,
       foliage: options.foliage === true && options.kind === "cutout",
       smoothWater: options.smoothWater === true && options.kind === "fluid",
     };
@@ -699,6 +709,7 @@ export class ChunkMaterial extends NodeMaterial {
     depthOnly: boolean;
     glass: boolean;
     transmittance: boolean;
+    thickness: boolean;
     foliage: boolean;
     smoothWater: boolean;
   }> {
@@ -764,6 +775,7 @@ export class ChunkMaterial extends NodeMaterial {
       depthOnly: options.depthOnly ?? this.variant.depthOnly,
       glass: options.glass ?? this.variant.glass,
       transmittance: options.transmittance ?? this.variant.transmittance,
+      thickness: options.thickness ?? this.variant.thickness,
       foliage: options.foliage ?? this.variant.foliage,
       smoothWater: options.smoothWater ?? this.variant.smoothWater,
     });
@@ -804,6 +816,7 @@ export class ChunkMaterial extends NodeMaterial {
       depthOnly,
       glass,
       transmittance,
+      thickness,
       foliage,
       smoothWater,
     } = this.chunkOptions;
@@ -812,7 +825,7 @@ export class ChunkMaterial extends NodeMaterial {
     const swayKey = sway ? "sway" : "-";
     // A blended draw reads the accumulation's pass (`setupDiffuseColor`).
     const isBlended = this.transparent && !this.depthWrite;
-    return `${kind}|${swayKey}|${hooks?.key ?? "-"}|${depthOnly ? "depth" : "color"}|${isBlended ? "blended" : "written"}${glass ? "|glass" : ""}${transmittance ? "|transmit" : ""}${foliage ? "|foliage" : ""}${smoothWater ? "|smoothWater" : ""}`;
+    return `${kind}|${swayKey}|${hooks?.key ?? "-"}|${depthOnly ? "depth" : "color"}|${isBlended ? "blended" : "written"}${glass ? "|glass" : ""}${transmittance ? "|transmit" : ""}${thickness ? "|thickness" : ""}${foliage ? "|foliage" : ""}${smoothWater ? "|smoothWater" : ""}`;
   }
 
   override customProgramCacheKey(): string {
@@ -1613,6 +1626,18 @@ export class ChunkMaterial extends NodeMaterial {
 
   override setupOutput(builder: NodeBuilder, outputNode: Vec4Node) {
     if (this.variant.depthOnly) return outputNode;
+    if (this.variant.thickness) {
+      // Its view depth, negated where the face is turned toward the camera
+      // (read from the face's normal, not the side drawn: the program
+      // stays side-agnostic). Added up over a solid's faces along the view
+      // (`applyThicknessBlending`), the depths leave its thickness.
+      const v = readVaryings();
+      const isFront = dot(
+        v.worldNormal,
+        cameraPosition.sub(v.worldPosition),
+      ).greaterThan(0);
+      return vec4(0, 0, 0, select(isFront, v.viewDepth.negate(), v.viewDepth));
+    }
     if (this.variant.transmittance) {
       // The light this face lets through, and its depth in the cascade.
       // The layer multiplies casters together and keeps the nearest depth

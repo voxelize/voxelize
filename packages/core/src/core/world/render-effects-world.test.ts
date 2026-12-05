@@ -34,7 +34,7 @@ vi.mock("../../libs/workers/interval-worker?worker&inline", () => ({
   default: SilentWorker,
 }));
 
-import { BackSide, FrontSide, type Material } from "three";
+import { CustomBlending, DoubleSide, FrontSide, type Material } from "three";
 
 import { isChunkMaterial } from "./chunk-materials";
 import { defaultOrderIndependentTransparencyOptions } from "./order-independent-transparency";
@@ -352,7 +352,7 @@ describe("glass panes on: a glass bucket draws split", () => {
     expect(own.userData.skipShadow).toBe(false);
   });
 
-  it("draws a volume's front faces only, and hands its back faces to the volume pass", async () => {
+  it("draws a volume's front faces only, and hands its faces to the volume pass", async () => {
     const world = new World({
       orderIndependentTransparency: defaultOrderIndependentTransparencyOptions,
       renderEffects: { glass: true },
@@ -374,19 +374,27 @@ describe("glass panes on: a glass bucket draws split", () => {
     expect(ice.glassOpticsB.w).toBeCloseTo(0.5);
     expect(ice.glassOpticsC.x).toBeCloseTo(0.3);
     expect(glass.glassOpticsB.z).toBe(0);
-    const exitOf = (material: Material) =>
+    const thicknessOf = (material: Material) =>
       (
         world as unknown as {
-          glassVolumeExitForkOf(material: Material): Material | null;
+          glassVolumeThicknessForkOf(material: Material): Material | null;
         }
-      ).glassVolumeExitForkOf(material);
-    const exit = exitOf(ice);
-    expect(exit?.side).toBe(BackSide);
-    expect(exit?.depthWrite).toBe(true);
-    expect(exitOf(ice)).toBe(exit);
+      ).glassVolumeThicknessForkOf(material);
+    const thickness = thicknessOf(ice);
+    // Both faces, adding into the glass layer's alpha, tested against the
+    // scene's depth and never writing it.
+    expect(thickness?.side).toBe(DoubleSide);
+    expect(thickness?.depthWrite).toBe(false);
+    expect(thickness?.depthTest).toBe(true);
+    expect(thickness?.blending).toBe(CustomBlending);
+    expect(thicknessOf(ice)).toBe(thickness);
+    if (thickness && isChunkMaterial(thickness)) {
+      expect(thickness.chunkOptions.thickness).toBe(true);
+      expect(thickness.isGlass).toBe(false);
+    }
     // A pane is no volume; with glass off, nothing is.
-    expect(exitOf(glass)).toBeNull();
+    expect(thicknessOf(glass)).toBeNull();
     world.setRenderEffects({ glass: false });
-    expect(exitOf(ice)).toBeNull();
+    expect(thicknessOf(ice)).toBeNull();
   });
 });

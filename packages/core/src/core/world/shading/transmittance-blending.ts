@@ -52,3 +52,32 @@ export function applyTransmittanceBlending(
 export function faceTransmittance(block: number) {
   return Math.sqrt(Math.min(Math.max(block, 0), 1));
 }
+
+/**
+ * How a glass volume's thickness fork (`ChunkMaterial` with `thickness`)
+ * draws into the camera's glass layer, after the panes' transmittance:
+ *
+ * - colour kept as it is (src factor zero, dst factor one);
+ * - alpha added (each face's signed view depth: a front face's negated),
+ *   so per pixel the layer holds the view's path through the solids;
+ * - tested against the scene's depth (a face behind a wall adds nothing),
+ *   never written; both faces drawn.
+ *
+ * The layer clears its alpha to 0 for it (the panes' transmittance keeps
+ * the nearest of their alphas, so it stays 0 under them).
+ */
+export function applyThicknessBlending(material: Material) {
+  material.transparent = false;
+  material.depthWrite = false;
+  material.depthTest = true;
+  material.colorWrite = true;
+  material.side = DoubleSide;
+  material.blending = CustomBlending;
+  material.blendEquation = AddEquation;
+  material.blendSrc = ZeroFactor;
+  material.blendDst = OneFactor;
+  material.blendEquationAlpha = AddEquation;
+  material.blendSrcAlpha = OneFactor;
+  material.blendDstAlpha = OneFactor;
+  return material;
+}

@@ -15,7 +15,7 @@ The lighting engine upgrade: coloured light through glass, leaves and water (tra
 | Half-float frame + tone map | `EffectComposer({ frameBufferType: HalfFloatType })` + `ToneMapEffect` | twice the frame's bandwidth |
 | Translucent foliage (experimental, in no preset) | `renderEffects.foliage` | a few operations per lit cutout fragment, in a program built only while it is on |
 | Glass depth (experimental, in no preset) | `renderEffects.glassDepth` (with `glass`) | a ray-box exit and a `pow` per glass pixel, in a branch of the glass pane program |
-| Solid glass: ice (experimental, with `glass`) | `GlassOptics.volume` (`veins`, `glow`) on a block declared glass | for blocks declared so, while glass is on: one depth-only redraw of their back faces per frame into a scene-sized float depth, and per pixel of them a depth read, two noise reads and an `exp` |
+| Solid glass: ice (experimental, with `glass`) | `GlassOptics.volume` (`veins`, `glow`) on a block declared glass | for blocks declared so, while glass is on: one redraw of their faces per frame into the glass layer's alpha (which turns half float), and per pixel of them two noise reads and an `exp` |
 | Smooth water (experimental, in no preset) | `renderEffects.smoothWater` | its own fluid program: three ripple reads at one isotropic level per water pixel, as the stepped water reads them |
 | Smooth light on see-through blocks | `BlockBuilder::smooth_light`, or a world's `BlockOverride` | none per frame: per-corner light averaged while meshing (a dense leaf section meshes about 2x slower) |
 | Fixture shadows (experimental, in no preset; no visible effect yet, see below) | `renderEffects.fixtureShadows` + a light profile's `fixtureShadow` | a fixture light's six faces redraw when it turns; eight more shadow taps per pixel that light reaches |
@@ -111,11 +111,11 @@ world.setBlockGlass("Ice", {
 });
 ```
 
-- It draws only its front faces. Before the blended layers accumulate, the order-independent transparency draws the volumes' back faces again, depth only, into a depth of their own: per pixel the nearest back face, where the view's path through the solid ends. A pixel with no back face in front of the scene keeps its block's own path.
+- It draws only its front faces. Before the blended layers accumulate, the order-independent transparency draws the volumes' faces again into the alpha of the glass layer (the panes' transmittance, now half float): each face adds its view depth, a face turned toward the camera its negative, so per pixel the alpha is the view's path through every solid of glass in front of the scene (faces behind the scene are depth-tested out). A pixel whose sum is no thickness keeps its block's own path.
 - Beer-Lambert over that path: `exp(-volume * path)` of what lies behind comes through, the rest scatters as the face's own lit colour (so a lantern beside it lights it warm), and its hue absorbs a little per block. A thin edge stays clear, a pillar reads milky and solid.
 - `veins` (0..1) adds ridges of world-space Perlin noise read halfway along the way in, which scatter a little more: no per-block repeat. `glow` (0..1) brightens grazing rims.
 
-Every default is 0 (a pane, as before), and it draws only while `renderEffects.glass` is on. Faces between two blocks of one kind are culled as for any see-through block that is not standalone. The glass programs sit at 16 sampled textures with the volume's depth: WebGPU's limit.
+Every default is 0 (a pane, as before), and it draws only while `renderEffects.glass` is on. Faces between two blocks of one kind are culled as for any see-through block that is not standalone. The glass programs already sit at WebGPU's limit of 16 sampled textures, so the thickness rides in a texture they read anyway: a depth texture of its own made them 17, and nothing drew.
 
 ## Translucent Sun Shadows
 

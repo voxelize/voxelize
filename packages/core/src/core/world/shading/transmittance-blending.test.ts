@@ -15,6 +15,7 @@ import {
 import { describe, expect, it } from "vitest";
 
 import {
+  applyThicknessBlending,
   applyTransmittanceBlending,
   faceTransmittance,
 } from "./transmittance-blending";
@@ -116,5 +117,25 @@ describe("the translucent caster layer's blending", () => {
   it("stops the light at a solid texel, whatever lies before it", () => {
     const [r, g, b] = castBlock(caster, castBlock(caster, CLEARED, YELLOW, 0.3), [0, 0, 0], 0.5);
     expect([r, g, b]).toEqual([0, 0, 0]);
+  });
+});
+
+describe("a glass volume's thickness", () => {
+  it("adds its faces' signed depths into the layer's alpha and leaves its colour", () => {
+    const material = applyThicknessBlending(new MeshBasicNodeMaterial());
+    expect(material.side).toBe(DoubleSide);
+    expect(material.depthWrite).toBe(false);
+    expect(material.depthTest).toBe(true);
+    // The panes' transmittance first (green through, alpha kept at 0), then
+    // a pillar's front face at 20 blocks and its back face at 22.
+    let pixel: Rgba = [0.2, 0.9, 0.3, 0];
+    pixel = blend(material, pixel, [0, 0, 0, -20]);
+    pixel = blend(material, pixel, [0, 0, 0, 22]);
+    expect(pixel.slice(0, 3)).toEqual([0.2, 0.9, 0.3]);
+    expect(pixel[3]).toBeCloseTo(2);
+    // Two pillars in a row: their thicknesses add, in any order.
+    pixel = blend(material, pixel, [0, 0, 0, 31]);
+    pixel = blend(material, pixel, [0, 0, 0, -30]);
+    expect(pixel[3]).toBeCloseTo(3);
   });
 });

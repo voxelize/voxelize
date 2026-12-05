@@ -362,14 +362,14 @@ export function glassPane(i: GlassPaneInputs): {
     perspectiveDepthToViewZ(depth, c.waterDepthClip.x, c.waterDepthClip.y);
 
   // A volume (`GlassOptics.volume`): the face of a solid of its kind, seen
-  // from its front only. Its back faces are drawn into the volume's exit
-  // depth (`glassVolumeExit`), so the view's path through the whole solid
-  // runs from this face to the nearest of them behind the pixel (or to the
-  // scene, if that is nearer). Beer-Lambert over that path: what lies
-  // behind comes through `exp(-volume * path)`, the rest is scattered as
-  // the solid's own lit colour (`frost`), and its hue absorbs a little per
-  // block. Faint veins of world-space noise, read halfway along the way
-  // in, scatter more; nothing repeats block by block.
+  // from its front only. Before the blended layers, its faces add their
+  // signed view depths into the glass layer's alpha (the volume pass), so
+  // per pixel that alpha is the view's path through the solids in front of
+  // the scene. Beer-Lambert over that path: what lies behind comes through
+  // `exp(-volume * path)`, the rest is scattered as the solid's own lit
+  // colour (`frost`), and its hue absorbs a little per block. Faint veins
+  // of world-space noise, read halfway along the way in, scatter more;
+  // nothing repeats block by block.
   const volume = i.opticsB.z;
   const isVolume = volume.greaterThan(0);
   If(isVolume, () => {
@@ -377,20 +377,14 @@ export function glassPane(i: GlassPaneInputs): {
       "glassVolumePath",
     );
     If(c.glassVolumeReady.greaterThan(0.5), () => {
-      const exitZ = toZ(c.glassVolumeExit.sample(screenUv).level(float(0)).r);
-      const sceneZ = select(
-        c.sceneDepthReady.greaterThan(0.5),
-        toZ(c.sceneDepth.sample(screenUv).level(float(0)).r),
-        float(1e9),
-      );
-      // View-axis depths to a distance along this pixel's ray. Only a back
-      // face before the scene ends the path; a pixel with none (the solid
-      // pressed against the scene, or a silhouette's last texel the back
-      // faces missed) keeps its block's own path, never the way to the
-      // scene behind (a bright rim of milk along every outline).
+      // View-axis depths to a distance along this pixel's ray. A pixel
+      // whose sum is not a thickness (its back face hidden by the scene, a
+      // solid pressed against it, a silhouette's last texel) keeps its
+      // block's own path.
+      const thickness = c.glassLayer.sample(screenUv).level(float(0)).a;
       const alongRay = length(toCamera).div(max(i.viewDepth, 1e-3));
-      If(exitZ.lessThan(sceneZ), () => {
-        path.assign(exitZ.sub(i.viewDepth).mul(alongRay));
+      If(thickness.greaterThan(GLASS.volumePathMin), () => {
+        path.assign(thickness.mul(alongRay));
       });
     });
     path.assign(clamp(path, GLASS.volumePathMin, GLASS.volumePathMax));

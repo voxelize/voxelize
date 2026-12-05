@@ -14,7 +14,6 @@ import {
 import { raycast } from "@voxelize/raycast";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import {
-  BackSide,
   Box3,
   BatchedMesh,
   BufferAttribute,
@@ -227,7 +226,10 @@ import {
   isVolumeGlass,
   meanGlassTexel,
 } from "./shading/glass";
-import { applyTransmittanceBlending } from "./shading/transmittance-blending";
+import {
+  applyThicknessBlending,
+  applyTransmittanceBlending,
+} from "./shading/transmittance-blending";
 import {
   applyFoliageVariant,
   applySmoothWaterVariant,
@@ -1098,8 +1100,11 @@ export class World<T = any> extends Scene implements NetIntercept {
   private readonly transmittanceForks = new WeakMap<Material, Material>();
   /** Each glass material's fork for the camera's glass layer. */
   private readonly glassLayerForks = new WeakMap<Material, Material>();
-  /** Each volume glass material's exit fork (`volumeExitOf`). */
-  private readonly glassVolumeExitForks = new WeakMap<Material, Material>();
+  /** Each volume glass material's thickness fork (`volumeThicknessOf`). */
+  private readonly glassVolumeThicknessForks = new WeakMap<
+    Material,
+    Material
+  >();
   /**
    * See-through blocks declared glass that dim the light through them
    * (`lightAttenuation` above 0, not standalone): they keep their own
@@ -1862,26 +1867,24 @@ export class World<T = any> extends Scene implements NetIntercept {
   }
 
   /**
-   * A volume glass material's exit fork (`GlassOptics.volume`): its back
-   * faces, depth only, for the order-independent transparency's volume
-   * pass. Null for anything else, and while glass is off.
+   * A volume glass material's thickness fork (`GlassOptics.volume`): each
+   * face's signed view depth added into the glass layer's alpha, for the
+   * order-independent transparency's volume pass. Null for anything else,
+   * and while glass is off.
    */
-  private glassVolumeExitForkOf(material: Material): Material | null {
+  private glassVolumeThicknessForkOf(material: Material): Material | null {
     if (!this.renderEffectsState.glass) return null;
     if (!isChunkMaterial(material) || !material.isGlass) return null;
     if (material.glassOpticsB.z <= 0) return null;
-    let fork = this.glassVolumeExitForks.get(material) as
+    let fork = this.glassVolumeThicknessForks.get(material) as
       | ChunkMaterial
       | undefined;
     if (!fork) {
       fork = material.fork();
-      fork.setVariant({ depthOnly: true, glass: false });
-      fork.name = `${material.name || "glass"} (volume exit)`;
-      fork.side = BackSide;
-      fork.transparent = false;
-      fork.depthWrite = true;
-      fork.depthTest = true;
-      this.glassVolumeExitForks.set(material, fork);
+      fork.setVariant({ thickness: true, glass: false });
+      fork.name = `${material.name || "glass"} (volume thickness)`;
+      applyThicknessBlending(fork);
+      this.glassVolumeThicknessForks.set(material, fork);
     }
     return fork;
   }
@@ -9629,13 +9632,12 @@ export class World<T = any> extends Scene implements NetIntercept {
           uniforms.glassLayer.value = layer ?? placeholderTexture("color");
           uniforms.glassLayerReady.value = layer ? 1 : 0;
         },
-        // A solid drawn as glass (ice): its back faces' depth ends the
-        // view's path through it.
-        volumeExitOf: (material) => this.glassVolumeExitForkOf(material),
-        onVolumeExit: (depth) => {
-          const uniforms = this.chunkRenderer.uniforms;
-          uniforms.glassVolumeExit.value = depth ?? placeholderTexture("depth");
-          uniforms.glassVolumeReady.value = depth ? 1 : 0;
+        // A solid drawn as glass (ice): its faces' signed depths add up,
+        // in the glass layer's alpha, to the view's path through it.
+        volumeThicknessOf: (material) =>
+          this.glassVolumeThicknessForkOf(material),
+        onVolumeThickness: (isDrawn) => {
+          this.chunkRenderer.uniforms.glassVolumeReady.value = isDrawn ? 1 : 0;
         },
         separator: {
           depth: () => this.waterDepth.depthTexture,
