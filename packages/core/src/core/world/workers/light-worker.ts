@@ -414,12 +414,16 @@ function floodLight(
         nBlock,
         nRotation,
       );
-      const nextLevel = LightUtils.floodLightNextLevel(
-        isSunlight,
-        nBlock.lightAttenuation,
-        oy,
-        level,
-        maxLightLevel,
+      const nextLevel = LightUtils.filteredLightLevel(
+        LightUtils.floodLightNextLevel(
+          isSunlight,
+          nBlock.lightAttenuation,
+          oy,
+          level,
+          maxLightLevel,
+        ),
+        nBlock.lightFilter,
+        color,
       );
 
       if (nextLevel <= 0) {

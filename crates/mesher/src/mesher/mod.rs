@@ -14,6 +14,8 @@ mod pack;
 mod space;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod transparency_tests;
 mod tufts;
 mod types;
 mod vertex_light;

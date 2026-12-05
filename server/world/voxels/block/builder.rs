@@ -53,6 +53,7 @@ pub struct BlockBuilder {
     is_entity: bool,
     default_entity_json: Option<String>,
     light_attenuation: u8,
+    light_filter: [u8; 3],
     emissive: f32,
     stage_tint_mask: u32,
     regional_tint: bool,
@@ -482,6 +483,14 @@ impl BlockBuilder {
     /// Use `1` for leaves-scale filtering, `2` for water.
     pub fn light_attenuation(mut self, light_attenuation: u8) -> Self {
         self.light_attenuation = light_attenuation;
+        self
+    }
+
+    /// Coloured-light filter: block-light levels taken off each torch-light
+    /// channel `[red, green, blue]` on entering this block (see
+    /// [`Block::light_filter`]). Default `[0, 0, 0]`.
+    pub fn light_filter(mut self, light_filter: [u8; 3]) -> Self {
+        self.light_filter = light_filter;
         self
     }
 
@@ -984,6 +993,7 @@ impl BlockBuilder {
                 self.is_nz_transparent,
             ],
             light_attenuation: self.light_attenuation,
+            light_filter: self.light_filter,
             is_dynamic: self.dynamic_fn.is_some()
                 || self.dynamic_patterns.is_some()
                 || self.branch.is_some()

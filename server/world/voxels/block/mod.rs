@@ -5,6 +5,7 @@ mod builder;
 mod connected_parity_tests;
 mod coupled;
 mod faces;
+mod overrides;
 mod rules;
 #[cfg(test)]
 mod stage_faces_parity_tests;
@@ -20,6 +21,7 @@ use crate::{BlockUtils, LightColor, Registry, Vec3, VoxelAccess, VoxelUpdate, AA
 pub use builder::*;
 pub use coupled::*;
 pub use faces::*;
+pub use overrides::*;
 pub use rules::*;
 
 pub use voxelize_core::{
@@ -196,6 +198,16 @@ pub struct Block {
     /// Transmission per unit is ≈ e^(-0.143) (222/256).
     #[serde(default)]
     pub light_attenuation: u8,
+
+    /// Coloured-light filter: block-light levels taken off each torch-light
+    /// channel (red, green, blue) on entering this block, on top of the
+    /// usual step. A stained pane removes the channels it does not pass, so a
+    /// torch behind amber glass lights the far side amber, and light through
+    /// amber then azure keeps only green (a level taken off is a factor of
+    /// light let through, so filters in a row multiply). Sunlight, one
+    /// channel, is untouched. `[0, 0, 0]` (the default) filters nothing.
+    #[serde(default)]
+    pub light_filter: [u8; 3],
 
     pub is_entity: bool,
 

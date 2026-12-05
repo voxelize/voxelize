@@ -129,6 +129,13 @@ import {
 } from "./chunk-geometry-merge";
 import { ChunkIdReplacementReport } from "./chunk-id-replacements";
 import {
+  applyBlockOverrides,
+  BLOCK_OVERRIDES_INIT_KEY,
+  type BlockOverride,
+  blockOverridesKey,
+  readBlockOverrides,
+} from "./block-overrides";
+import {
   ChunkMaterial,
   SEE_THROUGH_ALPHA_TEST,
   SHARED_CUTOUT_CUBE_MATERIAL_KEY,
@@ -327,6 +334,7 @@ import { WorldOptions, defaultWorldClientOptions } from "./world-options";
 export * from "./biome-tint";
 export * from "./block";
 export * from "./block-animations";
+export * from "./block-overrides";
 export * from "./branch";
 export * from "./chunk";
 export * from "./chunk-materials";
@@ -1064,6 +1072,15 @@ export class World<T = any> extends Scene implements NetIntercept {
   private bucketBlocks: Map<string, Block[]> | null = null;
   /** Blocks declared glass, by name or id (`setBlockGlass`). */
   private readonly glassDeclarations = new Map<string | number, GlassOptics>();
+
+  /**
+   * This world's changes to the server's blocks ({@link setBlockOverrides}):
+   * declared by a host that preloads the registry, or taken from the INIT.
+   */
+  private blockOverrides: BlockOverride[] = [];
+
+  /** The overrides the loaded registry carries, by content; null before load. */
+  private appliedBlockOverridesKey: string | null = null;
   /** The optional effects on now (`setRenderEffects`). */
   private renderEffectsState: WorldRenderEffects = {
     ...DEFAULT_WORLD_RENDER_EFFECTS,
@@ -1624,6 +1641,38 @@ export class World<T = any> extends Scene implements NetIntercept {
   }
 
   /**
+   * Declares this world's block overrides ({@link BlockOverride}) before the
+   * registry loads. The server sends a world's overrides in its INIT and a
+   * world that loads its registry from the INIT takes them from there, so
+   * only a host that preloads the registry ({@link preloadRegistry}) for a
+   * world with overrides declares them, the same list the server's world
+   * declares: a preloaded registry whose overrides differ from the INIT's
+   * cannot be used (the world emits `world-definition-changed` and throws,
+   * as for another registry).
+   *
+   * @example
+   * ```ts
+   * world.setBlockOverrides([
+   *   { name: "Ice", isSeeThrough: true, isOpaque: false, isTransparent: [true, true, true, true, true, true] },
+   * ]);
+   * await world.preloadRegistry(blocks, digest);
+   * ```
+   */
+  setBlockOverrides(overrides: readonly BlockOverride[]) {
+    if (this.isRegistryLoaded || this.registryPreload) {
+      throw new Error(
+        "Block overrides must be declared before the block registry loads.",
+      );
+    }
+    this.blockOverrides = [...overrides];
+  }
+
+  /** The block overrides the loaded registry carries. */
+  get appliedBlockOverrides(): readonly BlockOverride[] {
+    return this.appliedBlockOverridesKey === null ? [] : this.blockOverrides;
+  }
+
+  /**
    * Draws a see-through block as glass: while the blended layers accumulate
    * ({@link WorldClientOptions.orderIndependentTransparency}), each face seen
    * from the front refracts the scene behind it as a slab of the glass would,
@@ -1718,6 +1767,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     const wasGlass = this.renderEffectsState.glass;
     this.renderEffectsState = { ...this.renderEffectsState, ...effects };
     const { glass, translucentShadows } = this.renderEffectsState;
+
     if (glass !== wasGlass && this.glassDeclarations.size > 0) {
       // A glass bucket draws a blended layer only while panes are on.
       this.bucketTexelClasses.clear();
@@ -6222,6 +6272,24 @@ export class World<T = any> extends Scene implements NetIntercept {
     );
   }
 
+  /**
+   * A preloaded registry was loaded with the overrides the host declared;
+   * the INIT names the world's. Different lists cannot be mixed: the
+   * materials and the workers already hold the declared blocks.
+   */
+  private claimPreloadedBlockOverrides(serverOverrides: BlockOverride[]) {
+    const previous = this.appliedBlockOverridesKey ?? blockOverridesKey([]);
+    const next = blockOverridesKey(serverOverrides);
+    if (previous === next) return;
+    this.emitChunkEvent("world-definition-changed", {
+      previous: `block-overrides:${previous}`,
+      next: `block-overrides:${next}`,
+    });
+    throw new Error(
+      "The INIT names block overrides the preloaded registry was not loaded with; declare the world's list with setBlockOverrides before preloadRegistry",
+    );
+  }
+
   /** Re-quantize the preloaded chunk materials when the INIT's chunk shape
    * turned out to differ from the one they were made for. */
   private requantizePreloadedMaterials(positionUnits: number) {
@@ -6314,6 +6382,21 @@ export class World<T = any> extends Scene implements NetIntercept {
       this.registry.nameMap.set(lowerName, id);
       this.registry.idMap.set(id, lowerName);
     });
+
+    // The world's own changes to the server's blocks, on copies (the
+    // objects above may be shared with a preloaded or cached registry).
+    if (this.blockOverrides.length > 0) {
+      const { unknown } = applyBlockOverrides(
+        this.registry,
+        this.blockOverrides,
+      );
+      if (unknown.length > 0) {
+        console.warn(
+          `[block overrides] no block named ${unknown.map((name) => `"${name}"`).join(", ")}; left out`,
+        );
+      }
+    }
+    this.appliedBlockOverridesKey = blockOverridesKey(this.blockOverrides);
   }
 
   /**
@@ -6354,8 +6437,26 @@ export class World<T = any> extends Scene implements NetIntercept {
 
     // Loading the block registry, unless it was preloaded from the very
     // registry this INIT names (see preloadRegistry).
+    const serverOverrides = readBlockOverrides(
+      extra[BLOCK_OVERRIDES_INIT_KEY],
+    );
     const preloaded = this.claimPreloadedRegistry(blocks, extra);
-    if (!preloaded) this.loadBlockRegistry(blocks);
+    if (preloaded) {
+      this.claimPreloadedBlockOverrides(serverOverrides);
+    } else {
+      // The server's list is the world's: a remesh here must match its mesh.
+      if (
+        this.blockOverrides.length > 0 &&
+        blockOverridesKey(this.blockOverrides) !==
+          blockOverridesKey(serverOverrides)
+      ) {
+        console.warn(
+          "[block overrides] the declared overrides differ from the server's; the server's apply",
+        );
+      }
+      this.blockOverrides = serverOverrides;
+      this.loadBlockRegistry(blocks);
+    }
 
     // Loading the options
     this.options = {

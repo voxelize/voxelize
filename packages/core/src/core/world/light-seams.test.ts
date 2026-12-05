@@ -37,6 +37,9 @@ const TORCH = 2;
 const DIM_LAMP = 3;
 const SWITCH_LAMP = 4;
 const WARM_LAMP = 5;
+const AMBER_PANE = 7;
+const AZURE_PANE = 8;
+const WHITE_LAMP = 9;
 
 const TORCH_LEVEL = 15;
 const DIM_LEVEL = 6;
@@ -131,6 +134,11 @@ const BLOCKS: Block[] = [
   lamp(DIM_LAMP, "Dim Lamp", DIM_LEVEL, DIM_LEVEL, DIM_LEVEL),
   switchLamp(),
   lamp(WARM_LAMP, "Warm Lamp", 12, 7, 2),
+  // Stained panes that take levels off red, green and blue (lightFilter),
+  // as the server's `lights_tests.rs` declares them.
+  block(AMBER_PANE, "Amber Pane", { lightFilter: [0, 2, 8] }),
+  block(AZURE_PANE, "Azure Pane", { lightFilter: [8, 3, 0] }),
+  lamp(WHITE_LAMP, "White Lamp", 15, 15, 15),
 ];
 
 const registry = new Registry();
@@ -595,6 +603,77 @@ describe("client relight across job boxes and chunk borders", () => {
     // chunks within reach of a lamp, copied once per edit.
     expect(world.boxChunksPerJob).toBe(6 * 35);
     expect(world.snapshotChunksCopied).toBeLessThan(2 * 35);
+  });
+});
+
+/**
+ * A stone wall across the whole world at `x` but for `windows`: light from
+ * one side reaches the other only through them (mirrors the server's
+ * `wall_with_windows`).
+ */
+const wallWithWindows = (
+  x: number,
+  windows: { voxel: Coords3; id: number }[],
+) => {
+  const edits: { voxel: Coords3; id: number }[] = [];
+  const [minCX, minCZ] = VOLUME_OPTIONS.minChunk;
+  const [maxCX, maxCZ] = VOLUME_OPTIONS.maxChunk;
+  for (let y = Y; y < CHUNK_OPTIONS.maxHeight; y++) {
+    for (let z = minCZ * 16; z < (maxCZ + 1) * 16; z++) {
+      if (windows.some(({ voxel }) => voxel[0] === x && voxel[1] === y && voxel[2] === z)) {
+        continue;
+      }
+      edits.push({ voxel: [x, y, z], id: STONE });
+    }
+  }
+  void minCX;
+  void maxCX;
+  return [...edits, ...windows];
+};
+
+const rgbAt = (world: ClientWorld, voxel: Coords3) =>
+  COLORS.map((color) => world.getTorchLightAt(...voxel, color));
+
+describe("coloured light through stained panes (lightFilter)", () => {
+  it("a stained pane filters torchlight channel by channel, as the server does", () => {
+    const world = new ClientWorld();
+    world.edit(wallWithWindows(2, [{ voxel: [2, Y, 0], id: AMBER_PANE }]));
+    world.edit([{ voxel: [0, Y, 0], id: WHITE_LAMP }]);
+    expect(rgbAt(world, [1, Y, 0])).toEqual([14, 14, 14]);
+    expect(rgbAt(world, [2, Y, 0])).toEqual([13, 11, 5]);
+    expect(rgbAt(world, [3, Y, 0])).toEqual([12, 10, 4]);
+    expectNoSeams(world);
+  });
+
+  it("torchlight through amber and azure comes out green in either order", () => {
+    const seen: number[][] = [];
+    for (const [first, second] of [
+      [AMBER_PANE, AZURE_PANE],
+      [AZURE_PANE, AMBER_PANE],
+    ]) {
+      const world = new ClientWorld();
+      world.edit(wallWithWindows(2, [{ voxel: [2, Y, 0], id: first }]));
+      world.edit(wallWithWindows(3, [{ voxel: [3, Y, 0], id: second }]));
+      world.edit([{ voxel: [0, Y, 0], id: WHITE_LAMP }]);
+      const [r, g, b] = rgbAt(world, [4, Y, 0]);
+      expect(g).toBeGreaterThan(r);
+      expect(g).toBeGreaterThan(b);
+      expectNoSeams(world);
+      seen.push([r, g, b]);
+    }
+    expect(seen[0]).toEqual(seen[1]);
+  });
+
+  it("swapping a pane for another colour relights like a fresh flood", () => {
+    const world = new ClientWorld();
+    world.edit(wallWithWindows(2, [{ voxel: [2, Y, 0], id: AMBER_PANE }]));
+    world.edit([{ voxel: [0, Y, 0], id: WHITE_LAMP }]);
+    world.edit([{ voxel: [2, Y, 0], id: AZURE_PANE }]);
+    expect(rgbAt(world, [3, Y, 0])).toEqual([4, 9, 12]);
+    expectNoSeams(world);
+    world.edit([{ voxel: [2, Y, 0], id: AIR }]);
+    expect(rgbAt(world, [3, Y, 0])).toEqual([12, 12, 12]);
+    expectNoSeams(world);
   });
 });
 

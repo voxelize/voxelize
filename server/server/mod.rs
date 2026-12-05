@@ -730,7 +730,13 @@ impl Server {
         let name = world.name.clone();
         let saving = world.config().saving;
         let save_dir = world.config().save_dir.clone();
-        let registry = self.registry.clone();
+        let mut registry = self.registry.clone();
+        if !world.block_overrides().is_empty() {
+            // The world's own changes to the server's blocks, on its copy only.
+            if let Err(error) = registry.apply_overrides(world.block_overrides()) {
+                panic!("World {name}: {error}");
+            }
+        }
         world.ecs_mut().insert(registry.clone());
         world.share_init_registry(&self.init_registry);
         world
