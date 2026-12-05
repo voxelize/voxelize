@@ -26,6 +26,11 @@ staff-only showcase world (its own PR pins this branch).
 - **Continuous water** (`renderEffects.smoothWater`, experimental, in no
   preset): no per-texel steps, no block lattice; its ripple reads are now
   isotropic (4d0d5f91e), the cost it carried on this host.
+- **Fixture-shadowed lights** (`renderEffects.fixtureShadows` + a light
+  profile's `fixtureShadow`, experimental, in no preset): a lantern's own
+  cap, bars and base occlude the light it holds (its cube faces start 0.2
+  block out instead of 0.5), with a penumbra that widens with distance;
+  shadow-mapped lights stay capped by `maxShadowedLights`.
 - **A world's own blocks** (`World::set_block_overrides`): one server, one
   registry; a world changes blocks for itself (see-through ice, a glass
   wall that draws its clear inside, filters) and its clients apply the same
