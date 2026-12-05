@@ -54,11 +54,45 @@ mesher cost of smooth light, and the one-URL GPU bench the consumer ships
 effect on a machine with a GPU. With every new flag off, frame time is
 indistinguishable from the base it is built on (ABBA sessions, this host).
 
-## Tests
+## Tests (merged with origin/main 5b6aa5466, run locally)
 
-Mesher face matrix and parity (Rust and wasm), light filters, block
-overrides, the render-effects flags (each in no preset, nothing built or
-drawn while off), smooth glass, the split for glass buckets, the warning for
-glass drawn as a cutout, the glass depth flag. `cargo check --workspace
---all-targets`, `cargo test -p voxelize-mesher`, light propagation tests,
-vitest core + postprocessing, tsc, the engine-boundary gate.
+- `cargo check --workspace --all-targets`: clean.
+- `cargo test --lib`: 550 passed, 1 ignored (fixed on the way: four parity
+  fixtures regenerated, the block JSON gained `lightFilter`/`smoothLight`;
+  a race between two physics tests sharing a process-wide toggle, present on
+  main, serialized).
+- `cargo test -p voxelize-mesher`: 143 passed, 4 ignored.
+- vitest core + postprocessing: 1490 passed (fixed on the way:
+  `texture-slot-uv`, failing on main without a consumer's three patch, and a
+  wall-clock budget test that measured the host).
+- `tsc --noEmit` core and postprocessing: clean. Engine boundary gate (and
+  its tests): clean, also under the consumer's richer denylist.
+- Not run here: `cargo test -p voxelize-gen --release` (the CI's generator
+  job; untouched by this branch).
+
+## Edge-case checklist
+
+Proof shot (the consumer PR's proof stills, 1200x780 pairs + 200% crops) or
+automated test per item; a gap is listed plainly.
+
+| case | proof | status |
+| --- | --- | --- |
+| glass next to glass of another colour | face matrix tests (`crates/mesher/src/mesher/transparency_tests.rs`, wasm `transparency-parity.test.ts`: one face kept, the lower id's, inside a chunk and across a border); the filter cubes, the prism wall | pass |
+| glass against water, ice and leaves (sorting, culling) | the same matrix (water keeps its window face against glass, loses it to ice; leaves keep theirs); the walkway, the pond tunnel, the frozen pond | pass |
+| camera inside water | the pond under the walkway (Snell window, smooth) | pass |
+| camera inside glass or leaves | no proof shot | gap |
+| several layers of transparency | the filter cubes (two cubes, four faces), the pond tunnel (glass, then water) | pass |
+| checker window casts a checker | the checker window + `crops-200/checker-floor-200.png` | pass |
+| lights inside glass | the lantern court (lanterns in stained cubes: tinted light at each foot) | pass |
+| lights under water | no proof shot | gap |
+| lanterns on the floor | the ice cave (floor lanterns) | pass (no fixture shadows yet) |
+| lanterns hanging, in alcoves; fixture-shadowed lanterns | not built | gap |
+| lights placed and broken rapidly | light-filter flood and removal tests (`server/world/generators/lights_tests.rs`, `light-seams.test.ts`); no live soak | partial |
+| chunk borders and load/unload with lights near edges | face matrix and parity across chunk borders (tests); no live load/unload proof | partial |
+| night, day, dawn | the lantern court (midnight), golden hour and noon pairs; no dawn shot | partial |
+| flowing water: waterfall into a pool | the waterfall + `crops-200/waterfall-junction-200.png` (no seam where the falling sheet meets the pool) | pass |
+| flowing water at chunk borders, on slopes, next to glass | no proof shot | gap |
+| entities and players in coloured light | no proof shot | gap |
+| low-end settings with everything off | `render-effects-world.test.ts` (every new effect off builds and draws nothing new); off vs the base: pooled frame medians 1059 vs 1068 ms | pass |
+| toggling each effect live, no reload | every perf run toggles each effect live (`setRenderEffects`), no console errors; the GPU bench does the same | pass |
+| stress scene, memory flat, no WGSL errors over minutes | not built | gap |
