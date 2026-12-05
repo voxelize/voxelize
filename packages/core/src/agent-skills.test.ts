@@ -25,6 +25,11 @@ const NON_TS_NAMES = new Set([
   "VariantMetadataSystem",
   "EntitiesMetaSystem",
   "WorldConfig",
+  "PortalEnd",
+  "PortalError",
+  "AddPortal",
+  "RemovePortal",
+  "DestroyWorld",
 ]);
 
 /// Whether `name` is an exported interface, type or class in the package

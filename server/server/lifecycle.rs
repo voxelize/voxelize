@@ -125,6 +125,14 @@ impl ConfigFingerprint {
             saving: config.saving,
         }
     }
+
+    /// Whether `other` cuts its chunks the same way: what a client needs to
+    /// draw both worlds with one set of chunk buffers.
+    pub(crate) fn has_chunk_shape_of(&self, other: &ConfigFingerprint) -> bool {
+        self.chunk_size == other.chunk_size
+            && self.sub_chunks == other.sub_chunks
+            && self.max_height == other.max_height
+    }
 }
 
 /// Server-side bookkeeping for a live world. Held alongside the world's actor
@@ -353,7 +361,7 @@ impl Server {
     pub(crate) fn world_player_count(&self, name: &str) -> usize {
         self.sessions
             .values()
-            .filter(|session| session.world.as_deref() == Some(name))
+            .filter(|session| session.is_player() && session.world.as_deref() == Some(name))
             .count()
     }
 
@@ -434,6 +442,7 @@ impl Server {
                     let mut world = World::new(&name, &config);
                     world.ecs_mut().insert(self.registry.clone());
                     world.share_init_registry(&self.init_registry);
+                    world.share_portal_directory(&self.portal_directory);
                     if let Some(rtc_senders) = &self.rtc_senders {
                         world.ecs_mut().insert(rtc_senders.clone());
                     }
@@ -574,11 +583,15 @@ impl Server {
 
         // Step 5 (server side): eject sessions bound to this world so a stale
         // reconnect can't resurrect a dead world; it takes the clean
-        // non-existent path instead.
+        // non-existent path instead. An observer's socket is kept: it goes on
+        // asking for chunks until its client hears the portal is gone, and
+        // an error for those would close a socket that client reuses.
         let before = self.sessions.len();
-        self.sessions
-            .retain(|_, session| session.world.as_deref() != Some(name));
+        self.sessions.retain(|_, session| {
+            session.world.as_deref() != Some(name) || !session.is_player()
+        });
         let ejected = before - self.sessions.len();
+        self.remove_portals_of(name);
 
         let mut entry = self.world_entries.remove(name);
         if let Some(entry) = &mut entry {

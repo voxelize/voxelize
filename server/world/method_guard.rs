@@ -128,7 +128,7 @@ impl World {
         self.reply_to_method(client_id, METHOD_REJECTED_REPLY, payload);
     }
 
-    fn reply_to_method(&mut self, client_id: &str, reply: &str, payload: Value) {
+    pub(crate) fn reply_to_method(&mut self, client_id: &str, reply: &str, payload: Value) {
         self.write_resource::<MessageQueues>().push((
             Message::new(&MessageType::Method)
                 .method(MethodProtocol {

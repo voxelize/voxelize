@@ -190,12 +190,15 @@ export class Peers<
   onMessage = (
     message: MessageProtocol<{ id: string }, T>,
     {
+      id: clientId,
       username,
       metadata,
-    }: { username: string; metadata?: Record<string, any> },
+    }: { id?: string; username: string; metadata?: Record<string, any> },
   ) => {
     this.ownUsername = username;
     this.ownMetadata = metadata;
+    // Registered after the INIT, this is how it learns which peer is its own.
+    if (!this.ownID && clientId) this.ownID = clientId;
 
     const internalOnJoin = (id: string) => {
       const peer = this.createPeer(id);
@@ -219,6 +222,15 @@ export class Peers<
         this.ownID = id;
         // A fresh server session counts from wherever it likes.
         this.lastAppliedTick.clear();
+        // INIT lists everyone in the world joined; anyone else is still here
+        // from the world this client was in before.
+        const present = new Set((message.peers ?? []).map((peer) => peer.id));
+        for (const [peerId, peer] of [...this.map]) {
+          if (present.has(peerId)) continue;
+          if (this.options.autoAddToSelf) this.remove(peer);
+          this.map.delete(peerId);
+          this.onPeerLeave?.(peerId, peer);
+        }
         break;
       }
       case "JOIN": {

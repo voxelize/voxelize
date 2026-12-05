@@ -88,6 +88,7 @@ impl World {
 
             ent
         };
+        self.place_portal_arrival(id, ent);
         let trace = sender.join_trace();
         trace.modifier_done();
         let build_started = Instant::now();
@@ -240,6 +241,10 @@ impl World {
 
     /// Remove a client from the world by endpoint.
     pub(crate) fn remove_client(&mut self, id: &str) {
+        if self.is_observer(id) {
+            self.remove_observer(id);
+            return;
+        }
         let removed = self.clients_mut().remove(id);
         self.entity_ids_mut().remove(id);
         self.write_resource::<SessionIdentities>().remove(id);

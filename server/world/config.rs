@@ -304,6 +304,16 @@ pub struct WorldConfig {
     /// and where their falloff must end.
     pub voice_range: Option<f32>,
 
+    /// How many chunks around its frame an observer watching this world
+    /// through a portal may load (see `world::portals`). Clients size the
+    /// view through the frame by it.
+    pub portal_observer_radius: usize,
+
+    /// How far, in blocks, a player may stand from a portal's frame when it
+    /// asks to cross. The server's copy of the position trails the client by
+    /// a packet or two, so this covers a step or a moment of lag.
+    pub portal_cross_tolerance: f32,
+
     /// Opt-in deterministic fixed-step simulation. `None` (default) keeps the
     /// world on today's exact wall-clock cadence — the `Server` run_interval
     /// delivers ticks and each drives one dispatch, unchanged. `Some(..)` runs
@@ -436,6 +446,8 @@ const DEFAULT_SAVE_PRISTINE_CHUNKS: bool = false;
 const DEFAULT_COMMAND_SYMBOL: &str = "/";
 const DEFAULT_CHAT_HISTORY_CAPACITY: usize = 2000;
 const DEFAULT_CLIENT_ONLY_MESHING: bool = true;
+const DEFAULT_PORTAL_OBSERVER_RADIUS: usize = 3;
+const DEFAULT_PORTAL_CROSS_TOLERANCE: f32 = 1.5;
 const DEFAULT_ENTITY_VISIBLE_RADIUS_CHUNKS: f32 = 24.0;
 const DEFAULT_ENTITY_RELEASE_RADIUS_RATIO: f32 = 1.125;
 const DEFAULT_ENTITY_KEEP_ALIVE_INTERVAL: u64 = 60;
@@ -505,6 +517,8 @@ pub struct WorldConfigBuilder {
     entity_flush_base_bytes_per_tick: usize,
     peer_visible_radius: Option<f32>,
     voice_range: Option<f32>,
+    portal_observer_radius: usize,
+    portal_cross_tolerance: f32,
     fixed_timestep: Option<FixedStepConfig>,
     lag_comp: Option<LagCompConfig>,
 }
@@ -574,6 +588,8 @@ impl WorldConfigBuilder {
             entity_flush_base_bytes_per_tick: DEFAULT_ENTITY_FLUSH_BASE_BYTES_PER_TICK,
             peer_visible_radius: None,
             voice_range: None,
+            portal_observer_radius: DEFAULT_PORTAL_OBSERVER_RADIUS,
+            portal_cross_tolerance: DEFAULT_PORTAL_CROSS_TOLERANCE,
             fixed_timestep: None,
             lag_comp: None,
         }
@@ -951,6 +967,20 @@ impl WorldConfigBuilder {
         self
     }
 
+    /// Chunks around its frame an observer may load. Default 3. See
+    /// [`WorldConfig::portal_observer_radius`].
+    pub fn portal_observer_radius(mut self, portal_observer_radius: usize) -> Self {
+        self.portal_observer_radius = portal_observer_radius;
+        self
+    }
+
+    /// Blocks from a portal's frame a crossing is accepted within. Default
+    /// 1.5. See [`WorldConfig::portal_cross_tolerance`].
+    pub fn portal_cross_tolerance(mut self, portal_cross_tolerance: f32) -> Self {
+        self.portal_cross_tolerance = portal_cross_tolerance;
+        self
+    }
+
     /// Opt into (or out of) the deterministic fixed-step tick. `None` (default)
     /// leaves the world on today's wall-clock cadence; `Some(..)` runs the
     /// accumulator + determinism rules. Validated at [`Self::build`].
@@ -1025,6 +1055,17 @@ impl WorldConfigBuilder {
 
         if self.entity_motion_max_age_ms == 0 {
             panic!("Entity motion max age must be positive.");
+        }
+
+        if self.portal_observer_radius == 0 {
+            panic!("Portal observer radius must be at least one chunk.");
+        }
+
+        if !self.portal_cross_tolerance.is_finite() || self.portal_cross_tolerance < 0.0 {
+            panic!(
+                "Portal cross tolerance must be a finite, non-negative number of blocks, not {}.",
+                self.portal_cross_tolerance
+            );
         }
 
         for (name, ms) in [
@@ -1150,6 +1191,8 @@ impl WorldConfigBuilder {
             entity_flush_base_bytes_per_tick: self.entity_flush_base_bytes_per_tick,
             peer_visible_radius: self.peer_visible_radius,
             voice_range: self.voice_range,
+            portal_observer_radius: self.portal_observer_radius,
+            portal_cross_tolerance: self.portal_cross_tolerance,
             fixed_timestep: self.fixed_timestep,
             lag_comp: self.lag_comp,
             far_terrain: None,

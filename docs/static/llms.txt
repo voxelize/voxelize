@@ -13,6 +13,7 @@ Notes for agents:
 - [Instanced entities](https://github.com/voxelize/voxelize/blob/main/packages/core/skills/voxelize-instanced-entities/SKILL.md): creatures and many-of-a-kind animated entities with `defineSkinnedFamily`, server spawning, warmup, lighting and shadows.
 - [Entity motion](https://github.com/voxelize/voxelize/blob/main/packages/core/skills/voxelize-entity-motion/SKILL.md): stride-paced walks, server following, head look, strikes, hit flash, death, and IK feet on voxel terrain.
 - [Voice chat](https://github.com/voxelize/voxelize/blob/main/packages/core/skills/voxelize-voice-chat/SKILL.md): proximity voice relayed by the server (`voice_range`, `VoiceChat`): push-to-talk or open mic, distance falloff, per-player mute and volume, and what a UI reads to show who is speaking.
+- [Portals](https://github.com/voxelize/voxelize/blob/main/packages/core/skills/voxelize-portals/SKILL.md): see-through portals between two worlds of one server (`Server::add_portal`, `Portals`): the other world drawn live through the frame with its players seen and heard, and walked through without a loading screen.
 
 ## Tutorials
 
@@ -31,6 +32,7 @@ Notes for agents:
 - [Custom peers](https://docs.voxelize.io/wiki/entities/custom-peers)
 - [Metadata processing](https://docs.voxelize.io/wiki/networking/metadata-processing)
 - [Calling methods](https://docs.voxelize.io/wiki/networking/calling-methods)
+- [Portals](https://docs.voxelize.io/wiki/networking/portals)
 - [Block registry](https://docs.voxelize.io/wiki/blocks/block-registry)
 - [Block textures](https://docs.voxelize.io/wiki/blocks/block-textures)
 

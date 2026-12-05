@@ -9,7 +9,10 @@
 //! settings.
 #[path = "../server/registry.rs"]
 mod registry;
+// Shared with the demo, which serves every world in it; the viewer serves
+// only some, so the demo's build is the one that reports dead code here.
 #[path = "../server/worlds/mod.rs"]
+#[allow(dead_code)]
 mod worlds;
 
 use voxelize::viewer::{capture_world, read_launch, serve_viewer_stdio, PipelineSource};
