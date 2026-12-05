@@ -69,12 +69,13 @@ const SHADOW_NEAR = 0.5;
 /**
  * The near plane of a fixture-shadowed light (`fixtureShadow`, while the
  * world's `renderEffects.fixtureShadows` is on): just outside a lantern's
- * glowing core, so the core (inside it) is not drawn and the cap, the bars
- * and the base (outside it) are, and occlude the light they hold. The
+ * glowing core, so the core (each of its faces within this distance of the
+ * emitter origin along the face's axis) is not drawn, and the cap, the
+ * bars and the base beyond it are, and occlude the light they hold. The
  * shading takes a near plane under `SHADOW_NEAR` as a fixture's and widens
  * its penumbra.
  */
-export const FIXTURE_SHADOW_NEAR = 0.16;
+export const FIXTURE_SHADOW_NEAR = 0.2;
 
 /** Scratch views for the face-render camera calls; zero per-face allocation. */
 const pointViewScratch = {

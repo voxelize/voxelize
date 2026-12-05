@@ -60,11 +60,12 @@ export interface LocalLightDescriptor {
   /**
    * The light's own fixture (a lantern's cap, bars and base) occludes it:
    * its shadow maps start just outside the emitter's core
-   * (`FIXTURE_SHADOW_NEAR`) instead of half a block out, so the cap keeps
+   * (`FIXTURE_SHADOW_NEAR`, 0.2 block) instead of half a block out, so the cap keeps
    * the ceiling over a floor lantern dark and the bars stripe the pool
    * below, and its lookups take a wider penumbra (sharp by the fixture,
    * widening with distance). Needs `shadowPolicy: "shadowMap"`, a fixture
-   * whose glowing core sits within that radius of the emitter origin, and
+   * whose glowing core's faces sit within 0.2 block of the emitter origin
+   * (the anchor derived from the emissive faces), and
    * the world's `renderEffects.fixtureShadows` (experimental, in no preset).
    */
   fixtureShadow?: boolean;

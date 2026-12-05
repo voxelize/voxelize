@@ -110,7 +110,7 @@ const FIXTURE_TAPS = [
   [0, 2.6],
   [0, -2.6],
 ] as const;
-/** Near planes under this are fixture shadows (`FIXTURE_SHADOW_NEAR` is 0.16). */
+/** Near planes under this are fixture shadows (`FIXTURE_SHADOW_NEAR` is 0.2). */
 const FIXTURE_NEAR_BELOW = 0.3;
 /** The widest fixture tap, in kernel units (border clamp). */
 const FIXTURE_REACH = 2.6;
