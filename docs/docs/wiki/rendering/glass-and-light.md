@@ -16,7 +16,8 @@ The lighting engine upgrade: coloured light through glass, leaves and water (tra
 | Translucent foliage (experimental, in no preset) | `renderEffects.foliage` | a few operations per lit cutout fragment, in a program built only while it is on |
 | Glass depth (experimental, in no preset) | `renderEffects.glassDepth` (with `glass`) | a ray-box exit and a `pow` per glass pixel, in a branch of the glass pane program |
 | Smooth water (experimental, in no preset) | `renderEffects.smoothWater` | its own fluid program: three ripple reads at one isotropic level per water pixel, as the stepped water reads them |
-| Smooth light on see-through blocks | `BlockBuilder::smooth_light`, or a world's `BlockOverride` | none per frame: per-corner light averaged while meshing |
+| Smooth light on see-through blocks | `BlockBuilder::smooth_light`, or a world's `BlockOverride` | none per frame: per-corner light averaged while meshing (a dense leaf section meshes about 2x slower) |
+| Fixture shadows (experimental, in no preset) | `renderEffects.fixtureShadows` + a light profile's `fixtureShadow` | a fixture light's six faces redraw when it turns; eight more shadow taps per pixel that light reaches |
 | Coloured torchlight (light filters) | `BlockBuilder::light_filter`, or a world's `BlockOverride` | none per frame: it runs where block light already floods, per edit |
 
 ## Presets
@@ -121,6 +122,18 @@ The layer colours the **direct** sun only. Indoors (a chapel lit through its win
 The chunk shading already fits its light per fragment, so an 8-bit frame needs no tone map; a half-float one keeps the sun, its glints on glass and water, and emissive cores past white for the bloom and the shoulder.
 
 With half-float buffers, build the bloom with `new BloomEffect({ ..., isHdr: true })`. A half-float frame keeps what an 8-bit one clamps on write: a NaN (a 0/0 upstream) or an infinite texel (light past half float's 65504) would go down the bloom's mip chain and come back up over every pixel, blacking out the frame. `isHdr` makes the bloom's input finite (`finiteColor`) and caps it at 64; off, the bloom builds exactly as before.
+
+## Fixture Shadows (experimental)
+
+A shadow-mapped light (`shadowPolicy: "shadowMap"`) normally starts its cube faces half a block out, so its own model never shades it. A light whose block profile sets `fixtureShadow: true`, while `renderEffects.fixtureShadows` is on, starts them at `FIXTURE_SHADOW_NEAR` (0.2 block) instead: the glowing core inside that radius is not drawn, and the cap, bars and base beyond it occlude the light they hold. The ceiling over a floor lantern stays dark, a hanging lantern's base shades the floor under it, and its lookups take eight more taps so a bar's shadow is sharp by the lantern and widens with distance, as an area light's does. Shadow-mapped lights stay capped by `maxShadowedLights`, nearest first.
+
+```ts title="A lantern shaded by its own frame"
+world.localLights.setBlockProfile("Lantern", {
+  shadowPolicy: "shadowMap",
+  fixtureShadow: true, // its glowing core within 0.2 block of the emitter
+});
+world.setRenderEffects({ fixtureShadows: true });
+```
 
 ## Coloured Torchlight
 

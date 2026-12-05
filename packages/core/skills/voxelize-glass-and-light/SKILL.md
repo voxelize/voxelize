@@ -97,6 +97,10 @@ Pitfalls:
 
 `renderEffects.glassDepth` (with `glass`; in no preset) gives glass panes their depth: the tint deepens with the view's path through the block (Beer-Lambert from a ray-box exit: face-on keeps the tint, a side seen edge-on reads deeper), and every face mirrors a floor of sky plus a Fresnel rim toward grazing, so a glass cube's faces read apart. A branch of the glass pane program: off, nothing changes.
 
+## Fixture shadows (experimental)
+
+`renderEffects.fixtureShadows` (in no preset) lets a shadow-mapped light be shaded by its own fixture: declare `fixtureShadow: true` on its block profile (`world.localLights.setBlockProfile(name, { shadowPolicy: "shadowMap", fixtureShadow: true })`) and its cube faces start at `FIXTURE_SHADOW_NEAR` (0.2 block) instead of half a block out, so the cap, bars and base occlude it (the ceiling over a floor lantern stays dark) while the glowing core inside that radius does not; its lookups take eight more taps for a penumbra that widens with distance. Keep the core's faces within 0.2 block of the emitter origin (the anchor derived from the emissive faces), or the core shades itself. Off, every light renders and samples as before.
+
 ## Translucent sun shadows
 
 With `renderEffects.translucentShadows`, see-through meshes in the two near cascades draw into a half-resolution layer: the light their texels let through (a stained texel's colour, a frame line's grey) and their depth. Casters multiply into it, so light through a yellow pane and a blue one lands green, and lit fragments multiply the sun by it: a ruby pane lays a pink pool on the floor and clear glass casts its frame lines. The layer redraws only with its cascade (a still scene keeps it), but that redraw is real work while the sun or camera moves: keep it at `high` unless measured.

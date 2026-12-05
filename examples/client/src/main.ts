@@ -57,6 +57,10 @@ const isGlassOn =
 // no preset.
 const isFoliageOn =
   new URLSearchParams(window.location.search).get("foliage") === "1";
+// `?fixtureshadows=1`: experimental fixture shadows (a lamp declared
+// `fixtureShadow` is shaded by its own cap and base), in no preset.
+const isFixtureShadowsOn =
+  new URLSearchParams(window.location.search).get("fixtureshadows") === "1";
 
 const world = new VOXELIZE.World({
   textureUnitDimension: 8,
@@ -64,6 +68,7 @@ const world = new VOXELIZE.World({
     ...VOXELIZE.WORLD_QUALITY_PRESETS[graphicsQuality],
     glass: isGlassOn,
     foliage: isFoliageOn,
+    fixtureShadows: isFixtureShadowsOn,
   },
   // Sized for the local-lights benchmark scenes (10k registered emitters).
   localLights: { maxRegisteredLights: 12288 },
@@ -455,6 +460,10 @@ world.localLights.setBlockProfile("Ember Lamp", {
   range: 14,
   analyticShare: 0.85,
   shadowPolicy: "shadowMap",
+  // A full glowing cube: no `fixtureShadow` (its own faces, half a block
+  // out, would shade it). A caged lantern whose glowing core sits within
+  // 0.2 block of its emitter origin declares `fixtureShadow: true`, and
+  // with `?fixtureshadows=1` its cap and bars shade the light it holds.
 });
 world.localLights.setBlockProfile("Azure Lamp", {
   color: [0.3, 0.55, 1],

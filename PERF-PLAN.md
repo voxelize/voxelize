@@ -45,6 +45,7 @@ calls. Configurations:
 | `glassDepth` | glass panes + the depth pass (Beer-Lambert tint, Fresnel rim) |
 | `smoothWater` | continuous water shading |
 | `foliage` | translucent foliage |
+| `fixtureShadows` | lamps shaded by their own cap and base |
 | `all` | everything, plus lens flare and god rays |
 
 `smooth_light` is meshed in, not drawn, so it has no runtime switch: its
@@ -53,6 +54,16 @@ cost is on the CPU, in the mesher (section 4).
 **Threshold:** an effect whose GPU cost vs `off` is over about 1 ms per
 frame at 1080p on a mid-range GPU gets a cheaper path or a quality toggle
 (section 6).
+
+**Stress run (one command):** the same page with `glassbench=stress`
+(`&benchseconds=300` for five minutes) stands west of the showcase's Stress
+Yard (two big walls of mixed stained glass, a dense leaf mass, a pool a
+third under ice, a grid of lanterns), turns every effect on, starts the
+world's stress run (wanderers, a lantern lit or darkened 6 times a second)
+and samples every 10 s: frame p50/p95, GPU time, the JS heap, the
+renderer's resident textures and geometries, draw calls, and every GPU,
+shader or WGSL error on the console. It reports the series and the slopes
+per minute (a leak is a heap or texture slope).
 
 ## 2. What each effect adds per frame
 
@@ -64,6 +75,7 @@ frame at 1080p on a mid-range GPU gets a cheaper path or a quality toggle
 | glass depth (`glassDepth`) | none | per glass pixel: a ray-box exit, a `pow`, the rim term | `?glassdepth=1` |
 | smooth water (`smoothWater`) | none | per water pixel: 3 ripple-layer reads at one isotropic level (was: anisotropic gradient reads, see 5) | `?glass=1` in the Glass Garden |
 | translucent foliage (`foliage`) | none | per leaf pixel: the transmission lobe | `?foliage=1` |
+| fixture shadows (`fixtureShadows`) | none per frame: a fixture-shadowed light's six cube faces redraw once when the flag turns (and as any shadow-mapped light's do on an edit); shadow-mapped lights stay capped by `maxShadowedLights` (nearest first) | per pixel lit by a fixture light: 8 more shadow taps (12 in all) | `?fixtureshadows=1` |
 | smooth light (`smooth_light`) | none | none (per-vertex light, interpolated as before) | per block, per world |
 | tinted torchlight (`light_filter`) | none | none (voxel light, per channel) | per block |
 
