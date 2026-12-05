@@ -34,8 +34,16 @@ vi.mock("../../libs/workers/interval-worker?worker&inline", () => ({
   default: SilentWorker,
 }));
 
+import type { Material } from "three";
+
 import { isChunkMaterial } from "./chunk-materials";
+import { defaultOrderIndependentTransparencyOptions } from "./order-independent-transparency";
 import { WORLD_QUALITY_PRESETS } from "./render-effects";
+import {
+  canCutSolidTexels,
+  texelPlanOf,
+  type TexelClasses,
+} from "./see-through-texels";
 
 import { World } from "./index";
 
@@ -234,5 +242,38 @@ describe("a world's block overrides from its INIT", () => {
     await world.initialize();
     expect(world.getBlockByName("ice")?.isSeeThrough).toBe(true);
     expect(() => world.setBlockOverrides([])).toThrow();
+  });
+});
+
+describe("glass panes on: a glass bucket draws split", () => {
+  /** The plan a block's own see-through bucket draws with. */
+  const planOf = (world: World, name: string) => {
+    const internals = world as unknown as {
+      seeThroughTexelClassesOf(bucket: string, material: Material): TexelClasses;
+    };
+    const block = world.getBlockByName(name);
+    if (!block) throw new Error(`no ${name}`);
+    const bucket = `${block.id}`;
+    const base = world.chunkRenderer.materials.get(bucket);
+    if (!base) throw new Error(`no material for ${name}`);
+    const classes = internals.seeThroughTexelClassesOf(bucket, base);
+    return texelPlanOf(base, classes, canCutSolidTexels(base));
+  };
+
+  it("splits a smooth pane's bucket, whose translucent half casts the sun's coloured light", async () => {
+    const world = new World({
+      orderIndependentTransparency: defaultOrderIndependentTransparencyOptions,
+      renderEffects: { glass: true },
+    });
+    // Smooth: the pane draws its texture's mean texel, which no solid cut
+    // keeps; drawn as-is instead, its coloured light went missing in play.
+    world.setBlockGlass("Glass", { smooth: 1 });
+    world.onMessage(init(registry(), TALL) as never);
+    await world.initialize();
+    expect(planOf(world, "Glass")).toBe("split");
+
+    // Panes off: the block draws as it always did (no glass texel classes).
+    world.setRenderEffects({ glass: false });
+    expect(planOf(world, "Glass")).not.toBe("split");
   });
 });

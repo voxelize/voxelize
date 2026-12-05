@@ -1374,9 +1374,15 @@ export class World<T = any> extends Scene implements NetIntercept {
         this.glassOpticsOf(block)
       ) {
         classes.translucent = true;
-        // A smooth pane draws its mean texel: every texel blends, none is
-        // a solid lead node drawn with the depth writers.
-        if ((this.glassOpticsOf(block)?.smooth ?? 0) > 0.5) continue;
+        // A glass bucket always splits (solid texels with the depth
+        // writers, translucent ones blended), whatever its texture holds:
+        // drawn as-is (one blended draw), in play its panes went missing
+        // from the sun's translucent layer, so smooth stained glass threw
+        // no coloured light; the split's translucent half casts. The solid
+        // half of a smooth pane draws nothing (its mean texel never
+        // reaches the solid cut), nor does that of a texture with no
+        // solid texel.
+        classes.solid = true;
       }
       for (const face of everyFaceOf(block)) {
         if (isOwnTextureFace(face)) continue;
