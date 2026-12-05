@@ -202,8 +202,19 @@ export function textureSlot(kind: TextureSlotKind, initial?: Texture | null) {
   // A slot's textures are data and atlases, never offset or repeated: with
   // three's default every sample of it would transform its uv by the
   // texture matrix, a mat3 uniform rewritten per draw (seven or more per
-  // chunk draw). Samples keep this (three patch: `TextureNode.clone`).
+  // chunk draw). Its samples are clones (`sample`, `load`), and three's
+  // `TextureNode.clone` drops the flag, so every clone carries it on here
+  // (a host whose three is patched to keep it loses nothing).
+  return withoutTextureMatrix(node);
+}
+
+/** Turns off `node`'s texture matrix, and that of every clone made of it. */
+function withoutTextureMatrix<T extends { updateMatrix: boolean; clone(): T }>(
+  node: T,
+): T {
   node.updateMatrix = false;
+  const clone = node.clone.bind(node);
+  node.clone = () => withoutTextureMatrix(clone());
   return node;
 }
 
