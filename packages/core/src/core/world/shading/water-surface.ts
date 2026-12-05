@@ -13,6 +13,7 @@ import {
   frontFacing,
   If,
   length,
+  log2,
   mat2,
   max,
   min,
@@ -298,8 +299,27 @@ export function waterSurface(deps: WaterSurfaceDeps) {
       flowCrest.assign(flowWave.mul(min(length(v.fluidFlow), 1)));
 
       const slopeSum = vec2(0).toVar();
+      // Smooth water reads each ripple layer at one isotropic level: with
+      // its continuous uv the gradients are real, and a gradient read of
+      // this anisotropic map (`surfaceNormalTexture.anisotropy`) takes up
+      // to that many trilinear taps per layer on every grazing pixel, where
+      // the stepped water's texel-constant uv reads one bilinear tap. The
+      // bump fades toward grazing anyway, so the extra taps bought nothing.
       const texels = prepared.layers.map((layer) =>
-        c.waterNormalMap.sample(layer.uv).grad(layer.dx, layer.dy),
+        isSmooth
+          ? c.waterNormalMap
+              .sample(layer.uv)
+              .level(
+                max(
+                  log2(
+                    max(length(layer.dx), length(layer.dy)).mul(
+                      W.surfaceNormalTexture.size,
+                    ),
+                  ),
+                  0,
+                ),
+              )
+          : c.waterNormalMap.sample(layer.uv).grad(layer.dx, layer.dy),
       );
       const lastLayer = prepared.layers.length - 1;
       const ripplePatch = mix(W.ripplePatchFloor, 1, texels[0].b);
