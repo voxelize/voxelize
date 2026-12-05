@@ -140,6 +140,7 @@ automated test per item; a gap is listed plainly.
 | lights placed and broken rapidly | light-filter flood and removal tests (`server/world/generators/lights_tests.rs`, `light-seams.test.ts`); the consumer's 10-minute stress run (6 lantern edits a second, every effect on): 0 errors, heap and textures flat; chunk loading starves on this host while it runs (see Stress run) | pass (with the loading caveat) |
 | chunk borders and load/unload with lights near edges | face matrix and parity across chunk borders (tests); no live load/unload proof | partial |
 | night, day, dawn | the lantern court (midnight), golden hour and noon pairs; no dawn shot | partial |
+| pool shelf under ice | the consumer's stress-yard pair + `crops-200/stress-pool-shelf-200.png`: the per-block tile a review saw is main's opaque Ice texture, on the before side only; after (smooth water, see-through frosted ice) the shelf is continuous | pass |
 | flowing water: waterfall into a pool | the waterfall + `crops-200/waterfall-junction-200.png` (no seam where the falling sheet meets the pool) | pass |
 | flowing water at chunk borders, on slopes, next to glass | no proof shot | gap |
 | entities and players in coloured light | no proof shot | gap |
