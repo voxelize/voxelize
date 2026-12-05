@@ -173,6 +173,7 @@ fn base_block(id: u32, name: &str) -> Block {
         transparent_standalone: false,
         standalone_face_depth: 0,
         occludes_fluid: false,
+        smooth_light: false,
         is_plant: false,
         stack_group: 0,
         is_animated: false,
