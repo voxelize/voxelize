@@ -111,7 +111,7 @@ world.setBlockGlass("Ice", {
 });
 ```
 
-- It draws only its front faces. Before the blended layers accumulate, the order-independent transparency draws the volumes' faces again into the alpha of the glass layer (the panes' transmittance, now half float): each face adds its view depth, a face turned toward the camera its negative, so per pixel the alpha is the view's path through every solid of glass in front of the scene (faces behind the scene are depth-tested out). A pixel whose sum is no thickness keeps its block's own path.
+- It draws only its front faces. Before the blended layers accumulate, the order-independent transparency draws the volumes' faces again into the alpha of the glass layer (the panes' transmittance, now half float): a face turned toward the camera adds the way from it to the scene, any other subtracts the way from it to the scene, so per pixel the alpha is the view's path through every solid of glass in front of the scene, including a run that ends against a wall, where the solid's face is culled (faces behind the scene are depth-tested out). The path is continuous across blocks: no block's own path is ever used while the pass draws.
 - Beer-Lambert over that path: `exp(-volume * path)` of what lies behind comes through, the rest scatters as the face's own lit colour (so a lantern beside it lights it warm), and its hue absorbs a little per block. A thin edge stays clear, a pillar reads milky and solid.
 - `veins` (0..1) adds ridges of world-space Perlin noise read halfway along the way in, which scatter a little more: no per-block repeat. `glow` (0..1) brightens grazing rims.
 

@@ -58,8 +58,9 @@ export function faceTransmittance(block: number) {
  * draws into the camera's glass layer, after the panes' transmittance:
  *
  * - colour kept as it is (src factor zero, dst factor one);
- * - alpha added (each face's signed view depth: a front face's negated),
- *   so per pixel the layer holds the view's path through the solids;
+ * - alpha added (a front face's way to the scene, a back face's way back,
+ *   negated), so per pixel the layer holds the view's path through the
+ *   solids;
  * - tested against the scene's depth (a face behind a wall adds nothing),
  *   never written; both faces drawn.
  *

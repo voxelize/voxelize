@@ -91,6 +91,7 @@ import { farSeam } from "./far-seam";
 import { foliageTransmission } from "./foliage";
 import {
   DEFAULT_GLASS_OPTICS,
+  GLASS,
   glassPane,
   glassTransmittance,
   packGlassOptics,
@@ -269,10 +270,12 @@ export type ChunkMaterialOptions = {
   transmittance?: boolean;
   /**
    * A glass volume's thickness (`GlassOptics.volume`), into the camera's
-   * glass layer's alpha: each face writes its view depth, negated on a face
-   * turned toward the camera, and the layer adds them
-   * (`applyThicknessBlending`), so per pixel it holds the view's path
-   * through every solid of glass in front of the scene. Nothing lit.
+   * glass layer's alpha: a face turned toward the camera writes the way from
+   * it to the scene, any other the way back from the scene, negated, and
+   * the layer adds them (`applyThicknessBlending`), so per pixel it holds
+   * the view's path through every solid of glass in front of the scene,
+   * a run that ends in the scene (its face there culled) included. Nothing
+   * lit.
    */
   thickness?: boolean;
   /**
@@ -1627,16 +1630,41 @@ export class ChunkMaterial extends NodeMaterial {
   override setupOutput(builder: NodeBuilder, outputNode: Vec4Node) {
     if (this.variant.depthOnly) return outputNode;
     if (this.variant.thickness) {
-      // Its view depth, negated where the face is turned toward the camera
-      // (read from the face's normal, not the side drawn: the program
-      // stays side-agnostic). Added up over a solid's faces along the view
-      // (`applyThicknessBlending`), the depths leave its thickness.
+      // Where the view enters the solid (a face turned toward the camera,
+      // read from its normal, not the side drawn: the program stays
+      // side-agnostic) it writes the way from it to the scene; where it
+      // leaves, the way back from the scene, negated. Added up along the
+      // view (`applyThicknessBlending`), a run through the solid that ends
+      // at a back face leaves its length, and one that ends in the scene
+      // (the solid pressed against a wall, its face there culled) the way
+      // to the scene: the view's path through the ice either way. The
+      // scene's depth is capped so the sums stay within half float's
+      // precision with the sky behind.
       const v = readVaryings();
+      const { chunk } = this.shading;
       const isFront = dot(
         v.worldNormal,
         cameraPosition.sub(v.worldPosition),
       ).greaterThan(0);
-      return vec4(0, 0, 0, select(isFront, v.viewDepth.negate(), v.viewDepth));
+      const sceneUv = screenCoordinate.div(max(chunk.sceneTextureSize, vec2(1)));
+      const sceneZ = min(
+        select(
+          chunk.sceneDepthReady.greaterThan(0.5),
+          perspectiveDepthToViewZ(
+            chunk.sceneDepth.sample(sceneUv).level(float(0)).r,
+            cameraNear,
+            cameraFar,
+          ),
+          float(GLASS.volumeSceneCap),
+        ),
+        GLASS.volumeSceneCap,
+      );
+      return vec4(
+        0,
+        0,
+        0,
+        select(isFront, sceneZ.sub(v.viewDepth), v.viewDepth.sub(sceneZ)),
+      );
     }
     if (this.variant.transmittance) {
       // The light this face lets through, and its depth in the cascade.

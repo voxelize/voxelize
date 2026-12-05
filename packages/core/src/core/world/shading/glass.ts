@@ -176,6 +176,25 @@ export const GLASS = Object.freeze({
   veinScatter: 0.45,
   /** The rim glow's falloff (power of 1 - cos incidence). */
   glowPower: 3,
+  /**
+   * How far a volume's scattered colour whitens its hue (0 its own colour,
+   * 1 white): frosted ice reads milky white-blue, not the grey of its art.
+   */
+  volumeMilk: 0.25,
+  /**
+   * How strongly the light a volume scatters takes its hue over the path
+   * (an exponent per block on its colour over its peak, the path capped at
+   * `volumeScatterPathMax`): light scattered deep in thick ice has lost its
+   * red, so a pillar glows bluer than its thin edge.
+   */
+  volumeScatterAbsorb: 0.8,
+  volumeScatterPathMax: 3,
+  /**
+   * The scene's depth the volume pass measures a solid's run against, at
+   * most (blocks): with the sky behind, the sums it adds stay within half
+   * float's precision (an eighth of a block here).
+   */
+  volumeSceneCap: 256,
 });
 
 /**
@@ -372,22 +391,27 @@ export function glassPane(i: GlassPaneInputs): {
   // nothing repeats block by block.
   const volume = i.opticsB.z;
   const isVolume = volume.greaterThan(0);
+  // `shadowDebugMode` 9: a volume shows its path (red, blocks / 4), the
+  // thickness its pass summed (green, blocks / 4) and whether it drew (blue).
+  const volumeDebug = vec3(0).toVar("glassVolumeDebug");
+  // What a volume scatters: the light reaching its face (the lit texel over
+  // its albedo) on a whitened hue, milky rather than the texture's grey.
+  const scatter = vec3(i.lit).toVar("glassVolumeScatter");
   If(isVolume, () => {
     const path = glassPathLength(i.worldPosition, normal, viewDir).toVar(
       "glassVolumePath",
     );
     If(c.glassVolumeReady.greaterThan(0.5), () => {
-      // View-axis depths to a distance along this pixel's ray. A pixel
-      // whose sum is not a thickness (its back face hidden by the scene, a
-      // solid pressed against it, a silhouette's last texel) keeps its
-      // block's own path.
+      // View-axis depths to a distance along this pixel's ray.
+      // The pass drew: its sum is the path (along the view's axis), and
+      // never the block's own (that jumps from block to block).
       const thickness = c.glassLayer.sample(screenUv).level(float(0)).a;
       const alongRay = length(toCamera).div(max(i.viewDepth, 1e-3));
-      If(thickness.greaterThan(GLASS.volumePathMin), () => {
-        path.assign(thickness.mul(alongRay));
-      });
+      path.assign(thickness.mul(alongRay));
+      volumeDebug.assign(vec3(0, thickness.mul(0.25), 1));
     });
     path.assign(clamp(path, GLASS.volumePathMin, GLASS.volumePathMax));
+    volumeDebug.assign(vec3(path.mul(0.25), volumeDebug.y, volumeDebug.z));
     const through = exp(volume.mul(path).negate());
     const inside = i.worldPosition.sub(viewDir.mul(min(path, 1.5).mul(0.5)));
     const ridge = (p: Vec3Node, sharpness: number) =>
@@ -405,6 +429,22 @@ export function glassPane(i: GlassPaneInputs): {
       clamp(through.oneMinus().add(veins.mul(GLASS.veinScatter)), 0, 1),
     );
     const peak = max(max(max(i.albedo.x, i.albedo.y), i.albedo.z), 0.05);
+    const hue = clamp(i.albedo.div(peak), vec3(1e-3), vec3(1));
+    scatter.assign(
+      i.lit
+        .div(max(i.albedo, vec3(0.05)))
+        .mul(mix(hue, vec3(1), GLASS.volumeMilk))
+        .mul(
+          pow(
+            hue,
+            vec3(
+              min(path, GLASS.volumeScatterPathMax).mul(
+                GLASS.volumeScatterAbsorb,
+              ),
+            ),
+          ),
+        ),
+    );
     transmitTint.assign(
       pow(
         clamp(i.albedo.div(peak), vec3(1e-3), vec3(1)),
@@ -507,10 +547,15 @@ export function glassPane(i: GlassPaneInputs): {
     ? select(isVolume, i.opticsC.x, float(0))
     : float(0);
   const rimGlow = pow(cosIncidence.oneMinus(), GLASS.glowPower).mul(glow);
-  const color = mix(pane, i.lit, frost)
+  const shaded = mix(pane, select(isVolume, scatter, i.lit), frost)
     .add(i.lit.mul(filterAmount).mul(GLASS.stainedSheen))
     .add(mix(i.lit, reflection, 0.5).mul(rimGlow))
     .add(highlight);
+  const color = select(
+    isVolume.and(l.shadowDebugMode.greaterThan(8.5)),
+    volumeDebug,
+    shaded,
+  );
   // A volume weighs in its pixel as much as it hides.
   const weight = max(
     max(i.alpha.mul(i.alpha), select(isVolume, frost, float(0))),

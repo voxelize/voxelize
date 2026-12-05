@@ -374,8 +374,9 @@ export class OrderIndependentTransparency {
        * A solid drawn as glass (ice). A blended material's thickness fork
        * (null for anything that is not a volume): where a frame's kept
        * draws have any and the glass layer drew, they draw again with their
-       * forks into that layer's alpha, adding each face's signed view
-       * depth, so per pixel it holds the view's path through the solids.
+       * forks into that layer's alpha (each face adding its signed way to
+       * the scene), so per pixel it holds the view's path through the
+       * solids.
        * {@link onVolumeThickness} hears whether it did.
        */
       volumeThicknessOf?: (material: Material) => Material | null;
@@ -995,9 +996,9 @@ export class OrderIndependentTransparency {
    * The kept draws that are volumes (`volumeThicknessOf`), again, with
    * their thickness forks: into the alpha of the glass layer the panes'
    * transmittance just drew (on the scene's depth, tested, never written),
-   * each face adding its signed view depth, so per pixel the layer holds
-   * the view's path through the solids in front of the scene. Skipped in a
-   * frame with none, or without the layer.
+   * each face adding its signed way to the scene, so per pixel the layer
+   * holds the view's path through the solids in front of the scene.
+   * Skipped in a frame with none, or without the layer.
    */
   private drawVolumeThickness(
     renderer: Renderer,
