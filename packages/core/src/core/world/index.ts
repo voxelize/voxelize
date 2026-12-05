@@ -219,7 +219,12 @@ import {
   defaultOrderIndependentTransparencyOptions,
   OrderIndependentTransparency,
 } from "./order-independent-transparency";
-import { DEFAULT_GLASS_OPTICS, type GlassOptics } from "./shading/glass";
+import {
+  DEFAULT_GLASS_OPTICS,
+  GLASS,
+  type GlassOptics,
+  meanGlassTexel,
+} from "./shading/glass";
 import { applyTransmittanceBlending } from "./shading/transmittance-blending";
 import {
   applyFoliageVariant,
@@ -1368,6 +1373,9 @@ export class World<T = any> extends Scene implements NetIntercept {
         this.glassOpticsOf(block)
       ) {
         classes.translucent = true;
+        // A smooth pane draws its mean texel: every texel blends, none is
+        // a solid lead node drawn with the depth writers.
+        if ((this.glassOpticsOf(block)?.smooth ?? 0) > 0.5) continue;
       }
       for (const face of everyFaceOf(block)) {
         if (isOwnTextureFace(face)) continue;
@@ -1548,6 +1556,10 @@ export class World<T = any> extends Scene implements NetIntercept {
    * panes in view (`WaterDepthPass`) and then the scene.
    */
   renderFrame(renderer: Renderer, camera: Camera, target: RenderTarget | null) {
+    // The mean texels smooth surfaces draw, once per texture write.
+    if (this.meanTexelGeneration !== this.blockTextureGeneration) {
+      this.refreshMeanTexels();
+    }
     // The GPU terrain's culls for this view, before any pass opens. A cull
     // asked for by the first bucket to draw runs in the middle of that
     // pass: the renderer ends it, computes, and opens it again, and a pass
@@ -1768,6 +1780,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     const wasGlass = this.renderEffectsState.glass;
     this.renderEffectsState = { ...this.renderEffectsState, ...effects };
     const { glass, translucentShadows } = this.renderEffectsState;
+    this.meanTexelGeneration = -1;
     // Translucent leaves are a program of their own on the shared cutout
     // materials: built when first switched on, never while off.
     applyFoliageVariant(
@@ -1835,6 +1848,57 @@ export class World<T = any> extends Scene implements NetIntercept {
     return fork;
   }
 
+  /** The texture generation the smooth surfaces' mean texels were read at. */
+  private meanTexelGeneration = -1;
+
+  /**
+   * Writes the mean texel (`ChunkMaterial.meanTexel`) of every surface that
+   * draws one: a smooth glass pane (`GlassOptics.smooth`, while `glass` is
+   * on) and the water (while `smoothWater` is on), read from their atlas
+   * slots once per texture write. Nothing is read while neither is on.
+   */
+  private refreshMeanTexels() {
+    this.meanTexelGeneration = this.blockTextureGeneration;
+    const { glass } = this.renderEffectsState;
+    const smoothWater = false;
+    if (!glass) return;
+    const atlas = this.chunkRenderer.materials.get(SHARED_OPAQUE_MATERIAL_KEY)
+      ?.map as AtlasTexture | undefined;
+    if (!atlas) return;
+    const solid = this.seeThroughTexels?.cuts.solid ?? GLASS.solidAlpha;
+    for (const block of this.registry.blocksById.values()) {
+      const optics = glass ? this.glassOpticsOf(block) : null;
+      const isSmoothGlass = !!optics && optics.smooth > 0.5;
+      const isSmoothWater = smoothWater && block.isFluid;
+      if (!isSmoothGlass && !isSmoothWater) continue;
+      const material = this.chunkRenderer.materials.get(`${block.id}`);
+      if (!isChunkMaterial(material)) continue;
+      const sum = [0, 0, 0, 0];
+      let faces = 0;
+      for (const face of everyFaceOf(block)) {
+        if (isOwnTextureFace(face)) continue;
+        const pixels = atlas.readRangePixels(face.range);
+        const mean = pixels
+          ? meanGlassTexel(pixels, Math.max(material.alphaTest, 1 / 255), solid)
+          : null;
+        if (!mean) continue;
+        for (let c = 0; c < 4; c++) sum[c] += mean[c];
+        faces++;
+      }
+      // Unpainted yet: the next texture write reads it again.
+      if (faces === 0) {
+        this.meanTexelGeneration = -1;
+        continue;
+      }
+      material.meanTexel.set(
+        sum[0] / faces,
+        sum[1] / faces,
+        sum[2] / faces,
+        sum[3] / faces,
+      );
+    }
+  }
+
   /** The optics a block draws with, when it was declared glass. */
   glassOpticsOf(block: Block): GlassOptics | null {
     return (
@@ -1850,6 +1914,7 @@ export class World<T = any> extends Scene implements NetIntercept {
    * draw; before the warmup, that is its first.
    */
   private applyGlassDeclarations() {
+    this.meanTexelGeneration = -1;
     // The cutouts' foliage program follows `renderEffects.foliage` from the
     // moment the materials exist.
     applyFoliageVariant(

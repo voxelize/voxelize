@@ -54,6 +54,14 @@ export type GlassOptics = {
   tint: number;
   /** Scale on the sun's highlight on the faces. */
   highlight: number;
+  /**
+   * 1 draws the pane in its texture's mean colour and opacity instead of
+   * its texels: a stained texture's lattice (coloured cells between lead
+   * nodes) and a pale texture's speckle become one even sheet of colour,
+   * in the view and in the coloured light it lets through. 0 (the default)
+   * draws the texels.
+   */
+  smooth: number;
 };
 
 export const DEFAULT_GLASS_OPTICS: Readonly<GlassOptics> = Object.freeze({
@@ -62,6 +70,7 @@ export const DEFAULT_GLASS_OPTICS: Readonly<GlassOptics> = Object.freeze({
   reflection: 1,
   tint: 1,
   highlight: 1,
+  smooth: 0,
 });
 
 /** The constants of the pane model below. */
@@ -102,14 +111,17 @@ export const GLASS = Object.freeze({
   highlightSheen: 0.25,
 });
 
-/** A material's glass values as the shader reads them: two vec4s. */
+/**
+ * A material's glass values as the shader reads them: two vec4s,
+ * (refraction, ior, tint, highlight) and (reflection, smooth, -, -).
+ */
 export function packGlassOptics(
   optics: GlassOptics,
   a: Vector4,
   b: Vector4,
 ) {
   a.set(optics.refraction, optics.ior, optics.tint, optics.highlight);
-  b.set(optics.reflection, 0, 0, 0);
+  b.set(optics.reflection, optics.smooth > 0.5 ? 1 : 0, 0, 0);
 }
 
 /**
@@ -310,4 +322,45 @@ export function glassPane(i: GlassPaneInputs): {
     .add(highlight);
   const weight = max(i.alpha.mul(i.alpha), GLASS.clearWeight);
   return { color, weight };
+}
+
+/** sRGB byte to linear light, the way a texture sampled as sRGB reads. */
+const SRGB_TO_LINEAR = Array.from({ length: 256 }, (_, byte) => {
+  const c = byte / 255;
+  return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+});
+
+/**
+ * The mean of a texture's texels as a smooth glass pane draws them (`smooth`):
+ * the colour of its translucent texels (the coloured cells, not the lead
+ * between them; every kept texel when none is translucent), averaged in
+ * linear light as the shading reads texels, and the opacity of every texel
+ * that is not a hole. `pixels` are RGBA8 sRGB. Null with no kept texel.
+ */
+export function meanGlassTexel(
+  pixels: ArrayLike<number>,
+  holeAlpha: number,
+  solidAlpha: number,
+): [number, number, number, number] | null {
+  const hole = holeAlpha * 255;
+  const solid = solidAlpha * 255;
+  let kept = 0;
+  let alpha = 0;
+  const tint = [0, 0, 0];
+  const all = [0, 0, 0];
+  let tinted = 0;
+  for (let i = 0; i + 3 < pixels.length; i += 4) {
+    const a = pixels[i + 3];
+    if (a < hole) continue;
+    kept++;
+    alpha += a;
+    for (let c = 0; c < 3; c++) all[c] += SRGB_TO_LINEAR[pixels[i + c]];
+    if (a < solid) {
+      tinted++;
+      for (let c = 0; c < 3; c++) tint[c] += SRGB_TO_LINEAR[pixels[i + c]];
+    }
+  }
+  if (kept === 0) return null;
+  const rgb = tinted > 0 ? tint.map((v) => v / tinted) : all.map((v) => v / kept);
+  return [rgb[0], rgb[1], rgb[2], alpha / kept / 255];
 }

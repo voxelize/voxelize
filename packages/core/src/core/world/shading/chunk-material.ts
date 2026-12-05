@@ -546,6 +546,12 @@ export class ChunkMaterial extends NodeMaterial {
   glassOpticsA = new Vector4();
   glassOpticsB = new Vector4();
   /**
+   * The mean texel a smooth surface draws instead of its texels (linear
+   * rgb, alpha): a smooth glass pane (`GlassOptics.smooth`) and the smooth
+   * water (`smoothWater`). Shared with every fork, written in place.
+   */
+  meanTexel = new Vector4(1, 1, 1, 0.5);
+  /**
    * Drawn by a GPU terrain bucket (`gpu-terrain-bucket.ts`): a vertex takes
    * its section's origin and reveal from the bucket's records by its
    * `sectionId`. A flag of its own, so such a material keys its own graph.
@@ -768,8 +774,15 @@ export class ChunkMaterial extends NodeMaterial {
 
   /** The program this material compiles to: same key, same program. */
   get variantKey(): string {
-    const { kind, sway, hooks, depthOnly, glass, transmittance, foliage } =
-      this.chunkOptions;
+    const {
+      kind,
+      sway,
+      hooks,
+      depthOnly,
+      glass,
+      transmittance,
+      foliage,
+    } = this.chunkOptions;
     // The sway's values are read per draw (`FIXED_SWAY`): one program for
     // every sway.
     const swayKey = sway ? "sway" : "-";
@@ -822,6 +835,7 @@ export class ChunkMaterial extends NodeMaterial {
     // Shared, not copied: optics set on the block reach every fork.
     this.glassOpticsA = source.glassOpticsA;
     this.glassOpticsB = source.glassOpticsB;
+    this.meanTexel = source.meanTexel;
     // A GPU bucket's forks (its water's depth draws) read its sections too.
     this.drawsGpuSections = source.drawsGpuSections;
     return this;
@@ -1003,6 +1017,15 @@ export class ChunkMaterial extends NodeMaterial {
       .sample(sampleUv)
       .grad(sampleDx, sampleDy)
       .toVar("chunkTexel");
+
+    // A smooth glass pane (and its translucent caster) draws its texture's
+    // mean texel, not the texels: no lattice, no lead nodes, no speckle.
+    // Only glass and caster programs read it, behind the pane's own optics.
+    if (this.variant.glass || this.variant.transmittance) {
+      If(materialValue("glassOpticsB", "vec4").y.greaterThan(0.5), () => {
+        sampled.assign(materialValue("meanTexel", "vec4"));
+      });
+    }
 
     const albedo = sampled.rgb.toVar("chunkAlbedo");
     If(chunk.showGreedyDebug.greaterThan(0.5), () => {
