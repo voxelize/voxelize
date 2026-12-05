@@ -222,6 +222,7 @@ import {
 import { DEFAULT_GLASS_OPTICS, type GlassOptics } from "./shading/glass";
 import { applyTransmittanceBlending } from "./shading/transmittance-blending";
 import {
+  applyFoliageVariant,
   DEFAULT_WORLD_RENDER_EFFECTS,
   type WorldRenderEffects,
 } from "./render-effects";
@@ -1767,7 +1768,16 @@ export class World<T = any> extends Scene implements NetIntercept {
     const wasGlass = this.renderEffectsState.glass;
     this.renderEffectsState = { ...this.renderEffectsState, ...effects };
     const { glass, translucentShadows } = this.renderEffectsState;
-
+    // Translucent leaves are a program of their own on the shared cutout
+    // materials: built when first switched on, never while off.
+    applyFoliageVariant(
+      this.chunkRenderer.materials.values() as Iterable<{
+        isFoliage?: boolean;
+        kind?: string;
+        setVariant?: (options: { foliage: boolean }) => void;
+      }>,
+      this.renderEffectsState.foliage === true,
+    );
     if (glass !== wasGlass && this.glassDeclarations.size > 0) {
       // A glass bucket draws a blended layer only while panes are on.
       this.bucketTexelClasses.clear();
@@ -1840,6 +1850,16 @@ export class World<T = any> extends Scene implements NetIntercept {
    * draw; before the warmup, that is its first.
    */
   private applyGlassDeclarations() {
+    // The cutouts' foliage program follows `renderEffects.foliage` from the
+    // moment the materials exist.
+    applyFoliageVariant(
+      this.chunkRenderer.materials.values() as Iterable<{
+        isFoliage?: boolean;
+        kind?: string;
+        setVariant?: (options: { foliage: boolean }) => void;
+      }>,
+      this.renderEffectsState.foliage === true,
+    );
     if (!this.orderIndependent) return;
     const materials = this.chunkRenderer.materials;
     for (const block of this.registry.blocksById.values()) {

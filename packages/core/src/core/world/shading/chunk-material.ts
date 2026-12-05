@@ -88,6 +88,7 @@ import { perspectiveDepthToViewZ } from "./conventions";
 import { markMaterialPropertyRead, narrowRefresh } from "./draw-refresh";
 import { OIT_COVERING_ALPHA, OIT_PHASE_IDLE } from "../oit-covering";
 import { farSeam } from "./far-seam";
+import { foliageTransmission } from "./foliage";
 import {
   DEFAULT_GLASS_OPTICS,
   glassPane,
@@ -266,6 +267,14 @@ export type ChunkMaterialOptions = {
    * texel lets nothing through.
    */
   transmittance?: boolean;
+  /**
+   * A cutout (leaves, grass, tufts) lets the sun through: seen against the
+   * light, its texels glow in their own colour, the way a leaf does held up
+   * to the sun (`foliageTransmission`). Off, the program is built without
+   * it. The world sets it on its shared cutout materials while
+   * `renderEffects.foliage` is on.
+   */
+  foliage?: boolean;
 };
 
 const vChunk = [0, 1, 2, 3, 4, 5, 6, 7].map((i) =>
@@ -551,6 +560,7 @@ export class ChunkMaterial extends NodeMaterial {
     depthOnly: boolean;
     glass: boolean;
     transmittance: boolean;
+    foliage: boolean;
   };
   // What the build hands from one setup stage to the next. Underscored, so
   // three's material key (which skips `_` properties) reads a built and an
@@ -660,6 +670,7 @@ export class ChunkMaterial extends NodeMaterial {
       depthOnly: options.depthOnly === true,
       glass: options.glass === true && options.kind === "seeThrough",
       transmittance: options.transmittance === true,
+      foliage: options.foliage === true && options.kind === "cutout",
     };
   }
 
@@ -671,8 +682,14 @@ export class ChunkMaterial extends NodeMaterial {
     depthOnly: boolean;
     glass: boolean;
     transmittance: boolean;
+    foliage: boolean;
   }> {
     return this.variant;
+  }
+
+  /** Whether this cutout lets the sun through (see `foliage`). */
+  get isFoliage(): boolean {
+    return this.variant.foliage;
   }
 
   /** Whether this material draws its faces as glass panes. */
@@ -719,6 +736,7 @@ export class ChunkMaterial extends NodeMaterial {
       depthOnly: options.depthOnly ?? this.variant.depthOnly,
       glass: options.glass ?? this.variant.glass,
       transmittance: options.transmittance ?? this.variant.transmittance,
+      foliage: options.foliage ?? this.variant.foliage,
     });
     if (options.hooks !== undefined) {
       this.hookValues = { ...(options.hooks?.values ?? {}) };
@@ -750,14 +768,14 @@ export class ChunkMaterial extends NodeMaterial {
 
   /** The program this material compiles to: same key, same program. */
   get variantKey(): string {
-    const { kind, sway, hooks, depthOnly, glass, transmittance } =
+    const { kind, sway, hooks, depthOnly, glass, transmittance, foliage } =
       this.chunkOptions;
     // The sway's values are read per draw (`FIXED_SWAY`): one program for
     // every sway.
     const swayKey = sway ? "sway" : "-";
     // A blended draw reads the accumulation's pass (`setupDiffuseColor`).
     const isBlended = this.transparent && !this.depthWrite;
-    return `${kind}|${swayKey}|${hooks?.key ?? "-"}|${depthOnly ? "depth" : "color"}|${isBlended ? "blended" : "written"}${glass ? "|glass" : ""}${transmittance ? "|transmit" : ""}`;
+    return `${kind}|${swayKey}|${hooks?.key ?? "-"}|${depthOnly ? "depth" : "color"}|${isBlended ? "blended" : "written"}${glass ? "|glass" : ""}${transmittance ? "|transmit" : ""}${foliage ? "|foliage" : ""}`;
   }
 
   override customProgramCacheKey(): string {
@@ -1170,6 +1188,24 @@ export class ChunkMaterial extends NodeMaterial {
       .mul(c.sunlightIntensity)
       .mul(sunExposure)
       .toVar();
+    // Foliage against the light (`foliage`, only in its own program): the
+    // sun through a leaf lights its far side in the texel's own colour.
+    if (this.variant.foliage && kind === "cutout") {
+      sunContribution.addAssign(
+        l.sunColor
+          .mul(
+            foliageTransmission({
+              toCamera: normalize(cameraPosition.sub(v.worldPosition)),
+              sunDirection: l.sunDirection,
+              normal,
+            }),
+          )
+          .mul(shadow)
+          .mul(sunTint)
+          .mul(c.sunlightIntensity)
+          .mul(sunExposure),
+      );
+    }
 
     // Flood level to light: a geometric per-level decay that keeps a
     // coloured light's hue while its channels are alive. A lamp's ceiling

@@ -22,6 +22,14 @@ export type WorldRenderEffects = {
    * scene keeps it), and two reads per lit fragment in the near cascades.
    */
   translucentShadows: boolean;
+  /**
+   * Experimental, and on in no preset: leaves, grass and other cutouts let
+   * the sun through, so seen against the light they glow in their own
+   * colour. Its own program for the shared cutout materials, built when it
+   * first turns on; nothing is drawn twice. Off, those materials build
+   * exactly as before.
+   */
+  foliage?: boolean;
 };
 
 export type RenderQuality = "low" | "medium" | "high" | "ultra";
@@ -51,10 +59,14 @@ export const RENDER_QUALITIES: readonly RenderQuality[] = [
 export const WORLD_QUALITY_PRESETS: Readonly<
   Record<RenderQuality, Readonly<WorldRenderEffects>>
 > = Object.freeze({
-  low: Object.freeze({ glass: false, translucentShadows: false }),
-  medium: Object.freeze({ glass: false, translucentShadows: false }),
-  high: Object.freeze({ glass: false, translucentShadows: true }),
-  ultra: Object.freeze({ glass: false, translucentShadows: true }),
+  low: Object.freeze({ glass: false, translucentShadows: false, foliage: false }),
+  medium: Object.freeze({
+    glass: false,
+    translucentShadows: false,
+    foliage: false,
+  }),
+  high: Object.freeze({ glass: false, translucentShadows: true, foliage: false }),
+  ultra: Object.freeze({ glass: false, translucentShadows: true, foliage: false }),
 });
 
 /** Every optional world effect off: the world as it drew before them. */
@@ -67,4 +79,27 @@ export function parseRenderQuality(value: unknown): RenderQuality | null {
     (RENDER_QUALITIES as readonly string[]).includes(value)
     ? (value as RenderQuality)
     : null;
+}
+
+/**
+ * The materials `foliage` switches: the world's shared cutout materials
+ * (leaves, plants, tufts). A pure step so the switch is testable: sets the
+ * variant where it differs and returns how many programs that rebuilds.
+ */
+export function applyFoliageVariant(
+  materials: Iterable<{
+    isFoliage?: boolean;
+    kind?: string;
+    setVariant?: (options: { foliage: boolean }) => void;
+  }>,
+  isOn: boolean,
+): number {
+  let rebuilt = 0;
+  for (const material of materials) {
+    if (material.kind !== "cutout" || !material.setVariant) continue;
+    if ((material.isFoliage === true) === isOn) continue;
+    material.setVariant({ foliage: isOn });
+    rebuilt++;
+  }
+  return rebuilt;
 }

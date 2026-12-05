@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { coveringAlpha, OIT_COVERING_ALPHA, OIT_PHASE_IDLE } from "./oit-covering";
 import { OIT_PHASE_ALL, OIT_PHASE_BEHIND } from "./order-independent-transparency";
 import {
+  applyFoliageVariant,
   DEFAULT_WORLD_RENDER_EFFECTS,
   parseRenderQuality,
   RENDER_QUALITIES,
@@ -14,6 +15,7 @@ describe("world quality presets", () => {
     expect(WORLD_QUALITY_PRESETS.low).toEqual({
       glass: false,
       translucentShadows: false,
+      foliage: false,
     });
   });
 
@@ -41,6 +43,12 @@ describe("world quality presets", () => {
     expect(WORLD_QUALITY_PRESETS.ultra.translucentShadows).toBe(true);
   });
 
+  it("keeps translucent foliage out of every preset", () => {
+    for (const quality of RENDER_QUALITIES) {
+      expect(WORLD_QUALITY_PRESETS[quality].foliage).toBe(false);
+    }
+  });
+
   it("reads a quality name and nothing else", () => {
     for (const quality of RENDER_QUALITIES) {
       expect(parseRenderQuality(quality)).toBe(quality);
@@ -66,5 +74,41 @@ describe("covering fragments in the accumulation", () => {
     // Whatever splits on `phase > 0.5` reads the idle phase as all.
     expect(OIT_PHASE_IDLE > 0.5).toBe(false);
     expect(OIT_PHASE_BEHIND > OIT_PHASE_IDLE + 0.5).toBe(true);
+  });
+});
+
+describe("translucent foliage (renderEffects.foliage)", () => {
+  const material = (kind: string) => {
+    const m = {
+      kind,
+      isFoliage: false,
+      builds: 0,
+      setVariant(options: { foliage: boolean }) {
+        m.isFoliage = options.foliage;
+        m.builds++;
+      },
+    };
+    return m;
+  };
+
+  it("builds nothing while off: no material is switched", () => {
+    const materials = [material("cutout"), material("seeThrough"), material("opaque")];
+    expect(applyFoliageVariant(materials, false)).toBe(0);
+    expect(materials.every((m) => m.builds === 0 && !m.isFoliage)).toBe(true);
+  });
+
+  it("switches only the cutouts, once, and back", () => {
+    const materials = [
+      material("cutout"),
+      material("cutout"),
+      material("seeThrough"),
+      material("fluid"),
+    ];
+    expect(applyFoliageVariant(materials, true)).toBe(2);
+    expect(materials.map((m) => m.isFoliage)).toEqual([true, true, false, false]);
+    // Already on: nothing rebuilds again.
+    expect(applyFoliageVariant(materials, true)).toBe(0);
+    expect(applyFoliageVariant(materials, false)).toBe(2);
+    expect(materials.every((m) => !m.isFoliage)).toBe(true);
   });
 });
