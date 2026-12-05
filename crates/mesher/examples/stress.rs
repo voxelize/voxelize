@@ -20,8 +20,10 @@
 //! the entry the client's worker and the tests share. The scenes are the
 //! shapes that hurt: a 3D checkerboard of mixed blocks (every face drawn,
 //! nothing merges), noise, a canopy of cutout leaves, a sea, slabs that never
-//! greedy-mesh, next to ordinary terrain and a nearly empty section, so a
-//! change that helps one and costs another shows up.
+//! greedy-mesh, ground of an opaque block that leans where it meets the air
+//! (a dynamic pattern: every voxel of it is meshed on its own), next to
+//! ordinary terrain and a nearly empty section, so a change that helps one
+//! and costs another shows up.
 //!
 //! `exact` hashes the output as emitted (geometries sorted by key); `quads`
 //! hashes the same quads in any order. A rewrite that keeps `exact` changed
@@ -35,9 +37,10 @@ use std::{
 };
 
 use voxelize_mesher::{
-    mesh_chunk_with_registry_chunks, pack_geometry, Block, BlockFace, BlockRotation, BlockUtils,
-    ChunkData, CornerData, GeometryProtocol, LightUtils, MeshConfig, MeshOutput, Registry, AABB,
-    UV,
+    mesh_chunk_with_registry_chunks, pack_geometry, Block, BlockConditionalPart,
+    BlockDynamicPattern, BlockFace, BlockRotation, BlockRule, BlockRuleLogic, BlockSimpleRule,
+    BlockUtils, ChunkData, CornerData, GeometryProtocol, LightUtils, MeshConfig, MeshOutput,
+    Registry, AABB, UV,
 };
 
 const CHUNK_SIZE: i32 = 32;
@@ -56,6 +59,9 @@ const SLAB: u32 = 20;
 const PLANT: u32 = 21;
 const LOG: u32 = 22;
 const LAMP: u32 = 23;
+/// Opaque ground that leans where it meets the air above and toward -x,
+/// a cube elsewhere: a dynamic pattern, so none of it greedy-meshes.
+const SOFT: u32 = 24;
 
 fn hash3(x: i32, y: i32, z: i32, seed: u32) -> u32 {
     let mut h = (x as u32).wrapping_mul(0x9E37_79B1)
@@ -136,6 +142,52 @@ fn cube_faces(height: f32, range_of: impl Fn(usize) -> UV) -> Vec<BlockFace> {
             corners: [0, 1, 2, 3].map(|c| CornerData {
                 pos: pos[c],
                 uv: uv[c],
+            }),
+            range: range_of(i),
+            ..Default::default()
+        })
+        .collect()
+}
+
+/// A wedge rising toward +x: a whole bottom and back, a slope across the
+/// cell, and a triangle at each end (a quad with one corner repeated).
+fn wedge_faces(range_of: impl Fn(usize) -> UV) -> Vec<BlockFace> {
+    let faces: [(&str, [i32; 3], [[f32; 3]; 4]); 5] = [
+        (
+            "ny",
+            [0, -1, 0],
+            [[1.0, 0.0, 1.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
+        ),
+        (
+            "px",
+            [1, 0, 0],
+            [[1.0, 1.0, 1.0], [1.0, 0.0, 1.0], [1.0, 1.0, 0.0], [1.0, 0.0, 0.0]],
+        ),
+        (
+            "py",
+            [0, 1, 0],
+            [[0.0, 0.0, 1.0], [1.0, 1.0, 1.0], [0.0, 0.0, 0.0], [1.0, 1.0, 0.0]],
+        ),
+        (
+            "pz",
+            [0, 0, 1],
+            [[0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [0.0, 0.0, 1.0], [1.0, 1.0, 1.0]],
+        ),
+        (
+            "nz",
+            [0, 0, -1],
+            [[1.0, 0.0, 0.0], [0.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 0.0, 0.0]],
+        ),
+    ];
+    faces
+        .into_iter()
+        .enumerate()
+        .map(|(i, (name, dir, pos))| BlockFace {
+            name: name.to_string(),
+            dir,
+            corners: pos.map(|pos| CornerData {
+                pos,
+                uv: [pos[0], pos[2]],
             }),
             range: range_of(i),
             ..Default::default()
@@ -274,6 +326,30 @@ fn stress_registry() -> Registry {
         face.emissive = 2.0;
     }
     blocks.push(lamp);
+    let air_at = |offset: [i32; 3]| {
+        BlockRule::Simple(BlockSimpleRule {
+            offset,
+            id: Some(AIR),
+            rotation: None,
+            stage: None,
+        })
+    };
+    blocks.push(Block {
+        is_opaque: true,
+        dynamic_patterns: Some(vec![BlockDynamicPattern {
+            parts: vec![BlockConditionalPart {
+                rule: BlockRule::Combination {
+                    logic: BlockRuleLogic::And,
+                    rules: vec![air_at([0, 1, 0]), air_at([-1, 0, 0])],
+                },
+                faces: wedge_faces(|face| atlas_range(SOFT, face)),
+                aabbs: vec![],
+                is_transparent: [false; 6],
+                world_space: false,
+            }],
+        }]),
+        ..base_block(SOFT, "Soft")
+    });
 
     let mut registry = Registry::new(blocks.into_iter().map(|b| (b.id, b)).collect());
     registry.build_cache();
@@ -353,7 +429,8 @@ fn build_scene(
 /// being one flat value every face shares.
 fn lit(x: i32, y: i32, z: i32, at: &dyn Fn(i32, i32, i32) -> u32) -> u32 {
     let id = at(x, y, z) & 0xFFFF;
-    let is_solid = (SOLID_FIRST..SOLID_FIRST + SOLID_COUNT).contains(&id) || id == LOG;
+    let is_solid =
+        (SOLID_FIRST..SOLID_FIRST + SOLID_COUNT).contains(&id) || id == LOG || id == SOFT;
     if is_solid {
         return 0;
     }
@@ -514,6 +591,16 @@ fn scenes(registry: &Registry) -> Vec<Scene> {
                 AIR
             }
         },
+        lit,
+    ));
+
+    let soft_ground = |x: i32, z: i32| -> i32 {
+        24 + (smooth2(x, z, 24, 1) * 14.0 + smooth2(x, z, 7, 2) * 4.0) as i32
+    };
+    all.push(build_scene(
+        "soft-terrain",
+        registry,
+        move |x, y, z| if y < soft_ground(x, z) { SOFT } else { AIR },
         lit,
     ));
 
