@@ -123,13 +123,15 @@ The server keeps one registry for all its worlds. A world that wants a block dra
 
 ```rust title="Ice you can see into, a glass wall that draws its panes, coloured torchlight"
 world.set_block_overrides(vec![
-    BlockOverride::new("Ice").see_through().light_attenuation(1),
+    BlockOverride::new("Ice").see_through(),
     BlockOverride::new("Glass").connected_clear_interior(false),
     BlockOverride::new("Ruby Glass").light_filter([0, 6, 6]),
 ]);
 ```
 
 The world meshes and lights with its changed copy, and its INIT carries the list (`blockOverrides`); the client applies it to copies of its registry entries before its materials and its mesh and light workers read them, so a local remesh matches the server's mesh. A host that preloads the registry (`world.preloadRegistry`) declares the same list first with `world.setBlockOverrides(list)`; a different list in the INIT is refused like another registry. Other worlds keep the blocks as registered.
+
+To draw such a block as glass (`setBlockGlass`), keep it a pane: a see-through block that dims the light through it (`light_attenuation` above 0) or stands alone like leaves draws with the shared cutouts, never with its own material, so its glass never draws (the client warns). What it lets through is its texture's alpha: an opaque texture (ice's art usually is) draws solid even as glass, so give the world a translucent copy of it (`world.applyTextureGroup`).
 
 ## Translucent Foliage (experimental)
 

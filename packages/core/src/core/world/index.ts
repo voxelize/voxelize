@@ -1963,6 +1963,19 @@ export class World<T = any> extends Scene implements NetIntercept {
         );
         continue;
       }
+      // A see-through block that dims the light through it (or stands alone,
+      // as leaves do) draws with the shared cutouts, never with its own
+      // material: declared glass, it would silently draw as before.
+      if (
+        optics &&
+        !this.hasCustomBlockMaterial(block.id) &&
+        sharedCutoutMaterialKeyFor(block) !== null
+      ) {
+        console.warn(
+          `[glass] "${block.name}" draws with the shared cutouts (lightAttenuation > 0 or transparentStandalone), not as glass; it stays as it is`,
+        );
+        continue;
+      }
       const isGlass = optics !== null;
       if (optics) material.setGlassOptics(optics);
       if (material.isGlass !== isGlass) {

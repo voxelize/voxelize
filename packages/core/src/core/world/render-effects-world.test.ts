@@ -276,4 +276,24 @@ describe("glass panes on: a glass bucket draws split", () => {
     world.setRenderEffects({ glass: false });
     expect(planOf(world, "Glass")).not.toBe("split");
   });
+
+  it("says so when a block declared glass draws with the shared cutouts", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const world = new World({
+      orderIndependentTransparency: defaultOrderIndependentTransparencyOptions,
+      renderEffects: { glass: true },
+    });
+    // Leaves dim the light through them: they draw with the shared
+    // cutouts, never with their own material, so no glass reaches them.
+    world.setBlockGlass("Leaves", {});
+    world.setBlockGlass("Glass", {});
+    world.onMessage(init(registry(), TALL) as never);
+    await world.initialize();
+    const said = warn.mock.calls.map((call) => String(call[0]));
+    expect(said.some((line) => /"Leaves".*shared cutouts/.test(line))).toBe(true);
+    expect(said.some((line) => line.includes('"Glass"'))).toBe(false);
+    const leaves = world.getBlockByName("Leaves");
+    const own = leaves && world.chunkRenderer.materials.get(`${leaves.id}`);
+    if (own && isChunkMaterial(own)) expect(own.isGlass).toBe(false);
+  });
 });
