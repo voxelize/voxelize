@@ -122,7 +122,10 @@ fn rotated_solid_keeps_exposed_faces_and_culls_only_its_actual_neighbors() {
     let mut solid = plain_block(1, "Rotating block");
     solid.is_opaque = true;
     solid.y_rotatable = true;
-    solid.faces = six_faces();
+    // Drawn face by face (it turns), so its faces need the corners a block
+    // built by the server gets: what a neighbour is hidden by is what it
+    // draws.
+    solid.faces = cube_faces();
     let air = Block {
         is_empty: true,
         aabbs: vec![],
@@ -608,6 +611,85 @@ fn six_faces() -> Vec<BlockFace> {
         ..Default::default()
     })
     .collect()
+}
+
+/// `six_faces` with the corners `BlockFaces::six_faces` gives a server
+/// block: each face a whole unit square on its side of the cell. A block
+/// drawn face by face (turned, or off the greedy path) needs them, since a
+/// neighbour is hidden by the faces it actually draws.
+fn cube_faces() -> Vec<BlockFace> {
+    let corners: [([i32; 3], [[f32; 3]; 4]); 6] = [
+        (
+            [1, 0, 0],
+            [
+                [1.0, 1.0, 1.0],
+                [1.0, 0.0, 1.0],
+                [1.0, 1.0, 0.0],
+                [1.0, 0.0, 0.0],
+            ],
+        ),
+        (
+            [-1, 0, 0],
+            [
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 0.0],
+                [0.0, 1.0, 1.0],
+                [0.0, 0.0, 1.0],
+            ],
+        ),
+        (
+            [0, 1, 0],
+            [
+                [0.0, 1.0, 1.0],
+                [1.0, 1.0, 1.0],
+                [0.0, 1.0, 0.0],
+                [1.0, 1.0, 0.0],
+            ],
+        ),
+        (
+            [0, -1, 0],
+            [
+                [1.0, 0.0, 1.0],
+                [0.0, 0.0, 1.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0],
+            ],
+        ),
+        (
+            [0, 0, 1],
+            [
+                [0.0, 0.0, 1.0],
+                [1.0, 0.0, 1.0],
+                [0.0, 1.0, 1.0],
+                [1.0, 1.0, 1.0],
+            ],
+        ),
+        (
+            [0, 0, -1],
+            [
+                [1.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0],
+                [1.0, 1.0, 0.0],
+                [0.0, 1.0, 0.0],
+            ],
+        ),
+    ];
+    six_faces()
+        .into_iter()
+        .map(|face| {
+            let (_, pos) = corners
+                .iter()
+                .find(|(dir, _)| *dir == face.dir)
+                .expect("a corner set for every side");
+            BlockFace {
+                corners: pos.map(|pos| CornerData {
+                    pos,
+                    uv: [0.0, 0.0],
+                }),
+                ..face
+            }
+        })
+        .collect()
 }
 
 fn stairs_aabbs() -> Vec<AABB> {

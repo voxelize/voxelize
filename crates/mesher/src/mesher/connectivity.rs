@@ -42,7 +42,7 @@ pub fn compute_section_connectivity<S: VoxelAccess>(
             &built
         }
     };
-    window_connectivity(min, max, &Window::new(space, min, max, tables))
+    window_connectivity(min, max, &Window::new(space, min, max, tables, registry))
 }
 
 /// [`compute_section_connectivity`] over a window already read.
@@ -59,8 +59,10 @@ pub(super) fn window_connectivity<S: VoxelAccess>(
     }
 
     let cell_count = size_x * size_y * size_z;
-    // Opaque cells start out visited: the fill never enters them, and
-    // nothing else is asked of a cell.
+    // Solid cells start out visited: the fill never enters them, and
+    // nothing else is asked of a cell. An opaque block that leaves part of
+    // its cell open (`F_SOLID` unset: a slope, a skin over a step) is seen
+    // through there, so the eye passes it like air.
     let mut visited = vec![false; cell_count];
     let mut is_all_passable = true;
     for x in 0..size_x {
@@ -68,9 +70,9 @@ pub(super) fn window_connectivity<S: VoxelAccess>(
             let row = window.index_inside(min[0] + x as i32, min[1] + y as i32, min[2]);
             let out = (x * size_y + y) * size_z;
             for z in 0..size_z {
-                let is_opaque = window.flags[row + z] & F_OPAQUE != 0;
-                visited[out + z] = is_opaque;
-                is_all_passable &= !is_opaque;
+                let is_solid = window.flags[row + z] & F_SOLID != 0;
+                visited[out + z] = is_solid;
+                is_all_passable &= !is_solid;
             }
         }
     }
