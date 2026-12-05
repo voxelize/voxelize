@@ -1,4 +1,4 @@
-use voxelize_core::{BlockRotation, BlockUtils, LightColor, VoxelAccess};
+use voxelize_core::{BlockRotation, BlockUtils, LightColor, VoxelAccess, Y_ROT_SEGMENTS};
 
 use super::*;
 
@@ -90,12 +90,41 @@ impl<'a, S: VoxelAccess> Window<'a, S> {
                         }
                         // `BlockRotation::encode` reads every axis value but
                         // one to five as upright.
-                        let axis = (word >> 16) & 0xF;
-                        if (axis == 0 || axis > 5) && (word >> 20) & 0xF == 0 {
+                        let turn = (word >> 16) & 0xFF;
+                        if turn == 0 {
                             bits |= F_UPRIGHT;
+                        } else {
+                            let axis = turn & 0xF;
+                            let y_rotation = turn >> 4;
+                            let is_upright = (axis == 0 || axis > 5) && y_rotation == 0;
+                            if is_upright {
+                                bits |= F_UPRIGHT;
+                            }
+                            // Turned about the vertical off the quarter grid,
+                            // a cube's faces leave the sides of its cell; a
+                            // greedy block not upright is drawn face by face,
+                            // by its corners. Either is asked face by face
+                            // (`hides_side`).
+                            if (bits & F_TURNS != 0 && y_rotation % (Y_ROT_SEGMENTS / 4) != 0)
+                                || (bits & F_GREEDY != 0 && !is_upright)
+                            {
+                                bits &= !F_SOLID;
+                            }
                         }
-                    } else if space.get_voxel_waterlogged(vx, vy, origin[2] + z as i32) {
-                        bits |= F_WATERLOGGED;
+                    } else {
+                        let vz = origin[2] + z as i32;
+                        if space.get_voxel_waterlogged(vx, vy, vz) {
+                            bits |= F_WATERLOGGED;
+                        }
+                        if bits & F_SOLID != 0 && bits & (F_TURNS | F_GREEDY) != 0 {
+                            let rotation = space.get_voxel_rotation(vx, vy, vz);
+                            let is_upright = matches!(rotation, BlockRotation::PY(r) if r == 0.0);
+                            if (bits & F_TURNS != 0 && !is_on_quarter_grid(&rotation))
+                                || (bits & F_GREEDY != 0 && !is_upright)
+                            {
+                                bits &= !F_SOLID;
+                            }
+                        }
                     }
                     flags[base + z] = bits;
                 }

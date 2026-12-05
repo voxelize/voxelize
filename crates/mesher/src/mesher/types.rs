@@ -234,6 +234,16 @@ pub(super) const F_CUTOUT_MASS: u16 = 1 << 7;
 /// see-through block, or one transparent on all six sides with at most one
 /// box (`uses_center_voxel_light`, and the `ao = 3` rule beside it).
 pub(super) const F_FLAT_LIT: u16 = 1 << 8;
+/// Hides whatever face is pressed against any of its six sides: an opaque
+/// block, not a fluid, whose own faces (and stage faces) cover every side of
+/// its cell whole, and whose shape neither comes from its surroundings nor
+/// moves (`covers_every_side`). A [`Window`](super::window::Window) takes it
+/// off a voxel turned off the quarter grid. An opaque block without it hides
+/// a face only where its faces at that voxel cover it (`hides_side`).
+pub(super) const F_SOLID: u16 = 1 << 9;
+/// Turns about the vertical by its voxel's rotation (`y_rotatable`), so a
+/// voxel of it may stand off the quarter grid.
+pub(super) const F_TURNS: u16 = 1 << 10;
 /// The access holds this cell (`VoxelAccess::contains`).
 pub(super) const F_PRESENT: u16 = 1 << 12;
 pub(super) const F_WATERLOGGED: u16 = 1 << 13;
@@ -294,6 +304,12 @@ impl BlockTables {
             let is_all_transparent = block.is_transparent.iter().all(|&face| face);
             if uses_center_voxel_light(block) && (block.is_see_through || is_all_transparent) {
                 bits |= F_FLAT_LIT;
+            }
+            if covers_every_side(block) {
+                bits |= F_SOLID;
+            }
+            if block.y_rotatable {
+                bits |= F_TURNS;
             }
             // As in `build_cache`: of two entries under one id, the later.
             flags[*id as usize] = bits;

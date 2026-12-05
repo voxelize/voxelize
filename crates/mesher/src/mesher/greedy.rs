@@ -651,15 +651,19 @@ pub(super) fn mesh_window<S: VoxelAccess>(
                     kind |= CELL_HOLDS_FLUID;
                 }
                 // An opaque voxel shut in by six that cover it draws nothing.
+                // A neighbour that is opaque but leaves part of its side open
+                // (`F_SOLID` unset) does not shut it in: the sweeps ask it
+                // face by face (`hides_side`).
                 let is_buried = bits & F_OPAQUE != 0
                     && VOXEL_NEIGHBORS.iter().all(|&[nx, ny, nz]| {
                         let at = (i as isize + nx as isize * steps[0] + ny as isize * steps[1] + nz as isize)
                             as usize;
                         let beside = window.flags[at];
-                        beside & F_OPAQUE != 0
-                            && beside & F_FLUID == 0
-                            && (beside & F_SHELL == 0
-                                || !registry
+                        beside & F_SOLID != 0
+                            || (beside & F_SHELL != 0
+                                && beside & F_OPAQUE != 0
+                                && beside & F_FLUID == 0
+                                && !registry
                                     .get_block_by_id(window.get_voxel(vx + nx, vy + ny, vz + nz))
                                     .is_some_and(|b| {
                                         is_hollow_shell(b, [vx + nx, vy + ny, vz + nz], window, registry)
@@ -833,9 +837,28 @@ pub(super) fn mesh_window<S: VoxelAccess>(
 
                         // An opaque cube against a neighbour that is not a
                         // branch shell is the whole of `should_render_face`
-                        // in four bits; anything else asks it.
+                        // in four bits; anything else asks it. An opaque
+                        // neighbour that is not `F_SOLID` (a slope, a skin
+                        // over a step, a block turned off the grid) hides
+                        // the face only where its own faces cover it.
                         let ahead_at = (i as isize + toward) as usize;
                         let ahead = window.flags[ahead_at];
+                        let ahead_hides = || {
+                            ahead & F_SOLID != 0
+                                || (ahead & F_OPAQUE != 0
+                                    && tables
+                                        .index_of(extract_id(window.raw[ahead_at]))
+                                        .is_some_and(|index| {
+                                            hides_side(
+                                                &registry.blocks_by_id[index].1,
+                                                [vx + dir[0], vy + dir[1], vz + dir[2]],
+                                                [-dir[0], -dir[1], -dir[2]],
+                                                None,
+                                                window,
+                                                registry,
+                                            )
+                                        }))
+                        };
                         let shape = bits & (F_OPAQUE | F_SEE_THROUGH | F_FLUID);
                         let should_render = if ahead & F_SHELL != 0 {
                             should_render_face(
@@ -858,12 +881,13 @@ pub(super) fn mesh_window<S: VoxelAccess>(
                             // fluid's lowered surface: every cube shows here.
                             true
                         } else if shape == F_OPAQUE {
-                            ahead & F_OPAQUE == 0
+                            !ahead_hides()
                         } else if shape == F_SEE_THROUGH {
                             // A see-through cube shows against anything that
-                            // is not opaque and not itself; against itself
-                            // only near the surface of a standalone mass.
-                            ahead & F_OPAQUE == 0
+                            // does not hide it and is not itself; against
+                            // itself only near the surface of a standalone
+                            // mass.
+                            !ahead_hides()
                                 && (extract_id(window.raw[ahead_at]) != voxel_id
                                     || (block.transparent_standalone
                                         && is_standalone_face_within_depth(
