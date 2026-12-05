@@ -1212,9 +1212,11 @@ export class ChunkMaterial extends NodeMaterial {
     // A solid of glass (`GlassOptics.volume`) shows the light it scatters,
     // and that light entered wherever it reached the solid: it is lit as a
     // solid, not a surface. Its faces take no direction of their own (a
-    // lamp lights them by distance alone, the sun half wrapped, the sides
-    // one face shade), so two faces of one pillar meet without a step of
-    // light down the corner between them. Only glass programs test it.
+    // lamp lights them by distance alone, the sky and a lamp's ceiling
+    // weight as a side, no face shade, the sun half wrapped), so two faces
+    // of one pillar, or of a skylight's column seen from under it, meet
+    // without a step of light down the edge between them. Only glass
+    // programs test it.
     const isSolidLit = state.isPane
       ? state.isPane
           .and(materialValue("glassOpticsB", "vec4").z.greaterThan(0))
@@ -1294,11 +1296,14 @@ export class ChunkMaterial extends NodeMaterial {
     // Flood level to light: a geometric per-level decay that keeps a
     // coloured light's hue while its channels are alive. A lamp's ceiling
     // keeps ceilingWeight of it: the flood has no direction.
-    const ceiling = mix(
+    const surfaceCeiling = mix(
       1,
       BLOCK_LIGHT_TRANSFER.ceilingWeight,
       max(normal.y.negate(), 0),
     );
+    const ceiling = isSolidLit
+      ? select(isSolidLit, float(1), surfaceCeiling)
+      : surfaceCeiling;
     const cpuTorch = voxelLight.xyz;
     const smoothTorch = blockLightCurveNode(cpuTorch).mul(ceiling).toVar();
 
@@ -1398,10 +1403,12 @@ export class ChunkMaterial extends NodeMaterial {
 
     const ambientOcclusion = mix(0.72, 1, shadow);
     const tunnelDarkening = mix(ambientFloor, 1, sunVisibility);
+    // The sky's share by how far a face looks up; a solid's, a side's.
+    const skyward = normal.y.mul(0.5).add(0.5);
     const skyAmbient = mix(
       l.ambientColor.mul(0.4),
       l.ambientColor,
-      normal.y.mul(0.5).add(0.5),
+      isSolidLit ? select(isSolidLit, float(0.5), skyward) : skyward,
     );
 
     const albedo = diffuseColor.rgb;
@@ -1427,22 +1434,19 @@ export class ChunkMaterial extends NodeMaterial {
       c.faceShades.w,
       c.faceShades.z,
     );
-    // A solid's sides share one shade, the mean of the two.
-    const sideMean = c.faceShades.x.add(c.faceShades.y).mul(0.5);
-    const shadeX = isSolidLit
-      ? select(isSolidLit, sideMean, c.faceShades.x)
-      : c.faceShades.x;
-    const shadeZ = isSolidLit
-      ? select(isSolidLit, sideMean, c.faceShades.y)
-      : c.faceShades.y;
-    const faceShade = mix(
+    const surfaceShade = mix(
       weights.x
-        .mul(shadeX)
-        .add(weights.z.mul(shadeZ))
+        .mul(c.faceShades.x)
+        .add(weights.z.mul(c.faceShades.y))
         .add(weights.y.mul(verticalShade)),
       1,
       crossShading,
     );
+    // A solid takes no face shade: it is a device that keeps an opaque
+    // cube's faces apart, and a solid's faces are one mass.
+    const faceShade = isSolidLit
+      ? select(isSolidLit, float(1), surfaceShade)
+      : surfaceShade;
 
     const sunTotal = skyAmbient
       .mul(ambientOcclusion)
