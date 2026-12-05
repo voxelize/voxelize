@@ -38,6 +38,13 @@ staff-only showcase world (its own PR pins this branch).
   one point, so a point light's shadow of them would black out what the
   core's glowing sides still light (an area-light penumbra is needed). The
   docs page says so; no preset or game should turn it on.
+- **Block-light banding, root cause** (docs page, "Why Block Light Bands"):
+  the flood fill drops a level per block along open paths, faces
+  interpolate it between corners, and each level is a fixed brightness
+  step: a band per block, in diamonds round the source. Selected local
+  lights replace it per pixel where they reach (the flood yields); it shows
+  past their range and caps, in proxies, in daylight's washed share and on
+  fluids.
 - **A world's own blocks** (`World::set_block_overrides`): one server, one
   registry; a world changes blocks for itself (see-through ice, a glass
   wall that draws its clear inside, filters) and its clients apply the same

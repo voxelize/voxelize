@@ -142,6 +142,10 @@ world.localLights.setBlockProfile("Lantern", {
 world.setRenderEffects({ fixtureShadows: true });
 ```
 
+## Why Block Light Bands
+
+Block light is a flood fill: each voxel holds a level per channel (0-15) that drops by one per block from its source along any open path, and a face interpolates the levels at its corners. The level is therefore piecewise linear: its slope turns at every block edge and runs in diamonds around the source (a Manhattan distance), and the transfer curve maps each level to a fixed geometric step in brightness, so each block of falloff reads as a band. The local lights are the fix where they reach: a light the clustered system selects claims its fragments, the flood yields (`floodRemainder` falls to 0), and the pixel takes the analytic term (inverse-square, per pixel, shadowed by its cube map for `shadowMap` lights). The bands remain wherever no analytic light claims a fragment: past a light's range, past the selection caps, for lights folded into proxies with `analyticShare` under 1, in daylight's washed share (the sun hands it back to the flood), and on fluids.
+
 ## Coloured Torchlight
 
 Block light is flooded per channel (red, green, blue, 0-15) on the server and again by the client's light workers. A block's `light_filter: [r, g, b]` (`BlockBuilder::light_filter`; `Block.lightFilter` on the client) takes that many levels off each channel as light enters it, on top of the usual step. A ruby pane `[0, 6, 6]` lets red through; amber `[0, 2, 8]` and azure `[8, 3, 0]` in a row leave green in either order: a level taken off is a factor of light let through, so filters multiply. Sunlight is a single channel and is never filtered (the translucent sun shadows above colour the sun). Both propagators apply the same step (`filtered_light_level`, `LightUtils.filteredLightLevel`), and a pane swapped for another colour relights like a fresh flood.
