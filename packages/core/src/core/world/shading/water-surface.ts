@@ -189,7 +189,19 @@ export function waterSurface(deps: WaterSurfaceDeps) {
 
     // A vertical face pressed against a see-through solid (a tank window)
     // is a pane: it draws at every angle as the tinted sheet of water it is.
-    const airSideFace = sideFace.mul(submersion.oneMinus()).mul(v.isFluidPane);
+    // Smooth water also takes a face it shows downward into the air as a
+    // window: the underside of water over a glass ceiling, seen from the air
+    // pocket below (a tunnel under a pond), is the water above, drawn through
+    // its run to the surface; without it that face drew as a near-clear
+    // surface and the water overhead vanished.
+    const airSideFace = (
+      isSmooth
+        ? max(
+            sideFace.mul(v.isFluidPane),
+            smoothstep(0.45, 0.9, normal.y.negate()),
+          )
+        : sideFace.mul(v.isFluidPane)
+    ).mul(submersion.oneMinus());
     const toCamera = cameraPosition.sub(wPos);
     const viewDir = normalize(toCamera);
     const geoNdotV = max(dot(normal, viewDir), 0);
