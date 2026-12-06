@@ -230,6 +230,15 @@ pub(super) fn is_drawn_double_sided(block: &Block) -> bool {
     block.is_see_through && !block.is_fluid && !is_cutout_mass(block)
 }
 
+/// Whether a block is a see-through solid, not a pane: drawn double-sided
+/// and dimming the light through it (`light_attenuation`), as ice is. The
+/// client draws such a block as a volume (`GlassOptics.volume`, a block that
+/// dims the light drawing with a material of its own): from its front faces
+/// alone, its path through the solid starting at them, and writing no depth.
+pub(super) fn is_see_through_solid(block: &Block) -> bool {
+    is_drawn_double_sided(block) && block.light_attenuation > 0
+}
+
 /// The rectangle a face covers on its cell's boundary toward `dir`, as
 /// `[u0, v0, u1, v1]` in the two axes across that plane (ascending), after
 /// the voxel's rotation; `None` for a face that is not an axis-aligned
@@ -702,10 +711,21 @@ pub(super) fn uncovered_by_neighbor_faces<S: VoxelAccess>(
     if neighbor.is_empty || neighbor.is_fluid || neighbor.is_opaque {
         return None;
     }
+    // A see-through solid keeps its face against a neighbour that is not
+    // one (a pane, a cutout mass): it is drawn from its front faces alone, so
+    // the face it gave way to theirs took its whole front off on that side.
+    // Ice roofed with glass (glass's lower id kept the shared face) drew
+    // nothing of itself seen from above, the glass's frame lines alone. Its
+    // face writes no depth, so no coplanar face fights it, and a pane's own
+    // face there gives way to it (below).
+    if is_see_through_solid(block) && !is_see_through_solid(neighbor) {
+        return None;
+    }
     if is_drawn_double_sided(neighbor) {
         let gives_way = match (block.is_animated, neighbor.is_animated) {
             (true, false) => false,
             (false, true) => true,
+            _ if is_see_through_solid(neighbor) && !is_see_through_solid(block) => true,
             _ if neighbor_id == voxel_id => dir[0] + dir[1] + dir[2] < 0,
             _ => voxel_id > neighbor_id,
         };

@@ -92,7 +92,7 @@ const BLOCKS: Block[] = [
   seeThrough(RUBY, "Ruby Glass"),
   seeThrough(AZURE, "Azure Glass"),
   seeThrough(WATER, "Water", { isFluid: true, isWaterloggingFluid: true }),
-  seeThrough(ICE, "Ice", { occludesFluid: true }),
+  seeThrough(ICE, "Ice", { occludesFluid: true, lightAttenuation: 2 }),
   seeThrough(LEAVES, "Leaves", {
     transparentStandalone: true,
     standaloneFaceDepth: 1,
@@ -103,7 +103,7 @@ const BLOCKS: Block[] = [
 
 /** The server's expectations (transparency_tests.rs `expected`). */
 function expected(a: number, b: number): [number, number] {
-  const isPane = (id: number) => [GLASS, RUBY, AZURE, ICE].includes(id);
+  const isPane = (id: number) => [GLASS, RUBY, AZURE].includes(id);
   if (a === LEAVES && b === LEAVES) return [2, 2];
   if (a === b) return [0, 0];
   if (a === STONE) return [1, 0];
@@ -111,8 +111,13 @@ function expected(a: number, b: number): [number, number] {
   if (a === WATER && b === ICE) return [0, 1];
   if (a === ICE && b === WATER) return [1, 0];
   if (a === WATER || b === WATER) return [1, 1];
+  // The solid's face and the mass's, each facing out of its own block.
+  if ((a === LEAVES && b === ICE) || (a === ICE && b === LEAVES)) return [1, 1];
   if (a === LEAVES) return [1, 0];
   if (b === LEAVES) return [0, 1];
+  // A see-through solid (ice dims the light) keeps its face against a pane.
+  if (a === ICE && isPane(b)) return [1, 0];
+  if (b === ICE && isPane(a)) return [0, 1];
   if (isPane(a) && isPane(b)) return a < b ? [1, 0] : [0, 1];
   throw new Error(`no rule for ${a}|${b}`);
 }
@@ -232,6 +237,21 @@ describe("transparent neighbours mesh the same on the client as on the server", 
     expect(byId.get(ICE)?.smoothLight).toBe(false);
   });
 
+  it("hands the mesher a block's light attenuation (a display override), never dropping it", async () => {
+    const { convertRegistryToWasm } = await import("./mesh-worker");
+    const converted = convertRegistryToWasm({
+      blocksById: [
+        [ICE, BLOCKS[ICE] as never],
+        [GLASS, BLOCKS[GLASS] as never],
+      ],
+      blocksByName: [],
+    });
+    const byId = new Map(converted.blocksById);
+    expect(byId.get(ICE)?.lightAttenuation).toBe(2);
+    // Absent on the INIT's block: none, as the server's default.
+    expect(byId.get(GLASS)?.lightAttenuation).toBe(0);
+  });
+
   it("meshes a world's overridden block as the server's world does", async () => {
     // As the server's registry has it: opaque, so water against it is sealed
     // and it hides the glass face pressed to it.
@@ -251,10 +271,35 @@ describe("transparent neighbours mesh the same on the client as on the server", 
       },
     ]);
     await useRegistry([...registry.blocksById.values()]);
-    // Now a see-through solid that occludes fluid, like ICE above: one face
-    // against the glass (the lower id's: the glass), its own toward water.
+    // Now see-through and sealing water, but not dimming the light: a pane,
+    // so one face against the glass (the lower id's: the glass), its own
+    // toward water.
     expect(kept(OPAQUE_ICE, GLASS, 3)).toEqual([0, 1]);
     expect(kept(OPAQUE_ICE, WATER, SIZE - 1)).toEqual([1, 0]);
     expect(kept(WATER, OPAQUE_ICE, SIZE - 1)).toEqual([0, 1]);
+  });
+
+  it("meshes a block a display override makes a see-through solid with its face against glass", async () => {
+    // A consumer's ice as its display override draws it (see-through,
+    // dimming the light by 2): roofed with glass, seen from above, the
+    // ice's top face is all of it a volume draws. Given way to the glass's
+    // lower id, the ice drew nothing seen from above.
+    const registry = {
+      blocksByName: new Map(BLOCKS.map((b) => [b.name.toLowerCase(), b])),
+      blocksById: new Map(BLOCKS.map((b) => [b.id, b])),
+    };
+    applyBlockOverrides(registry, [
+      {
+        name: "Frozen",
+        isSeeThrough: true,
+        isOpaque: false,
+        isTransparent: [true, true, true, true, true, true],
+        lightAttenuation: 2,
+      },
+    ]);
+    await useRegistry([...registry.blocksById.values()]);
+    expect(kept(OPAQUE_ICE, GLASS, 3)).toEqual([1, 0]);
+    expect(kept(GLASS, OPAQUE_ICE, SIZE - 1)).toEqual([0, 1]);
+    expect(kept(OPAQUE_ICE, WATER, SIZE - 1)).toEqual([1, 0]);
   });
 });

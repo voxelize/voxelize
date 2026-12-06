@@ -38,6 +38,12 @@ type WasmBlock = {
   transparentStandalone: boolean;
   standaloneFaceDepth: number;
   occludesFluid: boolean;
+  /**
+   * The light the block takes off what passes it: a see-through block that
+   * dims it is a solid, which keeps its face on a plane it shares with a
+   * pane (the mesher's `is_see_through_solid`).
+   */
+  lightAttenuation: number;
   isPlant: boolean;
   smoothLight: boolean;
   stackGroup: number;
@@ -409,6 +415,7 @@ export function convertRegistryToWasm(rawRegistry: {
         transparentStandalone: block.transparentStandalone as boolean,
         standaloneFaceDepth: block.standaloneFaceDepth ?? 0,
         occludesFluid: block.occludesFluid ?? false,
+        lightAttenuation: block.lightAttenuation ?? 0,
         isPlant: block.isPlant ?? false,
         smoothLight: block.smoothLight ?? false,
         stackGroup: block.stackGroup ?? 0,

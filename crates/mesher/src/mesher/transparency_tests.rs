@@ -11,11 +11,18 @@
 //!   water|water): nothing on the shared plane. A cutout mass (leaves) keeps
 //!   both faces within its standalone depth, back to back and single-sided.
 //! - **Two different double-sided see-through blocks** (glass|stained,
-//!   stained|stained of different colours, glass|ice): exactly one face, the
-//!   lower id's, whichever side it is on. Two coplanar faces would fight over
-//!   one depth where their solid texels (lead lines) write it.
+//!   stained|stained of different colours): exactly one face, the lower
+//!   id's, whichever side it is on. Two coplanar faces would fight over one
+//!   depth where their solid texels (lead lines) write it.
+//! - **A see-through solid beside a pane** (ice, which dims the light, and
+//!   glass|stained): exactly one face, the solid's. The client draws a solid
+//!   as a volume from its front faces alone (writing no depth), so the face
+//!   it gave way to a pane's lower id took its whole front off on that side:
+//!   ice roofed with glass drew nothing of itself from above.
 //! - **A cutout mass beside a double-sided block** (leaves|glass): the mass's
-//!   face (single-sided, its texels cut out) and not the pane's.
+//!   face (single-sided, its texels cut out) and not the pane's; beside a
+//!   see-through solid (leaves|ice) both, back to back: each draws only the
+//!   side facing out of it, so they never meet.
 //! - **Water beside a see-through solid**: the solid's face toward the water
 //!   stays; the water's face against it is the window face the water shader
 //!   fades head-on (`is_fluid_pane`), unless the solid occludes fluid (ice),
@@ -84,6 +91,7 @@ fn block(id: u32, name: &str) -> Block {
         transparent_standalone: false,
         standalone_face_depth: 0,
         occludes_fluid: false,
+        light_attenuation: 0,
         is_plant: false,
         smooth_light: false,
         stack_group: 0,
@@ -116,7 +124,8 @@ fn see_through(id: u32, name: &str) -> Block {
 }
 
 /// Stone, three panes (clear, ruby, azure), water, ice (a see-through
-/// solid that seals water as a game's ice may), and leaves (a cutout mass).
+/// solid that dims the light through it and seals water, as a game's ice
+/// may), and leaves (a cutout mass).
 fn transparent_registry() -> Registry {
     let mut registry = Registry::new(vec![
         (
@@ -150,6 +159,7 @@ fn transparent_registry() -> Registry {
             ICE,
             Block {
                 occludes_fluid: true,
+                light_attenuation: 2,
                 ..see_through(ICE, "Ice")
             },
         ),
@@ -169,7 +179,7 @@ fn transparent_registry() -> Registry {
 /// What the pair `(a, b)` keeps on the plane between them: (quads of `a`,
 /// quads of `b`). See the module docs for the rules.
 fn expected(a: u32, b: u32) -> (usize, usize) {
-    let is_pane = |id| matches!(id, GLASS | RUBY | AZURE | ICE);
+    let is_pane = |id| matches!(id, GLASS | RUBY | AZURE);
     match (a, b) {
         // Both faces, back to back (both counts are of the one id).
         (LEAVES, LEAVES) => (2, 2),
@@ -180,8 +190,13 @@ fn expected(a: u32, b: u32) -> (usize, usize) {
         (ICE, WATER) => (1, 0),
         (WATER, _) => (1, 1),
         (_, WATER) => (1, 1),
+        // The solid's face, the mass's too: each faces out of its own block.
+        (LEAVES, ICE) | (ICE, LEAVES) => (1, 1),
         (LEAVES, _) => (1, 0),
         (_, LEAVES) => (0, 1),
+        // A see-through solid keeps its face against a pane, whatever the ids.
+        (ICE, _) if is_pane(b) => (1, 0),
+        (_, ICE) if is_pane(a) => (0, 1),
         _ if is_pane(a) && is_pane(b) => {
             if a < b {
                 (1, 0)
@@ -272,6 +287,56 @@ fn kept(a: u32, b: u32, at: i32, registry: &Registry) -> (usize, usize) {
         counts.1 += quads_at_x(&geometries, min, b, plane);
     }
     counts
+}
+
+/// Quads of `id` lying flat on the world plane `y = plane` in `geometries`
+/// (chunk 0's, whose min is the origin).
+fn quads_at_y(geometries: &[GeometryProtocol], id: u32, plane: f32) -> usize {
+    geometries
+        .iter()
+        .filter(|geometry| geometry.voxel == id)
+        .map(|geometry| {
+            geometry
+                .indices
+                .chunks_exact(6)
+                .filter(|quad| {
+                    quad.iter().all(|&index| {
+                        (geometry.positions[index as usize * 3 + 1] - plane).abs() < 0.01
+                    })
+                })
+                .count()
+        })
+        .sum()
+}
+
+#[test]
+fn a_see_through_solid_roofed_with_a_pane_or_leaves_keeps_its_top_face() {
+    // Ice under a cap of glass (a consumer roofed its ice with glass so it
+    // would not thaw), of ruby glass and of leaves. The client draws ice as
+    // a volume from its front faces alone: seen from above, its top face is
+    // all of it there is. Given way to glass's lower id, the ice drew
+    // nothing seen from above, the glass's frame lines alone.
+    let registry = transparent_registry();
+    for (cap, name) in [(GLASS, "glass"), (RUBY, "ruby glass"), (LEAVES, "leaves")] {
+        for (ice_y, chunk_x) in [(3, 3), (3, SIZE as i32 - 1)] {
+            let voxels = [([chunk_x, ice_y, 3], ICE), ([chunk_x, ice_y + 1, 3], cap)];
+            let geometries = mesh_chunk_of(0, &voxels, &registry);
+            let plane = (ice_y + 1) as f32;
+            assert_eq!(
+                quads_at_y(&geometries, ICE, plane),
+                1,
+                "ice under {name} at x {chunk_x}: its top face"
+            );
+            // A pane's face on the plane gives way to the solid's; a cutout
+            // mass keeps its own, turned away from the ice.
+            let want = if cap == LEAVES { 1 } else { 0 };
+            assert_eq!(
+                quads_at_y(&geometries, cap, plane),
+                want,
+                "{name} over ice at x {chunk_x}: its face on their plane"
+            );
+        }
+    }
 }
 
 #[test]

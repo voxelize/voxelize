@@ -187,6 +187,7 @@ fn block(id: u32, name: &str) -> Block {
         transparent_standalone: false,
         standalone_face_depth: 0,
         occludes_fluid: false,
+        light_attenuation: 0,
         smooth_light: false,
         is_plant: false,
         stack_group: 0,

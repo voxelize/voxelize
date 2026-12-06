@@ -614,6 +614,7 @@ impl Block {
             transparent_standalone: self.transparent_standalone,
             standalone_face_depth: self.standalone_face_depth,
             occludes_fluid: self.occludes_fluid,
+            light_attenuation: self.light_attenuation,
             is_plant: self.is_plant,
             smooth_light: self.smooth_light,
             stack_group: self.stack_group,

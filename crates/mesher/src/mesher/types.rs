@@ -35,6 +35,13 @@ pub struct Block {
     pub standalone_face_depth: u32,
     #[serde(default)]
     pub occludes_fluid: bool,
+    /// How many levels of light the block takes off what passes it (0 lets
+    /// it through whole). A see-through block that dims the light is a
+    /// solid of its kind, not a pane: the client draws it as a volume from
+    /// its front faces, so on a plane it shares with a pane or a cutout mass
+    /// it keeps its own face (`is_see_through_solid`).
+    #[serde(default)]
+    pub light_attenuation: u8,
     #[serde(default)]
     pub is_plant: bool,
     /// A see-through block whose faces take light averaged at each corner
