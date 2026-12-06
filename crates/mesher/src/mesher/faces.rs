@@ -1094,6 +1094,25 @@ pub(super) fn process_face<S: VoxelAccess>(
 /// Draws one face of the voxel at `(vx, vy, vz)` into the buffers, unless
 /// its neighbour covers it: `uv_range` is the face's tile in the atlas,
 /// `opaque` the neighbourhood's `NeighborCache::opaque_mask`.
+/// The diagonal a fluid's top face folds along, from its four corners'
+/// heights (in index order): `Some(true)` for the 0-3 diagonal, `Some(false)`
+/// for 1-2, `None` when the corners lie on one plane (either diagonal draws
+/// the same surface). It folds through the corner that stands furthest from
+/// the other three's mean, so a face dropping (or rising) to one corner is two
+/// sloped triangles, never a level one beside a steep one.
+pub(super) fn fluid_fold(heights: [f32; 4]) -> Option<bool> {
+    let bend = (heights[0] + heights[3]) - (heights[1] + heights[2]);
+    if bend.abs() < 1e-4 {
+        return None;
+    }
+    let total: f32 = heights.iter().sum();
+    let reach = |i: usize| (heights[i] - (total - heights[i]) / 3.0).abs();
+    let odd = (0..4)
+        .max_by(|&a, &b| reach(a).partial_cmp(&reach(b)).unwrap_or(std::cmp::Ordering::Equal))
+        .unwrap_or(0);
+    Some(odd == 0 || odd == 3)
+}
+
 pub(super) fn process_face_in<S: VoxelAccess>(
     vx: i32,
     vy: i32,
@@ -1621,13 +1640,35 @@ pub(super) fn process_face_in<S: VoxelAccess>(
     let anz_g = one_tg0 && anzp1_g;
     let anz_b = one_tb0 && anzp1_b;
 
+    // A fluid's top face whose corners do not lie on one plane (a surface
+    // dropping to one corner at a terrace's edge, or rising to one where a
+    // fall meets it) folds along the diagonal through its odd corner, so both
+    // its triangles slope. Folded the other way, as the light rule below
+    // may pick, the odd corner sat alone in one triangle and the other was
+    // level: the water shading weighs a face by its slope (a level surface
+    // shows the bed, water running over an edge its own body), and every
+    // sloped corner of a fall drew one lighter, level triangle.
+    let fold = if is_fluid && dir == [0, 1, 0] {
+        let at = ndx as usize * 3;
+        fluid_fold([
+            positions[at + 1],
+            positions[at + 4],
+            positions[at + 7],
+            positions[at + 10],
+        ])
+    } else {
+        None
+    };
+
     indices.push(ndx);
     indices.push(ndx + 1);
 
-    if face_aos[0] + face_aos[3] > face_aos[1] + face_aos[2]
-        || (ozao_r || ozao_g || ozao_b)
-        || (anz_r || anz_g || anz_b)
-    {
+    let folds_through_0_3 = fold.unwrap_or_else(|| {
+        face_aos[0] + face_aos[3] > face_aos[1] + face_aos[2]
+            || (ozao_r || ozao_g || ozao_b)
+            || (anz_r || anz_g || anz_b)
+    });
+    if folds_through_0_3 {
         indices.push(ndx + 3);
         indices.push(ndx + 3);
         indices.push(ndx + 2);
@@ -1637,5 +1678,29 @@ pub(super) fn process_face_in<S: VoxelAccess>(
         indices.push(ndx + 2);
         indices.push(ndx + 1);
         indices.push(ndx + 3);
+    }
+}
+
+#[cfg(test)]
+mod fluid_fold_tests {
+    use super::fluid_fold;
+
+    #[test]
+    fn a_fluid_surface_folds_through_the_corner_it_drops_or_rises_to() {
+        // Heights in corner order 0..3; 0-3 and 1-2 are the diagonals.
+        // Dropping to one corner (a terrace's outer edge): the fold runs
+        // through that corner, so both triangles slope down to it.
+        assert_eq!(fluid_fold([0.5, 1.0, 1.0, 1.0]), Some(true));
+        assert_eq!(fluid_fold([1.0, 1.0, 1.0, 0.5]), Some(true));
+        assert_eq!(fluid_fold([1.0, 0.5, 1.0, 1.0]), Some(false));
+        assert_eq!(fluid_fold([1.0, 1.0, 0.5, 1.0]), Some(false));
+        // Rising to one corner (where a fall meets a pool): the same.
+        assert_eq!(fluid_fold([1.5, 1.0, 1.0, 1.0]), Some(true));
+        assert_eq!(fluid_fold([1.0, 1.5, 1.0, 1.0]), Some(false));
+        // On one plane (level, or a ramp down one side): either diagonal
+        // draws the same surface, so the light's rule keeps choosing.
+        assert_eq!(fluid_fold([0.875, 0.875, 0.875, 0.875]), None);
+        assert_eq!(fluid_fold([1.0, 1.0, 0.5, 0.5]), None);
+        assert_eq!(fluid_fold([1.0, 0.5, 1.0, 0.5]), None);
     }
 }
