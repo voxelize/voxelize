@@ -9,17 +9,20 @@ staff-only showcase world (its own PR pins this branch).
 
 - **Coloured light through glass, leaves and water.** The sun's light
   through a see-through block is filtered by it (the translucent sun
-  layer): a stained window lays its colours on the floor, square for square
-  and lead node for lead node (an authored pattern is cast as drawn), stacked
-  filters multiply (yellow then blue lands green, in either order), leaves
-  dapple, ice and water tint what lies under them. A glass bucket now always
-  draws split, so smooth panes cast too (27394aedd). Below the horizon a
-  pane mirrors the ground (the light reaching it), not the sky's colour, so
-  a stained roof's underside reads backlit in its own colour, not pale blue
-  (9ee65d50a). A body (creature,
-  character, the arm) standing in a pool takes its colour where the sun
-  lights it, its shadow inside the pool (f2b1a68cd: the layer was read by
-  the chunk shading only; a body's sun was a grey scalar).
+  layer): a stained window lays its colour on the floor, stacked filters
+  multiply (yellow then blue lands green, in either order), leaves dapple,
+  ice and water tint what lies under them. Each face casts its texture's
+  mean transmittance (97d99e142): block-sized patterns (a checker of panes,
+  a frame line) are cast as drawn, a lattice finer than a block is folded
+  into its pane's colour (cast texel by texel it aliased in the half-size
+  layer into a mottled patch that crawled as the sun moved). A glass bucket
+  always draws split, so smooth panes cast too (27394aedd). Below the
+  horizon a pane mirrors the ground (the light reaching it), not the sky's
+  colour, so a stained roof's underside reads backlit in its own colour,
+  not pale blue (9ee65d50a). A body (creature, character, the arm)
+  standing in a pool takes its colour where the sun lights it, its shadow
+  inside the pool (f2b1a68cd: the layer was read by the chunk shading only;
+  a body's sun was a grey scalar).
 - **Smooth light on see-through blocks.** `Block::smooth_light` (or a world's
   `BlockOverride::smooth_light`): a lake, a sheet of ice or a canopy is lit
   continuously at its corners instead of block by block.
@@ -98,6 +101,56 @@ staff-only showcase world (its own PR pins this branch).
 Off by default: every new effect is behind a flag in no preset;
 `translucentShadows` (from the render upgrade) is in `high` and `ultra`.
 
+## Run 7: three blockers from a consumer's local run
+
+A consumer ran the branch locally in one of its worlds, at its
+default settings and at the high quality. Each fix states its root cause
+and evidence in its commit; all three were pre-existing or high-quality
+only, and the consumer's main draws the first two exactly as the branch
+did.
+
+- **A giant tree's trunk drew dark from where it steps out wider**
+  (a77bb1c64, mesher). A face's corner chose the cells it takes occlusion
+  and light from by its position against the block's bounds on every axis,
+  its own normal included. A wide trunk level's bark lies inside its shell
+  cells; turned to the low side (west, north), its corners read the cells
+  behind it, the opaque inner shell: AO 0 of 3. Evidence: the chunk
+  shader's AO view read 0.59 on the lower level against 1.0 above, with
+  equal voxel sunlight and sun shadow. Along the normal the side is now the
+  face's direction; across it, the corner's side of the bounds as before
+  (a cube's, a slab's or a stair tread's faces read the same cells).
+  `a_face_inside_its_cell_takes_occlusion_from_the_side_it_faces` fails
+  before (AO [0,0,0,0]) and passes after; the server-meshed branch fixture
+  is regenerated (5205769bb).
+- **A stream stepping down sand read as steps with the water's faces
+  missing** (0487a13f5, water). The stream's voxels are all source blocks:
+  level slabs with fronts in the air and sloping corners. A front drew at
+  the bare alpha floor (0.58) in its own faint colour, and a slope (normal
+  y 0.7 to 0.8) as half a level surface refracting the bed behind it
+  through a shallow column's tint. `waterSpillNode` weighs water running
+  over an edge (a front that is not a tank window, a slope between steep
+  and all but level, never from under the water); it draws at
+  `WATER_OPTICS.spillAlpha` (0.9) at least and `spillBody` (0.85) of the
+  way to its lit body colour. `water-spill.test.ts` runs the node's
+  compiled WGSL.
+- **"Waving dithering" beside a stained column at the high quality**
+  (97d99e142, the coloured sun layer). A stained pane's lattice (a
+  sixteenth of a block) was cast texel by texel into the translucent
+  layer, half the depth map's resolution and redrawn as the sun moves: a
+  blurred, mottled patch on the ground beside or behind the column whose
+  mottling crawled while the camera stood still. Toggling
+  `translucentShadows` off removed it and nothing else in the frame
+  changed with it. The sun's caster now casts each face's mean
+  transmittance (`castsMean`, `meanGlassTransmittance`); the camera's
+  glass layer keeps its texels. Tests: `glass-caster.test.ts` and
+  `render-effects-world.test.ts`.
+
+The consumer's proof (its PR): same-camera before (its main, this engine's
+main) and after stills at the reported poses, 200% crops, and two frames
+of a still camera beside stained glass at the high quality with their
+diff (identical but for clouds, the god rays they shape and swaying
+leaves).
+
 ## Proof
 
 The consumer PR's proof stills (README, 1200x780 pairs, 200% crops):
@@ -141,24 +194,30 @@ time per frame reads ~11% higher on the branch's sessions, which ran at the
 higher loads, with runs spreading 6.4-18.2 s: not resolvable here; a machine
 with a GPU decides it.
 
-## Tests (run 6 head, run locally)
+## Tests (run 7 head, run locally)
 
-- `cargo test --lib`: 550 passed, 1 ignored.
-- `cargo test -p voxelize-mesher`: 144 passed, 4 ignored (the new
-  `a_sheet_of_ice_on_water_is_sealed_at_its_lip` among them).
-- `pnpm test` (vitest, every package, and the boundary gate's tests): 1916
-  passed, 1 skipped, 4 failed, all four in `packages/viewer/src/node/server.test.ts`
-  (untouched by this branch): the test serves on a free OS port and this
-  sandbox only reaches 5100-5999 (`fetch failed`). New this run:
-  `glass-mirror.test.ts` (the mirror's compiled WGSL), the glass layer's
-  clear and the panes' alpha (`transmittance-blending.test.ts`), the
-  volume-only layer (`order-independent-transparency.test.ts`), the
-  analytic filter tint (`block-light-transfer.test.ts`), the moving sun's
-  lockstep (`csm-renderer.test.ts`), the volume separator margin
-  (`render-effects-world.test.ts`).
-- `tsc --noEmit` core and postprocessing: clean. Engine boundary gate: clean.
+At 5205769bb (the three fixes and the regenerated branch fixture):
+
+- `cargo test -p voxelize-mesher`: 146 passed, 4 ignored (new:
+  `a_face_inside_its_cell_takes_occlusion_from_the_side_it_faces`, which
+  fails on the old corner choice with AO [0,0,0,0], and
+  `a_face_on_its_cells_bounds_reads_the_same_neighbours_as_before`).
+- `cargo test --lib`: 550 passed, 1 ignored. (Before the fixture was
+  regenerated, `branch_parity_fixture_is_what_the_server_meshes_and_collides`
+  reported the fixture stale, as the occlusion fix requires.)
+- `pnpm test` (vitest, every package, and the boundary gate's tests): 1921
+  passed, 1 skipped, 5 failed: the four `packages/viewer/src/node/server.test.ts`
+  cases that serve on a free OS port (this sandbox reaches only 5100-5999;
+  untouched by this branch) and `border-swap-hold.test.ts`'s server-bound
+  case, which flakes on main too and passed 6 of 6 on two reruns. New:
+  `water-spill.test.ts` (the spill weight's compiled WGSL),
+  `glass-caster.test.ts`, the caster case in `render-effects-world.test.ts`;
+  `branch-parity.test.ts` (23) passes against the regenerated fixture.
+- `tsc --noEmit` core and postprocessing: clean. Engine boundary gate:
+  clean.
 - Not run here: `cargo test -p voxelize-gen --release` (the CI's generator
   job; untouched by this branch).
+
 ## Edge-case checklist
 
 Proof shot (the consumer PR's proof stills, 1200x780 pairs + 200% crops) or
