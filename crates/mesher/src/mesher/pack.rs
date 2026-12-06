@@ -151,8 +151,7 @@ fn triangle_normal(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> [f64; 3] {
 }
 
 /// One flat normal per triangle, handed to `write` with where its three
-/// vertices start in `positions`; a vertex shared by several triangles keeps
-/// the last one's.
+/// vertices start in `positions`.
 #[inline(always)]
 fn for_each_triangle_normal(
     positions: &[f32],
@@ -172,6 +171,62 @@ fn for_each_triangle_normal(
         };
         write([ia, ib, ic], triangle_normal(a, b, c));
     }
+}
+
+/// Each vertex's normal (three per vertex, zero for one no triangle uses):
+/// the last of its triangles' flat normals where they agree, as every face of
+/// a voxel (a flat quad) gives, bit for bit as before (signed zeros too);
+/// where they do not (a quad bent along its diagonal: a water surface
+/// sloping to one corner), their sum over its length. A vertex used to keep
+/// the last triangle's normal there as well, so the two halves of a bent
+/// quad shaded differently: one triangle took the other's slope along the
+/// whole diagonal and the water's level-or-spill shading drew a lighter
+/// triangle on every sloped corner of a fall. `chunk-normals.ts`
+/// (`computeNormalsFromBuffers`) is its twin.
+fn vertex_normals(positions: &[f32], indices: &[i32]) -> Vec<f64> {
+    let count = positions.len() / 3;
+    let mut first = vec![[0.0f64; 3]; count];
+    let mut last = vec![[0.0f64; 3]; count];
+    let mut sum = vec![[0.0f64; 3]; count];
+    // 0: no triangle yet, 1: all agree so far, 2: they disagree.
+    let mut state = vec![0u8; count];
+    for_each_triangle_normal(positions, indices, |corners, normal| {
+        for base in corners {
+            let vertex = base / 3;
+            match state[vertex] {
+                0 => {
+                    first[vertex] = normal;
+                    state[vertex] = 1;
+                }
+                // Numerically: two coplanar triangles can differ only in a
+                // zero's sign.
+                1 if first[vertex] != normal => state[vertex] = 2,
+                _ => {}
+            }
+            last[vertex] = normal;
+            for c in 0..3 {
+                sum[vertex][c] += normal[c];
+            }
+        }
+    });
+    let mut normals = vec![0.0f64; positions.len()];
+    for vertex in 0..count {
+        let normal = match state[vertex] {
+            0 => continue,
+            1 => last[vertex],
+            _ => {
+                let [x, y, z] = sum[vertex];
+                let len = (x * x + y * y + z * z).sqrt();
+                if len > 0.0 {
+                    [x / len, y / len, z / len]
+                } else {
+                    last[vertex]
+                }
+            }
+        };
+        normals[vertex * 3..vertex * 3 + 3].copy_from_slice(&normal);
+    }
+    normals
 }
 
 /// The centroid of the vertices and the farthest one's distance from it.
@@ -274,14 +329,10 @@ pub fn pack_geometry(
         PackedIndices::Short(indices.iter().map(|&index| index as u16).collect())
     };
 
+    let vertex_normals = vertex_normals(&positions, &indices);
+
     if !is_quantized {
-        let mut normals = vec![0.0f32; positions.len()];
-        for_each_triangle_normal(&positions, &indices, |corners, normal| {
-            let normal = normal.map(|component| component as f32);
-            for base in corners {
-                normals[base..base + 3].copy_from_slice(&normal);
-            }
-        });
+        let normals: Vec<f32> = vertex_normals.iter().map(|&c| c as f32).collect();
         return PackedGeometry {
             voxel,
             at,
@@ -299,9 +350,9 @@ pub fn pack_geometry(
 
     // The script stores a normal in a `Float32Array` and then rounds it to a
     // byte, so the double goes through a float on its way.
-    let mut normals = vec![0i8; positions.len()];
-    for_each_triangle_normal(&positions, &indices, |corners, normal| {
-        let bytes = normal.map(|component| {
+    let normals: Vec<i8> = vertex_normals
+        .iter()
+        .map(|&component| {
             if component == 1.0 {
                 127
             } else if component == -1.0 {
@@ -311,11 +362,8 @@ pub fn pack_geometry(
             } else {
                 to_i8(js_round(component as f32 as f64 * 127.0))
             }
-        });
-        for base in corners {
-            normals[base..base + 3].copy_from_slice(&bytes);
-        }
-    });
+        })
+        .collect();
 
     // A power-of-two scale (every world's is: `positionUnitsPerBlock`) keeps
     // a biased position's bits, so its rounding is the short form.
@@ -486,6 +534,49 @@ mod tests {
         assert_eq!(
             triangle_normal(tilted.0, tilted.1, tilted.2).map(f64::to_bits),
             general(tilted.0, tilted.1, tilted.2).map(f64::to_bits)
+        );
+    }
+
+    #[test]
+    fn a_bent_quad_s_halves_meet_with_one_normal_and_a_flat_quad_keeps_its_own() {
+        // A water surface sloping to one corner: corner 0 one block down,
+        // the quad split along 1-2, so triangle (0, 1, 2) slopes and
+        // (2, 1, 3) lies level.
+        let positions = vec![0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0];
+        let indices = vec![0, 1, 2, 2, 1, 3];
+        let normals = vertex_normals(&positions, &indices);
+        let at = |v: usize| [normals[v * 3], normals[v * 3 + 1], normals[v * 3 + 2]];
+        let sloped = triangle_normal([0.0, 0.0, 1.0], [1.0, 1.0, 1.0], [0.0, 1.0, 0.0]);
+        let level = triangle_normal([0.0, 1.0, 0.0], [1.0, 1.0, 1.0], [1.0, 1.0, 0.0]);
+        assert_ne!(sloped, level);
+        // Each corner only one triangle uses keeps that triangle's normal.
+        assert_eq!(at(0), sloped);
+        assert_eq!(at(3), level);
+        // The shared corners take the two's sum over its length, not the
+        // last triangle's (`level`), so the halves meet on one normal.
+        let sum = [sloped[0] + level[0], sloped[1] + level[1], sloped[2] + level[2]];
+        let len = (sum[0] * sum[0] + sum[1] * sum[1] + sum[2] * sum[2]).sqrt();
+        let between = sum.map(|c| c / len);
+        for v in [1, 2] {
+            let n = at(v);
+            for c in 0..3 {
+                assert!((n[c] - between[c]).abs() < 1e-12, "{v}: {n:?} {between:?}");
+            }
+            assert_ne!(n, level, "not the last triangle's");
+        }
+        // A flat quad: every vertex keeps what it always took, bit for bit
+        // (the last triangle's normal; the two differ only in a zero's sign).
+        let flat = vec![0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0];
+        let flat_normals = vertex_normals(&flat, &indices);
+        let mut last_wins = vec![0.0f64; flat.len()];
+        for_each_triangle_normal(&flat, &indices, |corners, normal| {
+            for base in corners {
+                last_wins[base..base + 3].copy_from_slice(&normal);
+            }
+        });
+        assert_eq!(
+            flat_normals.iter().map(|c| c.to_bits()).collect::<Vec<_>>(),
+            last_wins.iter().map(|c| c.to_bits()).collect::<Vec<_>>()
         );
     }
 
