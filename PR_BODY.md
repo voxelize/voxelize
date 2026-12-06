@@ -13,7 +13,10 @@ staff-only showcase world (its own PR pins this branch).
   and lead node for lead node (an authored pattern is cast as drawn), stacked
   filters multiply (yellow then blue lands green, in either order), leaves
   dapple, ice and water tint what lies under them. A glass bucket now always
-  draws split, so smooth panes cast too (27394aedd). A body (creature,
+  draws split, so smooth panes cast too (27394aedd). Below the horizon a
+  pane mirrors the ground (the light reaching it), not the sky's colour, so
+  a stained roof's underside reads backlit in its own colour, not pale blue
+  (9ee65d50a). A body (creature,
   character, the arm) standing in a pool takes its colour where the sun
   lights it, its shadow inside the pool (f2b1a68cd: the layer was read by
   the chunk shading only; a body's sun was a grey scalar).
@@ -29,39 +32,32 @@ staff-only showcase world (its own PR pins this branch).
 - **Continuous water** (`renderEffects.smoothWater`, experimental, in no
   preset): no per-texel steps, no block lattice; its ripple reads are now
   isotropic (4d0d5f91e), the cost it carried on this host.
-- **Solid ice** (`GlassOptics.volume`, `veins`, `glow`; with `glass`, all
-  default 0): a glass block can be a solid, not a pane. It draws only its
-  front faces; before the blended layers, its faces add their signed view
-  depths into the glass layer's alpha (now half float), so each pixel reads
-  the view's path through the whole solid, and Beer-Lambert over it makes a
-  thin edge clear and a pillar milky; faint world-space noise veins and a
-  rim glow (8ca282d44, e7df2f5ff). It is lit as a solid: lamps by distance
-  alone, no face shade, a side's sky share, the sun half wrapped
-  (54d73b56d, 19b2f2077). A see-through block that dims the light now draws
-  as glass when declared glass. Root causes of Ian's ice reviews, one per
-  commit: a flat, bright cave (undimmed ice skylights poured full daylight
-  in, which washes out lantern light: the consumer's ice dims light); a
-  hollow glass box (a pane's opacity was its texel alpha, and glass drew
-  both sides); the slab's per-block checker (where ice meets a wall its
-  face is culled, and a per-block path took over there: 4cffec250); a ridge
-  down a pillar (the scattered hue followed the straight path: 72125fe60);
-  the "inner corner" down a 2x2 pillar (no face between ice voxels is drawn:
-  it is the pillar's own near corner, the pose looking along its diagonal,
-  lit as two surfaces, a lantern 1.5 blocks off one face lighting it three
-  times the other and the per-axis face shade splitting them again:
-  54d73b56d); the ceiling recess's separate cubes (each facet of a skylight's
-  column took its own face shade and sky share: 19b2f2077); a sawtooth of
-  dark gaps along the ice-water lip (not the mesh, which a new mesher test
-  pins sealed: the water's refraction, drawn before the ice standing above
-  its surface, bent its reads across the waterline into the dark water
-  under the slab; while the pass splits at the water a read must now land
-  on the water's own surface: 998c4a57a; and the ice's face at the
-  waterline, under the surface by less than the pass's 0.02-block margin,
-  drew after the water, a band of holes the ripples smeared: a solid now
-  builds with a margin below zero, f5f08a263); the back columns' "seam"
-  and see-through look (2x2 pillars seen obliquely: the wedge at the near
-  corner is a sliver of ice, clear under a depth-only model; a frosted
-  surface now scatters 35% of the light through any face, 8ae9f5d0c).
+- **Solid ice** (`GlassOptics.volume`, `milk`, `veins`, `bubbles`, `glow`;
+  with `glass`, all default 0 but `milk` 1): a glass block can be a solid,
+  not a pane. It draws only its front faces; before the blended layers its
+  faces add their signed view depths into the glass layer's alpha (now half
+  float), so each pixel reads the view's path through the whole solid
+  (8ca282d44, e7df2f5ff). `milk` is the share of what the path takes that
+  scatters: 1 milky ice, 0 clear ice whose path only deepens its tint, with
+  a faint frosted skin, fine cracks (`veins`) and sparse trapped bubbles
+  (`bubbles`), all world-space noise (73ad7ba32; Ian, 5:12 PM PT: ice is
+  clear, or packed and super solid, which is an opaque block). It is lit
+  as a solid (lamps by distance alone, no face shade, a side's sky share:
+  54d73b56d, 19b2f2077), and an opaque one outweighs the panes behind it in
+  the order-independent mix (73ad7ba32). A see-through block that dims the
+  light draws as glass when declared glass. Root causes of the ice reviews,
+  one per commit: a flat, bright cave (undimmed ice skylights washed out
+  the lanterns); a hollow glass box (a pane's opacity was its texel alpha,
+  and glass drew both sides); the slab's per-block checker (where ice meets
+  a wall its face is culled and a per-block path took over: 4cffec250); a
+  ridge down a pillar (72125fe60); the "inner corner" down a 2x2 pillar (no
+  face between ice voxels is drawn; the pillar's own near corner, seen
+  along its diagonal and lit as two surfaces: 54d73b56d); the ceiling
+  recess's separate cubes (19b2f2077); the sawtooth along the ice-water lip
+  (not the mesh, which a mesher test pins sealed: the water's refraction
+  read the frame before the ice above its surface was drawn, 998c4a57a, and
+  the ice's face at the waterline sat inside the pass's 0.02-block margin
+  and drew after the water, f5f08a263).
 - **Fixture shadows: shipped disabled, not effective yet**
   (`renderEffects.fixtureShadows` + a light profile's `fixtureShadow`,
   experimental, in no preset): a fixture light's cube faces start 0.2 block
