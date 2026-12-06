@@ -141,27 +141,24 @@ time per frame reads ~11% higher on the branch's sessions, which ran at the
 higher loads, with runs spreading 6.4-18.2 s: not resolvable here; a machine
 with a GPU decides it.
 
-## Tests (merged with origin/main 5b6aa5466, run locally)
+## Tests (run 6 head, run locally)
 
-Final run on this branch's head (no Rust changed after the cargo runs):
-
-- `cargo check --workspace --all-targets`: clean.
-- `cargo test --lib`: 550 passed, 1 ignored (fixed on the way: four parity
-  fixtures regenerated, the block JSON gained `lightFilter`/`smoothLight`;
-  a race between two physics tests sharing a process-wide toggle, present on
-  main, serialized).
-- `cargo test -p voxelize-mesher`: 143 passed, 4 ignored.
-- `pnpm test` (vitest, every package, and the boundary gate's tests): 1900
+- `cargo test --lib`: 550 passed, 1 ignored.
+- `cargo test -p voxelize-mesher`: 144 passed, 4 ignored (the new
+  `a_sheet_of_ice_on_water_is_sealed_at_its_lip` among them).
+- `pnpm test` (vitest, every package, and the boundary gate's tests): 1916
   passed, 1 skipped, 4 failed, all four in `packages/viewer/src/node/server.test.ts`
   (untouched by this branch): the test serves on a free OS port and this
-  sandbox only reaches 5100-5999 (`connect ECONNREFUSED 127.0.0.1:44637`).
-  Fixed on the way earlier: `texture-slot-uv` (failing on main without a
-  consumer's three patch) and a wall-clock budget test that measured the host.
-- `tsc --noEmit` core and postprocessing: clean. Engine boundary gate: clean
-  (1562 files), also under the consumer's denylist.
+  sandbox only reaches 5100-5999 (`fetch failed`). New this run:
+  `glass-mirror.test.ts` (the mirror's compiled WGSL), the glass layer's
+  clear and the panes' alpha (`transmittance-blending.test.ts`), the
+  volume-only layer (`order-independent-transparency.test.ts`), the
+  analytic filter tint (`block-light-transfer.test.ts`), the moving sun's
+  lockstep (`csm-renderer.test.ts`), the volume separator margin
+  (`render-effects-world.test.ts`).
+- `tsc --noEmit` core and postprocessing: clean. Engine boundary gate: clean.
 - Not run here: `cargo test -p voxelize-gen --release` (the CI's generator
   job; untouched by this branch).
-
 ## Edge-case checklist
 
 Proof shot (the consumer PR's proof stills, 1200x780 pairs + 200% crops) or
