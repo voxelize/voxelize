@@ -176,6 +176,13 @@ describe("water running over an edge", () => {
     );
   });
 
+  it("shows none of the bed a slope refracts: the body all the way", () => {
+    // A slope refracts the bed below it and a free wall does not, so any
+    // share of the bed left in a slope draws it lighter than the wall
+    // beside it while the refraction capture is live.
+    expect(WATER_OPTICS.spillBody).toBe(1);
+  });
+
   it("leaves a level surface, a tank window and the view from under water as they were", () => {
     expect(spill({ ...faceOf([0, 1, 0]), ...inAir })).toBeCloseTo(0, 6);
     expect(
