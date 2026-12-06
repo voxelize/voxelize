@@ -12,6 +12,7 @@ import {
   exp,
   float,
   floor,
+  Fn,
   frontFacing,
   If,
   length,
@@ -94,6 +95,38 @@ export type WaterSurfaceDeps = {
    */
   blended?: BlendedPassInputs | null;
 };
+
+/**
+ * How much a water face is water running over an edge, 0..1 (see
+ * `WATER_OPTICS.spillAlpha`): a wall in the air (`sideFace`, not a tank
+ * window `isPane`) or a surface sloping down to a lower level (normal y
+ * inside `spillSlope`), seen from the air. A level surface, a window and
+ * anything seen from under the water are not.
+ */
+export const waterSpillNode = /*@__PURE__*/ Fn(
+  ([normalY, sideFace, isPane, submersion]: [
+    FloatNode,
+    FloatNode,
+    FloatNode,
+    FloatNode,
+  ]) => {
+    const [steepFrom, steepTo, levelFrom, levelTo] = W.spillSlope;
+    const wall = sideFace.mul(isPane.oneMinus());
+    const slope = smoothstep(steepFrom, steepTo, normalY).mul(
+      smoothstep(levelFrom, levelTo, normalY).oneMinus(),
+    );
+    return clamp(max(wall, slope), 0, 1).mul(
+      clamp(submersion, 0, 1).oneMinus(),
+    );
+  },
+  {
+    normalY: "float",
+    sideFace: "float",
+    isPane: "float",
+    submersion: "float",
+    return: "float",
+  },
+);
 
 /**
  * The slope-map gradients of every surface normal layer at this fragment,
@@ -702,6 +735,10 @@ export function waterSurface(deps: WaterSurfaceDeps) {
     // water covers both by its own opacity, with the capture or without.
     alpha.assign(max(alpha, bodyHides.mul(topFace)));
 
+    // The body's own colour, before the refraction lays the bed in it:
+    // what water running over an edge shows (see `spill` below).
+    const bodyColor = vec3(waterColor).toVar("waterBodyColor");
+
     const refractedUv = vec2(screenUv).toVar();
     // `shadowDebugMode` 10: where the refraction's read is checked against
     // the water's own surface (blue), the surface is in the separator
@@ -842,6 +879,20 @@ export function waterSurface(deps: WaterSurfaceDeps) {
         mix(mix(deepScatter, waterColor, turned), waterColor, deepTransmit),
       );
       alpha.assign(alpha.oneMinus().mul(deepTransmit).oneMinus());
+    });
+
+    // Water running over an edge (a terrace's front, a fall, a slope down
+    // to the next level) is moving water: its own body, not a window onto
+    // the bed (`WATER_OPTICS.spillAlpha`).
+    const spill = waterSpillNode(
+      normal.y,
+      sideFace,
+      v.isFluidPane,
+      submersion,
+    ).toVar("waterSpill");
+    If(spill.greaterThan(0.001), () => {
+      waterColor.assign(mix(waterColor, bodyColor, spill.mul(W.spillBody)));
+      alpha.assign(max(alpha, spill.mul(W.spillAlpha)));
     });
 
     // ...and it mirrors less of it: silt scatters light back out of the

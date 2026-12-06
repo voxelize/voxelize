@@ -623,6 +623,22 @@ export const WATER_OPTICS = Object.freeze({
   refractedSurfaceAlphaFloor: 0.8,
 
   /**
+   * Water running over an edge (`waterSpillNode`): a wall standing in the
+   * air (the front of a terrace, a fall, a spread's leading edge; never a
+   * tank window) and a surface sloping down to a lower level. Moving water
+   * is its own body, not a window: drawn at `spillAlpha` at least, its
+   * colour `spillBody` of the way to the body's own (lit, tinted) colour
+   * from the refracted bed. A stream stepping down sand drew each step's
+   * slope as the bed behind it at the alpha floor (half that on a slope
+   * only half a "top"), so a cascade read as steps of sand with the water's
+   * faces missing. `spillSlope`: the up-facing range (normal y) a slope
+   * spans, from steep to all but level.
+   */
+  spillAlpha: 0.9,
+  spillBody: 0.85,
+  spillSlope: [0.3, 0.5, 0.95, 0.995] as const,
+
+  /**
    * A vertical water face pressed against a see-through solid (a Barrier or
    * glass tank wall) is a window pane, not a lake surface. Fluids draw
    * DoubleSide and do not write depth, so the near pane, its back, and the
