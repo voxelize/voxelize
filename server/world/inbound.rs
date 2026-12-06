@@ -1,4 +1,5 @@
 use super::*;
+use crate::LogRateLimiter;
 
 #[derive(Serialize, Deserialize)]
 struct OnLoadRequest {
@@ -113,7 +114,32 @@ impl World {
             }
         };
 
-        let chunks = json.chunks;
+        let mut chunks = json.chunks;
+        let mut center = json.center;
+        if let Some(anchor) = self.observer_anchor_chunk(client_ent) {
+            let radius = self.config().portal_observer_radius as i32;
+            let asked = chunks.len();
+            chunks.retain(|coords| {
+                let dx = coords.0 - anchor.0;
+                let dz = coords.1 - anchor.1;
+                dx * dx + dz * dz <= radius * radius
+            });
+            if chunks.len() < asked {
+                static CLAMP_LOG: LogRateLimiter = LogRateLimiter::new();
+                if let Some(suppressed) = CLAMP_LOG.allow(5000) {
+                    warn!(
+                        "[portals] observer {} asked for {} chunk(s) past {} chunks from its frame \
+                         in world {}; they are not sent (+{} similar line(s) suppressed)",
+                        client_id,
+                        asked - chunks.len(),
+                        radius,
+                        self.name,
+                        suppressed
+                    );
+                }
+            }
+            center = anchor;
+        }
         if chunks.is_empty() {
             return;
         }
@@ -127,7 +153,7 @@ impl World {
                     requests.add(coords);
                 });
 
-                requests.set_center(&json.center);
+                requests.set_center(&center);
                 requests.set_direction(&json.direction);
                 requests.sort();
             } else {
@@ -437,6 +463,11 @@ impl World {
 
         for (key, value) in &self.extra_init_data {
             json.insert(key.clone(), value.clone());
+        }
+
+        let portals = self.portals();
+        if !portals.is_empty() {
+            json.insert(PORTALS_INIT_KEY.to_owned(), json!(portals));
         }
 
         // The chat said before this client arrived, in the same message as

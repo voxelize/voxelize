@@ -228,6 +228,18 @@ export class Network {
 
   public world: string;
 
+  /** The portal this socket watches its world through, when it only observes. */
+  public observedPortal: string | null = null;
+
+  /**
+   * The world this socket last left, while packets it sent before the LEAVE
+   * may still arrive: from {@link leave} until the next world's INIT.
+   */
+  private leftWorld: string | null = null;
+
+  /** Packets of {@link leftWorld} dropped since it was left. */
+  private leftWorldDrops = 0;
+
   public socket: URL;
 
   public connected = false;
@@ -251,6 +263,18 @@ export class Network {
   private serverURL: string | null = null;
 
   private connectionOptions: NetworkConnectionOptions | null = null;
+
+  /**
+   * The server this network last connected to, and how: what a second
+   * socket of the same client connects with.
+   */
+  get connection(): {
+    serverURL: string;
+    options: NetworkConnectionOptions;
+  } | null {
+    if (!this.serverURL) return null;
+    return { serverURL: this.serverURL, options: this.connectionOptions ?? {} };
+  }
 
   /** The ticket the current socket connected with; reused by the RTC offer. */
   private sessionTicket: string | null = null;
@@ -531,6 +555,11 @@ export class Network {
       ws.onmessage = ({ data }) => {
         const arrayBuffer = data as ArrayBuffer;
 
+        if (this.leftWorld !== null && !this.waitingForInit) {
+          this.dropLeftWorldPacket();
+          return;
+        }
+
         if (this.waitingForInit) {
           if (!this.initPacketReceived) {
             this.initPacketReceived = true;
@@ -712,7 +741,12 @@ export class Network {
     void this.connect(this.serverURL, this.connectionOptions);
   };
 
-  join = async (world: string) => {
+  /**
+   * Join `world`. With `observe`, the socket only watches the world from
+   * that portal's end: it receives chunks, peers and voices around the
+   * frame without being a player there (see {@link Portals}).
+   */
+  join = async (world: string, options: { observe?: string } = {}) => {
     if (this.waitingForInit) {
       console.warn(
         "[NETWORK] Already waiting for INIT, ignoring duplicate join request",
@@ -733,7 +767,8 @@ export class Network {
 
     this.joined = true;
     this.world = world;
-    setPerfWorld(world);
+    this.observedPortal = options.observe ?? null;
+    if (!this.observedPortal) setPerfWorld(world);
     this.sendJoinRequest();
 
     return new Promise<Network>((resolve, reject) => {
@@ -770,6 +805,9 @@ export class Network {
         // The block registry this client already holds; the server leaves
         // it out of the INIT when it is still current.
         ...(registryDigest ? { registryDigest } : {}),
+        ...(this.observedPortal
+          ? { role: "observer", portal: this.observedPortal }
+          : {}),
       },
     });
     this.joinSocket = isSent ? this.ws : null;
@@ -788,7 +826,13 @@ export class Network {
     try {
       this.rtc = new WebRTCConnection();
 
-      this.rtc.onMessage = this.enqueuePacket;
+      this.rtc.onMessage = (buffer) => {
+        if (this.leftWorld !== null) {
+          this.dropLeftWorldPacket();
+          return;
+        }
+        this.enqueuePacket(buffer);
+      };
 
       this.rtc.onOpen = () => {
         console.log("[NETWORK] WebRTC DataChannel opened");
@@ -823,6 +867,22 @@ export class Network {
       type: "LEAVE",
       text: this.world,
     });
+    // Nothing of the world being left may reach the next one: what it has
+    // queued or decoding is dropped now, and what it still has on its way
+    // as it lands, up to the next world's INIT (the first packet of that
+    // world the server sends).
+    this.leftWorld = this.world;
+    this.decodeEpoch += 1;
+    this.nextDeliverySequence = this.nextDecodeSequence;
+    this.decodedAhead.clear();
+    this.leftWorldDrops += this.packetQueue.length;
+    this.packetQueue = [];
+    this.onLeave?.(this.world);
+  };
+
+  /** Drops a packet the world in {@link leftWorld} sent before it was left. */
+  private dropLeftWorldPacket = () => {
+    this.leftWorldDrops += 1;
   };
 
   action = async (type: string, data?: any) => {
@@ -1026,6 +1086,9 @@ export class Network {
     this.waitingForInit = false;
     this.initPacketReceived = false;
     this.packetQueue = [];
+    // A fresh socket carries nothing of a world this one left.
+    this.leftWorld = null;
+    this.leftWorldDrops = 0;
     // A join still waiting for its INIT never gets one now: settle it, or
     // whoever awaits it (a torn-down mount's start) waits forever. A
     // microtask late, so a caller that disconnects on a server ERROR and
@@ -1188,6 +1251,16 @@ export class Network {
 
     if (type === "INIT") {
       this.waitingForInit = false;
+      if (this.leftWorld !== null) {
+        if (this.leftWorldDrops > 0) {
+          console.info(
+            `[NETWORK] Dropped ${this.leftWorldDrops} packet(s) world ${this.leftWorld} sent before ` +
+              `it was left, on joining ${this.world}`,
+          );
+        }
+        this.leftWorld = null;
+        this.leftWorldDrops = 0;
+      }
       // Monotone across first joins, rejoins, and world switches: observers
       // (e.g. the agent daemon) compare generations to know a rejoin
       // actually completed rather than merely started.
@@ -1416,6 +1489,8 @@ export class Network {
     this.packetQueue = [];
     this.initPacketReceived = false;
     this.joinSocket = null;
+    this.leftWorld = null;
+    this.leftWorldDrops = 0;
     void this.connect(this.serverURL, this.connectionOptions);
   };
 
@@ -1629,6 +1704,16 @@ export class Network {
         this.waitingForInit
       ) {
         this.onMessage(decoded);
+      } else if (this.leftWorld !== null && this.waitingForInit) {
+        // Still the world being left: drop it and look at the next packet,
+        // in the order they came, until the INIT turns up.
+        this.dropLeftWorldPacket();
+        const next = this.packetQueue.shift();
+        if (next) {
+          this.decodePriority(next);
+        } else {
+          this.initPacketReceived = false;
+        }
       } else {
         this.enqueuePacket(buffer);
       }

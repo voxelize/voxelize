@@ -44,7 +44,7 @@ Voxelize is the engine; games built on it are consumers. `.cursor/rules/engine-b
 (always on) keeps it that way, and `node scripts/engine-boundary/check.mjs` enforces it in CI.
 The rest of the shared "how to use Voxelize" guidance lives next to the code it governs:
 
-- Rules (`.cursor/rules/`): `engine-boundary`, `no-banned-game-name`, `honest-failures` (always on);
+- Rules (`.cursor/rules/`): `engine-boundary`, `engine-grade`, `no-banned-game-name`, `honest-failures` (always on);
   `mesher-parity`, `frame-budget`, `uniform-texel-density`, `canvas-box`, `block-textures`,
   `server-authority`, `chunk-pipeline`, `ecs-component-storage`, `entity-lighting`,
   `physics-grounded-bodies`, `agent-harness`, `transparent-passes`, `agent-facing-api` (attached by path).
