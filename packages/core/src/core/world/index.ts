@@ -1899,6 +1899,11 @@ export class World<T = any> extends Scene implements NetIntercept {
   private glassLayerForkOf(material: Material): Material | null {
     if (!this.renderEffectsState.glass) return null;
     if (!isChunkMaterial(material) || !material.isGlass) return null;
+    // A solid's own faces take no share of the layer: its path through it
+    // sets what it lets through. A pane's per-face product over a column of
+    // clear ice (its front and back faces at its art's opacity) dimmed the
+    // sky behind it to a dark navy.
+    if (material.glassOpticsB.z > 0) return null;
     let fork = this.glassLayerForks.get(material) as ChunkMaterial | undefined;
     if (!fork) {
       fork = material.fork();
