@@ -20,6 +20,7 @@ mod tufts;
 mod types;
 mod vertex_light;
 mod window;
+mod watertight;
 #[cfg(test)]
 mod watertight_tests;
 
