@@ -49,10 +49,10 @@ import type { ChunkVaryings } from "./chunk-vertex";
 import { perspectiveDepthToViewZ } from "./conventions";
 import type { LocalLightShading } from "./local-lights";
 import { simplexNoise3Node } from "./noise";
-import { marchWaterReflection } from "./water-reflection";
 import type { SkyFogShading } from "./sky-fog";
 import type { SurfaceWeatherShading } from "./surface-weather";
 import type { FloatNode, Vec2Node, Vec3Node, Vec4Node } from "./types";
+import { marchWaterReflection } from "./water-reflection";
 
 const vec3Of = (c: { red: number; green: number; blue: number }) =>
   vec3(c.red, c.green, c.blue);
@@ -97,6 +97,55 @@ export type WaterSurfaceDeps = {
 };
 
 /**
+ * How far a fluid face is a slope down to a lower level, 0..1: its normal y
+ * inside `WATER_OPTICS.spillSlope`, steep enough to be water running over
+ * an edge and short of level.
+ */
+const spillSlopeOf = (normalY: FloatNode) => {
+  const [steepFrom, steepTo, levelFrom, levelTo] = W.spillSlope;
+  return smoothstep(steepFrom, steepTo, normalY).mul(
+    smoothstep(levelFrom, levelTo, normalY).oneMinus(),
+  );
+};
+
+/**
+ * The normal a fluid face takes its light by (the chunk lighting's sun,
+ * sky and face shade; the water's own reflection keeps the face's normal).
+ * Water sloping down to a lower level is the face of the falling body, the
+ * same water as the wall it runs into, so it is lit as that wall: its
+ * normal laid level, by how far it is a slope (`spillSlopeOf`). Lit as its
+ * own facet, each fold of a cascade (the triangles a surface takes where a
+ * corner drops to the next level) turned to the sun and the sky that the
+ * walls beside it turn from: lighter triangles among the walls, N.L 0.87
+ * against 0.31 at midday, read as faces missing. A level surface and a wall
+ * keep their own normal, and from under the water every face does.
+ */
+export const waterLightNormalNode = /*@__PURE__*/ Fn(
+  ([normalX, normalY, normalZ, submersion]: [
+    FloatNode,
+    FloatNode,
+    FloatNode,
+    FloatNode,
+  ]) => {
+    const level = vec3(normalX, 0, normalZ);
+    const run = max(length(level), 1e-4);
+    const weight = spillSlopeOf(normalY).mul(
+      clamp(submersion, 0, 1).oneMinus(),
+    );
+    return normalize(
+      mix(vec3(normalX, normalY, normalZ), level.div(run), weight),
+    );
+  },
+  {
+    normalX: "float",
+    normalY: "float",
+    normalZ: "float",
+    submersion: "float",
+    return: "vec3",
+  },
+);
+
+/**
  * How much a water face is water running over an edge, 0..1 (see
  * `WATER_OPTICS.spillAlpha`): a wall in the air (`sideFace`, not a tank
  * window `isPane`) or a surface sloping down to a lower level (normal y
@@ -110,12 +159,8 @@ export const waterSpillNode = /*@__PURE__*/ Fn(
     FloatNode,
     FloatNode,
   ]) => {
-    const [steepFrom, steepTo, levelFrom, levelTo] = W.spillSlope;
     const wall = sideFace.mul(isPane.oneMinus());
-    const slope = smoothstep(steepFrom, steepTo, normalY).mul(
-      smoothstep(levelFrom, levelTo, normalY).oneMinus(),
-    );
-    return clamp(max(wall, slope), 0, 1).mul(
+    return clamp(max(wall, spillSlopeOf(normalY)), 0, 1).mul(
       clamp(submersion, 0, 1).oneMinus(),
     );
   },
@@ -786,9 +831,9 @@ export function waterSurface(deps: WaterSurfaceDeps) {
             const ownZ = surfaceZ(screenUv);
             const tolerance = paneZ.mul(0.1).add(0.5);
             const isTracked = abs(ownZ.sub(paneZ)).lessThan(tolerance);
-            const isOffSurface = abs(surfaceZ(refractedUv).sub(ownZ)).greaterThan(
-              tolerance,
-            );
+            const isOffSurface = abs(
+              surfaceZ(refractedUv).sub(ownZ),
+            ).greaterThan(tolerance);
             If(isTracked.and(isOffSurface), () => {
               refractedUv.assign(screenUv);
             });

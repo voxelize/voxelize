@@ -60,6 +60,11 @@ import {
 } from "../block-light-transfer";
 import type { GpuTerrainSections } from "../gpu-terrain-bucket";
 import { type LightConeUniforms, markLightConesCovered } from "../light-cones";
+import {
+  OIT_COVERING_ALPHA,
+  OIT_PHASE_IDLE,
+  separatorBiasOf,
+} from "../oit-covering";
 import { WATER_DEPTH_BIAS_BLOCKS } from "../water-depth-constants";
 import {
   WATER_OPTICS as W,
@@ -87,11 +92,6 @@ import {
 } from "./chunk-vertex";
 import { perspectiveDepthToViewZ } from "./conventions";
 import { markMaterialPropertyRead, narrowRefresh } from "./draw-refresh";
-import {
-  OIT_COVERING_ALPHA,
-  OIT_PHASE_IDLE,
-  separatorBiasOf,
-} from "../oit-covering";
 import { greedyFaceUv } from "./face-uv";
 import { farSeam } from "./far-seam";
 import { foliageTransmission } from "./foliage";
@@ -123,7 +123,7 @@ import {
 } from "./types";
 import { materialTexture, perDrawInputs, placeholderTexture } from "./uniforms";
 import { waterCausticWeb } from "./water-caustics";
-import { waterSurface } from "./water-surface";
+import { waterLightNormalNode, waterSurface } from "./water-surface";
 
 /**
  * How a chunk material draws:
@@ -251,7 +251,9 @@ export type BlendedPassInputs = {
    * every render that is not an accumulation pass (`OIT_PHASE_IDLE`).
    */
   phase: FloatNode;
-  separatorDepth: { sample(uv: Vec2Node): { level(level: FloatNode): Vec4Node } };
+  separatorDepth: {
+    sample(uv: Vec2Node): { level(level: FloatNode): Vec4Node };
+  };
   separatorBias: FloatNode;
 };
 
@@ -364,7 +366,6 @@ function readVaryings(): ChunkVaryings {
     mapUv: vChunkUv,
   } as unknown as ChunkVaryings;
 }
-
 
 type FragmentState = {
   v: ChunkVaryings;
@@ -1073,7 +1074,10 @@ export class ChunkMaterial extends NodeMaterial {
     // surface weather's footprint, and where the sun's lattice fades.
     const footprintX = dFdx(v.worldPosition).toVar();
     const footprintY = dFdy(v.worldPosition).toVar();
-    const weatherFootprint = max(length(footprintX), length(footprintY)).toVar();
+    const weatherFootprint = max(
+      length(footprintX),
+      length(footprintY),
+    ).toVar();
     const water =
       kind === "fluid"
         ? waterSurface({
@@ -1234,9 +1238,10 @@ export class ChunkMaterial extends NodeMaterial {
             .and(chunk.glassPanes.greaterThan(0.5))
             .and(chunk.waterRefractionReady.greaterThan(0.5))
             .and(
-              dot(v.worldNormal, cameraPosition.sub(v.worldPosition)).greaterThan(
-                0,
-              ),
+              dot(
+                v.worldNormal,
+                cameraPosition.sub(v.worldPosition),
+              ).greaterThan(0),
             )
             .toVar("isGlassPane")
         : null;
@@ -1329,7 +1334,17 @@ export class ChunkMaterial extends NodeMaterial {
           : float(0);
     const voxelLight = bilinearVoxelLight(v).toVar("voxelLight");
     const sunExposure = voxelLight.w;
-    const normal = v.worldNormal;
+    // A fluid face is lit by `waterLightNormalNode`: a slope down to the
+    // next level takes the light of the wall it runs into.
+    const normal =
+      kind === "fluid"
+        ? waterLightNormalNode(
+            v.worldNormal.x,
+            v.worldNormal.y,
+            v.worldNormal.z,
+            c.cameraSubmersion,
+          ).toVar()
+        : v.worldNormal;
     // A solid of glass (`GlassOptics.volume`) shows the light it scatters,
     // and that light entered wherever it reached the solid: it is lit as a
     // solid, not a surface. Its faces take no direction of their own (a
@@ -1819,7 +1834,9 @@ export class ChunkMaterial extends NodeMaterial {
         v.worldNormal,
         cameraPosition.sub(v.worldPosition),
       ).greaterThan(0);
-      const sceneUv = screenCoordinate.div(max(chunk.sceneTextureSize, vec2(1)));
+      const sceneUv = screenCoordinate.div(
+        max(chunk.sceneTextureSize, vec2(1)),
+      );
       const sceneZ = min(
         select(
           chunk.sceneDepthReady.greaterThan(0.5),

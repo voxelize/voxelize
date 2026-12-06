@@ -2,7 +2,8 @@ import { WGSLNodeBuilder } from "three/webgpu";
 import { describe, expect, it } from "vitest";
 
 import { WATER_OPTICS } from "../water-optics";
-import { waterSpillNode } from "./water-surface";
+
+import { waterLightNormalNode, waterSpillNode } from "./water-surface";
 
 type V = number[];
 
@@ -34,6 +35,11 @@ const CALLS: Record<string, (...args: V[]) => V> = {
     }),
   clamp: (x, lo, hi) => zip(zip(x, lo, Math.max), hi, Math.min),
   max: (a, b) => zip(a, b, Math.max),
+  length: (a) => [Math.hypot(...a)],
+  normalize: (a) => {
+    const length = Math.hypot(...a);
+    return a.map((x) => x / length);
+  },
   "vec3<f32>": vec(3),
 };
 const OPS: Record<string, (x: number, y: number) => number> = {
@@ -87,22 +93,17 @@ function evaluate(source: string, scope: Map<string, V>): V {
   return expression();
 }
 
-/** The WGSL WebGPU compiles for `waterSpillNode`, run statement by statement. */
-function generatedSpill(): (inputs: {
-  normalY: number;
-  sideFace: number;
-  isPane: number;
-  submersion: number;
-}) => number {
+/** The WGSL WebGPU compiles for a TSL function, run statement by statement. */
+function generated<Inputs extends Record<string, number>>(
+  node: unknown,
+): (inputs: Inputs) => V {
   const Builder = WGSLNodeBuilder as unknown as new (
     object: null,
     renderer: object,
   ) => { buildFunctionCode(shaderNode: unknown): string };
   const code = new Builder(null, {
     debug: { diagnostics: { keywords: false } },
-  }).buildFunctionCode(
-    (waterSpillNode as unknown as { shaderNode: unknown }).shaderNode,
-  );
+  }).buildFunctionCode((node as { shaderNode: unknown }).shaderNode);
   const statements = code
     .slice(code.indexOf("{") + 1, code.lastIndexOf("}"))
     .split(";")
@@ -114,10 +115,11 @@ function generatedSpill(): (inputs: {
     );
     for (const statement of statements) {
       if (statement.startsWith("return ")) {
-        return evaluate(statement.slice("return ".length), scope)[0];
+        return evaluate(statement.slice("return ".length), scope);
       }
       const [, name, value] = /^(?:let )?(\w+) = ([^]+)$/.exec(statement) ?? [];
-      if (!name) throw new Error(`cannot run the WGSL statement "${statement}"`);
+      if (!name)
+        throw new Error(`cannot run the WGSL statement "${statement}"`);
       scope.set(name, evaluate(value, scope));
     }
     throw new Error(`no return in\n${code}`);
@@ -131,15 +133,33 @@ const smoothstep = (e0: number, e1: number, x: number) => {
 };
 const faceOf = (normal: [number, number, number]) => ({
   normalY: normal[1],
-  sideFace: smoothstep(0.45, 0.9, Math.max(Math.abs(normal[0]), Math.abs(normal[2]))),
+  sideFace: smoothstep(
+    0.45,
+    0.9,
+    Math.max(Math.abs(normal[0]), Math.abs(normal[2])),
+  ),
 });
 const unit = (x: number, y: number, z: number): [number, number, number] => {
   const length = Math.hypot(x, y, z);
   return [x / length, y / length, z / length];
 };
 
+type SpillInputs = {
+  normalY: number;
+  sideFace: number;
+  isPane: number;
+  submersion: number;
+};
+type LightNormalInputs = {
+  normalX: number;
+  normalY: number;
+  normalZ: number;
+  submersion: number;
+};
+
 describe("water running over an edge", () => {
-  const spill = generatedSpill();
+  const spillOf = generated<SpillInputs>(waterSpillNode);
+  const spill = (inputs: SpillInputs) => spillOf(inputs)[0];
   const inAir = { isPane: 0, submersion: 0 };
 
   it("is its own body on a terrace's front and on a slope down to the next level", () => {
@@ -158,9 +178,88 @@ describe("water running over an edge", () => {
 
   it("leaves a level surface, a tank window and the view from under water as they were", () => {
     expect(spill({ ...faceOf([0, 1, 0]), ...inAir })).toBeCloseTo(0, 6);
-    expect(spill({ ...faceOf([1, 0, 0]), isPane: 1, submersion: 0 })).toBeCloseTo(0, 6);
-    expect(spill({ ...faceOf(unit(1, 1, 0)), isPane: 0, submersion: 1 })).toBeCloseTo(0, 6);
+    expect(
+      spill({ ...faceOf([1, 0, 0]), isPane: 1, submersion: 0 }),
+    ).toBeCloseTo(0, 6);
+    expect(
+      spill({ ...faceOf(unit(1, 1, 0)), isPane: 0, submersion: 1 }),
+    ).toBeCloseTo(0, 6);
     // The underside of the water is no slope.
     expect(spill({ ...faceOf([0, -1, 0]), ...inAir })).toBeCloseTo(0, 6);
+  });
+});
+
+describe("the light a fluid face takes", () => {
+  const spillOf = generated<SpillInputs>(waterSpillNode);
+  const spill = (inputs: SpillInputs) => spillOf(inputs)[0];
+  const lightNormalOf = generated<LightNormalInputs>(waterLightNormalNode);
+  const lightNormal = (normal: [number, number, number], submersion = 0) =>
+    lightNormalOf({
+      normalX: normal[0],
+      normalY: normal[1],
+      normalZ: normal[2],
+      submersion,
+    });
+  const expectNormal = (actual: V, expected: [number, number, number]) => {
+    expect(actual).toHaveLength(3);
+    actual.forEach((value, k) => expect(value).toBeCloseTo(expected[k], 5));
+  };
+
+  it("lights a slope down to the next level as the wall it runs into", () => {
+    // The folds of Ian's cascade: corners dropped most of a block, facing
+    // down the stream (-z), across it (+x) and down a corner diagonal.
+    for (const [normal, wall] of [
+      [unit(0, 1, -0.6), [0, 0, -1]],
+      [unit(0.775, 1, 0), [1, 0, 0]],
+      [unit(-1, 1, -1), unit(-1, 0, -1)],
+      [unit(0, 0.6, -1), [0, 0, -1]],
+    ] as [[number, number, number], [number, number, number]][]) {
+      expectNormal(lightNormal(normal), wall);
+    }
+    // So the sun meets the slope as it meets the wall: the facet no longer
+    // catches a light the wall beside it turns from.
+    const sun = unit(0.3, 0.9, 0.35);
+    const ndotl = (n: V) => n[0] * sun[0] + n[1] * sun[1] + n[2] * sun[2];
+    expect(ndotl(lightNormal(unit(0, 1, -0.6)))).toBeCloseTo(
+      ndotl([0, 0, -1]),
+      5,
+    );
+  });
+
+  it("leaves a level surface, a wall, the underside and the view from under water their own normal", () => {
+    for (const normal of [
+      [0, 1, 0],
+      [1, 0, 0],
+      [0, 0, -1],
+      [0, -1, 0],
+    ] as [number, number, number][]) {
+      expectNormal(lightNormal(normal), normal);
+    }
+    // A stream losing an eighth of a block each block is all but level:
+    // its light turns by under a degree.
+    const stream = unit(0, 1, -0.125);
+    const turned = lightNormal(stream);
+    const cos =
+      turned[0] * stream[0] + turned[1] * stream[1] + turned[2] * stream[2];
+    expect(Math.acos(Math.min(cos, 1)) * (180 / Math.PI)).toBeLessThan(1);
+    // From under the water a slope is the surface overhead.
+    expectNormal(lightNormal(unit(0, 1, -0.6), 1), unit(0, 1, -0.6));
+  });
+
+  it("turns as far as the face is water running over an edge", () => {
+    // Between steep and level the normal turns by the spill's own slope
+    // weight: half a slope is lit half way to its wall.
+    const [, , levelFrom, levelTo] = WATER_OPTICS.spillSlope;
+    const y = (levelFrom + levelTo) / 2;
+    const normal = [0, y, -Math.sqrt(1 - y * y)] as [number, number, number];
+    const lit = lightNormal(normal);
+    const weight = 1 - smoothstep(levelFrom, levelTo, y);
+    const mixed = normal.map((n, k) => n + ([0, 0, -1][k] - n) * weight);
+    const length = Math.hypot(...mixed);
+    expectNormal(lit, mixed.map((n) => n / length) as [number, number, number]);
+    expect(spill({ ...faceOf(normal), isPane: 0, submersion: 0 })).toBeCloseTo(
+      weight,
+      5,
+    );
   });
 });
