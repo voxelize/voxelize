@@ -68,8 +68,8 @@ describe("applyMeshReveal", () => {
     // `scene.overrideMaterial`: three hands the mesh's own material to
     // `onBeforeRender` and the override to `onAfterRender`. The reset went
     // by the latter and left the fading value on the shared material, so
-    // every section of the bucket drew in its fog colour (Town's Dune
-    // rippled tops, sky-tinted with their texture gone).
+    // every section of the bucket drew in its fog colour (a whole block's
+    // tops sky-tinted with their texture gone).
     const material = chunkMaterial();
     const fading = new Mesh(new BoxGeometry(), material);
     const other = new Mesh(new BoxGeometry(), material);

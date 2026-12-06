@@ -31,9 +31,8 @@ type MeshRevealState = {
  * by the material it was handed, the shared material kept the fading
  * section's value after the pass, and every section of the bucket drew
  * with it: a whole block's tops in its fog colour, sky-tinted with their
- * texture gone (Town's Dune rippled sand, the value of the fade's first
- * frame, 0, left on it once the fade ended), or a little paler (a later
- * frame's value).
+ * texture gone (the value of the fade's first frame, 0, left on it once
+ * the fade ended), or a little paler (a later frame's value).
  */
 export function applyMeshReveal(mesh: Mesh, reveal: number) {
   const state = mesh.userData.chunkReveal as MeshRevealState | undefined;
