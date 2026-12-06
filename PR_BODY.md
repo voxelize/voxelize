@@ -55,7 +55,13 @@ staff-only showcase world (its own PR pins this branch).
   pins sealed: the water's refraction, drawn before the ice standing above
   its surface, bent its reads across the waterline into the dark water
   under the slab; while the pass splits at the water a read must now land
-  on the water's own surface: 998c4a57a).
+  on the water's own surface: 998c4a57a; and the ice's face at the
+  waterline, under the surface by less than the pass's 0.02-block margin,
+  drew after the water, a band of holes the ripples smeared: a solid now
+  builds with a margin below zero, f5f08a263); the back columns' "seam"
+  and see-through look (2x2 pillars seen obliquely: the wedge at the near
+  corner is a sliver of ice, clear under a depth-only model; a frosted
+  surface now scatters 35% of the light through any face, 8ae9f5d0c).
 - **Fixture shadows: shipped disabled, not effective yet**
   (`renderEffects.fixtureShadows` + a light profile's `fixtureShadow`,
   experimental, in no preset): a fixture light's cube faces start 0.2 block
