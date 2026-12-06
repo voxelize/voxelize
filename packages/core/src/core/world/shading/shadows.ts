@@ -443,10 +443,10 @@ function latticeFactor(
     const firstColumn = u.translucentShadowLayers.mul(0.5).add(cascade).mul(rows);
     const at = uv.mul(rows);
     const base = floor(at.sub(0.5));
-    const best = float(-1).toVar("latticeBest");
-    const bestCell = vec3(0).toVar("latticeCell");
-    const bestCrossing = vec3(0).toVar("latticeCrossing");
-    const bestNormal = vec3(0).toVar("latticeNormal");
+    const best = float(-1).toVar();
+    const bestCell = vec3(0).toVar();
+    const bestCrossing = vec3(0).toVar();
+    const bestNormal = vec3(0).toVar();
     for (const [dx, dy] of LATTICE_TAPS) {
       const texelAt = clamp(base.add(vec2(dx, dy)), vec2(0), vec2(rows.sub(1)));
       const face = atlas.load(
@@ -496,7 +496,7 @@ function latticeFactor(
         bestNormal.assign(faceNormal);
       });
     }
-    const factor = float(1).toVar("latticeFactor");
+    const factor = float(1).toVar();
     If(best.greaterThan(0.5), () => {
       // The texel the face draws at the crossing (the chunk shading's
       // `innerMin + greedyFaceUv * innerSize`).
