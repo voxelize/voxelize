@@ -4,7 +4,7 @@ import type { Coords3 } from "../../types";
 import { BlockUtils, ChunkUtils, LightColor } from "../../utils";
 
 import { Block, BlockRotation } from "./block";
-import { displayRelightUpdates } from "./display-blocks";
+import { displayRelightUpdates, displayRimRemovals } from "./display-blocks";
 import {
   analyzeLightOperations,
   buildLightJobs,
@@ -305,8 +305,24 @@ class ClientWorld implements VoxelLightVolume {
   }
 
   /** Analysed updates through the light workers, as World runs a batch. */
-  relight(updates: ProcessedUpdate[]) {
+  relight(
+    updates: ProcessedUpdate[],
+    removals: { red: Coords3[]; green: Coords3[]; blue: Coords3[] } = {
+      red: [],
+      green: [],
+      blue: [],
+    },
+  ) {
     const ops = analyzeLightOperations(this, updates);
+    ops.removals.red.push(...removals.red);
+    ops.removals.green.push(...removals.green);
+    ops.removals.blue.push(...removals.blue);
+    if (
+      removals.red.length + removals.green.length + removals.blue.length >
+      0
+    ) {
+      ops.hasOperations = true;
+    }
     if (!ops.hasOperations) return;
 
     let jobCount = 0;
@@ -856,6 +872,61 @@ describe("display overrides relight what arrived lit the server's way", () => {
     world.relight(displayRelightUpdates(world, drawn, serverIce));
     world.relight(displayRelightUpdates(world, drawn, serverIce));
     const off = lightOff(world, world.relitWithSkyFromScratch());
+    expect(off.slice(0, 8), `${off.length} voxel(s) off`).toEqual([]);
+  });
+
+  it("clears the server's brighter light from a neighbour that arrives after a pane was relit", () => {
+    // The pane at x = 15 (chunk 0), its light running east into chunk 1.
+    const built = new ClientWorld();
+    for (let y = FLOOR_Y + 1; y < CHUNK_OPTIONS.maxHeight; y++) {
+      for (let z = -20; z <= 20; z++) built.place([15, y, z], STONE);
+    }
+    built.place([15, Y, 0], SERVER_AMBER);
+    built.place([12, Y, 0], WHITE_LAMP);
+    const world = built.relitFromScratch();
+    const east = world.chunkAt(16, 0)!;
+    // What chunk 1 arrives with: the server's light, through plain glass.
+    const serverLight = new Uint32Array(east.lights.data);
+
+    const drawn = world.swap(SERVER_AMBER, AMBER_PANE);
+    const serverPane = new Map([
+      [AMBER_PANE, registry.blocksById.get(SERVER_AMBER)!],
+    ]);
+    world.relight(displayRelightUpdates(world, drawn, serverPane));
+    const truth = world.relitFromScratch();
+    expect(lightOff(world, truth)).toEqual([]);
+
+    // Chunk 1 leaves and comes back with the server's light: brighter blue
+    // beyond the pane than the drawn pane passes.
+    east.lights.data.set(serverLight);
+    const beyond: Coords3 = [17, Y, 0];
+    expect(world.getTorchLightAt(...beyond, "BLUE")).toBeGreaterThan(
+      truth.getTorchLightAt(...beyond, "BLUE"),
+    );
+    const rim = () =>
+      displayRimRemovals(
+        world,
+        [15, Y, 0],
+        // Chunk 1's first and last voxels, as World.relightDisplayBlocks
+        // passes an arrived chunk's.
+        [16, 0, 0],
+        [31, CHUNK_OPTIONS.maxHeight - 1, 15],
+        CHUNK_OPTIONS.maxLightLevel,
+      );
+
+    // The pane relit again alone cannot take it: a removal from the pane
+    // stops at light brighter than its own.
+    const stale = world.relitFromScratch();
+    stale.chunks.forEach((chunk, name) =>
+      chunk.lights.data.set(world.chunks.get(name)!.lights.data),
+    );
+    stale.relight(displayRelightUpdates(stale, drawn, serverPane));
+    expect(lightOff(stale, truth).length).toBeGreaterThan(0);
+
+    // With the arrived chunk's rim cleared first, the light is the drawn
+    // world's again.
+    world.relight(displayRelightUpdates(world, drawn, serverPane), rim());
+    const off = lightOff(world, truth);
     expect(off.slice(0, 8), `${off.length} voxel(s) off`).toEqual([]);
   });
 });

@@ -138,8 +138,10 @@ import {
 } from "./block-overrides";
 import {
   applyDisplayBlockOverrides,
+  dimsTorchlight,
   type DisplayBlocks,
   displayRelightUpdates,
+  displayRimRemovals,
   findDisplayVoxels,
 } from "./display-blocks";
 import {
@@ -7913,7 +7915,10 @@ export class World<T = any> extends Scene implements NetIntercept {
    * and each changed block of a loaded chunk round them close enough for
    * its light to cross into them, relit as if it had just turned from the
    * server's block into the drawn one. Relighting a block already relit
-   * takes its light away and floods it back the same.
+   * takes its light away and floods it back the same; where the drawn
+   * block lets less torchlight through than the server's, the arrived
+   * chunk's rim near it loses the server's brighter light first
+   * (`displayRimRemovals`).
    */
   private relightDisplayBlocks(arrived: Coords2[]) {
     const displayBlocks = this.displayBlocks;
@@ -7942,22 +7947,58 @@ export class World<T = any> extends Scene implements NetIntercept {
       this.displayVoxelsByChunk.set(chunk.name, own);
       own.forEach(take);
     }
+    const arrivedNames = new Set(
+      arrived.map((coords) => ChunkUtils.getChunkName(coords)),
+    );
+    const rim = {
+      red: [] as Coords3[],
+      green: [] as Coords3[],
+      blue: [] as Coords3[],
+    };
+    const rimTaken = new Set<string>();
     for (const [cx, cz] of arrived) {
       const minX = cx * chunkSize - maxLightLevel;
       const maxX = (cx + 1) * chunkSize - 1 + maxLightLevel;
       const minZ = cz * chunkSize - maxLightLevel;
       const maxZ = (cz + 1) * chunkSize - 1 + maxLightLevel;
+      const chunkMin: Coords3 = [cx * chunkSize, 0, cz * chunkSize];
+      const chunkMax: Coords3 = [
+        (cx + 1) * chunkSize - 1,
+        maxHeight - 1,
+        (cz + 1) * chunkSize - 1,
+      ];
       for (let dx = -1; dx <= 1; dx++) {
         for (let dz = -1; dz <= 1; dz++) {
           if (dx === 0 && dz === 0) continue;
-          const near = this.displayVoxelsByChunk.get(
-            ChunkUtils.getChunkName([cx + dx, cz + dz]),
-          );
+          const name = ChunkUtils.getChunkName([cx + dx, cz + dz]);
+          // A neighbour that arrived in this batch holds the server's light
+          // too: relit with its own blocks above, nothing stale to clear.
+          const isRelit = !arrivedNames.has(name);
+          const near = this.displayVoxelsByChunk.get(name);
           if (!near) continue;
           for (const voxel of near) {
-            const [vx, , vz] = voxel;
-            if (vx >= minX && vx <= maxX && vz >= minZ && vz <= maxZ) {
-              take(voxel);
+            const [vx, vy, vz] = voxel;
+            if (vx < minX || vx > maxX || vz < minZ || vz > maxZ) continue;
+            take(voxel);
+            if (!isRelit) continue;
+            const id = this.getVoxelAt(vx, vy, vz);
+            const server = displayBlocks.serverBlocks.get(id);
+            const drawn = this.getBlockAt(vx, vy, vz);
+            if (!server || !drawn || !dimsTorchlight(server, drawn)) continue;
+            const removals = displayRimRemovals(
+              this,
+              voxel,
+              chunkMin,
+              chunkMax,
+              maxLightLevel,
+            );
+            for (const color of ["red", "green", "blue"] as const) {
+              for (const at of removals[color]) {
+                const key = `${color}:${ChunkUtils.getVoxelName(at)}`;
+                if (rimTaken.has(key)) continue;
+                rimTaken.add(key);
+                rim[color].push(at);
+              }
             }
           }
         }
@@ -7972,6 +8013,12 @@ export class World<T = any> extends Scene implements NetIntercept {
     );
     if (updates.length === 0) return;
     const lightOps = analyzeLightOperations(this, updates);
+    lightOps.removals.red.push(...rim.red);
+    lightOps.removals.green.push(...rim.green);
+    lightOps.removals.blue.push(...rim.blue);
+    if (rim.red.length + rim.green.length + rim.blue.length > 0) {
+      lightOps.hasOperations = true;
+    }
     if (!lightOps.hasOperations) return;
     if (this.options.useLightWorkers) {
       this.accumulatedLightOps = this.accumulatedLightOps

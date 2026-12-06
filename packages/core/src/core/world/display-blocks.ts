@@ -77,6 +77,76 @@ export function findDisplayVoxels(
   return found;
 }
 
+/** Whether a block's drawn copy lets less torchlight through than the
+ * server's: a filter added or deepened, more attenuation, opaque. */
+export function dimsTorchlight(server: Block, drawn: Block): boolean {
+  const filter = (block: Block) => block.lightFilter ?? [0, 0, 0];
+  const [a, b] = [filter(server), filter(drawn)];
+  return (
+    b[0] > a[0] ||
+    b[1] > a[1] ||
+    b[2] > a[2] ||
+    (drawn.lightAttenuation ?? 0) > (server.lightAttenuation ?? 0) ||
+    (drawn.isOpaque && !server.isOpaque)
+  );
+}
+
+/**
+ * Torchlight to take away where a chunk that just arrived meets a block
+ * already relit for its drawn copy (in a loaded neighbour) that lets less
+ * through than the server's (`dimsTorchlight`): the chunk brings the
+ * server's light, which came through the server's block and is brighter
+ * than the drawn block now passes, so a removal from the block itself
+ * never reaches it (a removal only takes light dimmer than where it
+ * starts). Every voxel on the chunk's rim within the light's reach of the
+ * block, with light in a colour, is a removal of that colour; the flood
+ * that follows lights them again through the drawn block. `chunkMin` and
+ * `chunkMax` are the chunk's first and last voxels (inclusive).
+ */
+export function displayRimRemovals(
+  volume: VoxelLightVolume,
+  voxel: Coords3,
+  chunkMin: Coords3,
+  chunkMax: Coords3,
+  reach: number,
+): { red: Coords3[]; green: Coords3[]; blue: Coords3[] } {
+  const removals = {
+    red: [] as Coords3[],
+    green: [] as Coords3[],
+    blue: [] as Coords3[],
+  };
+  const [vx, vy, vz] = voxel;
+  const x0 = Math.max(chunkMin[0], vx - reach);
+  const x1 = Math.min(chunkMax[0], vx + reach);
+  const z0 = Math.max(chunkMin[2], vz - reach);
+  const z1 = Math.min(chunkMax[2], vz + reach);
+  const y0 = Math.max(0, vy - reach);
+  const y1 = Math.min(volume.options.maxHeight - 1, vy + reach);
+  if (x0 > x1 || z0 > z1) return removals;
+  const onRim = (x: number, z: number) =>
+    x === chunkMin[0] ||
+    x === chunkMax[0] ||
+    z === chunkMin[2] ||
+    z === chunkMax[2];
+  for (let x = x0; x <= x1; x++) {
+    for (let z = z0; z <= z1; z++) {
+      if (!onRim(x, z)) continue;
+      for (let y = y0; y <= y1; y++) {
+        if (volume.getTorchLightAt(x, y, z, "RED") > 0) {
+          removals.red.push([x, y, z]);
+        }
+        if (volume.getTorchLightAt(x, y, z, "GREEN") > 0) {
+          removals.green.push([x, y, z]);
+        }
+        if (volume.getTorchLightAt(x, y, z, "BLUE") > 0) {
+          removals.blue.push([x, y, z]);
+        }
+      }
+    }
+  }
+  return removals;
+}
+
 /**
  * The light updates that turn the server's light round `voxels` into the
  * drawn blocks' light: each voxel as if its block had just turned from the
