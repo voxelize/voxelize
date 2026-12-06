@@ -20,10 +20,9 @@ describe("the sun's caster of a see-through face (castsMean)", () => {
     // A cell lets green through, lead nothing.
     expect(cell[1]).toBeGreaterThan(cell[0]);
     expect(glassTransmittanceCpu([0.004, 0.004, 0.004], 1)).toEqual([0, 0, 0]);
-    const mean = meanGlassTransmittance(pixels([green, green, green, lead, hole]), 0.1);
+    const mean = meanGlassTransmittance(pixels([green, green, green, lead]), 0.1);
     expect(mean).not.toBeNull();
-    // Three cells and a lead node: three quarters of a cell's light, the
-    // hole (which the caster never draws) left out.
+    // Three cells and a lead node: three quarters of a cell's light.
     const single = meanGlassTransmittance(pixels([green]), 0.1)!;
     for (let c = 0; c < 3; c++) {
       expect(mean![c]).toBeCloseTo(single[c] * 0.75, 6);
@@ -33,13 +32,18 @@ describe("the sun's caster of a see-through face (castsMean)", () => {
     expect(mean![1]).toBeGreaterThan(mean![2]);
   });
 
+  it("counts a hole as clear: the caster lets the mean through over the whole face, holes too", () => {
+    // A frame of lead round a hole: the caster covers both, so the hole's
+    // full light is part of what the face lets through on average.
+    const mean = meanGlassTransmittance(pixels([lead, hole, hole, hole]), 0.1)!;
+    for (let c = 0; c < 3; c++) expect(mean[c]).toBeCloseTo(0.75, 9);
+    expect(meanGlassTransmittance(pixels([hole, hole]), 0.1)).toEqual([1, 1, 1]);
+    expect(meanGlassTransmittance(pixels([]), 0.1)).toBeNull();
+  });
+
   it("is the same whatever order the texels come in: no texel-scale pattern is left to alias", () => {
     const a = meanGlassTransmittance(pixels([green, lead, green, lead]), 0.1)!;
     const b = meanGlassTransmittance(pixels([lead, lead, green, green]), 0.1)!;
     for (let c = 0; c < 3; c++) expect(a[c]).toBeCloseTo(b[c], 9);
-  });
-
-  it("has nothing to cast for a face of holes only", () => {
-    expect(meanGlassTransmittance(pixels([hole, hole]), 0.1)).toBeNull();
   });
 });

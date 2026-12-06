@@ -259,9 +259,28 @@ export function createShaderLightingUniforms() {
      * (`sunTransmittance`).
      */
     translucentShadowAtlas: textureSlot("color"),
-    /** How many cascades lie side by side in it. */
+    /**
+     * How many regions lie side by side in it: the near cascades' light,
+     * then (while `translucentLatticeOn`) their lattice halves.
+     */
     translucentShadowLayers: worldUniform(2),
     translucentShadowStrength: worldUniform(0),
+    /**
+     * 1 while the layer carries its lattice half (`translucent-lattice.ts`):
+     * a receiver in a see-through face's light takes that face's own texel
+     * where its sun ray crosses the face, so a stained pane's lead lattice
+     * lands on the floor as drawn, as sharp as the texture and wherever the
+     * layer's texels fall. The frame below is the one the half was drawn in
+     * (`TranslucentLatticeFrame`), held until it is drawn again.
+     */
+    translucentLatticeOn: worldUniform(0),
+    translucentLatticeOrigin: worldUniform(new Vector3()),
+    translucentLatticeSunward0: worldUniform(new Vector3(0, 1, 0)),
+    translucentLatticeSunward1: worldUniform(new Vector3(0, 1, 0)),
+    translucentLatticeAxisU0: worldUniform(new Vector3()),
+    translucentLatticeAxisU1: worldUniform(new Vector3()),
+    translucentLatticeAxisV0: worldUniform(new Vector3()),
+    translucentLatticeAxisV1: worldUniform(new Vector3()),
     /**
      * The sun's intensity as the sky gives it (the chunk set's own copy
      * keeps a floor of 0.05): what entity shadows fade with at night.

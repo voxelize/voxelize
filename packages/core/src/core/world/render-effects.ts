@@ -17,9 +17,13 @@ export type WorldRenderEffects = {
   glass: boolean;
   /**
    * See-through blocks tint the sun's light behind them: a stained pane
-   * lays its hue on the floor, a frame line its shadow. One more caster
-   * pass per near cascade, drawn only when the cascade redraws (a still
-   * scene keeps it), and two reads per lit fragment in the near cascades.
+   * lays its hue and its lead lattice on the floor, a frame line its
+   * shadow. Two more caster passes per near cascade (each face's mean
+   * light, then the face nearest the sun for its texels' lookup), drawn
+   * only when a near cascade redraws (a still scene keeps them); four reads
+   * per lit fragment in the near cascades, and in a coloured pool four
+   * texel loads and one atlas read more, so the lattice is the texture's
+   * own, stable however the layer's texels fall.
    */
   translucentShadows: boolean;
   /**

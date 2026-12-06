@@ -32,6 +32,7 @@ import {
   Mesh,
   MeshBasicNodeMaterial,
   MeshStandardNodeMaterial,
+  NoBlending,
   Object3D,
   type PerspectiveCamera,
   Scene,
@@ -1100,6 +1101,8 @@ export class World<T = any> extends Scene implements NetIntercept {
   };
   /** Each see-through material's translucent-caster fork, made on first cast. */
   private readonly transmittanceForks = new WeakMap<Material, Material>();
+  /** Each see-through material's lattice caster (`latticeForkOf`). */
+  private readonly latticeForks = new WeakMap<Material, Material>();
   /** Each glass material's fork for the camera's glass layer. */
   private readonly glassLayerForks = new WeakMap<Material, Material>();
   /** Each volume glass material's thickness fork (`volumeThicknessOf`). */
@@ -1115,7 +1118,27 @@ export class World<T = any> extends Scene implements NetIntercept {
    */
   private readonly glassOwnMaterialIds = new Set<number>();
   private readonly translucentCasters: TranslucentCasterSource = {
-    materialFor: (_object, material) => this.transmittanceForkOf(material),
+    // The face casters draw every texel of a face (`castsMean`,
+    // `castsLattice`), so a see-through split's translucent child, which
+    // draws the same faces from the same buffers, would cast them twice.
+    materialFor: (object, material) =>
+      object.userData?.isSeeThroughLayer
+        ? null
+        : this.transmittanceForkOf(material),
+    latticeMaterialFor: (object, material) =>
+      object.userData?.isSeeThroughLayer ? null : this.latticeForkOf(material),
+    beginLattice: (frame) => {
+      const lighting = this.chunkRenderer.shaderLightingUniforms;
+      lighting.translucentLatticeOrigin.value.copy(frame.origin);
+      lighting.translucentLatticeSunward0.value.copy(frame.sunward[0]);
+      lighting.translucentLatticeAxisU0.value.copy(frame.axisU[0]);
+      lighting.translucentLatticeAxisV0.value.copy(frame.axisV[0]);
+      if (frame.sunward.length > 1) {
+        lighting.translucentLatticeSunward1.value.copy(frame.sunward[1]);
+        lighting.translucentLatticeAxisU1.value.copy(frame.axisU[1]);
+        lighting.translucentLatticeAxisV1.value.copy(frame.axisV[1]);
+      }
+    },
   };
   private orderIndependentSort: {
     camera: Camera;
@@ -1858,15 +1881,49 @@ export class World<T = any> extends Scene implements NetIntercept {
       | undefined;
     if (!fork) {
       fork = material.fork();
-      // Each face casts its texture's mean transmittance, not its texels
-      // (`castsMean`): a stained pane's lattice cast texel by texel aliased
-      // in the half-resolution layer and crawled as the sun moved.
+      // Each face casts its texture's mean transmittance over the whole
+      // face, not its texels (`castsMean`): a stained pane's lattice cast
+      // texel by texel aliased in the half-resolution layer and crawled as
+      // the sun moved. Its texels come back by the lattice half
+      // (`latticeForkOf`), looked up per receiver at the texture's own
+      // resolution.
       fork.setVariant({ transmittance: true, glass: false, castsMean: true });
       fork.name = `${material.name || "see-through"} (transmittance)`;
       // Stacked casters multiply (a yellow pane behind a blue one lets
       // green through); the layer keeps the nearest caster's depth.
       applyTransmittanceBlending(fork);
       this.transmittanceForks.set(material, fork);
+    }
+    return fork;
+  }
+
+  /**
+   * What a see-through chunk material writes into the sun's layer's lattice
+   * half with (`ChunkMaterialOptions.castsLattice`): its face's plane, atlas
+   * cell and mean, opaque writes on the layer's depth, so the face nearest
+   * the sun holds each texel. Null for everything else.
+   */
+  private latticeForkOf(material: Material): Material | null {
+    if (!isChunkMaterial(material) || material.kind !== "seeThrough") {
+      return null;
+    }
+    let fork = this.latticeForks.get(material) as ChunkMaterial | undefined;
+    if (!fork) {
+      fork = material.fork();
+      fork.setVariant({
+        transmittance: true,
+        glass: false,
+        castsMean: false,
+        castsLattice: true,
+      });
+      fork.name = `${material.name || "see-through"} (lattice)`;
+      fork.transparent = false;
+      fork.blending = NoBlending;
+      fork.depthTest = true;
+      fork.depthWrite = true;
+      fork.colorWrite = true;
+      fork.side = DoubleSide;
+      this.latticeForks.set(material, fork);
     }
     return fork;
   }
@@ -1939,6 +1996,14 @@ export class World<T = any> extends Scene implements NetIntercept {
       ?.map as AtlasTexture | undefined;
     if (!atlas) return;
     const solid = this.seeThroughTexels?.cuts.solid ?? GLASS.solidAlpha;
+    // Which materials draw from this atlas: the sun's lattice names its
+    // cells (a caster's) and reads them back (a receiver's).
+    if (translucentShadows) {
+      for (const material of this.chunkRenderer.materials.values()) {
+        if (!isChunkMaterial(material)) continue;
+        material.latticeAtlas.value = material.map === atlas ? 1 : 0;
+      }
+    }
     for (const block of this.registry.blocksById.values()) {
       const optics = glass ? this.glassOpticsOf(block) : null;
       const isSmoothGlass = !!optics && optics.smooth > 0.5;
@@ -8212,6 +8277,7 @@ export class World<T = any> extends Scene implements NetIntercept {
         if (layer) {
           lighting.translucentShadowAtlas.value = layer.atlas;
           lighting.translucentShadowLayers.value = layer.layers;
+          lighting.translucentLatticeOn.value = layer.hasLattice ? 1 : 0;
         }
       }
 

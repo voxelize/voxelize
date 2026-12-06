@@ -223,6 +223,48 @@ describe("the sun's coloured light through see-through blocks", () => {
       (glass as ChunkMaterial).meanTransmittance,
     );
   });
+
+  it("writes each see-through face into the lattice half from a fork of its own, opaque on the layer's depth, and leaves a split's translucent child out of both halves", async () => {
+    const world = new World({ renderEffects: { translucentShadows: true } });
+    world.onMessage(init(registry(), TALL) as never);
+    await world.initialize();
+    const glass = world.chunkRenderer.materials.get(
+      `${world.getBlockByName("Glass")!.id}`,
+    ) as ChunkMaterial;
+    const source = (
+      world as unknown as {
+        translucentCasters: {
+          materialFor(o: unknown, m: unknown): unknown;
+          latticeMaterialFor(o: unknown, m: unknown): unknown;
+        };
+      }
+    ).translucentCasters;
+    const lattice = source.latticeMaterialFor({}, glass) as ChunkMaterial;
+    expect(lattice.chunkOptions.castsLattice).toBe(true);
+    expect(lattice.chunkOptions.castsMean).toBe(false);
+    expect(lattice.variantKey).toMatch(/\|transmit\|lattice/);
+    // The nearest face to the sun holds each texel: tested and written on
+    // the layer's depth, drawn as it is (no blend), both sides.
+    expect(lattice.depthTest).toBe(true);
+    expect(lattice.depthWrite).toBe(true);
+    expect(lattice.transparent).toBe(false);
+    expect(lattice.side).toBe(DoubleSide);
+    // The same fork every redraw, sharing the block's mean and atlas flag.
+    expect(source.latticeMaterialFor({}, glass)).toBe(lattice);
+    expect(lattice.meanTransmittance).toBe(glass.meanTransmittance);
+    expect(lattice.latticeAtlas).toBe(glass.latticeAtlas);
+    // A see-through split draws a face's translucent texels from a child
+    // of the same buffers: the face casters draw the whole face from the
+    // mesh itself, so the child would cast it twice.
+    const child = { userData: { isSeeThroughLayer: true } };
+    expect(source.materialFor(child, glass)).toBeNull();
+    expect(source.latticeMaterialFor(child, glass)).toBeNull();
+    // Nothing but see-through blocks casts into it.
+    const stone = world.chunkRenderer.materials.get(
+      `${world.getBlockByName("Stone")!.id}`,
+    );
+    expect(source.latticeMaterialFor({}, stone)).toBeNull();
+  });
 });
 
 describe("a world's block overrides from its INIT", () => {

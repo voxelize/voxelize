@@ -809,12 +809,13 @@ export function glassTransmittanceCpu(
 
 /**
  * The light a see-through face lets through on average (linear rgb): the
- * mean of `glassTransmittanceCpu` over every texel the caster draws (not
- * the holes, which it discards and which pass all light). What the sun's
- * translucent caster draws for the face (`ChunkMaterialOptions.castsMean`):
- * a stained pane's lead lattice is folded into its colour's strength
- * instead of cast as a pattern finer than the layer can hold. `pixels` are
- * RGBA8 sRGB. Null with no drawn texel.
+ * mean of `glassTransmittanceCpu` over every texel of the face, a hole
+ * (alpha below `holeAlpha`) letting all of it through. What the sun's
+ * translucent caster lets through over the whole face
+ * (`ChunkMaterialOptions.castsMean`), holes and all: no pattern finer than
+ * the face is left in the layer to alias, and the face's own texels come
+ * back where a receiver can resolve them (`castsLattice`, measured against
+ * this mean). `pixels` are RGBA8 sRGB. Null with no texel.
  */
 export function meanGlassTransmittance(
   pixels: ArrayLike<number>,
@@ -825,8 +826,11 @@ export function meanGlassTransmittance(
   const sum = [0, 0, 0];
   for (let i = 0; i + 3 < pixels.length; i += 4) {
     const a = pixels[i + 3];
-    if (a < hole) continue;
     kept++;
+    if (a < hole) {
+      for (let c = 0; c < 3; c++) sum[c] += 1;
+      continue;
+    }
     const through = glassTransmittanceCpu(
       [
         SRGB_TO_LINEAR[pixels[i]],

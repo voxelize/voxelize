@@ -5,11 +5,16 @@ import {
   dFdy,
   dot,
   float,
+  floor,
   Fn,
+  fract,
   int,
+  ivec2,
   If,
+  length,
   Loop,
   max,
+  min,
   mix,
   select,
   smoothstep,
@@ -20,6 +25,15 @@ import {
 
 import type { ShaderLightingUniforms, TextureInput } from "./chunk-uniforms";
 import { clipDepthTo01, ndcToTargetUv } from "./conventions";
+import { greedyFaceUv } from "./face-uv";
+import { glassTransmittance } from "./glass";
+import {
+  LATTICE_BEHIND_BLOCKS,
+  LATTICE_FADE_TEXELS_PER_PIXEL,
+  LATTICE_HOLE_ALPHA,
+  LATTICE_LUMA,
+  LATTICE_PLANE_STRIDE,
+} from "./translucent-lattice";
 import type { Node } from "three/webgpu";
 
 import type {
@@ -28,6 +42,7 @@ import type {
   UVec2Node,
   Vec2Node,
   Vec3Node,
+  Vec4Node,
 } from "./types";
 
 /**
@@ -271,6 +286,36 @@ const TRANSLUCENT_TAPS: readonly [number, number][] = [
 ];
 
 /**
+ * What a receiver needs to take a see-through face's own texel from the
+ * layer's lattice half (`translucent-lattice.ts`).
+ */
+export type SunLatticeInputs = {
+  /** The receiver's block atlas (its own map: the world's shared atlas). */
+  atlas: { sample(uv: Vec2Node): { level(level: FloatNode): Vec4Node } } & {
+    size(level: Node<"int">): Node;
+  };
+  /** The atlas's cells a side (`ChunkUniforms.atlasSize`). */
+  atlasCells: FloatNode;
+  /** 1 when the receiver's map is that atlas, else 0 (it keeps the mean). */
+  isOn: FloatNode;
+  /**
+   * How the fragment's world position moves per screen pixel, along x and
+   * y: taken in uniform control flow (derivatives), for the fade into the
+   * face's mean where its texels shrink below two pixels.
+   */
+  footprintX: Vec3Node;
+  footprintY: Vec3Node;
+};
+
+/** The lattice half's candidate texels round a receiver: its 2x2 footprint. */
+const LATTICE_TAPS: readonly [number, number][] = [
+  [0, 0],
+  [1, 0],
+  [0, 1],
+  [1, 1],
+];
+
+/**
  * The share of the sun's light (rgb) that reaches a fragment through the
  * see-through casters between it and the sun: a stained pane's hue, a frame
  * line's grey, 1 where nothing translucent stands in the way. Read from the
@@ -279,22 +324,37 @@ const TRANSLUCENT_TAPS: readonly [number, number][] = [
  * the caster's depth), a 2x2 box so a pane's edge is not a stair of texels.
  * Past the near cascades, and while `translucentShadowStrength` is 0, it is
  * 1 and reads nothing. Opaque casters are `sunShadow`'s: the two multiply.
+ *
+ * The light half holds each face's mean (no pattern finer than a face: a
+ * lattice cast texel by texel into it aliased, and crawled as every redraw
+ * re-sampled it). With `lattice` and the layer's lattice half, a receiver
+ * in a face's light then takes that face's own texel: it crosses its sun
+ * ray with the nearest see-through face's plane (from the half's texels
+ * round it, the one whose block holds the crossing) and reads the texel the
+ * face draws there from the atlas, at the texture's own resolution. The
+ * lattice is as sharp as the texture and lies where the face's texels cast
+ * it whatever the layer's texels, so a redraw for the same sun leaves it
+ * exactly where it was. It scales the light by the texel's luminance over
+ * the face's mean, fading into the mean where the face's texels shrink
+ * below two screen pixels.
  */
 export function sunTransmittance(u: ShaderLightingUniforms) {
   return ({
     worldPosition,
     normal,
     viewDepth,
+    lattice,
   }: {
     worldPosition: Vec3Node;
     normal: Vec3Node;
     viewDepth: FloatNode;
+    lattice?: SunLatticeInputs;
   }): Vec3Node =>
     Fn(() => {
       const tint = vec3(1).toVar("sunTransmittance");
       If(u.translucentShadowStrength.greaterThan(0.001), () => {
         const atlas = u.translucentShadowAtlas;
-        const through = (matrix: Mat4Node, layer: number, bias: FloatNode) => {
+        const through = (matrix: Mat4Node, layer: 0 | 1, bias: FloatNode) => {
           const offset = worldPosition.add(normal.mul(u.shadowNormalBias));
           const clip = matrix.mul(vec4(offset, 1));
           const ndc = clip.xyz.div(clip.w);
@@ -320,7 +380,29 @@ export function sunTransmittance(u: ShaderLightingUniforms) {
             .and(uv.x.lessThanEqual(1))
             .and(uv.y.greaterThanEqual(0))
             .and(uv.y.lessThanEqual(1));
-          return select(inside, sum.div(TRANSLUCENT_TAPS.length), vec3(1));
+          const light = select(inside, sum.div(TRANSLUCENT_TAPS.length), vec3(1)).toVar();
+          if (lattice) {
+            const isTinted = inside.and(
+              min(light.x, min(light.y, light.z)).lessThan(0.9999),
+            );
+            If(
+              isTinted
+                .and(u.translucentLatticeOn.greaterThan(0.5))
+                .and(lattice.isOn.greaterThan(0.5)),
+              () => {
+                light.assign(
+                  clamp(
+                    light.mul(
+                      latticeFactor(u, lattice, offset, uv, size.y, layer),
+                    ),
+                    0,
+                    1,
+                  ),
+                );
+              },
+            );
+          }
+          return light;
         };
         If(viewDepth.lessThan(u.cascadeSplit0), () => {
           tint.assign(through(u.shadowMatrix0, 0, float(TRANSLUCENT_BIAS[0])));
@@ -331,4 +413,125 @@ export function sunTransmittance(u: ShaderLightingUniforms) {
       });
       return tint;
     })() as unknown as Vec3Node;
+}
+
+/**
+ * How much of a face's mean light a receiver at `position` (cascade uv
+ * `uv`) takes through that face's own texel: the texel's transmittance's
+ * luminance over the face's mean's, 1 where no face of the lattice half
+ * filters it. The face is the nearest the sun among the half's 2x2 texels
+ * round the receiver whose plane its sun ray crosses toward the sun, the
+ * one whose block (in the plane) holds the crossing first: where two faces
+ * meet, each side reads its own.
+ */
+function latticeFactor(
+  u: ShaderLightingUniforms,
+  lattice: SunLatticeInputs,
+  position: Vec3Node,
+  uv: Vec2Node,
+  rows: FloatNode,
+  cascade: 0 | 1,
+): FloatNode {
+  return Fn(() => {
+    const atlas = u.translucentShadowAtlas;
+    const sunward = cascade === 0 ? u.translucentLatticeSunward0 : u.translucentLatticeSunward1;
+    const axisU = cascade === 0 ? u.translucentLatticeAxisU0 : u.translucentLatticeAxisU1;
+    const axisV = cascade === 0 ? u.translucentLatticeAxisV0 : u.translucentLatticeAxisV1;
+    const origin = u.translucentLatticeOrigin;
+    // The lattice halves follow the light halves: cascade i's sits at
+    // region layers / 2 + i.
+    const firstColumn = u.translucentShadowLayers.mul(0.5).add(cascade).mul(rows);
+    const at = uv.mul(rows);
+    const base = floor(at.sub(0.5));
+    const best = float(-1).toVar("latticeBest");
+    const bestCell = vec3(0).toVar("latticeCell");
+    const bestCrossing = vec3(0).toVar("latticeCrossing");
+    const bestNormal = vec3(0).toVar("latticeNormal");
+    for (const [dx, dy] of LATTICE_TAPS) {
+      const texelAt = clamp(base.add(vec2(dx, dy)), vec2(0), vec2(rows.sub(1)));
+      const face = atlas.load(
+        ivec2(int(texelAt.x.add(firstColumn)), int(texelAt.y)),
+      ) as unknown as Vec4Node;
+      const packed = floor(face.z.add(0.5));
+      const code = floor(packed.div(LATTICE_PLANE_STRIDE));
+      const row = packed.sub(code.mul(LATTICE_PLANE_STRIDE));
+      const axisIndex = floor(code.sub(1).mul(0.5));
+      const sign = float(1).sub(code.sub(1).sub(axisIndex.mul(2)).mul(2));
+      const mask = vec3(
+        select(axisIndex.lessThan(0.5), 1, 0),
+        select(axisIndex.greaterThan(0.5).and(axisIndex.lessThan(1.5)), 1, 0),
+        select(axisIndex.greaterThan(1.5), 1, 0),
+      );
+      const faceNormal = mask.mul(sign);
+      const plane = face.x.add(dot(mask, origin));
+      const toward = dot(mask, sunward);
+      const isFace = code
+        .greaterThan(0.5)
+        .and(code.lessThan(6.5))
+        .and(abs(toward).greaterThan(0.02));
+      const safeToward = select(abs(toward).greaterThan(0.02), toward, float(1));
+      const along = plane.sub(dot(mask, position)).div(safeToward);
+      const crossing = position.add(sunward.mul(along));
+      // Where the sun ray through this texel's centre crossed the face: its
+      // block, in the plane, is the face's.
+      const centre = texelAt.add(0.5).div(rows);
+      const centrePoint = position
+        .add(axisU.mul(centre.x.sub(uv.x)))
+        .add(axisV.mul(centre.y.sub(uv.y)));
+      const centreAlong = plane.sub(dot(mask, centrePoint)).div(safeToward);
+      const centreCrossing = centrePoint.add(sunward.mul(centreAlong));
+      const isSameBlock = dot(
+        abs(floor(crossing).sub(floor(centreCrossing))),
+        vec3(1).sub(mask),
+      ).lessThan(0.5);
+      const score = select(
+        isFace.and(along.greaterThan(LATTICE_BEHIND_BLOCKS)),
+        select(isSameBlock, float(3), float(1)),
+        float(0),
+      ).sub(length(at.sub(texelAt.add(0.5))).mul(0.1));
+      If(score.greaterThan(best), () => {
+        best.assign(score);
+        bestCell.assign(vec3(floor(face.y.add(0.5)), row, face.w));
+        bestCrossing.assign(crossing);
+        bestNormal.assign(faceNormal);
+      });
+    }
+    const factor = float(1).toVar("latticeFactor");
+    If(best.greaterThan(0.5), () => {
+      // The texel the face draws at the crossing (the chunk shading's
+      // `innerMin + greedyFaceUv * innerSize`).
+      const inCell = greedyFaceUv(bestNormal, fract(bestCrossing));
+      const atlasUv = bestCell.xy
+        .add(0.25)
+        .add(inCell.mul(0.5))
+        .div(lattice.atlasCells);
+      const texel = lattice.atlas.sample(atlasUv).level(float(0));
+      const transmitted = select(
+        texel.a.lessThan(LATTICE_HOLE_ALPHA),
+        vec3(1),
+        glassTransmittance(texel.rgb, texel.a),
+      );
+      const ratio = dot(transmitted, vec3(...LATTICE_LUMA)).div(
+        max(bestCell.z, 0.001),
+      );
+      // The face's texels per screen pixel: the pixel's footprint carried
+      // along the sun onto the face's plane, in texels.
+      const towardFace = dot(bestNormal, sunward);
+      const onFace = (step: Vec3Node) =>
+        length(step.sub(sunward.mul(dot(bestNormal, step).div(towardFace))));
+      const atlasPixels = vec2(lattice.atlas.size(int(0)) as unknown as UVec2Node).x;
+      const texelsPerBlock = atlasPixels.div(lattice.atlasCells).mul(0.5);
+      const perPixel = max(
+        onFace(lattice.footprintX),
+        onFace(lattice.footprintY),
+      ).mul(texelsPerBlock);
+      const keep = smoothstep(
+        LATTICE_FADE_TEXELS_PER_PIXEL[0],
+        LATTICE_FADE_TEXELS_PER_PIXEL[1],
+        perPixel,
+      ).oneMinus();
+      factor.assign(mix(1, ratio, keep));
+    });
+    return factor;
+  })() as unknown as FloatNode;
 }
