@@ -242,10 +242,16 @@ export const GLASS = Object.freeze({
   /** The skin toward grazing: its strength there and its falloff. */
   volumeEdgeSkin: 0.75,
   volumeEdgeSkinPower: 3,
-  /** Bubbles: specks per block (noise frequency), how rare, how bright. */
+  /**
+   * Bubbles: specks per block (noise frequency), how rare, how bright. A
+   * speck is where the noise passes the middle of `bubbleFrom..bubbleTo`:
+   * about one a block on a face seen from any side (17 on a 4x4 sheet).
+   * At 0.74..0.82 a 4x4 sheet showed about two, so ice seen from above read
+   * as a tint with nothing in it.
+   */
   bubbleScale: 8,
-  bubbleFrom: 0.74,
-  bubbleTo: 0.82,
+  bubbleFrom: 0.62,
+  bubbleTo: 0.72,
   bubbleScatter: 1,
   /**
    * The scene's depth the volume pass measures a solid's run against, at
