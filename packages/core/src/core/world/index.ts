@@ -259,6 +259,7 @@ import {
   texelPlanOf,
   textureTexelClasses,
 } from "./see-through-texels";
+import { SEPARATOR_BIAS_KEY } from "./oit-covering";
 import { ShaderClock, windAt } from "./shader-clock";
 import { WATER_DEPTH_BIAS_BLOCKS } from "./shaders";
 import {
@@ -11817,15 +11818,23 @@ function applyPaneDrawing(
   const depthWrite = dimsAsPane ? false : defaults.depthWrite;
   const skipShadow = dimsAsPane ? true : defaults.skipShadow;
   const side = isVolume ? FrontSide : defaults.side;
+  // A solid's face at the waterline lies under the surface by less than the
+  // pass's margin: it draws with what lies behind the water, where the
+  // water's refraction finds it (`SEPARATOR_BIAS_KEY`).
+  const separatorBias = isVolume ? -WATER_DEPTH_BIAS_BLOCKS : undefined;
+  const bias = material.userData as Record<string, unknown>;
   if (
     material.depthWrite === depthWrite &&
     userData.skipShadow === skipShadow &&
-    material.side === side
+    material.side === side &&
+    bias[SEPARATOR_BIAS_KEY] === separatorBias
   ) {
     return;
   }
   material.depthWrite = depthWrite;
   userData.skipShadow = skipShadow;
   material.side = side;
+  if (separatorBias === undefined) delete bias[SEPARATOR_BIAS_KEY];
+  else bias[SEPARATOR_BIAS_KEY] = separatorBias;
   material.needsUpdate = true;
 }

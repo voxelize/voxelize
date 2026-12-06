@@ -37,6 +37,7 @@ vi.mock("../../libs/workers/interval-worker?worker&inline", () => ({
 import { CustomBlending, DoubleSide, FrontSide, type Material } from "three";
 
 import { isChunkMaterial } from "./chunk-materials";
+import { separatorBiasOf } from "./oit-covering";
 import { defaultOrderIndependentTransparencyOptions } from "./order-independent-transparency";
 import { WORLD_QUALITY_PRESETS } from "./render-effects";
 import {
@@ -374,6 +375,11 @@ describe("glass panes on: a glass bucket draws split", () => {
     expect(ice.glassOpticsB.w).toBeCloseTo(0.5);
     expect(ice.glassOpticsC.x).toBeCloseTo(0.3);
     expect(glass.glassOpticsB.z).toBe(0);
+    // Its face at the waterline draws with what lies behind the water (the
+    // water's refraction reads it there): a margin below zero; a pane keeps
+    // the pass's own, so a tank's wall stays in front of its water.
+    expect(separatorBiasOf(ice)).toBeLessThan(0);
+    expect(separatorBiasOf(glass)).toBeNull();
     const thicknessOf = (material: Material) =>
       (
         world as unknown as {

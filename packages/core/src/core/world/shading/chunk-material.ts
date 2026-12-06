@@ -86,7 +86,11 @@ import {
 } from "./chunk-vertex";
 import { perspectiveDepthToViewZ } from "./conventions";
 import { markMaterialPropertyRead, narrowRefresh } from "./draw-refresh";
-import { OIT_COVERING_ALPHA, OIT_PHASE_IDLE } from "../oit-covering";
+import {
+  OIT_COVERING_ALPHA,
+  OIT_PHASE_IDLE,
+  separatorBiasOf,
+} from "../oit-covering";
 import { farSeam } from "./far-seam";
 import { foliageTransmission } from "./foliage";
 import {
@@ -1148,9 +1152,11 @@ export class ChunkMaterial extends NodeMaterial {
           const separator = blended.separatorDepth
             .sample(screenUV)
             .level(float(0)).r;
+          // The same margin the encoder builds with (`separatorBiasOf`).
+          const ownBias = separatorBiasOf(this);
           const isBehind = v.viewDepth.greaterThan(
             perspectiveDepthToViewZ(separator, cameraNear, cameraFar).add(
-              blended.separatorBias,
+              ownBias === null ? blended.separatorBias : float(ownBias),
             ),
           );
           const keepsBehind = blended.phase.lessThan(1.5);

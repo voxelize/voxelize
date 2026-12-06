@@ -51,7 +51,11 @@ import {
 
 import { type PassClears, renderClearing } from "./clearing-render";
 import { exemptFromLightCones } from "./light-cones";
-import { OIT_COVERING_ALPHA, OIT_PHASE_IDLE } from "./oit-covering";
+import {
+  OIT_COVERING_ALPHA,
+  OIT_PHASE_IDLE,
+  separatorBiasOf,
+} from "./oit-covering";
 import { perspectiveDepthToViewZ } from "./shading/conventions";
 import type { Vec4Node } from "./shading/types";
 import { passUniform, textureSlot } from "./shading/uniforms";
@@ -131,6 +135,7 @@ export const OIT_AFTER_RENDER_ORDER = 999_999.5;
 
 /** Set `material.userData[ORDER_INDEPENDENT_KEY] = false` to keep a material out. */
 export const ORDER_INDEPENDENT_KEY = "orderIndependent";
+
 
 /** How a blended material's colour reaches the accumulation. */
 export type BlendedKind = "straight" | "premultiplied";
@@ -702,9 +707,10 @@ export class OrderIndependentTransparency {
     const color = Fn((builder) => {
       If(u.phase.greaterThan(OIT_PHASE_ALL + 0.5), () => {
         const separator = u.separatorDepth.sample(screenUV).level(float(0)).r;
+        const ownBias = separatorBiasOf(builder.material as Material);
         const isBehind = distance.greaterThan(
           perspectiveDepthToViewZ(separator, cameraNear, cameraFar).add(
-            u.separatorBias,
+            ownBias === null ? u.separatorBias : float(ownBias),
           ),
         );
         const keepsBehind = u.phase.lessThan(OIT_PHASE_BEHIND + 0.5);

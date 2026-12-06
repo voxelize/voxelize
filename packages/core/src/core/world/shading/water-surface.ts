@@ -703,6 +703,11 @@ export function waterSurface(deps: WaterSurfaceDeps) {
     alpha.assign(max(alpha, bodyHides.mul(topFace)));
 
     const refractedUv = vec2(screenUv).toVar();
+    // `shadowDebugMode` 10: where the refraction's read is checked against
+    // the water's own surface (blue), the surface is in the separator
+    // (green) and a read was off it and fell back (red).
+    const refractionDebug = vec3(0).toVar("waterRefractionDebug");
+
     If(
       c.waterRefractionReady
         .greaterThan(0.5)
@@ -750,10 +755,18 @@ export function waterSurface(deps: WaterSurfaceDeps) {
             If(isTracked.and(isOffSurface), () => {
               refractedUv.assign(screenUv);
             });
+            refractionDebug.assign(
+              vec3(
+                select(isTracked.and(isOffSurface), float(1), float(0)),
+                select(isTracked, float(1), float(0)),
+                1,
+              ),
+            );
           });
         }
         // The floor lit through the column, wet, lensed by the surface.
         const floorSeen = c.sceneColor.sample(refractedUv).rgb.mul(floorShade);
+
         // Through a window, the scene lies at the end of its run of water.
         const refracted = mix(
           floorSeen,
@@ -972,6 +985,17 @@ export function waterSurface(deps: WaterSurfaceDeps) {
     color.mulAssign(
       exp(extinctionMu.negate().mul(max(v.waterSurfaceY.sub(wPos.y), 0))),
     );
+    If(
+      l.shadowDebugMode
+        .greaterThan(9.5)
+        .and(l.shadowDebugMode.lessThan(10.5))
+        .and(topFace.greaterThan(0.5)),
+      () => {
+        color.assign(refractionDebug);
+        alpha.assign(1);
+      },
+    );
+
     return { color, alpha };
   };
 

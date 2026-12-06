@@ -25,3 +25,22 @@ export function coveringAlpha(weight: number): number {
  * accumulating. (`order-independent-transparency.ts` re-exports it.)
  */
 export const OIT_PHASE_IDLE = -1;
+
+/**
+ * A material's own margin (blocks) for which side of the water its
+ * fragments draw on, in place of the pass's (the separator's bias), read
+ * when its program builds; `material.userData[SEPARATOR_BIAS_KEY]`. A solid
+ * of glass sets it below zero: water's faces against it are culled, so no
+ * face of it is ever flush with a water face, and its face at the
+ * waterline, under the surface by less than the pass's margin, must draw
+ * with what lies behind the water, where the water's refraction reads it.
+ */
+export const SEPARATOR_BIAS_KEY = "oitSeparatorBias";
+
+/** The separator margin a material's program builds with, or null. */
+export function separatorBiasOf(
+  material: { userData?: Record<string, unknown> } | null | undefined,
+): number | null {
+  const bias = material?.userData?.[SEPARATOR_BIAS_KEY];
+  return typeof bias === "number" ? bias : null;
+}
