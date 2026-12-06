@@ -195,6 +195,14 @@ export const GLASS = Object.freeze({
   volumeScatterAbsorb: 1.6,
   volumeScatterSaturate: 1.5,
   /**
+   * The share of the light through a volume's face its frosted surface
+   * scatters, however thin the solid behind it: frost is a surface's as
+   * well as a depth's, so a thin corner or rim reads milky (a pillar seen
+   * obliquely showed the wall through the wedge at its near corner, a clear
+   * band down the mass); the depth's milkiness rises from there.
+   */
+  volumeSurfaceFrost: 0.35,
+  /**
    * The scene's depth the volume pass measures a solid's run against, at
    * most (blocks): with the sky behind, the sums it adds stay within half
    * float's precision (an eighth of a block here).
@@ -431,7 +439,14 @@ export function glassPane(i: GlassPaneInputs): {
       )
       .mul(i.opticsB.w);
     frost.assign(
-      clamp(through.oneMinus().add(veins.mul(GLASS.veinScatter)), 0, 1),
+      clamp(
+        through
+          .mul(1 - GLASS.volumeSurfaceFrost)
+          .oneMinus()
+          .add(veins.mul(GLASS.veinScatter)),
+        0,
+        1,
+      ),
     );
     const peak = max(max(max(i.albedo.x, i.albedo.y), i.albedo.z), 0.05);
     const hue = clamp(i.albedo.div(peak), vec3(1e-3), vec3(1));
