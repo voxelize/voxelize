@@ -441,3 +441,108 @@ fn smooth_light_lights_a_see_through_sheet_at_its_corners_not_block_by_block() {
         "smooth: {quads:?}"
     );
 }
+
+/// The area of the quads of `id` lying flat on the world plane
+/// `axis = plane` (0 x, 1 y, 2 z) in `geometries` meshed from `min`, and the
+/// lowest and highest y any of those quads reaches.
+fn area_on_plane(
+    geometries: &[GeometryProtocol],
+    min: [i32; 3],
+    id: u32,
+    axis: usize,
+    plane: f32,
+) -> (f32, f32, f32) {
+    let mut area = 0.0;
+    let (mut low, mut high) = (f32::MAX, f32::MIN);
+    for geometry in geometries.iter().filter(|geometry| geometry.voxel == id) {
+        for quad in geometry.indices.chunks_exact(6) {
+            let points: Vec<[f32; 3]> = quad
+                .iter()
+                .map(|&index| {
+                    let at = index as usize * 3;
+                    [
+                        geometry.positions[at] + min[0] as f32,
+                        geometry.positions[at + 1] + min[1] as f32,
+                        geometry.positions[at + 2] + min[2] as f32,
+                    ]
+                })
+                .collect();
+            if !points.iter().all(|point| (point[axis] - plane).abs() < 0.01) {
+                continue;
+            }
+            let extent = |a: usize| {
+                let lo = points.iter().map(|point| point[a]).fold(f32::MAX, f32::min);
+                let hi = points.iter().map(|point| point[a]).fold(f32::MIN, f32::max);
+                hi - lo
+            };
+            let [u, v] = match axis {
+                0 => [1, 2],
+                1 => [0, 2],
+                _ => [0, 1],
+            };
+            // The six indices are one quad's two triangles: its rectangle.
+            area += extent(u) * extent(v);
+            for point in &points {
+                low = low.min(point[1]);
+                high = high.max(point[1]);
+            }
+        }
+    }
+    (area, low, high)
+}
+
+#[test]
+fn a_sheet_of_ice_on_water_is_sealed_at_its_lip() {
+    // A pond a block deep under a layer that is ice over x 1..=3 and open
+    // water over x 4..=5 (z 2..=4): the review's ice-water lip. Every face
+    // between the two kinds is the ice's (water's faces against a block that
+    // occludes fluid go), and nothing is missing: the ice's underside over
+    // the water, its full-height side at the lip down to the water under it,
+    // and the open water's surface meeting that side below the ice's top.
+    let registry = transparent_registry();
+    let mut voxels = Vec::new();
+    for z in 2..=4 {
+        for x in 1..=5 {
+            voxels.push(([x, 2, z], WATER));
+            voxels.push(([x, 3, z], if x <= 3 { ICE } else { WATER }));
+        }
+    }
+    let geometries = mesh_chunk_of(0, &voxels, &registry);
+    let min = [0, 0, 0];
+
+    // The ice's underside over the water: all nine blocks of it.
+    let (under, _, _) = area_on_plane(&geometries, min, ICE, 1, 3.0);
+    assert!((under - 9.0).abs() < 0.01, "ice underside area {under}");
+    // The water under the ice draws no top face (the ice's underside is it),
+    // and no face of the water lies on the lip's plane.
+    let (water_top_under_ice, _, _) = area_on_plane(&geometries, min, WATER, 1, 3.0);
+    assert!(water_top_under_ice < 0.01, "water top under the ice: {water_top_under_ice}");
+    let (water_lip, _, _) = area_on_plane(&geometries, min, WATER, 0, 4.0);
+    assert!(water_lip < 0.01, "water face on the lip plane: {water_lip}");
+
+    // The ice's side at the lip: three blocks, the whole block tall (y 3..4),
+    // so whatever height the open water's edge stands at, the ice's face is
+    // behind it: no slit between the water's surface and the ice.
+    let (lip, low, high) = area_on_plane(&geometries, min, ICE, 0, 4.0);
+    assert!((lip - 3.0).abs() < 0.01, "ice lip area {lip}");
+    assert!((low - 3.0).abs() < 0.01 && (high - 4.0).abs() < 0.01, "ice lip spans {low}..{high}");
+
+    // The open water's surface: drawn, below the ice's top, above its base.
+    let surface: Vec<f32> = geometries
+        .iter()
+        .filter(|geometry| geometry.voxel == WATER)
+        .flat_map(|geometry| {
+            geometry
+                .positions
+                .chunks_exact(3)
+                .filter(|point| point[0] + min[0] as f32 >= 4.0 - 0.01 && point[1] > 3.5)
+                .map(|point| point[1])
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    assert!(!surface.is_empty(), "the open water draws its surface");
+    assert!(
+        surface.iter().all(|&y| y > 3.5 && y <= 4.0 + 0.01),
+        "the open water's surface stands within the ice's side: {surface:?}"
+    );
+}
