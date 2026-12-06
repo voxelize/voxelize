@@ -8,6 +8,7 @@ import {
   exp,
   float,
   floor,
+  Fn,
   If,
   length,
   max,
@@ -170,6 +171,8 @@ export const GLASS = Object.freeze({
    * blue under a ruby roof.
    */
   groundReflection: 0.3,
+  /** The mirrored ray's height over which the mirror turns from sky to ground. */
+  mirrorHorizon: [0.05, -0.3] as const,
   /** The sun's mirror image: a sharp core and a soft sheen around it. */
   highlightCorePower: 3000,
   highlightCore: 6,
@@ -288,6 +291,35 @@ export function glassTexel(albedo: Vec3Node, alpha: FloatNode, tint: FloatNode) 
   const transmitTint = mix(vec3(1), filter, filterAmount);
   return { filterAmount, frost, transmitTint };
 }
+
+/**
+ * What a pane mirrors along a ray rising `mirroredY` (its mirrored view
+ * direction's height): the sky above the horizon (dimmed where the face
+ * sees no sky, `skyOpen` 0), and below it the ground, lit as the face is
+ * lit (`groundLight`). A face turned down, seen from below, mirrors the
+ * ground alone: mirroring the sky there, a ruby roof's underside drew a
+ * pale blue film.
+ */
+export const glassMirrorNode = /*@__PURE__*/ Fn(
+  ([skyLit, groundLight, skyOpen, mirroredY]: [
+    Vec3Node,
+    Vec3Node,
+    FloatNode,
+    FloatNode,
+  ]) =>
+    mix(
+      skyLit.mul(mix(GLASS.enclosedReflection, 1, skyOpen)),
+      groundLight,
+      smoothstep(GLASS.mirrorHorizon[0], GLASS.mirrorHorizon[1], mirroredY),
+    ),
+  {
+    skyLit: "vec3",
+    groundLight: "vec3",
+    skyOpen: "float",
+    mirroredY: "float",
+    return: "vec3",
+  },
+);
 
 /**
  * The light a see-through texel lets through to what lies behind it, for
@@ -576,15 +608,10 @@ export function glassPane(i: GlassPaneInputs): {
     pow(max(skyH, 0), c.skyFogExponent),
   ).add(i.sky.glow(mirrored));
   const skyOpen = smoothstep(GLASS.skyOpenFrom, GLASS.skyOpenTo, i.sunExposure);
-  const towardGround = smoothstep(0.05, -0.3, mirrored.y);
   const groundLight = i.lit
     .div(max(i.albedo, vec3(0.05)))
     .mul(GLASS.groundReflection);
-  const reflection = mix(
-    skyLit.mul(mix(GLASS.enclosedReflection, 1, skyOpen)),
-    groundLight,
-    towardGround,
-  );
+  const reflection = glassMirrorNode(skyLit, groundLight, skyOpen, mirrored.y);
 
   // The sun's image in the face.
   const half = normalize(l.celestialDirection.add(viewDir));
@@ -608,9 +635,19 @@ export function glassPane(i: GlassPaneInputs): {
   // scene as green. Without the layer this frame, the pane alone.
   const own = glassTransmittance(i.albedo, i.alpha);
   const others = vec3(1).toVar("glassOthers");
+  const layerDebug = vec3(1).toVar("glassLayerDebug");
   If(c.glassLayerReady.greaterThan(0.5), () => {
     const layer = c.glassLayer.sample(screenUv).level(float(0)).rgb;
-    others.assign(clamp(layer.div(max(own, vec3(1e-3))), vec3(0), vec3(1)));
+    layerDebug.assign(layer);
+    // A solid draws no share into the layer (its path sets what it lets
+    // through), so the layer is the other panes' alone.
+    others.assign(
+      clamp(
+        select(isVolume, layer, layer.div(max(own, vec3(1e-3)))),
+        vec3(0),
+        vec3(1),
+      ),
+    );
   });
   const transmitted = behind
     .mul(transmitTint)
@@ -626,10 +663,30 @@ export function glassPane(i: GlassPaneInputs): {
     .add(i.lit.mul(filterAmount).mul(GLASS.stainedSheen))
     .add(mix(i.lit, reflection, 0.5).mul(rimGlow))
     .add(highlight);
+  // `shadowDebugMode` 9: a volume's path (see `volumeDebug`); 11-13, any
+  // pane: what it reads behind it, its own tint, the other panes' share.
+  const mode = l.shadowDebugMode;
+  const paneDebug = select(
+    mode.lessThan(11.5),
+    behind,
+    select(
+      mode.lessThan(12.5),
+      transmitTint,
+      select(
+        mode.lessThan(13.5),
+        others,
+        select(mode.lessThan(14.5), layerDebug, own),
+      ),
+    ),
+  );
   const color = select(
-    isVolume.and(l.shadowDebugMode.greaterThan(8.5)),
+    isVolume.and(mode.greaterThan(8.5)).and(mode.lessThan(9.5)),
     volumeDebug,
-    shaded,
+    select(
+      mode.greaterThan(10.5).and(mode.lessThan(15.5)),
+      paneDebug,
+      shaded,
+    ),
   );
   // A volume weighs in its pixel as much as it hides: by its opacity's odds
   // (frost / (1 - frost)), so a solid all but opaque outweighs any pane
