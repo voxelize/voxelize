@@ -101,12 +101,14 @@ With `renderEffects.glassDepth` (and `glass`) on, a glass block shows its depth:
 
 A pane's opacity is its texel's alpha and its depth pass stops at its own block, so a pillar of ice two blocks deep draws as one thin tinted sheet, and through its clear faces every back face and inner edge of the solid shows: a hollow glass box. `GlassOptics.volume` makes a glass block a solid of its kind instead:
 
-```ts title="Frosted ice: milky by its thickness"
+```ts title="Clear ice: tinted by its thickness, bubbles and cracks inside"
 world.setBlockGlass("Ice", {
   ior: 1.31,
   smooth: 1, // one even colour, not its art's mottling block by block
-  volume: 2.2, // extinction per block of the view's path: 11% through one block, 1% through two
-  veins: 0.5, // faint internal veins, world-space noise
+  volume: 1, // a solid of glass (any value above 0)
+  milk: 0, // clear: the path deepens its tint, never whitens it (1: milky ice)
+  veins: 0.35, // fine cracks, world-space noise
+  bubbles: 0.6, // sparse trapped bubbles, world-space noise
   glow: 0.3, // a soft glow toward grazing rims
 });
 ```
@@ -114,7 +116,10 @@ world.setBlockGlass("Ice", {
 - It draws only its front faces. Before the blended layers accumulate, the order-independent transparency draws the volumes' faces again into the alpha of the glass layer (the panes' transmittance, now half float): a face turned toward the camera adds the way from it to the scene, any other subtracts the way from it to the scene, so per pixel the alpha is the view's path through every solid of glass in front of the scene, including a run that ends against a wall, where the solid's face is culled (faces behind the scene are depth-tested out). The path is continuous across blocks: no block's own path is ever used while the pass draws.
 - Beer-Lambert over that path: `exp(-volume * path)` of what lies behind comes through, the rest scatters as the face's own lit colour (so a lantern beside it lights it warm), on a hue that saturates within a block or two (scattered light carries no image of the straight path, so a pillar is one even colour, with no ridge where its path peaks). Its frosted surface scatters a share of the light through any face too (`GLASS.volumeSurfaceFrost`, 35%), so a thin rim or the wedge at a pillar's near corner reads milky rather than clear; the milkiness rises with the path from there, and a pillar reads solid.
 - It is lit as a solid, not a surface: the light it scatters entered wherever it reached the solid, so its faces take no direction of their own. Clustered lights reach it by distance alone (a Lambert wrap of 1), the room fill takes no facing, it takes no face shade (a device that keeps an opaque cube's faces apart) and the sky's share and a lamp's ceiling weight of a side, whichever way a face looks; only the sun keeps its direction, half wrapped, so ice in daylight still has a lit top. Two faces of one pillar, or the facets of a skylight's column seen from under it, meet without a step of light; lit as surfaces, a lamp beside one face lit it three times its neighbour, and the corner read as an inner edge.
-- `veins` (0..1) adds ridges of world-space Perlin noise read halfway along the way in, which scatter a little more: no per-block repeat. `glow` (0..1) brightens grazing rims.
+- `milk` (0..1, default 1) is the share of what the path takes that scatters (whitens) rather than absorbs: 1 is milky ice, thicker whiter; 0 is clear ice, whose path only deepens its tint and which keeps a faint frosted skin (`GLASS.volumeClearSkin`). For ice that is solid and opaque use an opaque block (a game's packed ice).
+- `veins` (0..1) adds ridges of world-space Perlin noise read halfway along the way in, which scatter a little more (fine cracks); `bubbles` (0..1) adds sparse specks of another world-space noise there (trapped bubbles): no per-block repeat. `glow` (0..1) brightens grazing rims.
+
+In the order-independent mix a solid weighs by its opacity's odds (`frost / (1 - frost)`, up to `OIT_COVERING_WEIGHT_MAX`, 64, where a pane weighs at most 1): the mix knows no order, and weighed like a pane an opaque pillar let a third of the glass behind it show through.
 
 A sheet of it on water is sealed at its lip (its underside covers the water under it, its side stands a full block down past the water's surface). The water draws in the pass that splits at its own surface and refracts the frame drawn before it, which lacks the ice standing above that surface; so while the pass splits, a refracted read must land on the water's own surface (the separating surface's depth), else the water shows what lies straight below. Without that, ripples bent the read across the waterline into the dark water under the ice, a sawtooth of dark gaps along the lip.
 

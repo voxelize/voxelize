@@ -22,6 +22,25 @@ describe("smooth glass panes (GlassOptics.smooth)", () => {
     expect(b.y).toBe(1);
   });
 
+  it("packs a solid's milk (default 1: milky) and bubbles (default 0) into the third optics vector", () => {
+    const a = new Vector4();
+    const b = new Vector4();
+    const c = new Vector4();
+    packGlassOptics({ ...DEFAULT_GLASS_OPTICS, volume: 1, glow: 0.3 }, a, b, c);
+    expect([c.x, c.y, c.z]).toEqual([0.3, 1, 0]);
+    // Clear ice: the path only deepens its tint; bubbles inside.
+    packGlassOptics(
+      { ...DEFAULT_GLASS_OPTICS, volume: 1, milk: 0, bubbles: 0.5 },
+      a,
+      b,
+      c,
+    );
+    expect([c.y, c.z]).toEqual([0, 0.5]);
+    // Out of range values clamp to 0..1.
+    packGlassOptics({ ...DEFAULT_GLASS_OPTICS, milk: 3, bubbles: -1 }, a, b, c);
+    expect([c.y, c.z]).toEqual([1, 0]);
+  });
+
   it("draws a stained lattice as its cells' colour, the lead counting only in its opacity", () => {
     // A lattice of red cells (alpha 150) between black lead nodes (255) and
     // a hole, as a stained-glass texture draws it.

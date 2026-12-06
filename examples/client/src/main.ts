@@ -82,16 +82,19 @@ const world = new VOXELIZE.World({
 // Glass panes (experimental): refracted, mirrored, sunlit, while the
 // blended layers accumulate.
 if (isGlassOn) world.setBlockGlass("Glass", {});
-// Ice is a solid of glass, not a pane (`volume`): milky by the view's path
-// through the whole block of it, front faces only, faint world-space veins
-// and a rim glow. It dims the light (the server's `light_attenuation`), so
-// a roof of it does not pour daylight into the room under it.
+// Ice is a solid of glass, not a pane (`volume`), clear (`milk` 0): its
+// path through the block deepens its tint, front faces only, world-space
+// cracks and bubbles inside and a rim glow. It dims the light (the
+// server's `light_attenuation`), so a roof of it does not pour daylight
+// into the room under it.
 if (isGlassOn) {
   world.setBlockGlass("Ice", {
     ior: 1.31,
     smooth: 1,
-    volume: 2.2,
-    veins: 0.5,
+    volume: 1,
+    milk: 0,
+    veins: 0.35,
+    bubbles: 0.6,
     glow: 0.3,
   });
 }

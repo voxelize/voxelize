@@ -28,6 +28,7 @@ import {
 } from "three/tsl";
 import type { Vector4 } from "three/webgpu";
 
+import { OIT_COVERING_WEIGHT_MAX } from "../oit-covering";
 import type { ChunkUniforms, ShaderLightingUniforms } from "./chunk-uniforms";
 import { ndcToTargetUv, perspectiveDepthToViewZ } from "./conventions";
 import type { SkyFogShading } from "./sky-fog";
@@ -88,6 +89,19 @@ export type GlassOptics = {
   veins: number;
   /** With `volume`: a glow toward the solid's grazing rims (0..1). */
   glow: number;
+  /**
+   * With `volume`: the share of the light the solid takes from the view
+   * that it scatters (whitens) rather than absorbs (0..1, default 1). 1 is
+   * milky ice, thicker whiter; 0 is clear ice: the path only deepens its
+   * tint, and what scatters is a faint skin on its faces plus its veins
+   * and bubbles.
+   */
+  milk: number;
+  /**
+   * With `volume`: sparse bubbles trapped inside (0..1), specks of a
+   * world-space noise read along the view's way in: no per-block repeat.
+   */
+  bubbles: number;
 };
 
 export const DEFAULT_GLASS_OPTICS: Readonly<GlassOptics> = Object.freeze({
@@ -100,6 +114,8 @@ export const DEFAULT_GLASS_OPTICS: Readonly<GlassOptics> = Object.freeze({
   volume: 0,
   veins: 0,
   glow: 0,
+  milk: 1,
+  bubbles: 0,
 });
 
 /** The constants of the pane model below. */
@@ -195,13 +211,20 @@ export const GLASS = Object.freeze({
   volumeScatterAbsorb: 1.6,
   volumeScatterSaturate: 1.5,
   /**
-   * The share of the light through a volume's face its frosted surface
-   * scatters, however thin the solid behind it: frost is a surface's as
-   * well as a depth's, so a thin corner or rim reads milky (a pillar seen
-   * obliquely showed the wall through the wedge at its near corner, a clear
-   * band down the mass); the depth's milkiness rises from there.
+   * The share of the light through a milky volume's face its frosted
+   * surface scatters, however thin the solid behind it: frost is a
+   * surface's as well as a depth's, so a thin corner or rim reads milky (a
+   * pillar seen obliquely showed the wall through the wedge at its near
+   * corner, a clear band down the mass); the depth's milkiness rises from
+   * there. Clear ice (`milk` 0) keeps a faint skin instead.
    */
   volumeSurfaceFrost: 0.35,
+  volumeClearSkin: 0.05,
+  /** Bubbles: specks per block (noise frequency), how rare, how bright. */
+  bubbleScale: 5.5,
+  bubbleFrom: 0.78,
+  bubbleTo: 0.86,
+  bubbleScatter: 0.75,
   /**
    * The scene's depth the volume pass measures a solid's run against, at
    * most (blocks): with the sky behind, the sums it adds stay within half
@@ -213,7 +236,7 @@ export const GLASS = Object.freeze({
 /**
  * A material's glass values as the shader reads them: three vec4s,
  * (refraction, ior, tint, highlight), (reflection, smooth, volume, veins)
- * and (glow, -, -, -).
+ * and (glow, milk, bubbles, -).
  */
 export function packGlassOptics(
   optics: GlassOptics,
@@ -228,7 +251,9 @@ export function packGlassOptics(
     Math.max(optics.volume ?? 0, 0),
     Math.min(Math.max(optics.veins ?? 0, 0), 1),
   );
-  c?.set(Math.min(Math.max(optics.glow ?? 0, 0), 1), 0, 0, 0);
+  const unit = (value: number | undefined, fallback: number) =>
+    Math.min(Math.max(value ?? fallback, 0), 1);
+  c?.set(unit(optics.glow, 0), unit(optics.milk, 1), unit(optics.bubbles, 0), 0);
 }
 
 /** Whether a glass declaration draws a solid (`GlassOptics.volume`). */
@@ -438,12 +463,32 @@ export function glassPane(i: GlassPaneInputs): {
         ).mul(0.35),
       )
       .mul(i.opticsB.w);
+    // `milk` of the light the path takes scatters (whitens); the rest is
+    // absorbed, and only deepens the tint (`transmitTint`). Clear ice keeps
+    // a faint frosted skin; its veins and trapped bubbles scatter.
+    const milk = i.opticsC ? i.opticsC.y : float(1);
+    const skin = mix(
+      float(GLASS.volumeClearSkin),
+      float(GLASS.volumeSurfaceFrost),
+      milk,
+    );
+    const bubbleNoise = mx_noise_float(
+      inside.mul(GLASS.bubbleScale).add(vec3(3.7, 11.3, 7.9)),
+    );
+    const bubbles = smoothstep(
+      GLASS.bubbleFrom,
+      GLASS.bubbleTo,
+      bubbleNoise,
+    ).mul(i.opticsC ? i.opticsC.z : float(0));
     frost.assign(
       clamp(
         through
-          .mul(1 - GLASS.volumeSurfaceFrost)
+          .mul(skin.oneMinus())
           .oneMinus()
-          .add(veins.mul(GLASS.veinScatter)),
+          .mul(milk)
+          .add(skin.mul(milk.oneMinus()))
+          .add(veins.mul(GLASS.veinScatter))
+          .add(bubbles.mul(GLASS.bubbleScatter)),
         0,
         1,
       ),
@@ -576,9 +621,14 @@ export function glassPane(i: GlassPaneInputs): {
     volumeDebug,
     shaded,
   );
-  // A volume weighs in its pixel as much as it hides.
+  // A volume weighs in its pixel as much as it hides: by its opacity's odds
+  // (frost / (1 - frost)), so a solid all but opaque outweighs any pane
+  // behind it in the weighted mix, which knows no order (OIT_COVERING_WEIGHT_MAX).
+  const volumeWeight = frost.div(
+    max(frost.oneMinus(), 1 / OIT_COVERING_WEIGHT_MAX),
+  );
   const weight = max(
-    max(i.alpha.mul(i.alpha), select(isVolume, frost, float(0))),
+    max(i.alpha.mul(i.alpha), select(isVolume, volumeWeight, float(0))),
     GLASS.clearWeight,
   );
   return { color, weight };

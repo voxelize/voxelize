@@ -53,6 +53,7 @@ import { type PassClears, renderClearing } from "./clearing-render";
 import { exemptFromLightCones } from "./light-cones";
 import {
   OIT_COVERING_ALPHA,
+  OIT_COVERING_WEIGHT_MAX,
   OIT_PHASE_IDLE,
   separatorBiasOf,
 } from "./oit-covering";
@@ -687,7 +688,7 @@ export class OrderIndependentTransparency {
     const layerAlpha = () =>
       select(
         output.a.greaterThanEqual(OIT_COVERING_ALPHA),
-        clamp(output.a.sub(OIT_COVERING_ALPHA), 0, 1),
+        clamp(output.a.sub(OIT_COVERING_ALPHA), 0, OIT_COVERING_WEIGHT_MAX),
         clamp(output.a, 0, 1),
       );
     const weightOf = Fn(() => {

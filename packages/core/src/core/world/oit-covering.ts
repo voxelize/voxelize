@@ -14,6 +14,16 @@
  */
 export const OIT_COVERING_ALPHA = 2;
 
+/**
+ * The most a covering fragment may weigh (what it writes past
+ * `OIT_COVERING_ALPHA`). A pane weighs at most 1; a solid of glass that
+ * hides what lies behind it weighs up to this, so a pane behind an opaque
+ * pillar keeps no colour in the pillar's pixels (the weighted mix knows no
+ * order: weighed like a pane, the pillar let a third of the glass behind it
+ * show through).
+ */
+export const OIT_COVERING_WEIGHT_MAX = 64;
+
 /** The alpha a covering fragment of weight `weight` (0..1) writes. */
 export function coveringAlpha(weight: number): number {
   return OIT_COVERING_ALPHA + Math.min(Math.max(weight, 0), 1);
