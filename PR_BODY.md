@@ -205,11 +205,34 @@ leaves).
   one triangle, the other level, and a vertex shared by both took the last
   triangle's normal. The water shading weighs a face by its normal (level
   surface vs water running over an edge), so one half drew as clear water
-  over the bed. Both are fixed and tested; a consumer's report of lighter
-  triangles on a stepped stream's sloped corners is not cured by them alone
-  (its N.L view still shows level faces beside steep ones there): open,
-  see the consumer PR. The server-meshed branch fixture is regenerated
-  (028072cb0: one scene with water, indices only).
+  over the bed. Both are fixed and tested. The consumer's lighter triangles
+  on a stepped stream's sloped corners were not these (next item). The
+  server-meshed branch fixture is regenerated (028072cb0: one scene with
+  water, indices only).
+- **A cascade's sloped corners are lit as its walls** (4db050f60,
+  4b5de4bc8; run 9). Root cause of the lighter triangles the consumer
+  reported on a stepped stream (read as faces missing): the surface folds
+  where a corner drops to the next level (normal y ~0.79) were lit by the
+  chunk lighting as their own facets, turned to the sun and the sky the
+  walls beside them turn from (debug N.L 0.87 against 0.31, sky share 0.9
+  against 0.5 at the consumer's camera); the reflection and the water's
+  depth absorption changed nothing measurable (A/Bs with each off). Fix:
+  `waterLightNormalNode` gives a fluid face the normal it takes its light
+  by: a slope, by its spill weight, is laid level, so it takes the sun,
+  sky, face shade and shadow gate of the wall it runs into; a level
+  surface, a wall and every face seen from under the water keep their own,
+  and the water's reflection, refraction and glint keep the face's normal.
+  Water running over an edge also shows none of the bed it refracts now
+  (`spillBody` 1): a slope refracts the bed and a free wall does not, so
+  its 15% share kept slopes lighter wherever the refraction capture is live
+  (Low and High on this host). Measured at the consumer's camera, the step
+  in luminance across each edge a slope shares with a wall: median 12.5,
+  max 20.8 before, 3.7, max 9.4 after at the high quality; 15.5, max 18.1
+  before, 3.3, max 9.9 after at the low quality. What is left is corners
+  where a fold faces another axis than the wall beside it: the face shade
+  any two walls meeting at a corner have. Level water is untouched (a
+  stream losing an eighth of a block a block turns its light under a
+  degree).
 
 ## Proof
 
@@ -257,29 +280,33 @@ time per frame reads ~11% higher on the branch's sessions, which ran at the
 higher loads, with runs spreading 6.4-18.2 s: not resolvable here; a machine
 with a GPU decides it.
 
-## Tests (run 8 head, run locally)
+## Tests (run 9 head, run locally)
 
-At 09bfc4ec0:
+At 4b5de4bc8 (run 9: the falls' light):
 
-- `cargo test -p voxelize-mesher --lib`: 149 passed, 4 ignored (new:
+- `cargo test -p voxelize-mesher --lib`: 149 passed, 4 ignored (run 8's
   `a_fluid_surface_folds_through_the_corner_it_drops_or_rises_to`,
   `a_bent_quad_s_halves_meet_with_one_normal_and_a_flat_quad_keeps_its_own`,
-  `a_stepped_stream_s_top_faces_meet_at_every_shared_corner`: a probe that
-  rules out cracks between neighbouring water tops as the falls' cause).
+  `a_stepped_stream_s_top_faces_meet_at_every_shared_corner`).
 - `cargo test --lib`: 550 passed, 1 ignored (the branch fixture regenerated
-  for the fold, 028072cb0; stale before, as the fold requires).
-- `pnpm test` (vitest, every package, and the boundary gate's tests): 1933
+  for the fold, 028072cb0).
+- `pnpm test` (vitest, every package, and the boundary gate's tests): 1937
   passed, 1 skipped, 5 failed: the four `packages/viewer/src/node/server.test.ts`
   cases that serve on a free OS port (this sandbox reaches only 5100-5999)
   and `border-swap-hold.test.ts`'s server-bound case, which fails on the run
-  7 head (b61d56ce4) too and passes on some reruns (timing). New since run 7:
+  7 head (b61d56ce4) too and passes on some reruns (timing). New in run 9:
+  `water-spill.test.ts` runs the generated WGSL of `waterLightNormalNode`
+  (folds facing -z, +x and a diagonal take their wall's normal and its
+  N.L; level surfaces, walls, undersides and the view from under water keep
+  theirs; an eighth-a-block stream turns under a degree; the turn follows
+  the spill weight) and pins `spillBody` at 1. Since run 7:
   `translucent-lattice.test.ts` (the face packs exactly into half floats; a
   receiver reads the texel the face draws where its sun ray crosses it, for
   a known geometry and all 256 texels of every face at three suns),
   `chunk-normals.test.ts`, the lattice half, the layer-texel snap and an
-  identical redraw in `csm-renderer.test.ts` (both fail on the depth-texel
-  snap), the lattice fork in `render-effects-world.test.ts`, holes in the
-  face mean in `glass-caster.test.ts`; `branch-parity.test.ts` (23) and
+  identical redraw in `csm-renderer.test.ts`, the lattice fork in
+  `render-effects-world.test.ts`, holes in the face mean in
+  `glass-caster.test.ts`; `branch-parity.test.ts` (23) and
   `mesh-packing-parity.test.ts` pass.
 - `tsc --noEmit` core: clean. Engine boundary gate (the consumer's
   `check:engine-boundary` over this tree): clean.
