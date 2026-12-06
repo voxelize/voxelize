@@ -575,6 +575,25 @@ describe("buildFarLandMesh, a smooth class", () => {
     expect(sides.length).toBeGreaterThanOrEqual(4);
   });
 
+  it("tells a sloping top the fresh water over it, not its own ground", () => {
+    // A smooth ramp, a block a sample along x; the cells in the middle row
+    // stand under water at 110, the rest are dry.
+    const waterTops = new Uint16Array(25);
+    for (let i = 0; i < 5; i++) waterTops[2 * 5 + i] = 110;
+    const input = inputOf(5, (i) => 100 + i, {
+      classes: new Uint8Array(25).fill(1),
+      smooth,
+      waterTops,
+    });
+    const surface = groundTops(must(buildFarLandMesh(input)));
+    expect(surface).toHaveLength(16);
+    for (const q of surface) {
+      expect(slopeOf(q)).toBe(1);
+      const z = Math.min(...q.corners.map(([, , cz]) => cz));
+      expect(q.top).toBe(z === 8 ? 110 : FAR_NO_WATER);
+    }
+  });
+
   it("leaves every class that is not smooth as it was", () => {
     const height = (i: number, j: number) => 100 + i + 3 * j;
     const plain = buildFarLandMesh(inputOf(5, height));
