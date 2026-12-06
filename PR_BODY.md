@@ -58,6 +58,16 @@ staff-only showcase world (its own PR pins this branch).
   read the frame before the ice above its surface was drawn, 998c4a57a, and
   the ice's face at the waterline sat inside the pass's 0.02-block margin
   and drew after the water, f5f08a263).
+- **Glass lets through what lies behind it again** (dfb087d2a): since
+  e7df2f5ff the camera's glass layer cleared to white at alpha 0, and a
+  renderer with an alpha canvas premultiplies the clear colour by its
+  alpha, so the layer cleared black and every pane over a pixel no other
+  pane covered let nothing through (clear glass dark, clear ice navy). It
+  clears to opaque white; the volumes' thickness sums ride above that base.
+  Clear ice's skin strengthens toward grazing and takes the light's
+  brightness, not its hue (7c423b42f, 6ff594d33), and its cracks are a
+  world-space Voronoi's cell borders, straight fracture planes in sparse
+  patches (0882365bd), not a wavy web that read as the pool's caustics.
 - **Fixture shadows: shipped disabled, not effective yet**
   (`renderEffects.fixtureShadows` + a light profile's `fixtureShadow`,
   experimental, in no preset): a fixture light's cube faces start 0.2 block
@@ -180,22 +190,24 @@ automated test per item; a gap is listed plainly.
 | toggling each effect live, no reload | every perf run toggles each effect live (`setRenderEffects`), no console errors; the GPU bench does the same | pass |
 | stress scene, memory flat, no WGSL errors over minutes | not built | gap |
 
-## The ten edge cases (Ian, 2:09 PM PT): status at the end of run 5
+## The ten edge cases (Ian, 2:09 PM PT): status after run 6
+
+Proof frames (single 1200x780 stills, no HUD) are the consumer PR's
+`screenshots/dev/exp-glass/`; 200% crops support them.
 
 | # | case | proof / test | status |
 | --- | --- | --- | --- |
-| 1 | entity and player in a stained pool | engine f2b1a68cd (bodies read the translucent layer; `entity-shadow-uniforms.test.ts`); `edge-ruby-pool-entity-after.png` + `crops-200/ruby-pool-entity-200.png`: two sheep in the ruby pool, tinted where lit | partial: the sheep are tinted; their shadows in the pool are faint at this hour; the player-like bot does not draw in the capture client, so no player shot |
-| 2 | stacked panes multiply; clear over stained | the filter wall pair (amber over azure lands their product) and the translucent layer's multiply blending (tests); the Edge Court's ruby-over-azure and clear-over-amber roofs are built but their pools were not shot from below | partial |
-| 3 | a blocker cuts the pool | the post stands at the ruby pool's corner; its shadow is not clearly in frame in `edge-ruby-pool-after.png` | gap (reshoot) |
-| 4 | torchlight through stained glass at night onto an entity | `lantern-court-sheep-after.png` (a sheep by the ruby lantern cube at midnight) | partial: not checked at 200% |
-| 5 | panes and partial blocks cast shaped coloured shadows | the Edge Court's slab and pane row under a ruby roof are built; not shot from below | gap |
-| 6 | leaves over stained glass; stained glass over water | built (leaves over emerald, azure over a pool); `edge-row-b-after.png` from above only | gap (reshoot from below) |
-| 7 | camera inside glass, ice, leaves | `inside-glass-after.png`, `inside-leaves-after.png`, `inside-ice-after.png` | partial: inside a solid of ice its faces are not drawn from within (front faces only), so the view is as if outside it |
+| 1 | an entity in a stained sun pool | `edge-ruby-pool-entity-after.png` + `crops-200/ruby-pool-entity-200.png`: sheep standing in the ruby pool, their wool pink where the filtered sun lights it (f2b1a68cd; `entity-shadow-uniforms.test.ts`) | pass for animals; a player-like bot is placed but does not draw in the capture client (its look comes from a backend this sandbox does not run), so no player frame |
+| 2 | stacked panes multiply; clear over stained | `edge-stacked-pool-after.png` + `crops-200/stacked-pool-200.png`: ruby over azure lays their dim product, neither colour alone; clear glass over amber an amber pool; the layer's multiply blending (`transmittance-blending.test.ts`) | pass |
+| 3 | a blocker cuts the pool | `edge-ruby-pool-after.png` + `crops-200/ruby-post-shadow-200.png`: the post's shadow cuts the pink pool (it had stood where its shadow and the pool's edge leave from one line, never in the pool) | pass |
+| 4 | torchlight through stained glass onto an entity at night | `lantern-court-sheep-after.png` | partial: the sheep wandered out of the ruby light before the shutter; reshoot pending |
+| 5 | panes and partial blocks cast shaped shadows | `edge-shapes-pool-after.png` + `crops-200/shapes-pool-200.png`: a slab on a ruby roof cuts a square of shade in the pool; the only panes the consumer has are clear, and they cast their frame lines | pass (clear panes only) |
+| 6 | leaves over stained glass; stained glass over water | `edge-leaves-pool-after.png`, `edge-water-pool-after.png` + crops: the leaves dapple the green pool; the azure roof colours the water and its bed | pass |
+| 7 | camera inside glass, ice and leaves | `inside-glass-after.png`, `inside-ice-after.png`, `inside-leaves-after.png`: inside a solid's faces are not drawn from within (front faces only), and inside clear ice that leaves the view clear, as through the ice | pass |
 | 8 | lights under water | `edge-pool-night-after.png` + `crops-200/pool-glow-night-200.png` | pass |
-| 9 | flowing water and glass across a chunk border | `edge-channel-after.png`; the face matrix and parity tests across borders | partial: not checked at 200% |
-| 10 | moving sun: the pool tracks | `csm-renderer.test.ts` (3bd7b6457: the layer redraws in the same frames as its cascades, never more than 0.01 rad behind); `edge-sun-1..4-after.png` | pass |
+| 9 | flowing water and glass across a chunk border | `edge-channel-after.png` + `crops-200/channel-step-200.png`: the step and the glass wall run across z -16 with no seam; face matrix and parity tests across borders | pass |
+| 10 | the pool tracks a moving sun | `csm-renderer.test.ts` (3bd7b6457: the layer redraws in the same frames as its cascades, never more than 0.01 rad behind); `edge-sun-1..4-after.png` at four times | pass |
 
-Also from the 5:29 PM review: a stained roof's underside mirrored the sky
-(pale blue); it now mirrors the ground (9ee65d50a, `crops-200/ruby-underside-200.png`).
-Its regression test is not written: the reflection is a TSL branch with no
-evaluation harness here (`noise.test.ts` evaluates a pure function only).
+The stained roof's sky-blue underside (5:29 PM review) is fixed in
+9ee65d50a; `glass-mirror.test.ts` runs the mirror's compiled WGSL (a face
+turned down mirrors only the ground).
