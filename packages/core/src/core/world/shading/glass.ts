@@ -163,7 +163,12 @@ export const GLASS = Object.freeze({
   skyOpenTo: 0.95,
   /** What a face mirrors of a sky it cannot see, as a share of the sky. */
   enclosedReflection: 0.18,
-  /** The mirror darkens toward the ground below the horizon to this share. */
+  /**
+   * Below the horizon the mirror shows the ground, not the sky: the light
+   * reaching the face (its lit colour over its albedo) on a ground this
+   * pale. Mirroring the sky's colour there, a pane's underside drew pale
+   * blue under a ruby roof.
+   */
   groundReflection: 0.3,
   /** The sun's mirror image: a sharp core and a soft sheen around it. */
   highlightCorePower: 3000,
@@ -572,9 +577,14 @@ export function glassPane(i: GlassPaneInputs): {
   ).add(i.sky.glow(mirrored));
   const skyOpen = smoothstep(GLASS.skyOpenFrom, GLASS.skyOpenTo, i.sunExposure);
   const towardGround = smoothstep(0.05, -0.3, mirrored.y);
-  const reflection = skyLit
-    .mul(mix(1, GLASS.groundReflection, towardGround))
-    .mul(mix(GLASS.enclosedReflection, 1, skyOpen));
+  const groundLight = i.lit
+    .div(max(i.albedo, vec3(0.05)))
+    .mul(GLASS.groundReflection);
+  const reflection = mix(
+    skyLit.mul(mix(GLASS.enclosedReflection, 1, skyOpen)),
+    groundLight,
+    towardGround,
+  );
 
   // The sun's image in the face.
   const half = normalize(l.celestialDirection.add(viewDir));
