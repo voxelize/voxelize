@@ -4452,3 +4452,108 @@ fn a_face_on_its_cells_bounds_reads_the_same_neighbours_as_before() {
         assert_eq!(super::faces::corner_side(dir, pos, &aabb), by_position, "{dir:?}");
     }
 }
+
+#[cfg(test)]
+mod stepped_stream_probe {
+    use super::*;
+
+    struct StreamSpace {
+        voxels: HashMap<(i32, i32, i32), (u32, u32)>,
+        rotation: BlockRotation,
+    }
+
+    impl VoxelAccess for StreamSpace {
+        fn get_voxel(&self, vx: i32, vy: i32, vz: i32) -> u32 {
+            self.voxels.get(&(vx, vy, vz)).map_or(0, |(id, _)| *id)
+        }
+        fn get_raw_voxel(&self, vx: i32, vy: i32, vz: i32) -> u32 {
+            self.get_voxel(vx, vy, vz)
+        }
+        fn get_voxel_rotation(&self, _vx: i32, _vy: i32, _vz: i32) -> BlockRotation {
+            self.rotation.clone()
+        }
+        fn get_voxel_stage(&self, _vx: i32, _vy: i32, _vz: i32) -> u32 {
+            0
+        }
+        fn get_voxel_waterlogged(&self, _vx: i32, _vy: i32, _vz: i32) -> bool {
+            false
+        }
+        fn get_voxel_fluid_level(&self, vx: i32, vy: i32, vz: i32) -> u32 {
+            self.voxels.get(&(vx, vy, vz)).map_or(0, |(_, level)| *level)
+        }
+        fn get_sunlight(&self, _vx: i32, _vy: i32, _vz: i32) -> u32 {
+            15
+        }
+        fn get_torch_light(&self, _vx: i32, _vy: i32, _vz: i32, _color: LightColor) -> u32 {
+            0
+        }
+        fn get_all_lights(&self, _vx: i32, _vy: i32, _vz: i32) -> (u32, u32, u32, u32) {
+            (15, 0, 0, 0)
+        }
+        fn get_max_height(&self, _vx: i32, _vz: i32) -> u32 {
+            12
+        }
+        fn contains(&self, vx: i32, vy: i32, vz: i32) -> bool {
+            (-4..=16).contains(&vx) && (-4..=8).contains(&vz) && (0..=12).contains(&vy)
+        }
+    }
+
+    #[test]
+    fn a_stepped_stream_s_top_faces_meet_at_every_shared_corner() {
+        const WATER_ID: u32 = 2;
+        const SAND_ID: u32 = 3;
+        let air = Block { is_empty: true, aabbs: vec![], ..plain_block(0, "Air") };
+        let water = Block {
+            is_fluid: true,
+            is_waterlogging_fluid: true,
+            is_see_through: true,
+            is_transparent: [true; 6],
+            faces: six_faces(),
+            ..plain_block(WATER_ID, "Water")
+        };
+        let sand = Block { is_opaque: true, ..plain_block(SAND_ID, "Sand") };
+        let mut registry = Registry::new(vec![(0, air), (WATER_ID, water.clone()), (SAND_ID, sand)]);
+        registry.build_cache();
+
+        // A channel three wide (z 0..2) between sand walls, stepping down a
+        // block every two along x; every water voxel a source block.
+        let level = |x: i32| 8 - x.div_euclid(2);
+        let mut voxels = HashMap::new();
+        for x in 0..12 {
+            let top = level(x);
+            for z in -1..=3 {
+                for y in 0..=top {
+                    let is_channel = (0..=2).contains(&z) && y == top;
+                    voxels.insert((x, y, z), if is_channel { (WATER_ID, 0) } else { (SAND_ID, 0) });
+                }
+            }
+        }
+        let space = StreamSpace { voxels, rotation: BlockRotation::default() };
+        let mut corners: HashMap<(i32, i32, i32), Vec<(f32, (i32, i32, i32))>> = HashMap::new();
+        for x in 0..12 {
+            let y = level(x);
+            for z in 0..=2 {
+                let faces = create_fluid_faces(x, y, z, WATER_ID, &space, &water.faces, &registry);
+                if let Some(top) = faces.iter().find(|f| f.name == "py") {
+                    for c in &top.corners {
+                        let key = (x + c.pos[0] as i32, y, z + c.pos[2] as i32);
+                        corners.entry(key).or_default().push((c.pos[1], (x, y, z)));
+                    }
+                }
+            }
+        }
+        let mut cracks = vec![];
+        for (key, heights) in &corners {
+            let lo = heights.iter().map(|h| h.0).fold(f32::MAX, f32::min);
+            let hi = heights.iter().map(|h| h.0).fold(f32::MIN, f32::max);
+            if hi - lo > 1e-4 {
+                cracks.push((*key, heights.clone()));
+            }
+        }
+        cracks.sort_by_key(|c| c.0);
+        for c in &cracks {
+            eprintln!("crack at {:?}: {:?}", c.0, c.1);
+        }
+        assert!(cracks.is_empty(), "{} corners where neighbouring top faces disagree", cracks.len());
+    }
+}
