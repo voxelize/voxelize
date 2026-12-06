@@ -179,3 +179,23 @@ automated test per item; a gap is listed plainly.
 | low-end settings with everything off | `render-effects-world.test.ts` (every new effect off builds and draws nothing new); off vs the base: pooled frame medians 1059 vs 1068 ms | pass |
 | toggling each effect live, no reload | every perf run toggles each effect live (`setRenderEffects`), no console errors; the GPU bench does the same | pass |
 | stress scene, memory flat, no WGSL errors over minutes | not built | gap |
+
+## The ten edge cases (Ian, 2:09 PM PT): status at the end of run 5
+
+| # | case | proof / test | status |
+| --- | --- | --- | --- |
+| 1 | entity and player in a stained pool | engine f2b1a68cd (bodies read the translucent layer; `entity-shadow-uniforms.test.ts`); `edge-ruby-pool-entity-after.png` + `crops-200/ruby-pool-entity-200.png`: two sheep in the ruby pool, tinted where lit | partial: the sheep are tinted; their shadows in the pool are faint at this hour; the player-like bot does not draw in the capture client, so no player shot |
+| 2 | stacked panes multiply; clear over stained | the filter wall pair (amber over azure lands their product) and the translucent layer's multiply blending (tests); the Edge Court's ruby-over-azure and clear-over-amber roofs are built but their pools were not shot from below | partial |
+| 3 | a blocker cuts the pool | the post stands at the ruby pool's corner; its shadow is not clearly in frame in `edge-ruby-pool-after.png` | gap (reshoot) |
+| 4 | torchlight through stained glass at night onto an entity | `lantern-court-sheep-after.png` (a sheep by the ruby lantern cube at midnight) | partial: not checked at 200% |
+| 5 | panes and partial blocks cast shaped coloured shadows | the Edge Court's slab and pane row under a ruby roof are built; not shot from below | gap |
+| 6 | leaves over stained glass; stained glass over water | built (leaves over emerald, azure over a pool); `edge-row-b-after.png` from above only | gap (reshoot from below) |
+| 7 | camera inside glass, ice, leaves | `inside-glass-after.png`, `inside-leaves-after.png`, `inside-ice-after.png` | partial: inside a solid of ice its faces are not drawn from within (front faces only), so the view is as if outside it |
+| 8 | lights under water | `edge-pool-night-after.png` + `crops-200/pool-glow-night-200.png` | pass |
+| 9 | flowing water and glass across a chunk border | `edge-channel-after.png`; the face matrix and parity tests across borders | partial: not checked at 200% |
+| 10 | moving sun: the pool tracks | `csm-renderer.test.ts` (3bd7b6457: the layer redraws in the same frames as its cascades, never more than 0.01 rad behind); `edge-sun-1..4-after.png` | pass |
+
+Also from the 5:29 PM review: a stained roof's underside mirrored the sky
+(pale blue); it now mirrors the ground (9ee65d50a, `crops-200/ruby-underside-200.png`).
+Its regression test is not written: the reflection is a TSL branch with no
+evaluation harness here (`noise.test.ts` evaluates a pure function only).
