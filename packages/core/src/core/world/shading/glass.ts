@@ -552,9 +552,19 @@ export function glassPane(i: GlassPaneInputs): {
     );
     const peak = max(max(max(i.albedo.x, i.albedo.y), i.albedo.z), 0.05);
     const hue = clamp(i.albedo.div(peak), vec3(1e-3), vec3(1));
+    // The light reaching the solid. Clear ice's scatter is its frosted
+    // skin, cracks and bubbles: they take the light's brightness, not its
+    // hue, and read cold whatever lights them (a lantern's warm light on
+    // the submerged edge of a clear sheet, seen through the water, drew an
+    // olive line along its lip).
+    const reaching = i.lit.div(max(i.albedo, vec3(0.05)));
+    const light = mix(
+      vec3(dot(reaching, vec3(0.2126, 0.7152, 0.0722))),
+      reaching,
+      milk,
+    );
     scatter.assign(
-      i.lit
-        .div(max(i.albedo, vec3(0.05)))
+      light
         .mul(mix(hue, vec3(1), GLASS.volumeMilk))
         .mul(
           pow(
