@@ -208,6 +208,7 @@ import { Loader } from "./loader";
 import { LocalLights } from "./local-lights";
 import { installMaterialRenderHooks } from "./material-render-hooks";
 import { MemoryPressureMonitor, MemoryPressureStatus } from "./memory-pressure";
+import { applyMeshReveal } from "./mesh-reveal";
 import {
   defaultOrderIndependentTransparencyOptions,
   OrderIndependentTransparency,
@@ -1293,7 +1294,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     const layer = split.apply(mesh, base, plan);
     const reveal = (mesh.userData.chunkReveal as { reveal: number } | undefined)
       ?.reveal;
-    if (layer && reveal !== undefined) World.applyMeshReveal(layer, reveal);
+    if (layer && reveal !== undefined) applyMeshReveal(layer, reveal);
   }
 
   /**
@@ -8801,98 +8802,15 @@ export class World<T = any> extends Scene implements NetIntercept {
     if (meshes) {
       for (const mesh of meshes) {
         if (!mesh) continue;
-        World.applyMeshReveal(mesh, clamped);
+        applyMeshReveal(mesh, clamped);
         const layer =
           this.waterDepth.liftedOf(mesh) ??
           this.seeThroughTexels?.layerOf(mesh);
-        if (layer) World.applyMeshReveal(layer, clamped);
+        if (layer) applyMeshReveal(layer, clamped);
         isApplied = true;
       }
     }
     return isApplied;
-  }
-
-  /**
-   * A section mesh shares its material with every other section of its
-   * bucket, so its reveal cannot live on the material. It is set per draw
-   * instead: `onBeforeRender` writes the uniform and forces a re-upload for
-   * this draw, `onAfterRender` puts 1 back and forces the next draw to
-   * re-upload too. Existing hooks (transparent sorting, water refraction
-   * capture) are chained, not replaced, and restored at 1.
-   */
-  private static applyMeshReveal(mesh: Mesh, reveal: number) {
-    const state = mesh.userData.chunkReveal as
-      | {
-          reveal: number;
-          onBeforeRender: Mesh["onBeforeRender"];
-          onAfterRender: Mesh["onAfterRender"];
-        }
-      | undefined;
-
-    if (reveal >= 1) {
-      if (!state) return;
-      mesh.onBeforeRender = state.onBeforeRender;
-      mesh.onAfterRender = state.onAfterRender;
-      delete mesh.userData.chunkReveal;
-      return;
-    }
-
-    if (state) {
-      state.reveal = reveal;
-      return;
-    }
-
-    const next = {
-      reveal,
-      onBeforeRender: mesh.onBeforeRender,
-      onAfterRender: mesh.onAfterRender,
-    };
-    mesh.userData.chunkReveal = next;
-
-    // A depth or override material has no reveal; leave it be.
-    const revealOf = (material: Material) =>
-      isChunkMaterial(material) ? material : null;
-
-    mesh.onBeforeRender = function (
-      renderer,
-      scene,
-      camera,
-      geometry,
-      material,
-      group,
-    ) {
-      next.onBeforeRender.call(
-        this,
-        renderer,
-        scene,
-        camera,
-        geometry,
-        material,
-        group,
-      );
-      const chunk = revealOf(material);
-      if (chunk) chunk.chunkReveal = next.reveal;
-    };
-    mesh.onAfterRender = function (
-      renderer,
-      scene,
-      camera,
-      geometry,
-      material,
-      group,
-    ) {
-      const chunk = revealOf(material);
-      if (chunk) chunk.chunkReveal = 1;
-      next.onAfterRender.call(
-        this,
-        renderer,
-        scene,
-        camera,
-        geometry,
-        material,
-        group,
-      );
-    };
   }
 
   private ensureRegionArenas(bucket: string) {
