@@ -2,7 +2,6 @@ import { ChunkProtocol, MessageProtocol } from "@voxelize/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { Coords2 } from "../../types";
-import { ChunkUtils } from "../../utils";
 
 const { SilentWorker } = vi.hoisted(() => {
   /** Takes every job and never answers: these tests run no worker. */
@@ -31,8 +30,9 @@ vi.mock("../../libs/workers/interval-worker?worker&inline", () => ({
   default: SilentWorker,
 }));
 
-import { World } from "./index";
 import { MeshPipeline } from "./pipelines";
+
+import { World } from "./index";
 
 /** A world past its handshake (its bounds are the server's), standing in chunk (0, 0). */
 const joiningWorld = () => {
