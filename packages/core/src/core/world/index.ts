@@ -225,6 +225,7 @@ import {
   type GlassOptics,
   isVolumeGlass,
   meanGlassTexel,
+  meanGlassTransmittance,
 } from "./shading/glass";
 import {
   applyThicknessBlending,
@@ -1857,7 +1858,10 @@ export class World<T = any> extends Scene implements NetIntercept {
       | undefined;
     if (!fork) {
       fork = material.fork();
-      fork.setVariant({ transmittance: true, glass: false });
+      // Each face casts its texture's mean transmittance, not its texels
+      // (`castsMean`): a stained pane's lattice cast texel by texel aliased
+      // in the half-resolution layer and crawled as the sun moved.
+      fork.setVariant({ transmittance: true, glass: false, castsMean: true });
       fork.name = `${material.name || "see-through"} (transmittance)`;
       // Stacked casters multiply (a yellow pane behind a blue one lets
       // green through); the layer keeps the nearest caster's depth.
@@ -1929,8 +1933,8 @@ export class World<T = any> extends Scene implements NetIntercept {
    */
   private refreshMeanTexels() {
     this.meanTexelGeneration = this.blockTextureGeneration;
-    const { glass, smoothWater } = this.renderEffectsState;
-    if (!glass && !smoothWater) return;
+    const { glass, smoothWater, translucentShadows } = this.renderEffectsState;
+    if (!glass && !smoothWater && !translucentShadows) return;
     const atlas = this.chunkRenderer.materials.get(SHARED_OPAQUE_MATERIAL_KEY)
       ?.map as AtlasTexture | undefined;
     if (!atlas) return;
@@ -1939,32 +1943,61 @@ export class World<T = any> extends Scene implements NetIntercept {
       const optics = glass ? this.glassOpticsOf(block) : null;
       const isSmoothGlass = !!optics && optics.smooth > 0.5;
       const isSmoothWater = smoothWater && block.isFluid;
-      if (!isSmoothGlass && !isSmoothWater) continue;
+      // The sun's translucent caster draws every see-through face's mean
+      // (`castsMean`), so each see-through block needs it while it is on.
+      const isCaster =
+        !!translucentShadows && block.isSeeThrough && !block.isFluid;
+      if (!isSmoothGlass && !isSmoothWater && !isCaster) continue;
       const material = this.chunkRenderer.materials.get(`${block.id}`);
       if (!isChunkMaterial(material)) continue;
+      const hole = Math.max(material.alphaTest, 1 / 255);
       const sum = [0, 0, 0, 0];
+      const through = [0, 0, 0];
       let faces = 0;
+      let castFaces = 0;
+      let isUnpainted = false;
       for (const face of everyFaceOf(block)) {
         if (isOwnTextureFace(face)) continue;
         const pixels = atlas.readRangePixels(face.range);
-        const mean = pixels
-          ? meanGlassTexel(pixels, Math.max(material.alphaTest, 1 / 255), solid)
-          : null;
-        if (!mean) continue;
-        for (let c = 0; c < 4; c++) sum[c] += mean[c];
-        faces++;
+        if (!pixels) {
+          isUnpainted = true;
+          continue;
+        }
+        if (isSmoothGlass || isSmoothWater) {
+          const mean = meanGlassTexel(pixels, hole, solid);
+          if (mean) {
+            for (let c = 0; c < 4; c++) sum[c] += mean[c];
+            faces++;
+          }
+        }
+        if (isCaster) {
+          const mean = meanGlassTransmittance(pixels, hole);
+          if (mean) {
+            for (let c = 0; c < 3; c++) through[c] += mean[c];
+            castFaces++;
+          }
+        }
       }
-      // Unpainted yet: the next texture write reads it again.
-      if (faces === 0) {
-        this.meanTexelGeneration = -1;
-        continue;
+      // Unpainted yet: the next texture write reads it again. (A block whose
+      // faces all own their textures has no atlas texels to read: it keeps
+      // its defaults instead of being read again every frame.)
+      if (isUnpainted) this.meanTexelGeneration = -1;
+      if (faces > 0) {
+        material.meanTexel.set(
+          sum[0] / faces,
+          sum[1] / faces,
+          sum[2] / faces,
+          sum[3] / faces,
+        );
       }
-      material.meanTexel.set(
-        sum[0] / faces,
-        sum[1] / faces,
-        sum[2] / faces,
-        sum[3] / faces,
-      );
+      if (castFaces > 0) {
+        material.meanTransmittance.set(
+          through[0] / castFaces,
+          through[1] / castFaces,
+          through[2] / castFaces,
+          1,
+        );
+      }
     }
   }
 

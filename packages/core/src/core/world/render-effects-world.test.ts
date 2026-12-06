@@ -37,6 +37,7 @@ vi.mock("../../libs/workers/interval-worker?worker&inline", () => ({
 import { CustomBlending, DoubleSide, FrontSide, type Material } from "three";
 
 import { isChunkMaterial } from "./chunk-materials";
+import type { ChunkMaterial } from "./shading/chunk-material";
 import { separatorBiasOf } from "./oit-covering";
 import { defaultOrderIndependentTransparencyOptions } from "./order-independent-transparency";
 import { WORLD_QUALITY_PRESETS } from "./render-effects";
@@ -194,6 +195,33 @@ describe("every new effect off: nothing new is built or drawn", () => {
     expect(foliage.every((m) => m.kind === "cutout")).toBe(true);
     world.setRenderEffects({ foliage: false });
     expect(chunkMaterials(world).some((m) => m.isFoliage)).toBe(false);
+  });
+});
+
+describe("the sun's coloured light through see-through blocks", () => {
+  it("casts each see-through face's mean transmittance, not its texels, and shares the mean with the block's material", async () => {
+    const world = new World({ renderEffects: { translucentShadows: true } });
+    world.onMessage(init(registry(), TALL) as never);
+    await world.initialize();
+    const glass = world.chunkRenderer.materials.get(
+      `${world.getBlockByName("Glass")!.id}`,
+    );
+    expect(isChunkMaterial(glass)).toBe(true);
+    const caster = (
+      world as unknown as {
+        translucentCasters: { materialFor(o: unknown, m: unknown): unknown };
+      }
+    ).translucentCasters.materialFor({}, glass) as ChunkMaterial;
+    // A stained pane's lattice, cast texel by texel into the half-size
+    // layer, aliased into a mottled patch that crawled as the sun moved.
+    expect(caster.chunkOptions.castsMean).toBe(true);
+    expect(caster.chunkOptions.transmittance).toBe(true);
+    expect(caster.variantKey).toMatch(/\|transmit\|mean/);
+    // The world writes the mean into the block's material; the caster
+    // reads that same vector.
+    expect(caster.meanTransmittance).toBe(
+      (glass as ChunkMaterial).meanTransmittance,
+    );
   });
 });
 

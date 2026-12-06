@@ -777,3 +777,66 @@ export function meanGlassTexel(
   const rgb = tinted > 0 ? tint.map((v) => v / tinted) : all.map((v) => v / kept);
   return [rgb[0], rgb[1], rgb[2], alpha / kept / 255];
 }
+
+const smoothstepCpu = (edge0: number, edge1: number, x: number) => {
+  const t = Math.min(Math.max((x - edge0) / (edge1 - edge0), 0), 1);
+  return t * t * (3 - 2 * t);
+};
+
+/**
+ * The light one texel lets through, as `glassTransmittance` computes it on
+ * the GPU (linear `rgb`, `alpha` 0..1): nothing through a solid texel, a
+ * coloured texel's filter less what a pale one scatters.
+ */
+export function glassTransmittanceCpu(
+  rgb: readonly [number, number, number],
+  alpha: number,
+): [number, number, number] {
+  if (alpha >= GLASS.solidAlpha) return [0, 0, 0];
+  const peak = Math.max(rgb[0], rgb[1], rgb[2]);
+  const trough = Math.min(rgb[0], rgb[1], rgb[2]);
+  const saturation = (peak - trough) / Math.max(peak, 1e-4);
+  const coloured = smoothstepCpu(GLASS.colouredFrom, GLASS.colouredTo, saturation);
+  const filterAmount = Math.min(Math.max(alpha * coloured * GLASS.filterGain, 0), 1);
+  const frost = Math.min(Math.max(alpha * (1 - coloured), 0), 1);
+  const out: [number, number, number] = [0, 0, 0];
+  for (let c = 0; c < 3; c++) {
+    const filter = rgb[c] / Math.max(peak, 0.05);
+    out[c] = (1 + (filter - 1) * filterAmount) * (1 - frost);
+  }
+  return out;
+}
+
+/**
+ * The light a see-through face lets through on average (linear rgb): the
+ * mean of `glassTransmittanceCpu` over every texel the caster draws (not
+ * the holes, which it discards and which pass all light). What the sun's
+ * translucent caster draws for the face (`ChunkMaterialOptions.castsMean`):
+ * a stained pane's lead lattice is folded into its colour's strength
+ * instead of cast as a pattern finer than the layer can hold. `pixels` are
+ * RGBA8 sRGB. Null with no drawn texel.
+ */
+export function meanGlassTransmittance(
+  pixels: ArrayLike<number>,
+  holeAlpha: number,
+): [number, number, number] | null {
+  const hole = holeAlpha * 255;
+  let kept = 0;
+  const sum = [0, 0, 0];
+  for (let i = 0; i + 3 < pixels.length; i += 4) {
+    const a = pixels[i + 3];
+    if (a < hole) continue;
+    kept++;
+    const through = glassTransmittanceCpu(
+      [
+        SRGB_TO_LINEAR[pixels[i]],
+        SRGB_TO_LINEAR[pixels[i + 1]],
+        SRGB_TO_LINEAR[pixels[i + 2]],
+      ],
+      a / 255,
+    );
+    for (let c = 0; c < 3; c++) sum[c] += through[c];
+  }
+  if (kept === 0) return null;
+  return [sum[0] / kept, sum[1] / kept, sum[2] / kept];
+}

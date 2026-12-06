@@ -266,6 +266,16 @@ export type ChunkMaterialOptions = {
    */
   glass?: boolean;
   /**
+   * With `transmittance`: the face casts its texture's mean transmittance
+   * (`meanTransmittance`, written by the world), the same at every texel,
+   * not texel by texel. The sun's translucent layer is drawn at half the
+   * depth map's resolution and redrawn as the sun moves: a stained pane's
+   * lead lattice (a sixteenth of a block) cast texel by texel aliased in it
+   * into a mottled patch whose mottling crawled while the camera stood
+   * still. The camera's glass layer keeps its texels (`glassLayerForkOf`).
+   */
+  castsMean?: boolean;
+  /**
    * The light a see-through texel lets through the sun's translucent caster
    * layer (`CSMRenderer.setTranslucentCasters`): rgb transmittance per
    * face, multiplied into the layer with the nearest depth kept
@@ -577,6 +587,12 @@ export class ChunkMaterial extends NodeMaterial {
    */
   meanTexel = new Vector4(1, 1, 1, 0.5);
   /**
+   * The light a see-through face lets through, averaged over its texture's
+   * drawn texels (linear rgb; `meanGlassTransmittance`): what the sun's
+   * caster draws with `castsMean`. Shared with every fork, written in place.
+   */
+  meanTransmittance = new Vector4(1, 1, 1, 1);
+  /**
    * Drawn by a GPU terrain bucket (`gpu-terrain-bucket.ts`): a vertex takes
    * its section's origin and reveal from the bucket's records by its
    * `sectionId`. A flag of its own, so such a material keys its own graph.
@@ -591,6 +607,7 @@ export class ChunkMaterial extends NodeMaterial {
     depthOnly: boolean;
     glass: boolean;
     transmittance: boolean;
+    castsMean: boolean;
     thickness: boolean;
     foliage: boolean;
     smoothWater: boolean;
@@ -703,6 +720,7 @@ export class ChunkMaterial extends NodeMaterial {
       depthOnly: options.depthOnly === true,
       glass: options.glass === true && options.kind === "seeThrough",
       transmittance: options.transmittance === true,
+      castsMean: options.castsMean === true && options.transmittance === true,
       thickness: options.thickness === true,
       foliage: options.foliage === true && options.kind === "cutout",
       smoothWater: options.smoothWater === true && options.kind === "fluid",
@@ -717,6 +735,7 @@ export class ChunkMaterial extends NodeMaterial {
     depthOnly: boolean;
     glass: boolean;
     transmittance: boolean;
+    castsMean: boolean;
     thickness: boolean;
     foliage: boolean;
     smoothWater: boolean;
@@ -783,6 +802,7 @@ export class ChunkMaterial extends NodeMaterial {
       depthOnly: options.depthOnly ?? this.variant.depthOnly,
       glass: options.glass ?? this.variant.glass,
       transmittance: options.transmittance ?? this.variant.transmittance,
+      castsMean: options.castsMean ?? this.variant.castsMean,
       thickness: options.thickness ?? this.variant.thickness,
       foliage: options.foliage ?? this.variant.foliage,
       smoothWater: options.smoothWater ?? this.variant.smoothWater,
@@ -824,6 +844,7 @@ export class ChunkMaterial extends NodeMaterial {
       depthOnly,
       glass,
       transmittance,
+      castsMean,
       thickness,
       foliage,
       smoothWater,
@@ -833,7 +854,7 @@ export class ChunkMaterial extends NodeMaterial {
     const swayKey = sway ? "sway" : "-";
     // A blended draw reads the accumulation's pass (`setupDiffuseColor`).
     const isBlended = this.transparent && !this.depthWrite;
-    return `${kind}|${swayKey}|${hooks?.key ?? "-"}|${depthOnly ? "depth" : "color"}|${isBlended ? "blended" : "written"}${glass ? "|glass" : ""}${transmittance ? "|transmit" : ""}${thickness ? "|thickness" : ""}${foliage ? "|foliage" : ""}${smoothWater ? "|smoothWater" : ""}`;
+    return `${kind}|${swayKey}|${hooks?.key ?? "-"}|${depthOnly ? "depth" : "color"}|${isBlended ? "blended" : "written"}${glass ? "|glass" : ""}${transmittance ? "|transmit" : ""}${castsMean ? "|mean" : ""}${thickness ? "|thickness" : ""}${foliage ? "|foliage" : ""}${smoothWater ? "|smoothWater" : ""}`;
   }
 
   override customProgramCacheKey(): string {
@@ -882,6 +903,7 @@ export class ChunkMaterial extends NodeMaterial {
     this.glassOpticsB = source.glassOpticsB;
     this.glassOpticsC = source.glassOpticsC;
     this.meanTexel = source.meanTexel;
+    this.meanTransmittance = source.meanTransmittance;
     // A GPU bucket's forks (its water's depth draws) read its sections too.
     this.drawsGpuSections = source.drawsGpuSections;
     return this;
@@ -1722,10 +1744,12 @@ export class ChunkMaterial extends NodeMaterial {
       // (`applyTransmittanceBlending`): a ray crosses a block's two faces,
       // so each passes the square root and the block filters once, and a
       // yellow pane behind a blue one lets green through.
-      return vec4(
-        sqrt(glassTransmittance(diffuseColor.rgb, diffuseColor.a)),
-        fragmentDepth,
-      );
+      // The sun's caster (`castsMean`) lets the face's mean through at
+      // every texel it draws: no pattern finer than a block in the layer.
+      const through = this.variant.castsMean
+        ? materialValue("meanTransmittance", "vec4").rgb
+        : glassTransmittance(diffuseColor.rgb, diffuseColor.a);
+      return vec4(sqrt(through), fragmentDepth);
     }
     const state = this._fragmentState!;
     const lighting = this._lightingState!;
