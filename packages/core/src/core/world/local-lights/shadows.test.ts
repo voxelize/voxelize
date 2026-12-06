@@ -13,7 +13,7 @@ import {
 } from "three/webgpu";
 import { describe, expect, it } from "vitest";
 
-import { placeholderTexture } from "../shading/uniforms";
+import { slotStandIn } from "../shading/uniforms";
 
 import { LightClusterGrid } from "./clustering";
 import { LightSourceRegistry } from "./registry";
@@ -1589,11 +1589,12 @@ describe("world-cell caster exclusion (stamped-silhouette regression)", () => {
     lights.setQualityTier(lights.getQualityTier());
     expect(binding.value).toBe(bound);
 
-    // A real atlas change disposes the target; the depth placeholder (a
-    // depth slot keeps its binding type) agrees with the invalidated masks
-    // until the next shadow render rebinds.
+    // A real atlas change disposes the target; the slot's own depth
+    // stand-in (a depth slot keeps its binding type) agrees with the
+    // invalidated masks until the next shadow render rebinds.
     lights.setQualityTier("ultra");
-    expect(binding.value).toBe(placeholderTexture("depth"));
+    expect(binding.value).toBe(slotStandIn(binding));
+    expect((binding.value as { isDepthTexture?: boolean }).isDepthTexture).toBe(true);
     lights.dispose();
   });
 

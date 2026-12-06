@@ -11,7 +11,7 @@ import {
 
 import type { LocalLightInputs } from "../shading/local-lights";
 import {
-  placeholderTexture,
+  slotStandIn,
   textureSlot,
   worldUniform,
 } from "../shading/uniforms";
@@ -399,7 +399,8 @@ export class LocalLights {
     // disposed the target, so this reads back the placeholder and the
     // invalidated masks agree.
     this.shadowUniforms.atlas.value =
-      this.shadows.atlas.depthTexture ?? placeholderTexture("depth");
+      this.shadows.atlas.depthTexture ??
+      slotStandIn(this.shadowUniforms.atlas);
   }
 
   getQualityTier(): LightQualityTier {
@@ -634,7 +635,8 @@ export class LocalLights {
       poolBounds,
     );
     this.shadowUniforms.atlas.value =
-      this.shadows.atlas.depthTexture ?? placeholderTexture("depth");
+      this.shadows.atlas.depthTexture ??
+      slotStandIn(this.shadowUniforms.atlas);
     const ledger = this.shadowLedger.frameStats;
     this.stats.ledgerUnitsCsm = ledger.csmNearUnits + ledger.csmFarUnits;
     this.stats.ledgerUnitsLocal =

@@ -283,7 +283,7 @@ import {
   type ChunkUniforms,
 } from "./shading/chunk-uniforms";
 import { type SkyFogInputs, worldFogNode } from "./shading/sky-fog";
-import { placeholderTexture } from "./shading/uniforms";
+import { slotStandIn } from "./shading/uniforms";
 import { singlePassWhenOneFacing } from "./single-pass-sides";
 import { getSunDiscDirection, getVisibleDiscDirection, Sky } from "./sky";
 import { applySurfaceCoatFace } from "./surface-weather";
@@ -1260,7 +1260,7 @@ export class World<T = any> extends Scene implements NetIntercept {
       this.refractionSourceKey !== sourceKey
     ) {
       if (sceneColor.value === capture) {
-        sceneColor.value = placeholderTexture("color");
+        sceneColor.value = slotStandIn(sceneColor);
       }
       capture.dispose();
       capture = this.refractionCapture = makeSceneColorTexture(width, height);
@@ -9947,7 +9947,9 @@ export class World<T = any> extends Scene implements NetIntercept {
         transmittanceOf: (material) => this.glassLayerForkOf(material),
         onTransmittance: (layer) => {
           const uniforms = this.chunkRenderer.uniforms;
-          uniforms.glassLayer.value = layer ?? placeholderTexture("color");
+          // With no layer this frame, the slot's own stand-in: never a
+          // texture another slot holds (`textureSlot`).
+          uniforms.glassLayer.value = layer ?? slotStandIn(uniforms.glassLayer);
           uniforms.glassLayerReady.value = layer ? 1 : 0;
         },
         // A solid drawn as glass (ice): its faces' signed depths add up,
