@@ -1017,6 +1017,31 @@ fn stack_position<S: VoxelAccess>(
     (below, below + above + 1)
 }
 
+/// The side (-1 or 1 per axis) of a face's corner whose neighbours give it
+/// its occlusion and light. Along the face's normal it is the side the face
+/// is turned to, wherever in its cell the face lies; across the face, the
+/// side of the block's bounds the corner sits on. A face on its block's
+/// bounds (a cube's, a slab's) reads the same cells either way. One inside
+/// its cell (a wide trunk's bark drawn in its shell cells, a leaning drift)
+/// read, by its position alone, the cells behind it whenever it faced the
+/// low side: a trunk's bark turned west or north took the opaque inner
+/// shell behind it for occlusion and drew dark from the level where the
+/// trunk steps out wider down.
+pub(super) fn corner_side(dir: [i32; 3], pos: [f32; 3], block_aabb: &AABB) -> [i32; 3] {
+    let mins = [block_aabb.min_x, block_aabb.min_y, block_aabb.min_z];
+    let mut side = [0i32; 3];
+    for axis in 0..3 {
+        side[axis] = if dir[axis] != 0 {
+            dir[axis].signum()
+        } else if pos[axis] <= mins[axis] + 0.01 {
+            -1
+        } else {
+            1
+        };
+    }
+    side
+}
+
 /// [`process_face_in`] with the face's texture range looked up by its name.
 #[cfg(test)]
 pub(super) fn process_face<S: VoxelAccess>(
@@ -1437,21 +1462,11 @@ pub(super) fn process_face_in<S: VoxelAccess>(
         uvs.push(corner.uv[0] * (end_u - start_u) + start_u);
         uvs.push(corner.uv[1] * (end_v - start_v) + start_v);
 
-        let dx = if pos[0] <= block_aabb.min_x + 0.01 {
-            -1
-        } else {
-            1
-        };
-        let dy = if pos[1] <= block_aabb.min_y + 0.01 {
-            -1
-        } else {
-            1
-        };
-        let dz = if pos[2] <= block_aabb.min_z + 0.01 {
-            -1
-        } else {
-            1
-        };
+        // Which neighbours a corner reads its occlusion and light from: along
+        // the face's own normal always the side it faces (`corner_side`); a
+        // face inside its cell (a wide trunk's bark, a leaning drift) read
+        // the cells behind it when this followed the corner's position.
+        let [dx, dy, dz] = corner_side(dir, pos, &block_aabb);
 
         let mut b011 = !opaque_at(opaque, 0, dy, dz);
         let mut b101 = !opaque_at(opaque, dx, 0, dz);

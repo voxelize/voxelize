@@ -4317,3 +4317,138 @@ const LIT_CORNER_PINS: [([i32; 4], [i32; 4], bool); 6] = [
     ([1, 1, 2, 3], [43010, 34817, 42754, 38657], true),
     ([0, 1, 1, 3], [37892, 41988, 41732, 45828], true),
 ];
+
+/// A space with one block at the origin and stone filling the 3x3 plane at
+/// `x = plane_x` around it, but for the cell straight across that plane
+/// from the origin (kept open, so a face toward it is drawn).
+struct PlaneOfStoneSpace {
+    block_id: u32,
+    stone_id: u32,
+    plane_x: i32,
+}
+
+impl VoxelAccess for PlaneOfStoneSpace {
+    fn get_voxel(&self, vx: i32, vy: i32, vz: i32) -> u32 {
+        if (vx, vy, vz) == (0, 0, 0) {
+            self.block_id
+        } else if vx == self.plane_x && vy.abs() <= 1 && vz.abs() <= 1 && (vy, vz) != (0, 0) {
+            self.stone_id
+        } else {
+            0
+        }
+    }
+
+    fn get_raw_voxel(&self, vx: i32, vy: i32, vz: i32) -> u32 {
+        self.get_voxel(vx, vy, vz)
+    }
+
+    fn get_voxel_rotation(&self, _vx: i32, _vy: i32, _vz: i32) -> BlockRotation {
+        BlockRotation::PY(0.0)
+    }
+
+    fn get_voxel_stage(&self, _vx: i32, _vy: i32, _vz: i32) -> u32 {
+        0
+    }
+
+    fn get_voxel_waterlogged(&self, _vx: i32, _vy: i32, _vz: i32) -> bool {
+        false
+    }
+
+    fn get_voxel_fluid_level(&self, _vx: i32, _vy: i32, _vz: i32) -> u32 {
+        0
+    }
+
+    fn get_sunlight(&self, _vx: i32, _vy: i32, _vz: i32) -> u32 {
+        15
+    }
+
+    fn get_torch_light(&self, _vx: i32, _vy: i32, _vz: i32, _color: LightColor) -> u32 {
+        0
+    }
+
+    fn get_all_lights(&self, _vx: i32, _vy: i32, _vz: i32) -> (u32, u32, u32, u32) {
+        (15, 0, 0, 0)
+    }
+
+    fn get_max_height(&self, _vx: i32, _vz: i32) -> u32 {
+        2
+    }
+
+    fn contains(&self, vx: i32, vy: i32, vz: i32) -> bool {
+        vx.abs() <= 2 && vy.abs() <= 2 && vz.abs() <= 2
+    }
+}
+
+/// The four corners' occlusion of one face of a light-passing block whose
+/// face lies inside its cell at `x` (a wide trunk's bark in its shell
+/// cell), turned toward `dir_x`, with stone filling the plane at `plane_x`.
+fn interior_face_aos(x: f32, dir_x: i32, plane_x: i32) -> Vec<i32> {
+    let mut block = plain_block(1, "Bark Shell");
+    block.is_transparent = [true; 6];
+    let face = BlockFace {
+        name: if dir_x < 0 { "nx" } else { "px" }.to_string(),
+        name_lower: if dir_x < 0 { "nx" } else { "px" }.to_string(),
+        dir: [dir_x, 0, 0],
+        corners: [
+            CornerData { pos: [x, 1.0, 0.0], uv: [0.0, 1.0] },
+            CornerData { pos: [x, 0.0, 0.0], uv: [0.0, 0.0] },
+            CornerData { pos: [x, 1.0, 1.0], uv: [1.0, 1.0] },
+            CornerData { pos: [x, 0.0, 1.0], uv: [1.0, 0.0] },
+        ],
+        ..Default::default()
+    };
+    block.faces = vec![face.clone()];
+    let mut stone = plain_block(2, "Stone");
+    stone.is_opaque = true;
+    let mut air = plain_block(0, "Air");
+    air.is_empty = true;
+    air.is_transparent = [true; 6];
+    air.aabbs = vec![];
+    let mut registry = Registry::new(vec![(0, air), (1, block.clone()), (2, stone)]);
+    registry.build_cache();
+    let space = PlaneOfStoneSpace {
+        block_id: 1,
+        stone_id: 2,
+        plane_x,
+    };
+    let (_, lights) = mesh_single_face_data_at([0, 0, 0], &block, &face, &registry, &space);
+    assert_eq!(lights.len(), 4, "the face is drawn (x {x}, dir {dir_x}, plane {plane_x})");
+    lights
+        .iter()
+        .map(|packed| (packed >> AO_SHIFT) & AO_BITS)
+        .collect()
+}
+
+#[test]
+fn a_face_inside_its_cell_takes_occlusion_from_the_side_it_faces() {
+    // Turned toward -x, with the solid behind it (+x) and open air in front:
+    // nothing occludes it. Read off the corner's position, the corners sat
+    // past the cell's low bound and took the solid behind for occlusion
+    // (0 of 3): a wide trunk's bark facing west or north drew dark.
+    assert_eq!(interior_face_aos(0.4, -1, 1), vec![3, 3, 3, 3]);
+    // The same face with the solid in front of it is occluded.
+    assert!(interior_face_aos(0.4, -1, -1).iter().all(|&ao| ao < 3));
+    // Turned toward +x, behind it the solid at -x: open, as it was.
+    assert_eq!(interior_face_aos(0.6, 1, -1), vec![3, 3, 3, 3]);
+    assert!(interior_face_aos(0.6, 1, 1).iter().all(|&ao| ao < 3));
+}
+
+#[test]
+fn a_face_on_its_cells_bounds_reads_the_same_neighbours_as_before() {
+    let aabb = full_cube_aabb()[0].clone();
+    // A cube's faces: the side along the normal is the side the corner is on.
+    for (dir, pos) in [
+        ([-1, 0, 0], [0.0, 1.0, 0.0]),
+        ([1, 0, 0], [1.0, 0.0, 1.0]),
+        ([0, -1, 0], [1.0, 0.0, 0.0]),
+        ([0, 1, 0], [0.0, 1.0, 1.0]),
+        ([0, 0, -1], [0.0, 1.0, 0.0]),
+        ([0, 0, 1], [1.0, 0.0, 1.0]),
+    ] {
+        let by_position = [0, 1, 2].map(|axis| {
+            let min = [aabb.min_x, aabb.min_y, aabb.min_z][axis];
+            if pos[axis] <= min + 0.01 { -1 } else { 1 }
+        });
+        assert_eq!(super::faces::corner_side(dir, pos, &aabb), by_position, "{dir:?}");
+    }
+}
