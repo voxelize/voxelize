@@ -190,7 +190,7 @@ automated test per item; a gap is listed plainly.
 ## The ten edge cases (Ian, 2:09 PM PT): status after run 6
 
 Proof frames (single 1200x780 stills, no HUD) are the consumer PR's
-`screenshots/dev/exp-glass/`; 200% crops support them.
+proof folder (its README lists them); 200% crops support them.
 
 | # | case | proof / test | status |
 | --- | --- | --- | --- |
