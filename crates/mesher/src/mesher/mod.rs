@@ -20,6 +20,8 @@ mod tufts;
 mod types;
 mod vertex_light;
 mod window;
+#[cfg(test)]
+mod watertight_tests;
 
 pub use branch::{
     branch_cell, branch_layout_at, BranchBeyond, BranchBlocks, BranchCell, BranchKind,
