@@ -191,7 +191,7 @@ export const GLASS = Object.freeze({
    * block on its colour over its peak): a long path through blue ice reads
    * bluer, white ice stays white.
    */
-  volumeAbsorb: 0.35,
+  volumeAbsorb: 0.8,
   /**
    * Cracks (`veins`): thin ridges of one noise (cycles per block, how thin:
    * a power on its distance from zero), only inside the sparse patches of a
@@ -235,12 +235,15 @@ export const GLASS = Object.freeze({
    * there. Clear ice (`milk` 0) keeps a faint skin instead.
    */
   volumeSurfaceFrost: 0.35,
-  volumeClearSkin: 0.05,
+  volumeClearSkin: 0.14,
+  /** The skin toward grazing: its strength there and its falloff. */
+  volumeEdgeSkin: 0.75,
+  volumeEdgeSkinPower: 3,
   /** Bubbles: specks per block (noise frequency), how rare, how bright. */
-  bubbleScale: 5.5,
-  bubbleFrom: 0.78,
-  bubbleTo: 0.86,
-  bubbleScatter: 0.75,
+  bubbleScale: 8,
+  bubbleFrom: 0.74,
+  bubbleTo: 0.82,
+  bubbleScatter: 1,
   /**
    * The scene's depth the volume pass measures a solid's run against, at
    * most (blocks): with the sky behind, the sums it adds stay within half
@@ -516,10 +519,15 @@ export function glassPane(i: GlassPaneInputs): {
     // absorbed, and only deepens the tint (`transmitTint`). Clear ice keeps
     // a faint frosted skin; its veins and trapped bubbles scatter.
     const milk = i.opticsC ? i.opticsC.y : float(1);
-    const skin = mix(
-      float(GLASS.volumeClearSkin),
-      float(GLASS.volumeSurfaceFrost),
-      milk,
+    // Its frosted skin, stronger toward grazing: a rim or a sheet's edge
+    // seen along it is a frosty highlight, not a sliver of whatever a thin
+    // wedge of clear ice refracts (a warm-lit bed drew a tan line along the
+    // lip of a clear sheet).
+    const skin = max(
+      mix(float(GLASS.volumeClearSkin), float(GLASS.volumeSurfaceFrost), milk),
+      pow(cosIncidence.oneMinus(), GLASS.volumeEdgeSkinPower).mul(
+        GLASS.volumeEdgeSkin,
+      ),
     );
     const bubbleNoise = mx_noise_float(
       inside.mul(GLASS.bubbleScale).add(vec3(3.7, 11.3, 7.9)),
