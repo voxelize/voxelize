@@ -11,11 +11,14 @@ staff-only showcase world (its own PR pins this branch).
   through a see-through block is filtered by it (the translucent sun
   layer): a stained window lays its colour on the floor, stacked filters
   multiply (yellow then blue lands green, in either order), leaves dapple,
-  ice and water tint what lies under them. Each face casts its texture's
-  mean transmittance (97d99e142): block-sized patterns (a checker of panes,
-  a frame line) are cast as drawn, a lattice finer than a block is folded
-  into its pane's colour (cast texel by texel it aliased in the half-size
-  layer into a mottled patch that crawled as the sun moved). A glass bucket
+  ice and water tint what lies under them. A pane's own pattern is cast as
+  drawn, as sharp as its texture and still: a stained pane lays its lead
+  lattice on the floor (run 8, 0dc75450b). The layer holds each face's mean
+  light (no pattern finer than a face, nothing to alias), and a lattice
+  half names, per texel, the face nearest the sun; a receiver crosses its
+  own sun ray with that face's plane and reads the texel the face draws
+  there from the block atlas, so the lattice lies where the face's texels
+  cast it whatever the layer's grid (see Run 8). A glass bucket
   always draws split, so smooth panes cast too (27394aedd). Below the
   horizon a pane mirrors the ground (the light reaching it), not the sky's
   colour, so a stained roof's underside reads backlit in its own colour,
@@ -143,13 +146,70 @@ did.
   changed with it. The sun's caster now casts each face's mean
   transmittance (`castsMean`, `meanGlassTransmittance`); the camera's
   glass layer keeps its texels. Tests: `glass-caster.test.ts` and
-  `render-effects-world.test.ts`.
+  `render-effects-world.test.ts`. (A trade-off that broke the rule that an
+  authored pattern casts as drawn: run 8 brings the lattice back, still.)
 
 The consumer's proof (its PR): same-camera before (its main, this engine's
 main) and after stills at the reported poses, 200% crops, and two frames
 of a still camera beside stained glass at the high quality with their
 diff (identical but for clouds, the god rays they shape and swaying
 leaves).
+
+## Run 8: the lattice back in the coloured light, still; water folds; joined glass
+
+- **A stained pane's lattice is cast again, crisp and with no crawl**
+  (0dc75450b, 9db0829ec). Root cause of the crawl 97d99e142 traded the
+  lattice away for: the translucent layer is half the depth map's
+  resolution (near cascade: 1024 texels over ~41 blocks, 0.04 block a
+  texel; the second cascade 0.17), and a stained pane's lattice is drawn in
+  sixteenths of a block (its diagonal lead lines ~0.044 block across, less
+  on a face oblique to the sun), so cast texel by texel it was point-sampled
+  at about one layer texel per line (under half a texel in the second
+  cascade): aliased. Each redraw then sampled it on a new grid: a sun step
+  (every 0.01 rad) rotates the light's basis, and a camera step refitted the
+  cascade by whole depth texels, half a layer texel. The alias pattern
+  re-rasterised into a new mottle at every redraw. Fix: the layer gains a
+  lattice half (one more region per near cascade in the same half-float
+  texture; no new binding): the see-through faces are drawn again, opaque on
+  the layer's depth so the face nearest the sun holds each texel, writing
+  its plane (from a whole-block origin, exact in half floats), its atlas
+  cell and its mean's luminance. A receiver in a coloured pool crosses its
+  sun ray with that face's plane (among the half's 2x2 texels round it, the
+  one whose block holds the crossing, so each side of a seam between two
+  colours reads its own) and reads the texel the face draws there from the
+  atlas (`greedyFaceUv`): the light is the face's mean scaled by the texel's
+  luminance over the mean's. The light half keeps the mean over the whole
+  face (holes as clear), so nothing in it can alias; it is the fallback past
+  the near cascades and where a face's texels shrink below two screen
+  pixels (the lattice fades into it between 0.5 and 1 texel a pixel). The
+  near cascades snap their fit to the layer's texel while it is drawn, so a
+  walk moves the layer's grid by whole texels of its own. Measured by the
+  consumer at the high quality (its PR): consecutive frames with the clock
+  held and the layer redrawn between them differ by at most 23 levels on 2
+  pixels of 21000 in the coloured patch (0 at or above 16 in a second
+  scene); a camera path out and back returns the same frame (max 9 levels);
+  with the sun moving, the cast drifts rigidly with it (the same whole-pixel
+  shift each frame). Medium and Low draw nothing new.
+- **Joined glass keeps its cast outline whole** (7f4b7e53c). A connected
+  block draws its faces as its frame alone, in quads a texel wide: cast
+  with a whole-face mean (holes as clear) its outline all but vanished, and
+  looked up in the lattice half (which samples such a strip only where it
+  covers a texel centre) it came out in dashes. A framed block casts as
+  before 0dc75450b (its mean over its frame, holes discarded) and stays out
+  of the lattice lookup (`meanTransmittance.w` 0).
+- **Water sloping to one corner folds through that corner** (4d46f0339,
+  mesher) and **a bent quad's shared corners take the sum of its triangles'
+  normals** (6013e4ad7, mesher and `chunk-normals.ts`, twins to the bit).
+  A water voxel dropping (or rising) to one corner is a quad bent along a
+  diagonal; the light's diagonal rule could leave its odd corner alone in
+  one triangle, the other level, and a vertex shared by both took the last
+  triangle's normal. The water shading weighs a face by its normal (level
+  surface vs water running over an edge), so one half drew as clear water
+  over the bed. Both are fixed and tested; a consumer's report of lighter
+  triangles on a stepped stream's sloped corners is not cured by them alone
+  (its N.L view still shows level faces beside steep ones there): open,
+  see the consumer PR. The server-meshed branch fixture is regenerated
+  (028072cb0: one scene with water, indices only).
 
 ## Proof
 
@@ -162,7 +222,10 @@ without the depth pass.
 ## Cost
 
 See `PERF-PLAN.md`: what each effect adds per frame, memory (the coloured
-light's layer: 24 MiB at the default shadow map size, only while on), the
+light's layer: 24 MiB at the default shadow map size, only while on, plus
+16 MiB for its lattice half since run 8: two more half-float regions; the
+lattice half is drawn with the light half, when a near cascade redraws, and
+a receiver in a coloured pool pays four texel loads and one atlas read), the
 mesher cost of smooth light, and the one-URL GPU bench the consumer ships
 (its showcase world's page with `?glass=1&foliage=1&graphics=high&glassbench=1`) to price each
 effect on a machine with a GPU. With every new flag off, frame time is
@@ -194,29 +257,31 @@ time per frame reads ~11% higher on the branch's sessions, which ran at the
 higher loads, with runs spreading 6.4-18.2 s: not resolvable here; a machine
 with a GPU decides it.
 
-## Tests (run 7 head, run locally)
+## Tests (run 8 head, run locally)
 
-At 5205769bb (the three fixes and the regenerated branch fixture):
+At 028072cb0:
 
-- `cargo test -p voxelize-mesher`: 146 passed, 4 ignored (new:
-  `a_face_inside_its_cell_takes_occlusion_from_the_side_it_faces`, which
-  fails on the old corner choice with AO [0,0,0,0], and
-  `a_face_on_its_cells_bounds_reads_the_same_neighbours_as_before`).
-- `cargo test --lib`: 550 passed, 1 ignored. (Before the fixture was
-  regenerated, `branch_parity_fixture_is_what_the_server_meshes_and_collides`
-  reported the fixture stale, as the occlusion fix requires.)
-- `pnpm test` (vitest, every package, and the boundary gate's tests): 1921
+- `cargo test -p voxelize-mesher --lib`: 148 passed, 4 ignored (new:
+  `a_fluid_surface_folds_through_the_corner_it_drops_or_rises_to`,
+  `a_bent_quad_s_halves_meet_with_one_normal_and_a_flat_quad_keeps_its_own`).
+- `cargo test --lib`: 550 passed, 1 ignored (the branch fixture regenerated
+  for the fold, 028072cb0; stale before, as the fold requires).
+- `pnpm test` (vitest, every package, and the boundary gate's tests): 1933
   passed, 1 skipped, 5 failed: the four `packages/viewer/src/node/server.test.ts`
-  cases that serve on a free OS port (this sandbox reaches only 5100-5999;
-  untouched by this branch) and `border-swap-hold.test.ts`'s server-bound
-  case, which flakes on main too and passed 6 of 6 on two reruns. New:
-  `water-spill.test.ts` (the spill weight's compiled WGSL),
-  `glass-caster.test.ts`, the caster case in `render-effects-world.test.ts`;
-  `branch-parity.test.ts` (23) passes against the regenerated fixture.
-- `tsc --noEmit` core and postprocessing: clean. Engine boundary gate:
-  clean.
-- Not run here: `cargo test -p voxelize-gen --release` (the CI's generator
-  job; untouched by this branch).
+  cases that serve on a free OS port (this sandbox reaches only 5100-5999)
+  and `border-swap-hold.test.ts`'s server-bound case, which fails on the run
+  7 head (b61d56ce4) too and passes on some reruns (timing). New since run 7:
+  `translucent-lattice.test.ts` (the face packs exactly into half floats; a
+  receiver reads the texel the face draws where its sun ray crosses it, for
+  a known geometry and all 256 texels of every face at three suns),
+  `chunk-normals.test.ts`, the lattice half, the layer-texel snap and an
+  identical redraw in `csm-renderer.test.ts` (both fail on the depth-texel
+  snap), the lattice fork in `render-effects-world.test.ts`, holes in the
+  face mean in `glass-caster.test.ts`; `branch-parity.test.ts` (23) and
+  `mesh-packing-parity.test.ts` pass.
+- `tsc --noEmit` core: clean. Engine boundary gate (the consumer's
+  `check:engine-boundary` over this tree): clean.
+- Not run here: `cargo test -p voxelize-gen --release` (untouched).
 
 ## Edge-case checklist
 
