@@ -1154,6 +1154,7 @@ export class ChunkMaterial extends NodeMaterial {
         .or(isZ)
         .and(max(drift.x, drift.y).lessThan(LATTICE_MAP_TOLERANCE))
         .and(materialValue("latticeAtlas.value", "float").greaterThan(0.5))
+        .and(materialValue("meanTransmittance", "vec4").w.greaterThan(0.5))
         .and(materialValue("glassOpticsB", "vec4").y.lessThan(0.5))
         .and(hasFrame.not());
       const meanLuminance = dot(
@@ -1241,8 +1242,16 @@ export class ChunkMaterial extends NodeMaterial {
         : null;
     // The sun's face casters draw every texel of a face, holes and solid
     // texels too: the light half lets the face's mean through over it all,
-    // and the lattice half names the face for its texels' lookup.
+    // and the lattice half names the face for its texels' lookup. A framed
+    // block (joined glass, `meanTransmittance.w` 0) casts as it did: its
+    // holes are left out of the light half.
     const castsWholeFace = this.variant.castsMean || this.variant.castsLattice;
+    if (this.variant.castsMean && this.alphaTest > 0) {
+      diffuseColor.a
+        .lessThan(materialAlphaTest)
+        .and(materialValue("meanTransmittance", "vec4").w.lessThan(0.5))
+        .discard();
+    }
     if (
       !castsWholeFace &&
       (this.alphaTest > 0 || this.cutsSolidTexels || blended)

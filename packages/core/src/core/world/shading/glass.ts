@@ -815,22 +815,29 @@ export function glassTransmittanceCpu(
  * (`ChunkMaterialOptions.castsMean`), holes and all: no pattern finer than
  * the face is left in the layer to alias, and the face's own texels come
  * back where a receiver can resolve them (`castsLattice`, measured against
- * this mean). `pixels` are RGBA8 sRGB. Null with no texel.
+ * this mean). `pixels` are RGBA8 sRGB. Null with no texel. With
+ * `holesPassLight` false (a framed block, whose faces draw their frame
+ * alone), the mean is over the texels that are not holes.
  */
 export function meanGlassTransmittance(
   pixels: ArrayLike<number>,
   holeAlpha: number,
+  holesPassLight = true,
 ): [number, number, number] | null {
   const hole = holeAlpha * 255;
   let kept = 0;
   const sum = [0, 0, 0];
   for (let i = 0; i + 3 < pixels.length; i += 4) {
     const a = pixels[i + 3];
-    kept++;
     if (a < hole) {
+      // A framed block's faces are drawn as their frame alone (joined
+      // glass): its holes are no part of what casts.
+      if (!holesPassLight) continue;
+      kept++;
       for (let c = 0; c < 3; c++) sum[c] += 1;
       continue;
     }
+    kept++;
     const through = glassTransmittanceCpu(
       [
         SRGB_TO_LINEAR[pixels[i]],

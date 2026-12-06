@@ -41,6 +41,16 @@ describe("the sun's caster of a see-through face (castsMean)", () => {
     expect(meanGlassTransmittance(pixels([]), 0.1)).toBeNull();
   });
 
+  it("leaves a framed block's holes out: joined glass draws its frame alone, and casts it as drawn", () => {
+    // A connected block's faces are its frame's quads: the holes between
+    // them are no geometry, so they take no share of the mean (a joined
+    // wall's outline keeps its darkness instead of fading to the clear
+    // inside's light).
+    const framed = meanGlassTransmittance(pixels([lead, hole, hole, hole]), 0.1, false)!;
+    expect(framed).toEqual(meanGlassTransmittance(pixels([lead]), 0.1, false));
+    expect(meanGlassTransmittance(pixels([hole, hole]), 0.1, false)).toBeNull();
+  });
+
   it("is the same whatever order the texels come in: no texel-scale pattern is left to alias", () => {
     const a = meanGlassTransmittance(pixels([green, lead, green, lead]), 0.1)!;
     const b = meanGlassTransmittance(pixels([lead, lead, green, green]), 0.1)!;

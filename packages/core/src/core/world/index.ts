@@ -2016,6 +2016,14 @@ export class World<T = any> extends Scene implements NetIntercept {
       const material = this.chunkRenderer.materials.get(`${block.id}`);
       if (!isChunkMaterial(material)) continue;
       const hole = Math.max(material.alphaTest, 1 / 255);
+      // A connected block (joined glass) draws its faces as their frame
+      // alone, in thin quads: it casts as it did, its holes left out of its
+      // mean and out of the layer, and stays out of the lattice lookup (a
+      // frame line a texel wide is too thin for the lattice half to hold
+      // whole; looked up there, a joined wall's outline cast in dashes).
+      const isFramed =
+        (block as { connected?: unknown }).connected !== undefined &&
+        (block as { connected?: unknown }).connected !== null;
       const sum = [0, 0, 0, 0];
       const through = [0, 0, 0];
       let faces = 0;
@@ -2036,7 +2044,7 @@ export class World<T = any> extends Scene implements NetIntercept {
           }
         }
         if (isCaster) {
-          const mean = meanGlassTransmittance(pixels, hole);
+          const mean = meanGlassTransmittance(pixels, hole, !isFramed);
           if (mean) {
             for (let c = 0; c < 3; c++) through[c] += mean[c];
             castFaces++;
@@ -2060,7 +2068,7 @@ export class World<T = any> extends Scene implements NetIntercept {
           through[0] / castFaces,
           through[1] / castFaces,
           through[2] / castFaces,
-          1,
+          isFramed ? 0 : 1,
         );
       }
     }
