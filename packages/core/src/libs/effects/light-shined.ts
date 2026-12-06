@@ -18,6 +18,10 @@ import {
   entityLightOriginalOf,
   type EntityLightValue,
 } from "../../core/world/shading/entity-light";
+import {
+  analyticFilterTint,
+  blockLightCurveRGB,
+} from "../../core/world/block-light-transfer";
 import { blockLightFloodRemainder } from "../../core/world/local-lights";
 import {
   getDownwellingTransmittance,
@@ -34,6 +38,9 @@ const underwaterFill = new Color();
 // The analytic lights' hue, written by queryLocalLights and read by
 // composeEntityLight through the sample below.
 const lightHueScratch: [number, number, number] = [0, 0, 0];
+// The flood's colour and the stained glass's share of the analytic light.
+const floodCurveScratch: [number, number, number] = [0, 0, 0];
+const filterTintScratch: [number, number, number] = [1, 1, 1];
 const lightSample: EntityLightSample = {
   sunExposure: 0,
   floodR: 0,
@@ -651,9 +658,23 @@ export class LightShined {
       localLightSample,
       localLightQueryOptions,
     );
-    lightSample.clusterR = localLightSample.color[0];
-    lightSample.clusterG = localLightSample.color[1];
-    lightSample.clusterB = localLightSample.color[2];
+    // What stained glass took from the flood on its way here, the lamp's
+    // analytic light loses too (`analyticFilterTint`), as on the chunks.
+    blockLightCurveRGB(
+      lightSample.floodR,
+      lightSample.floodG,
+      lightSample.floodB,
+      floodCurveScratch,
+      localLightSample.lightHue,
+    );
+    analyticFilterTint(
+      floodCurveScratch,
+      localLightSample.lightHue,
+      filterTintScratch,
+    );
+    lightSample.clusterR = localLightSample.color[0] * filterTintScratch[0];
+    lightSample.clusterG = localLightSample.color[1] * filterTintScratch[1];
+    lightSample.clusterB = localLightSample.color[2] * filterTintScratch[2];
 
     // Ownership blend, mirroring the chunk shader: where selected analytic
     // lights claim this entity, the baked flood tint yields in proportion

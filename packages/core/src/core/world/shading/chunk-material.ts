@@ -68,6 +68,7 @@ import {
 
 import {
   acesFitNode,
+  analyticFilterTintNode,
   blockLightAdaptNode,
   blockLightCurveNode,
   blockLightCurveFilledNode,
@@ -1338,6 +1339,12 @@ export class ChunkMaterial extends NodeMaterial {
         // the channels it has run out of, so a lamp's pool ends amber.
         smoothTorch.assign(
           blockLightCurveFilledNode(cpuTorch, cluster.lightHue).mul(ceiling),
+        );
+        // And the analytic light takes what stained glass took from the
+        // flood on its way here (`analyticFilterTint`): the lamp's own light
+        // ignores the glass, the flood does not.
+        clusterLight.mulAssign(
+          analyticFilterTintNode(smoothTorch, cluster.lightHue),
         );
       },
     );

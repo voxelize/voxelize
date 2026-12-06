@@ -5,6 +5,7 @@ import {
   BLOCK_LIGHT_TRANSFER,
   blockLightCurve,
   blockLightCurveRGB,
+  analyticFilterTint,
 } from "./block-light-transfer";
 
 const out: [number, number, number] = [0, 0, 0];
@@ -124,5 +125,37 @@ describe("flood hue fill from the claiming lights", () => {
     expect(b).toBe(0);
     const [r5, g5] = blockLightCurveRGB(5 / 15, 0, 0, out, [1, 1, 1]);
     expect(g5 / r5).toBeCloseTo(1 - 5 / BLOCK_LIGHT_TRANSFER.hueLevels, 6);
+  });
+});
+
+describe("a lamp's analytic light through stained glass (analyticFilterTint)", () => {
+  // A warm lantern, levels (15, 12, 9): its analytic hue, as the clustered
+  // lights carry it.
+  const lampHue = analyticColorFromLevels(15, 12, 9);
+  const tintAt = (r: number, g: number, b: number) => {
+    const flood: [number, number, number] = [0, 0, 0];
+    blockLightCurveRGB(r / 15, g / 15, b / 15, flood, lampHue);
+    return analyticFilterTint(flood, lampHue, [0, 0, 0]);
+  };
+
+  it("leaves an unfiltered lamp's light as it is, near and far (the flood keeps its hue)", () => {
+    for (const d of [0, 2, 4, 6]) {
+      const tint = tintAt(15 - d, 12 - d, 9 - d);
+      for (const c of tint) expect(c).toBeCloseTo(1, 5);
+    }
+  });
+
+  it("takes what a ruby cage took from the flood: in front of it the lamp's light is red", () => {
+    // Through ruby (light_filter [0, 6, 6]) and its block's own step: green
+    // and blue six levels lower than the lamp's own gaps, a block out.
+    const tint = tintAt(13, 4, 1);
+    expect(tint[0]).toBeCloseTo(1, 5);
+    expect(tint[1]).toBeLessThan(0.5);
+    expect(tint[2]).toBeLessThan(0.25);
+  });
+
+  it("is 1 where no lamp or no flood lies", () => {
+    expect(analyticFilterTint([0, 0, 0], lampHue, [0, 0, 0])).toEqual([1, 1, 1]);
+    expect(analyticFilterTint([0.5, 0.2, 0.1], [0, 0, 0], [0, 0, 0])).toEqual([1, 1, 1]);
   });
 });
