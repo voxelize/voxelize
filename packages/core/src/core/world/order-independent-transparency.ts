@@ -58,6 +58,7 @@ import {
   separatorBiasOf,
 } from "./oit-covering";
 import { perspectiveDepthToViewZ } from "./shading/conventions";
+import { GLASS_LAYER_ALPHA_BASE } from "./shading/transmittance-blending";
 import type { Vec4Node } from "./shading/types";
 import { passUniform, textureSlot } from "./shading/uniforms";
 
@@ -949,7 +950,14 @@ export class OrderIndependentTransparency {
       count += 1;
     }
     this.isTransmittanceDrawn = false;
-    if (count === 0 || !target.depthTexture) {
+    // A volume draws no transmittance, but its thickness rides in the
+    // layer's alpha: the layer is drawn for it too.
+    const thicknessOf = this.hooks.volumeThicknessOf;
+    let hasVolumes = false;
+    for (let i = 0; i < this.blendedCount && thicknessOf && !hasVolumes; i++) {
+      hasVolumes = thicknessOf(this.blended[i].material) !== null;
+    }
+    if ((count === 0 && !hasVolumes) || !target.depthTexture) {
       onTransmittance(null);
       return;
     }
@@ -957,8 +965,10 @@ export class OrderIndependentTransparency {
     renderer.setRenderTarget(layer);
     const clearColor = renderer.getClearColor(scratchColor);
     const clearAlpha = renderer.getClearAlpha();
-    // All light through; the alpha (a volume's thickness) at none.
-    renderer.setClearColor(0xffffff, 0);
+    // All light through, opaque: the volumes' thickness sums start at the
+    // base (a clear alpha of 0 premultiplied the white away, see
+    // GLASS_LAYER_ALPHA_BASE).
+    renderer.setClearColor(0xffffff, GLASS_LAYER_ALPHA_BASE);
     try {
       // Colour only: the depth is the scene's.
       this.replay(renderer, camera, this.transmitting, count, { color: true });

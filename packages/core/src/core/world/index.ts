@@ -1909,7 +1909,10 @@ export class World<T = any> extends Scene implements NetIntercept {
       fork = material.fork();
       fork.setVariant({ transmittance: true, glass: false });
       fork.name = `${material.name || "glass"} (glass layer)`;
-      applyTransmittanceBlending(fork, { isDepthTested: true });
+      applyTransmittanceBlending(fork, {
+        isDepthTested: true,
+        keepsAlpha: true,
+      });
       this.glassLayerForks.set(material, fork);
     }
     return fork;

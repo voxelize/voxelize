@@ -30,6 +30,7 @@ import {
 import type { Vector4 } from "three/webgpu";
 
 import { OIT_COVERING_WEIGHT_MAX } from "../oit-covering";
+import { GLASS_LAYER_ALPHA_BASE } from "./transmittance-blending";
 import type { ChunkUniforms, ShaderLightingUniforms } from "./chunk-uniforms";
 import { ndcToTargetUv, perspectiveDepthToViewZ } from "./conventions";
 import type { SkyFogShading } from "./sky-fog";
@@ -191,12 +192,19 @@ export const GLASS = Object.freeze({
    * bluer, white ice stays white.
    */
   volumeAbsorb: 0.35,
-  /** The veins' noise, cycles per block: a broad web and a finer one. */
-  veinScale: 0.9,
-  veinFineScale: 2.6,
-  /** How thin a vein is (power on the noise's distance from its zero). */
-  veinSharpness: 10,
-  /** The light a vein scatters, at full `veins`. */
+  /**
+   * Cracks (`veins`): thin ridges of one noise (cycles per block, how thin:
+   * a power on its distance from zero), only inside the sparse patches of a
+   * slower noise. The ridges of a noise over all of space form a closed
+   * cellular web everywhere: the same wrinkly net a water caustic draws, so
+   * ice veined that way read as water. Masked, they are a few fine cracks.
+   */
+  veinScale: 1.7,
+  veinSharpness: 28,
+  crackMaskScale: 0.3,
+  crackMaskFrom: 0.35,
+  crackMaskTo: 0.55,
+  /** The light a crack scatters, at full `veins`. */
   veinScatter: 0.45,
   /** The rim glow's falloff (power of 1 - cos incidence). */
   glowPower: 3,
@@ -480,7 +488,10 @@ export function glassPane(i: GlassPaneInputs): {
       // View-axis depths to a distance along this pixel's ray.
       // The pass drew: its sum is the path (along the view's axis), and
       // never the block's own (that jumps from block to block).
-      const thickness = c.glassLayer.sample(screenUv).level(float(0)).a;
+      const thickness = c.glassLayer
+        .sample(screenUv)
+        .level(float(0))
+        .a.sub(GLASS_LAYER_ALPHA_BASE);
       const alongRay = length(toCamera).div(max(i.viewDepth, 1e-3));
       path.assign(thickness.mul(alongRay));
       volumeDebug.assign(vec3(0, thickness.mul(0.25), 1));
@@ -491,14 +502,15 @@ export function glassPane(i: GlassPaneInputs): {
     const inside = i.worldPosition.sub(viewDir.mul(min(path, 1.5).mul(0.5)));
     const ridge = (p: Vec3Node, sharpness: number) =>
       pow(float(1).sub(abs(mx_noise_float(p))), sharpness);
+    const crackPatches = smoothstep(
+      GLASS.crackMaskFrom,
+      GLASS.crackMaskTo,
+      mx_noise_float(
+        inside.mul(GLASS.crackMaskScale).add(vec3(17.3, 5.1, 9.7)),
+      ),
+    );
     const veins = ridge(inside.mul(GLASS.veinScale), GLASS.veinSharpness)
-      .mul(0.65)
-      .add(
-        ridge(
-          inside.mul(GLASS.veinFineScale).add(vec3(17.3, 5.1, 9.7)),
-          GLASS.veinSharpness + 4,
-        ).mul(0.35),
-      )
+      .mul(crackPatches)
       .mul(i.opticsB.w);
     // `milk` of the light the path takes scatters (whitens); the rest is
     // absorbed, and only deepens the tint (`transmitTint`). Clear ice keeps

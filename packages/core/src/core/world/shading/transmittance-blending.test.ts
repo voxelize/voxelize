@@ -18,6 +18,7 @@ import {
   applyThicknessBlending,
   applyTransmittanceBlending,
   faceTransmittance,
+  GLASS_LAYER_ALPHA_BASE,
 } from "./transmittance-blending";
 
 type Rgba = [number, number, number, number];
@@ -126,16 +127,37 @@ describe("a glass volume's thickness", () => {
     expect(material.side).toBe(DoubleSide);
     expect(material.depthWrite).toBe(false);
     expect(material.depthTest).toBe(true);
-    // The panes' transmittance first (green through, alpha kept at 0), then
-    // a pillar's front face at 20 blocks and its back face at 22.
-    let pixel: Rgba = [0.2, 0.9, 0.3, 0];
+    // The panes' transmittance first (green through, alpha kept at the
+    // base), then a pillar's front face at 20 blocks and its back face at 22.
+    let pixel: Rgba = [0.2, 0.9, 0.3, GLASS_LAYER_ALPHA_BASE];
     pixel = blend(material, pixel, [0, 0, 0, -20]);
     pixel = blend(material, pixel, [0, 0, 0, 22]);
     expect(pixel.slice(0, 3)).toEqual([0.2, 0.9, 0.3]);
-    expect(pixel[3]).toBeCloseTo(2);
+    expect(pixel[3] - GLASS_LAYER_ALPHA_BASE).toBeCloseTo(2);
     // Two pillars in a row: their thicknesses add, in any order.
     pixel = blend(material, pixel, [0, 0, 0, 31]);
     pixel = blend(material, pixel, [0, 0, 0, -30]);
-    expect(pixel[3]).toBeCloseTo(3);
+    expect(pixel[3] - GLASS_LAYER_ALPHA_BASE).toBeCloseTo(3);
+  });
+
+  it("clears the camera's glass layer to opaque white, and its panes leave the alpha to the volumes", () => {
+    // Opaque: a renderer with an alpha canvas premultiplies the clear colour
+    // by the clear alpha, and white cleared at alpha 0 came out black.
+    expect(GLASS_LAYER_ALPHA_BASE).toBe(1);
+    const premultiplied = (rgb: number[], alpha: number) => rgb.map((c) => c * alpha);
+    expect(premultiplied([1, 1, 1], GLASS_LAYER_ALPHA_BASE)).toEqual([1, 1, 1]);
+    const pane = applyTransmittanceBlending(new MeshBasicNodeMaterial(), {
+      isDepthTested: true,
+      keepsAlpha: true,
+    });
+    // A blue pane (its depth in the fragment's alpha) over the cleared layer:
+    // blue through, the alpha still the base.
+    const pixel = blend(pane, [1, 1, 1, GLASS_LAYER_ALPHA_BASE], [0.2, 0.4, 0.9, 0.97]);
+    expect(pixel[0]).toBeCloseTo(0.2);
+    expect(pixel[2]).toBeCloseTo(0.9);
+    expect(pixel[3]).toBe(GLASS_LAYER_ALPHA_BASE);
+    // The sun's layer keeps the nearest caster's depth, as before.
+    const caster = applyTransmittanceBlending(new MeshBasicNodeMaterial());
+    expect(blend(caster, [1, 1, 1, 1], [0.2, 0.4, 0.9, 0.97])[3]).toBeCloseTo(0.97);
   });
 });

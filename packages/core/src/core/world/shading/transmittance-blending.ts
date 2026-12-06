@@ -27,11 +27,16 @@ import {
  * The layer clears to (1, 1, 1, 1): all light through, at the far end.
  *
  * `isDepthTested`: for a layer drawn on the scene's own depth (the camera's
- * glass layer), so a pane behind a wall filters nothing.
+ * glass layer), so a pane behind a wall filters nothing. `keepsAlpha`: the
+ * camera's glass layer, whose alpha is the volumes' (`GLASS_LAYER_ALPHA_BASE`
+ * plus their thickness): the panes leave it as it is.
  */
 export function applyTransmittanceBlending(
   material: Material,
-  { isDepthTested = false }: { isDepthTested?: boolean } = {},
+  {
+    isDepthTested = false,
+    keepsAlpha = false,
+  }: { isDepthTested?: boolean; keepsAlpha?: boolean } = {},
 ) {
   material.transparent = false;
   material.depthWrite = false;
@@ -42,11 +47,27 @@ export function applyTransmittanceBlending(
   material.blendEquation = AddEquation;
   material.blendSrc = ZeroFactor;
   material.blendDst = SrcColorFactor;
-  material.blendEquationAlpha = MinEquation;
-  material.blendSrcAlpha = OneFactor;
-  material.blendDstAlpha = OneFactor;
+  if (keepsAlpha) {
+    material.blendEquationAlpha = AddEquation;
+    material.blendSrcAlpha = ZeroFactor;
+    material.blendDstAlpha = OneFactor;
+  } else {
+    material.blendEquationAlpha = MinEquation;
+    material.blendSrcAlpha = OneFactor;
+    material.blendDstAlpha = OneFactor;
+  }
   return material;
 }
+
+/**
+ * The alpha the camera's glass layer clears to, under the volumes' thickness
+ * sums (a volume reads its path as the alpha less this). It clears to opaque
+ * white: cleared to alpha 0 (the sums' own zero), a renderer with an alpha
+ * canvas premultiplied the clear colour by it, and the layer's colour
+ * cleared black, so every pane over a pixel no other pane covered let
+ * nothing through (clear glass drew dark, clear ice navy).
+ */
+export const GLASS_LAYER_ALPHA_BASE = 1;
 
 /** A transmittance a face passes, so a block's two faces pass `block`. */
 export function faceTransmittance(block: number) {
@@ -64,8 +85,8 @@ export function faceTransmittance(block: number) {
  * - tested against the scene's depth (a face behind a wall adds nothing),
  *   never written; both faces drawn.
  *
- * The layer clears its alpha to 0 for it (the panes' transmittance keeps
- * the nearest of their alphas, so it stays 0 under them).
+ * The layer clears its alpha to `GLASS_LAYER_ALPHA_BASE` for it, and the
+ * panes' transmittance leaves the alpha as it is (`keepsAlpha`).
  */
 export function applyThicknessBlending(material: Material) {
   material.transparent = false;

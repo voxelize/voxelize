@@ -657,6 +657,39 @@ describe("OrderIndependentTransparency volume pass", () => {
     oit.dispose();
   });
 
+  it("draws the glass layer for volumes alone, with no pane in view (a volume draws no transmittance)", () => {
+    const scene = new Scene();
+    const drawn: boolean[] = [];
+    const layers: (unknown | null)[] = [];
+    const ice = blended();
+    const thicknessFork = new MeshBasicNodeMaterial({ name: "ice thickness" });
+    const oit: OrderIndependentTransparency = new OrderIndependentTransparency(
+      scene,
+      defaultOrderIndependentTransparencyOptions,
+      {
+        // A solid's own faces take no share of the layer.
+        transmittanceOf: () => null,
+        onTransmittance: (layer) => layers.push(layer),
+        volumeThicknessOf: (material) =>
+          material === ice ? thicknessFork : null,
+        onVolumeThickness: (isDrawn) => drawn.push(isDrawn),
+      },
+    );
+    const fake = fakeRenderer(() => oit);
+    scene.add(new Mesh(new PlaneGeometry(), ice));
+    oit.render(
+      fake.renderer,
+      scene,
+      new PerspectiveCamera(70, 2, 0.5, 400),
+      sceneTarget(),
+    );
+    expect(fake.draws.filter((draw) => draw.material === thicknessFork)).toHaveLength(1);
+    expect(drawn).toEqual([true]);
+    expect(layers).toHaveLength(1);
+    expect(layers[0]).not.toBeNull();
+    oit.dispose();
+  });
+
   it("adds nothing, and says so, in a frame without volumes", () => {
     const { oit, scene, fake, drawn, meshes } = volumeScene();
     meshes[0].visible = false;
