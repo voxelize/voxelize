@@ -7,8 +7,14 @@ make cheaper or put behind a toggle. Branch this branch; the consumer
 game's PR pins it and carries the showcase world and the bench page.
 
 Ian's rule (2026-12-04) stands: zero frame-time cost at defaults. Every
-effect below is off by default; only `translucentShadows` sits in a preset
-(`high` and `ultra`, from the render-upgrade work).
+effect below is off in the engine's defaults (`WORLD_QUALITY_PRESETS.low`,
+`POST_QUALITY_PRESETS.low`), and the consumer's lowest graphics preset is
+exactly that: the frame as it drew before this work (the effects-off A/B in
+section 7 is its guard). A consumer that offers presets tiers them by the
+costs below: the cheap looks first (glass panes, smooth water: no extra
+pass), then the passes (the coloured sun layer, translucent foliage, the
+glass depth, god rays, the flare, a half-float frame). Its device detection
+starts a weak or software GPU at the lowest preset.
 
 ## 1. The one-command GPU bench (run this on a machine with a GPU)
 
