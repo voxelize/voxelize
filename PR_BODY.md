@@ -259,11 +259,13 @@ with a GPU decides it.
 
 ## Tests (run 8 head, run locally)
 
-At 028072cb0:
+At 09bfc4ec0:
 
-- `cargo test -p voxelize-mesher --lib`: 148 passed, 4 ignored (new:
+- `cargo test -p voxelize-mesher --lib`: 149 passed, 4 ignored (new:
   `a_fluid_surface_folds_through_the_corner_it_drops_or_rises_to`,
-  `a_bent_quad_s_halves_meet_with_one_normal_and_a_flat_quad_keeps_its_own`).
+  `a_bent_quad_s_halves_meet_with_one_normal_and_a_flat_quad_keeps_its_own`,
+  `a_stepped_stream_s_top_faces_meet_at_every_shared_corner`: a probe that
+  rules out cracks between neighbouring water tops as the falls' cause).
 - `cargo test --lib`: 550 passed, 1 ignored (the branch fixture regenerated
   for the fold, 028072cb0; stale before, as the fold requires).
 - `pnpm test` (vitest, every package, and the boundary gate's tests): 1933
