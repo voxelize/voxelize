@@ -32,6 +32,13 @@ staff-only showcase world (its own PR pins this branch).
 - **Tinted torchlight.** `light_filter: [r, g, b]`: stained glass takes levels
   off each channel of the block light passing it, on the server and in the
   client's light workers alike.
+- **Display overrides** (run 9). `World.setDisplayBlockOverrides(list)`: a
+  look the client draws and lights over the server's blocks while the
+  server keeps its own, and with them the light gameplay reads (the
+  consumer's crops, spawning, freezing and creatures). The client's
+  registry takes the list after the world's overrides; a chunk arrives lit
+  the server's way, so its changed blocks are relit on arrival as if each
+  had just turned from the server's block into the drawn one (see Run 9).
 - **Glass with depth** (`renderEffects.glassDepth`, experimental, in no
   preset): Beer-Lambert tint by the view's path through the block and a
   Fresnel rim of sky, so a glass cube's faces read apart.
@@ -233,6 +240,36 @@ leaves).
   any two walls meeting at a corner have. Level water is untouched (a
   stream losing an eighth of a block a block turns its light under a
   degree).
+- **Display overrides: a look over the server's blocks, lit on the client**
+  (18f4afd9a, 12d958a88; run 9). Why: the consumer's review put gameplay
+  light back to the server's own blocks in every world, and its clear ice
+  and stained glass that tints torchlight can no longer be world overrides
+  there. A client registry differing in light fields alone breaks
+  client/server light parity: chunks arrive lit the server's way and only
+  the client's later relights of edits would light the drawn blocks, in
+  patches. `setDisplayBlockOverrides` (before the registry loads; the
+  `BlockOverride` fields): the client's registry takes the list after the
+  world's own (`display-blocks.ts` keeps each replaced block as the server
+  has it), so materials and the mesh and light workers draw and light the
+  changed blocks. Each chunk that arrives has its changed blocks, and those
+  of loaded chunks round it within the light's reach, relit through the
+  client's own light analysis and workers as if each had just turned from
+  the server's block into the drawn one: sunlight floods into ice drawn
+  see-through, a stained pane's filter comes off the torchlight the server
+  let through. Where the drawn block lets less torchlight through than the
+  server's, a chunk arriving next to one already relit brings the server's
+  brighter light, which a removal from the block cannot reach (a removal
+  only takes light dimmer than where it starts): the arrived chunk's rim
+  within reach is cleared first (`displayRimRemovals`). Edits keep the
+  light: the client relights every edit, its own and the server's, with
+  its registry. A world drawn from the server's meshes keeps the server's
+  blocks (warned). Measured by the consumer in its world at the high
+  quality, after a reload: under an ice roof (enclosed) sunlight 11 in the
+  ice and 10, 9, 8 below it (the server's 0); past an amber window
+  (12, 9, 1) and an emerald one (6, 11, 3), where the low quality (the
+  server's blocks) reads (12, 11, 9). The arrival scan is 0.22 ms a chunk
+  on this host (131 072 voxels); only a chunk holding a changed block pays
+  for a relight.
 
 ## Proof
 
@@ -282,31 +319,38 @@ with a GPU decides it.
 
 ## Tests (run 9 head, run locally)
 
-At 4b5de4bc8 (run 9: the falls' light):
+At 12d958a88 (run 9: the falls' light, display overrides):
 
 - `cargo test -p voxelize-mesher --lib`: 149 passed, 4 ignored (run 8's
   `a_fluid_surface_folds_through_the_corner_it_drops_or_rises_to`,
   `a_bent_quad_s_halves_meet_with_one_normal_and_a_flat_quad_keeps_its_own`,
-  `a_stepped_stream_s_top_faces_meet_at_every_shared_corner`).
+  `a_stepped_stream_s_top_faces_meet_at_every_shared_corner`). Run at
+  4b5de4bc8; no Rust changed after it.
 - `cargo test --lib`: 550 passed, 1 ignored (the branch fixture regenerated
-  for the fold, 028072cb0).
-- `pnpm test` (vitest, every package, and the boundary gate's tests): 1937
-  passed, 1 skipped, 5 failed: the four `packages/viewer/src/node/server.test.ts`
-  cases that serve on a free OS port (this sandbox reaches only 5100-5999)
-  and `border-swap-hold.test.ts`'s server-bound case, which fails on the run
-  7 head (b61d56ce4) too and passes on some reruns (timing). New in run 9:
+  for the fold, 028072cb0). Run at 4b5de4bc8; no Rust changed after it.
+- `pnpm test` (vitest, every package, and the boundary gate's tests): 1944
+  passed, 1 skipped, 4 failed: the four `packages/viewer/src/node/server.test.ts`
+  cases that serve on a free OS port (this sandbox reaches only 5100-5999).
+  (`border-swap-hold.test.ts`'s server-bound case, which failed on the run
+  7 head too, passed this run.) New in run 9: `light-seams.test.ts`
+  through the real light worker module: a roof of ice the server keeps
+  opaque, relit on arrival, equals the drawn ice lit from scratch voxel for
+  voxel; an amber pane the server let white light through unfiltered,
+  relit, equals the drawn pane lit from scratch (8 levels of blue off, red
+  kept); relit twice, the same; a pane relit and the chunk beyond it
+  reloaded with the server's light: the pane alone leaves voxels off, with
+  the rim removals the drawn world's light. `display-blocks.test.ts`: the
+  registry takes the overrides on copies and keeps the server's blocks;
+  every changed voxel of a chunk found where its data holds it.
   `water-spill.test.ts` runs the generated WGSL of `waterLightNormalNode`
   (folds facing -z, +x and a diagonal take their wall's normal and its
-  N.L; level surfaces, walls, undersides and the view from under water keep
-  theirs; an eighth-a-block stream turns under a degree; the turn follows
-  the spill weight) and pins `spillBody` at 1. Since run 7:
-  `translucent-lattice.test.ts` (the face packs exactly into half floats; a
-  receiver reads the texel the face draws where its sun ray crosses it, for
-  a known geometry and all 256 texels of every face at three suns),
-  `chunk-normals.test.ts`, the lattice half, the layer-texel snap and an
-  identical redraw in `csm-renderer.test.ts`, the lattice fork in
-  `render-effects-world.test.ts`, holes in the face mean in
-  `glass-caster.test.ts`; `branch-parity.test.ts` (23) and
+  N.L; level surfaces, walls, undersides and the view from under water
+  keep theirs; an eighth-a-block stream turns under a degree; the turn
+  follows the spill weight) and pins `spillBody` at 1. Since run 7:
+  `translucent-lattice.test.ts`, `chunk-normals.test.ts`, the lattice half,
+  the layer-texel snap and an identical redraw in `csm-renderer.test.ts`,
+  the lattice fork in `render-effects-world.test.ts`, holes in the face mean
+  in `glass-caster.test.ts`; `branch-parity.test.ts` (23) and
   `mesh-packing-parity.test.ts` pass.
 - `tsc --noEmit` core: clean. Engine boundary gate (the consumer's
   `check:engine-boundary` over this tree): clean.
