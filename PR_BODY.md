@@ -50,7 +50,12 @@ staff-only showcase world (its own PR pins this branch).
   lit as two surfaces, a lantern 1.5 blocks off one face lighting it three
   times the other and the per-axis face shade splitting them again:
   54d73b56d); the ceiling recess's separate cubes (each facet of a skylight's
-  column took its own face shade and sky share: 19b2f2077).
+  column took its own face shade and sky share: 19b2f2077); a sawtooth of
+  dark gaps along the ice-water lip (not the mesh, which a new mesher test
+  pins sealed: the water's refraction, drawn before the ice standing above
+  its surface, bent its reads across the waterline into the dark water
+  under the slab; while the pass splits at the water a read must now land
+  on the water's own surface: 998c4a57a).
 - **Fixture shadows: shipped disabled, not effective yet**
   (`renderEffects.fixtureShadows` + a light profile's `fixtureShadow`,
   experimental, in no preset): a fixture light's cube faces start 0.2 block
