@@ -137,6 +137,12 @@ import {
   readBlockOverrides,
 } from "./block-overrides";
 import {
+  applyDisplayBlockOverrides,
+  type DisplayBlocks,
+  displayRelightUpdates,
+  findDisplayVoxels,
+} from "./display-blocks";
+import {
   ChunkMaterial,
   SEE_THROUGH_ALPHA_TEST,
   SHARED_CUTOUT_CUBE_MATERIAL_KEY,
@@ -1095,6 +1101,16 @@ export class World<T = any> extends Scene implements NetIntercept {
 
   /** The overrides the loaded registry carries, by content; null before load. */
   private appliedBlockOverridesKey: string | null = null;
+
+  /**
+   * Changes the client draws over the server's blocks, applied after the
+   * world's own ({@link setDisplayBlockOverrides}).
+   */
+  private displayBlockOverrides: BlockOverride[] = [];
+  /** What the loaded registry's display overrides changed; null with none. */
+  private displayBlocks: DisplayBlocks | null = null;
+  /** By chunk name: the voxels holding a block a display override changed. */
+  private readonly displayVoxelsByChunk = new Map<string, Coords3[]>();
   /** The optional effects on now (`setRenderEffects`). */
   private renderEffectsState: WorldRenderEffects = {
     ...DEFAULT_WORLD_RENDER_EFFECTS,
@@ -1731,6 +1747,42 @@ export class World<T = any> extends Scene implements NetIntercept {
   /** The block overrides the loaded registry carries. */
   get appliedBlockOverrides(): readonly BlockOverride[] {
     return this.appliedBlockOverridesKey === null ? [] : this.blockOverrides;
+  }
+
+  /**
+   * Declares changes the client draws over the server's blocks, before the
+   * registry loads: a look (ice you can see into, stained glass that colours
+   * the torchlight through it) that must not change what the server stores
+   * or lights for gameplay. Unlike {@link setBlockOverrides}, the server never
+   * applies them. The client's registry takes them after the world's own, so
+   * its materials and its mesh and light workers draw and light the changed
+   * blocks; a chunk arrives lit the server's way, so its changed blocks (and
+   * those of the loaded chunks round it, within the light's reach) are relit
+   * on arrival as if each had just turned from the server's block into the
+   * drawn one, and from then on the client's relight of every edit, its own
+   * and the server's alike, keeps that light. Needs the client to mesh every
+   * chunk (`clientOnlyMeshing`): a world drawn from the server's meshes draws
+   * the server's blocks.
+   *
+   * @example
+   * ```ts
+   * world.setDisplayBlockOverrides([
+   *   { name: "Ice", isSeeThrough: true, isOpaque: false, lightAttenuation: 2 },
+   * ]);
+   * ```
+   */
+  setDisplayBlockOverrides(overrides: readonly BlockOverride[]) {
+    if (this.isRegistryLoaded || this.registryPreload) {
+      throw new Error(
+        "Display block overrides must be declared before the block registry loads.",
+      );
+    }
+    this.displayBlockOverrides = [...overrides];
+  }
+
+  /** The display overrides the loaded registry carries. */
+  get appliedDisplayBlockOverrides(): readonly BlockOverride[] {
+    return this.displayBlocks === null ? [] : this.displayBlockOverrides;
   }
 
   /**
@@ -6697,6 +6749,30 @@ export class World<T = any> extends Scene implements NetIntercept {
       }
     }
     this.appliedBlockOverridesKey = blockOverridesKey(this.blockOverrides);
+
+    // The client's looks over the server's blocks, after the world's own.
+    this.displayBlocks = null;
+    this.displayVoxelsByChunk.clear();
+    if (this.displayBlockOverrides.length > 0) {
+      if (!this.options.clientOnlyMeshing) {
+        console.warn(
+          "[display overrides] this world is drawn from the server's meshes: its blocks stay the server's",
+        );
+      } else {
+        const displayBlocks = applyDisplayBlockOverrides(
+          this.registry,
+          this.displayBlockOverrides,
+        );
+        if (displayBlocks.unknown.length > 0) {
+          console.warn(
+            `[display overrides] no block named ${displayBlocks.unknown.map((name) => `"${name}"`).join(", ")}; left out`,
+          );
+        }
+        if (displayBlocks.serverBlocks.size > 0) {
+          this.displayBlocks = displayBlocks;
+        }
+      }
+    }
   }
 
   /**
@@ -6737,9 +6813,7 @@ export class World<T = any> extends Scene implements NetIntercept {
 
     // Loading the block registry, unless it was preloaded from the very
     // registry this INIT names (see preloadRegistry).
-    const serverOverrides = readBlockOverrides(
-      extra[BLOCK_OVERRIDES_INIT_KEY],
-    );
+    const serverOverrides = readBlockOverrides(extra[BLOCK_OVERRIDES_INIT_KEY]);
     const preloaded = this.claimPreloadedRegistry(blocks, extra);
     if (preloaded) {
       this.claimPreloadedBlockOverrides(serverOverrides);
@@ -7758,6 +7832,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     } = this.options;
 
     const heldUpdates: UpdateProtocol[] = [];
+    const arrived: Coords2[] = [];
 
     const triggerInitListener = (chunk: Chunk) => {
       const listeners = this.chunkInitializeListeners.get(chunk.name);
@@ -7793,6 +7868,7 @@ export class World<T = any> extends Scene implements NetIntercept {
       chunk.isDirty = false;
 
       this.chunkPipeline.markLoaded([x, z], chunk);
+      arrived.push([x, z]);
       this.sectionVisibility?.addChunk(x, z);
       this.localLights.handleChunkLoaded(x, z, chunk);
 
@@ -7827,6 +7903,84 @@ export class World<T = any> extends Scene implements NetIntercept {
     // neighbours landed alongside it; ingest compares against the voxel it
     // finds, so one the snapshot already carries changes nothing.
     if (heldUpdates.length > 0) this.ingestServerUpdates(heldUpdates);
+
+    this.relightDisplayBlocks(arrived);
+  }
+
+  /**
+   * The display overrides' light (`setDisplayBlockOverrides`) for chunks
+   * that just arrived lit the server's way: each of their changed blocks,
+   * and each changed block of a loaded chunk round them close enough for
+   * its light to cross into them, relit as if it had just turned from the
+   * server's block into the drawn one. Relighting a block already relit
+   * takes its light away and floods it back the same.
+   */
+  private relightDisplayBlocks(arrived: Coords2[]) {
+    const displayBlocks = this.displayBlocks;
+    if (displayBlocks === null || arrived.length === 0) return;
+    const { chunkSize, maxHeight, maxLightLevel } = this.options;
+
+    const voxels: Coords3[] = [];
+    const taken = new Set<string>();
+    const take = (voxel: Coords3) => {
+      const key = ChunkUtils.getVoxelName(voxel);
+      if (taken.has(key)) return;
+      taken.add(key);
+      voxels.push(voxel);
+    };
+
+    for (const [cx, cz] of arrived) {
+      const chunk = this.getChunkByCoords(cx, cz);
+      if (!chunk) continue;
+      const own = findDisplayVoxels(
+        chunk.voxels.data,
+        chunkSize,
+        maxHeight,
+        chunk.min,
+        displayBlocks.ids,
+      );
+      this.displayVoxelsByChunk.set(chunk.name, own);
+      own.forEach(take);
+    }
+    for (const [cx, cz] of arrived) {
+      const minX = cx * chunkSize - maxLightLevel;
+      const maxX = (cx + 1) * chunkSize - 1 + maxLightLevel;
+      const minZ = cz * chunkSize - maxLightLevel;
+      const maxZ = (cz + 1) * chunkSize - 1 + maxLightLevel;
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dz = -1; dz <= 1; dz++) {
+          if (dx === 0 && dz === 0) continue;
+          const near = this.displayVoxelsByChunk.get(
+            ChunkUtils.getChunkName([cx + dx, cz + dz]),
+          );
+          if (!near) continue;
+          for (const voxel of near) {
+            const [vx, , vz] = voxel;
+            if (vx >= minX && vx <= maxX && vz >= minZ && vz <= maxZ) {
+              take(voxel);
+            }
+          }
+        }
+      }
+    }
+    if (voxels.length === 0) return;
+
+    const updates = displayRelightUpdates(
+      this,
+      voxels,
+      displayBlocks.serverBlocks,
+    );
+    if (updates.length === 0) return;
+    const lightOps = analyzeLightOperations(this, updates);
+    if (!lightOps.hasOperations) return;
+    if (this.options.useLightWorkers) {
+      this.accumulatedLightOps = this.accumulatedLightOps
+        ? mergeLightOperations(this.accumulatedLightOps, lightOps)
+        : lightOps;
+      this.flushAccumulatedLightOps();
+    } else {
+      this.executeLightOperationsSyncAll(lightOps);
+    }
   }
 
   /**
@@ -7886,6 +8040,7 @@ export class World<T = any> extends Scene implements NetIntercept {
         this.borderSwapHold.dropChunk(x, z);
         this.chunkDetailFloor.delete(name);
         this.culledChunks.delete(name);
+        this.displayVoxelsByChunk.delete(name);
         toRemove.push(name);
         deleted.push(chunk.coords);
       }
@@ -10166,6 +10321,18 @@ export class World<T = any> extends Scene implements NetIntercept {
     } finally {
       // Outside a slice every mark goes through.
       this.sliceTrackedSections = null;
+    }
+    // A changed block placed by an edit is relit with its chunk's when a
+    // neighbour arrives (`relightDisplayBlocks`).
+    const displayIds = this.displayBlocks?.ids;
+    if (displayIds) {
+      for (const { voxel, newId } of processedUpdates) {
+        if (displayIds[newId & 0xffff] === 0) continue;
+        const name = ChunkUtils.getChunkName(
+          ChunkUtils.mapVoxelToChunk(voxel, this.options.chunkSize),
+        );
+        this.displayVoxelsByChunk.get(name)?.push(voxel);
+      }
     }
     const lightOps = analyzeLightOperations(this, processedUpdates);
     this.blockUpdatesApplied += processedUpdates.length;
