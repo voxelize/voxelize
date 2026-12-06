@@ -488,7 +488,7 @@ export function buildFarLandMesh(input: FarMeshInput): FarMeshData | null {
           ],
           OPEN,
           g,
-          g,
+          waterTop[at],
           classOf(at),
           FAR_FACE_KIND.top,
           0,
