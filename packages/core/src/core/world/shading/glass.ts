@@ -15,6 +15,7 @@ import {
   min,
   mix,
   mx_noise_float,
+  mx_worley_noise_vec2,
   normalize,
   pow,
   reflect,
@@ -22,6 +23,7 @@ import {
   screenCoordinate,
   select,
   smoothstep,
+  sqrt,
   step,
   vec2,
   vec3,
@@ -193,14 +195,15 @@ export const GLASS = Object.freeze({
    */
   volumeAbsorb: 0.8,
   /**
-   * Cracks (`veins`): thin ridges of one noise (cycles per block, how thin:
-   * a power on its distance from zero), only inside the sparse patches of a
-   * slower noise. The ridges of a noise over all of space form a closed
-   * cellular web everywhere: the same wrinkly net a water caustic draws, so
-   * ice veined that way read as water. Masked, they are a few fine cracks.
+   * Cracks (`veins`): the borders of a world-space Voronoi's cells (cells
+   * per block, a border's width in cell units), only inside the sparse
+   * patches of a slow noise: a few straight-edged fracture planes. The
+   * ridges of a smooth noise first drew them, a closed web of wavy lines
+   * everywhere: the very net a water caustic draws, so the ice read as
+   * water; masked they still curled like the pool's caustics.
    */
-  veinScale: 1.7,
-  veinSharpness: 28,
+  veinScale: 1.2,
+  crackWidth: 0.04,
   crackMaskScale: 0.3,
   crackMaskFrom: 0.35,
   crackMaskTo: 0.55,
@@ -503,8 +506,6 @@ export function glassPane(i: GlassPaneInputs): {
     volumeDebug.assign(vec3(path.mul(0.25), volumeDebug.y, volumeDebug.z));
     const through = exp(volume.mul(path).negate());
     const inside = i.worldPosition.sub(viewDir.mul(min(path, 1.5).mul(0.5)));
-    const ridge = (p: Vec3Node, sharpness: number) =>
-      pow(float(1).sub(abs(mx_noise_float(p))), sharpness);
     const crackPatches = smoothstep(
       GLASS.crackMaskFrom,
       GLASS.crackMaskTo,
@@ -512,7 +513,12 @@ export function glassPane(i: GlassPaneInputs): {
         inside.mul(GLASS.crackMaskScale).add(vec3(17.3, 5.1, 9.7)),
       ),
     );
-    const veins = ridge(inside.mul(GLASS.veinScale), GLASS.veinSharpness)
+    // Fracture planes: the borders of a world-space Voronoi's cells, where
+    // the nearest two feature points tie (F2 - F1 near 0), straight-edged.
+    const cells = mx_worley_noise_vec2(inside.mul(GLASS.veinScale), float(1));
+    const border = sqrt(max(cells.y, 0)).sub(sqrt(max(cells.x, 0)));
+    const veins = smoothstep(0, GLASS.crackWidth, border)
+      .oneMinus()
       .mul(crackPatches)
       .mul(i.opticsB.w);
     // `milk` of the light the path takes scatters (whitens); the rest is
