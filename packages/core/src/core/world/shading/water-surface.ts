@@ -1,5 +1,7 @@
 import {
   abs,
+  cameraFar,
+  cameraNear,
   cameraPosition,
   clamp,
   cos,
@@ -40,6 +42,7 @@ import {
   WATER_PANE_EXTINCTION,
 } from "../water-optics";
 
+import type { BlendedPassInputs } from "./chunk-material";
 import type { ChunkUniforms, ShaderLightingUniforms } from "./chunk-uniforms";
 import type { ChunkVaryings } from "./chunk-vertex";
 import { perspectiveDepthToViewZ } from "./conventions";
@@ -48,7 +51,7 @@ import { simplexNoise3Node } from "./noise";
 import { marchWaterReflection } from "./water-reflection";
 import type { SkyFogShading } from "./sky-fog";
 import type { SurfaceWeatherShading } from "./surface-weather";
-import type { FloatNode, Vec3Node, Vec4Node } from "./types";
+import type { FloatNode, Vec2Node, Vec3Node, Vec4Node } from "./types";
 
 const vec3Of = (c: { red: number; green: number; blue: number }) =>
   vec3(c.red, c.green, c.blue);
@@ -82,6 +85,14 @@ export type WaterSurfaceDeps = {
    * own; without it the water builds exactly as before.
    */
   isSmooth?: boolean;
+  /**
+   * The order-independent pass the water draws in (its phase and the
+   * separating surface: the depth of the water near the panes). While the
+   * pass splits at that surface, the frame the water reads lacks what draws
+   * after it (glass standing above this water, solid ice among it), so the
+   * refraction reads only pixels this surface covers.
+   */
+  blended?: BlendedPassInputs | null;
 };
 
 /**
@@ -713,6 +724,34 @@ export function waterSurface(deps: WaterSurfaceDeps) {
         refractedUv.assign(
           clamp(screenUv.add(offset), vec2(0.001), vec2(0.999)),
         );
+        const blended = deps.blended;
+        if (blended) {
+          // Split at the water (phase above OIT_PHASE_ALL): what stands
+          // above this surface (a sheet of ice's rim, a pillar in a pond)
+          // draws after the water, so the frame holds what lies behind it
+          // there: the dark water under the ice. A ripple that bends the
+          // read up across the waterline found it, a sawtooth of dark gaps
+          // along the lip. A read must land on this surface (the
+          // separator, where this water is drawn into it); off it, the
+          // water shows what lies straight below.
+          If(blended.phase.greaterThan(0.5), () => {
+            const surfaceZ = (uv: Vec2Node) =>
+              perspectiveDepthToViewZ(
+                blended.separatorDepth.sample(uv).level(float(0)).r,
+                cameraNear,
+                cameraFar,
+              );
+            const ownZ = surfaceZ(screenUv);
+            const tolerance = paneZ.mul(0.1).add(0.5);
+            const isTracked = abs(ownZ.sub(paneZ)).lessThan(tolerance);
+            const isOffSurface = abs(surfaceZ(refractedUv).sub(ownZ)).greaterThan(
+              tolerance,
+            );
+            If(isTracked.and(isOffSurface), () => {
+              refractedUv.assign(screenUv);
+            });
+          });
+        }
         // The floor lit through the column, wet, lensed by the surface.
         const floorSeen = c.sceneColor.sample(refractedUv).rgb.mul(floorShade);
         // Through a window, the scene lies at the end of its run of water.

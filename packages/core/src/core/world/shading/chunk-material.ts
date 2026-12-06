@@ -1623,6 +1623,8 @@ export class ChunkMaterial extends NodeMaterial {
         weather,
         local,
         isSmooth: this.variant.smoothWater,
+        blended:
+          this.transparent && !this.depthWrite ? this.shading.blended : null,
       });
       const surface = water.shade(
         {
