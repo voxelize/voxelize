@@ -9,13 +9,12 @@ import {
   float,
   floor,
   Fn,
+  fract,
   If,
   length,
   max,
   min,
   mix,
-  mx_noise_float,
-  mx_worley_noise_vec2,
   normalize,
   pow,
   reflect,
@@ -23,7 +22,6 @@ import {
   screenCoordinate,
   select,
   smoothstep,
-  sqrt,
   step,
   vec2,
   vec3,
@@ -86,9 +84,10 @@ export type GlassOptics = {
    */
   volume: number;
   /**
-   * With `volume`: faint veins inside the solid (0..1), ridges of a
-   * world-space noise read along the view's way in, so they never repeat
-   * block by block; they scatter a little more light.
+   * With `volume`: white streaks frozen into the solid (0..1), straight
+   * lines on the block texture's grid in layers under each face (see
+   * `volumeInclusions`), in world space so they never repeat block by
+   * block.
    */
   veins: number;
   /** With `volume`: a glow toward the solid's grazing rims (0..1). */
@@ -97,13 +96,14 @@ export type GlassOptics = {
    * With `volume`: the share of the light the solid takes from the view
    * that it scatters (whitens) rather than absorbs (0..1, default 1). 1 is
    * milky ice, thicker whiter; 0 is clear ice: the path only deepens its
-   * tint, and what scatters is a faint skin on its faces plus its veins
-   * and bubbles.
+   * faint tint, and what scatters is a frosted white skin on its faces
+   * (stronger toward grazing) plus its streaks and bubbles.
    */
   milk: number;
   /**
-   * With `volume`: sparse bubbles trapped inside (0..1), specks of a
-   * world-space noise read along the view's way in: no per-block repeat.
+   * With `volume`: white bubbles and specks frozen into the solid (0..1),
+   * single texels and 2x2 flattened discs in its layers (see
+   * `volumeInclusions`): no per-block repeat.
    */
   bubbles: number;
 };
@@ -189,70 +189,93 @@ export const GLASS = Object.freeze({
   volumePathMin: 0.1,
   volumePathMax: 8,
   /**
+   * How much of its art's hue a volume keeps (0 white, 1 the art's own):
+   * clear ice is all but colourless, a faint cyan only where it is thick.
+   * Kept whole, the ice art's blue read as blue glass or water.
+   */
+  volumeHueSaturation: 0.3,
+  /**
    * How strongly a volume's hue absorbs over its path (an exponent per
-   * block on its colour over its peak): a long path through blue ice reads
-   * bluer, white ice stays white.
+   * block on its kept hue): a block of clear ice tints what lies behind it
+   * by a few percent, three blocks a faint cyan (Beer-Lambert).
    */
-  volumeAbsorb: 0.8,
+  volumeAbsorb: 0.5,
   /**
-   * Cracks (`veins`): the borders of a world-space Voronoi's cells (cells
-   * per block, a border's width in cell units), only inside the sparse
-   * patches of a slow noise: a few straight-edged fracture planes. The
-   * ridges of a smooth noise first drew them, a closed web of wavy lines
-   * everywhere: the very net a water caustic draws, so the ice read as
-   * water; masked they still curled like the pool's caustics.
-   */
-  veinScale: 1.2,
-  crackWidth: 0.04,
-  crackMaskScale: 0.3,
-  crackMaskFrom: 0.35,
-  crackMaskTo: 0.55,
-  /** The light a crack scatters, at full `veins`. */
-  veinScatter: 0.45,
-  /** The rim glow's falloff (power of 1 - cos incidence). */
-  glowPower: 3,
-  /**
-   * How far a volume's scattered colour whitens its hue (0 its own colour,
-   * 1 white): frosted ice reads milky white-blue, not the grey of its art.
+   * How far a milky volume's scattered colour whitens its hue (0 its own
+   * colour, 1 white).
    */
   volumeMilk: 0.25,
   /**
-   * How strongly the light a volume scatters takes its hue (an exponent on
-   * its colour over its peak), reached as the path grows past a block or so
-   * (`1 - exp(-path * volumeScatterSaturate)`): light scattered in thick
-   * ice has lost its red, so a pillar glows bluer than its thin edge, while
-   * a solid more than a block or two deep is one even colour. Scattered
-   * light carries no image of the path it took: tied to the straight path
-   * itself, the thickness's ridge along a pillar's diagonal (its far edge,
-   * where the view leaves through two back faces at once) drew through the
-   * ice as a hard vertical line.
+   * How strongly the light a milky volume scatters takes its hue (an
+   * exponent on its colour over its peak), reached as the path grows past a
+   * block or so (`1 - exp(-path * volumeScatterSaturate)`).
    */
   volumeScatterAbsorb: 1.6,
   volumeScatterSaturate: 1.5,
   /**
    * The share of the light through a milky volume's face its frosted
-   * surface scatters, however thin the solid behind it: frost is a
-   * surface's as well as a depth's, so a thin corner or rim reads milky (a
-   * pillar seen obliquely showed the wall through the wedge at its near
-   * corner, a clear band down the mass); the depth's milkiness rises from
-   * there. Clear ice (`milk` 0) keeps a faint skin instead.
+   * surface scatters, however thin the solid behind it.
    */
   volumeSurfaceFrost: 0.35,
-  volumeClearSkin: 0.14,
-  /** The skin toward grazing: its strength there and its falloff. */
-  volumeEdgeSkin: 0.75,
-  volumeEdgeSkinPower: 3,
   /**
-   * Bubbles: specks per block (noise frequency), how rare, how bright. A
-   * speck is where the noise passes the middle of `bubbleFrom..bubbleTo`:
-   * about one a block on a face seen from any side (17 on a 4x4 sheet).
-   * At 0.74..0.82 a 4x4 sheet showed about two, so ice seen from above read
-   * as a tint with nothing in it.
+   * Clear ice's frosted skin seen face-on: a milky white haze over what
+   * lies behind, which still shows through (real ice photographed from
+   * above reads pale and frosted, never a clear blue pane).
    */
-  bubbleScale: 8,
-  bubbleFrom: 0.62,
-  bubbleTo: 0.72,
-  bubbleScatter: 1,
+  volumeClearSkin: 0.26,
+  /** The skin toward grazing: its strength there and its falloff. */
+  volumeEdgeSkin: 0.8,
+  volumeEdgeSkinPower: 2,
+  /**
+   * The colour clear ice scatters (its skin and what is frozen in it): a
+   * cool white, times the brightness of the light reaching it.
+   */
+  volumeWhite: [0.95, 0.98, 1] as const,
+  /**
+   * A thick volume's own glow: past its first block, the scattered light
+   * takes its kept hue at this rate per block (a faint cyan in a deep
+   * fill, none in a sheet).
+   */
+  volumeDeepGlow: 0.35,
+  /**
+   * What is frozen into clear ice: white bubbles, specks and streaks in
+   * layers under each face, at these depths (blocks along the face's
+   * normal), read where the view's ray crosses each layer (so they shift
+   * with the view as things inside a solid do). They lie on the block
+   * texture's grid (`inclusionTexels` a block) in world space: crisp
+   * squares and lines as the pixel art draws, never a repeat block by block.
+   */
+  inclusionDepths: [0.15, 0.42, 0.75] as const,
+  inclusionTexels: 16,
+  /** The share of a layer's texels that are specks (single texels). */
+  inclusionSpeck: 0.025,
+  /** The share of a layer's 2x2 texel cells that are flattened bubbles. */
+  inclusionCoin: 0.012,
+  /**
+   * The share of a layer's texel rows that hold a streak in each span of
+   * `inclusionStreakSpan` texels, a streak's least and most length
+   * (texels). Within a patch a span square, a layer's streaks all run one
+   * way (a fracture's own direction; a patch is not a block, so the
+   * direction never changes on the block grid): crossing ways in one spot
+   * drew a maze.
+   */
+  inclusionStreak: 0.04,
+  inclusionStreakSpan: 24,
+  inclusionStreakMin: 4,
+  inclusionStreakMax: 14,
+  /** How opaque a white inclusion is, nearest layer first. */
+  inclusionOpacity: 0.75,
+  inclusionLayerFade: 0.25,
+  /**
+   * Past this view depth (blocks) a texel is under two pixels: the
+   * inclusions fade into their mean whiteness (`inclusionFar`) so they
+   * never shimmer.
+   */
+  inclusionFadeFrom: 16,
+  inclusionFadeTo: 32,
+  inclusionFar: 0.14,
+  /** The rim glow's falloff (power of 1 - cos incidence). */
+  glowPower: 3,
   /**
    * The scene's depth the volume pass measures a solid's run against, at
    * most (blocks): with the sky behind, the sums it adds stay within half
@@ -414,6 +437,97 @@ export function glassPathLength(
   return clamp(exit, GLASS.depthPathMin, GLASS.depthPathMax);
 }
 
+/** A hash of a cell (whole-number coordinates) to 0..1, no sine. */
+function cellHash(cell: Vec3Node): FloatNode {
+  const p = fract(cell.mul(0.1031)).toVar();
+  p.assign(p.add(dot(p, p.zyx.add(31.32))));
+  return fract(p.x.add(p.y).mul(p.z));
+}
+
+/**
+ * What is frozen into clear ice where the view's ray crosses its layers:
+ * 0 nothing, toward 1 white (`GLASS.inclusion*`). Each layer lies a fixed
+ * depth under the face, on the block texture's grid in world space: single
+ * specks, 2x2 flattened bubbles and straight streaks along the grid, crisp,
+ * different in every block (no repeat, no dither). A layer the ray leaves
+ * the solid before counts nothing; past `inclusionFadeTo` the layers fade
+ * into their mean.
+ */
+export function volumeInclusions(i: {
+  worldPosition: Vec3Node;
+  normal: Vec3Node;
+  viewDir: Vec3Node;
+  cosIncidence: FloatNode;
+  path: FloatNode;
+  viewDepth: FloatNode;
+  streaks: FloatNode;
+  bubbles: FloatNode;
+}): FloatNode {
+  const texels = GLASS.inclusionTexels;
+  const n = i.normal;
+  const isFlat = abs(n.y).greaterThan(0.5);
+  const isAlongX = abs(n.x).greaterThan(0.5);
+  // The face's own two axes: x and z on a top or bottom face; the
+  // horizontal one and y on a side, so a side's streaks run level.
+  const across = (q: Vec3Node) =>
+    select(isFlat, vec2(q.x, q.z), select(isAlongX, vec2(q.z, q.y), vec2(q.x, q.y)));
+  const depthOf = (q: Vec3Node) =>
+    select(isFlat, q.y, select(isAlongX, q.x, q.z));
+  const clear = float(1).toVar("iceInclusionsClear");
+  const cos = max(i.cosIncidence, 0.25);
+  GLASS.inclusionDepths.forEach((depth, k) => {
+    const along = float(depth).div(cos);
+    const q = i.worldPosition.sub(i.viewDir.mul(along));
+    const texel = floor(across(q).mul(texels));
+    // The layer's own plane in the solid, in texels (one per depth).
+    const layer = floor(depthOf(q).mul(texels));
+    const speck = step(cellHash(vec3(texel, layer)), float(GLASS.inclusionSpeck));
+    const coin = step(
+      cellHash(vec3(floor(texel.mul(0.5)), layer.add(0.5))),
+      float(GLASS.inclusionCoin),
+    );
+    const span = float(GLASS.inclusionStreakSpan);
+    const streakAlong = (u: FloatNode, v: FloatNode, salt: number) => {
+      const segment = floor(u.div(span));
+      const seed = cellHash(vec3(segment, v, layer.add(salt)));
+      const start = fract(seed.mul(7.31)).mul(span);
+      const length = fract(seed.mul(13.7))
+        .mul(GLASS.inclusionStreakMax - GLASS.inclusionStreakMin)
+        .add(GLASS.inclusionStreakMin);
+      const at = u.sub(segment.mul(span));
+      return step(seed, float(GLASS.inclusionStreak))
+        .mul(step(start, at))
+        .mul(step(at, start.add(length)));
+    };
+    // Level streaks on a side; on a top or bottom face, one way or the
+    // other in each patch (`inclusionStreakSpan` texels square).
+    const patch = floor(texel.div(span));
+    const crossways = step(cellHash(vec3(patch, layer.add(0.125))), float(0.5)).mul(
+      select(isFlat, float(1), float(0)),
+    );
+    const streak = mix(
+      streakAlong(texel.x, texel.y, 0.25),
+      streakAlong(texel.y, texel.x, 0.75),
+      crossways,
+    );
+    const white = max(
+      streak.mul(i.streaks),
+      max(speck, coin).mul(i.bubbles),
+    );
+    const weight = step(along, i.path).mul(
+      GLASS.inclusionOpacity * (1 - GLASS.inclusionLayerFade * k),
+    );
+    clear.assign(clear.mul(white.mul(weight).oneMinus()));
+  });
+  const near = smoothstep(
+    GLASS.inclusionFadeFrom,
+    GLASS.inclusionFadeTo,
+    i.viewDepth,
+  ).oneMinus();
+  const far = max(i.streaks, i.bubbles).mul(GLASS.inclusionFar);
+  return mix(far, clear.oneMinus(), near);
+}
+
 /**
  * A glass face drawn from the front while the blended layers accumulate: a
  * thin dielectric over the scene drawn before it. What lies behind is read
@@ -479,11 +593,12 @@ export function glassPane(i: GlassPaneInputs): {
   // from its front only. Before the blended layers, its faces add their
   // signed view depths into the glass layer's alpha (the volume pass), so
   // per pixel that alpha is the view's path through the solids in front of
-  // the scene. Beer-Lambert over that path: what lies behind comes through
-  // `exp(-volume * path)`, the rest is scattered as the solid's own lit
-  // colour (`frost`), and its hue absorbs a little per block. Faint veins
-  // of world-space noise, read halfway along the way in, scatter more;
-  // nothing repeats block by block.
+  // the scene. Beer-Lambert over that path: its kept hue (mostly white)
+  // absorbs a little per block; a milky one scatters `1 - exp(-volume *
+  // path)` as its own lit colour (`frost`). Clear ice is a frosted white
+  // skin over what lies behind, with white bubbles and streaks frozen in
+  // layers under its faces (`volumeInclusions`); nothing repeats block by
+  // block.
   const volume = i.opticsB.z;
   const isVolume = volume.greaterThan(0);
   // `shadowDebugMode` 9: a volume shows its path (red, blocks / 4), the
@@ -511,90 +626,70 @@ export function glassPane(i: GlassPaneInputs): {
     path.assign(clamp(path, GLASS.volumePathMin, GLASS.volumePathMax));
     volumeDebug.assign(vec3(path.mul(0.25), volumeDebug.y, volumeDebug.z));
     const through = exp(volume.mul(path).negate());
-    const inside = i.worldPosition.sub(viewDir.mul(min(path, 1.5).mul(0.5)));
-    const crackPatches = smoothstep(
-      GLASS.crackMaskFrom,
-      GLASS.crackMaskTo,
-      mx_noise_float(
-        inside.mul(GLASS.crackMaskScale).add(vec3(17.3, 5.1, 9.7)),
-      ),
-    );
-    // Fracture planes: the borders of a world-space Voronoi's cells, where
-    // the nearest two feature points tie (F2 - F1 near 0), straight-edged.
-    const cells = mx_worley_noise_vec2(inside.mul(GLASS.veinScale), float(1));
-    const border = sqrt(max(cells.y, 0)).sub(sqrt(max(cells.x, 0)));
-    const veins = smoothstep(0, GLASS.crackWidth, border)
-      .oneMinus()
-      .mul(crackPatches)
-      .mul(i.opticsB.w);
     // `milk` of the light the path takes scatters (whitens); the rest is
-    // absorbed, and only deepens the tint (`transmitTint`). Clear ice keeps
-    // a faint frosted skin; its veins and trapped bubbles scatter.
+    // absorbed, and only deepens the tint (`transmitTint`). Clear ice
+    // (`milk` 0) is a frosted skin over what lies behind and the white
+    // things frozen into it.
     const milk = i.opticsC ? i.opticsC.y : float(1);
     // Its frosted skin, stronger toward grazing: a rim or a sheet's edge
-    // seen along it is a frosty highlight, not a sliver of whatever a thin
-    // wedge of clear ice refracts (a warm-lit bed drew a tan line along the
-    // lip of a clear sheet).
-    const skin = max(
+    // seen along it is white, not a sliver of whatever a thin wedge of
+    // clear ice refracts (a warm-lit bed drew a tan line along the lip of
+    // a clear sheet).
+    const skin = mix(
       mix(float(GLASS.volumeClearSkin), float(GLASS.volumeSurfaceFrost), milk),
-      pow(cosIncidence.oneMinus(), GLASS.volumeEdgeSkinPower).mul(
-        GLASS.volumeEdgeSkin,
-      ),
+      float(GLASS.volumeEdgeSkin),
+      pow(cosIncidence.oneMinus(), GLASS.volumeEdgeSkinPower),
     );
-    const bubbleNoise = mx_noise_float(
-      inside.mul(GLASS.bubbleScale).add(vec3(3.7, 11.3, 7.9)),
-    );
-    const bubbles = smoothstep(
-      GLASS.bubbleFrom,
-      GLASS.bubbleTo,
-      bubbleNoise,
-    ).mul(i.opticsC ? i.opticsC.z : float(0));
-    frost.assign(
-      clamp(
-        through
-          .mul(skin.oneMinus())
-          .oneMinus()
-          .mul(milk)
-          .add(skin.mul(milk.oneMinus()))
-          .add(veins.mul(GLASS.veinScatter))
-          .add(bubbles.mul(GLASS.bubbleScatter)),
-        0,
-        1,
-      ),
-    );
+    const inclusions = volumeInclusions({
+      worldPosition: i.worldPosition,
+      normal,
+      viewDir,
+      cosIncidence,
+      path,
+      viewDepth: i.viewDepth,
+      streaks: i.opticsB.w,
+      bubbles: i.opticsC ? i.opticsC.z : float(0),
+    });
+    const clearFrost = skin.oneMinus().mul(inclusions.oneMinus()).oneMinus();
+    const milkyFrost = through
+      .mul(skin.oneMinus())
+      .mul(inclusions.oneMinus())
+      .oneMinus();
+    frost.assign(clamp(mix(clearFrost, milkyFrost, milk), 0, 1));
     const peak = max(max(max(i.albedo.x, i.albedo.y), i.albedo.z), 0.05);
     const hue = clamp(i.albedo.div(peak), vec3(1e-3), vec3(1));
-    // The light reaching the solid. Clear ice's scatter is its frosted
-    // skin, cracks and bubbles: they take the light's brightness, not its
-    // hue, and read cold whatever lights them (a lantern's warm light on
-    // the submerged edge of a clear sheet, seen through the water, drew an
-    // olive line along its lip).
+    // The hue it keeps: mostly white (`volumeHueSaturation`).
+    const kept = mix(vec3(1), hue, GLASS.volumeHueSaturation);
+    // The light reaching the solid. Clear ice's scatter (its skin and what
+    // is frozen in it) takes the light's brightness, not its hue, and reads
+    // a cool white whatever lights it (a lantern's warm light on the
+    // submerged edge of a clear sheet, seen through the water, drew an olive
+    // line along its lip); past its first block a thick fill glows a faint
+    // cyan, its kept hue.
     const reaching = i.lit.div(max(i.albedo, vec3(0.05)));
-    const light = mix(
-      vec3(dot(reaching, vec3(0.2126, 0.7152, 0.0722))),
-      reaching,
-      milk,
-    );
-    scatter.assign(
-      light
-        .mul(mix(hue, vec3(1), GLASS.volumeMilk))
-        .mul(
-          pow(
-            hue,
-            vec3(
-              exp(path.mul(GLASS.volumeScatterSaturate).negate())
-                .oneMinus()
-                .mul(GLASS.volumeScatterAbsorb),
-            ),
+    const brightness = dot(reaching, vec3(0.2126, 0.7152, 0.0722));
+    const deep = exp(
+      max(path.sub(1), 0).mul(GLASS.volumeDeepGlow).negate(),
+    ).oneMinus();
+    const clearScatter = mix(
+      vec3(...GLASS.volumeWhite),
+      kept.mul(kept),
+      deep.mul(0.5),
+    ).mul(brightness);
+    const milkyScatter = reaching
+      .mul(mix(hue, vec3(1), GLASS.volumeMilk))
+      .mul(
+        pow(
+          hue,
+          vec3(
+            exp(path.mul(GLASS.volumeScatterSaturate).negate())
+              .oneMinus()
+              .mul(GLASS.volumeScatterAbsorb),
           ),
         ),
-    );
-    transmitTint.assign(
-      pow(
-        clamp(i.albedo.div(peak), vec3(1e-3), vec3(1)),
-        vec3(path.mul(GLASS.volumeAbsorb)),
-      ),
-    );
+      );
+    scatter.assign(mix(clearScatter, milkyScatter, milk));
+    transmitTint.assign(pow(kept, vec3(path.mul(GLASS.volumeAbsorb))));
   });
 
   // What lies behind, shifted as a slab one block thick shifts it.
@@ -701,8 +796,14 @@ export function glassPane(i: GlassPaneInputs): {
     ? select(isVolume, i.opticsC.x, float(0))
     : float(0);
   const rimGlow = pow(cosIncidence.oneMinus(), GLASS.glowPower).mul(glow);
+  // A volume's colour is its own (`scatter`): no stained sheen of its art.
   const shaded = mix(pane, select(isVolume, scatter, i.lit), frost)
-    .add(i.lit.mul(filterAmount).mul(GLASS.stainedSheen))
+    .add(
+      i.lit
+        .mul(filterAmount)
+        .mul(GLASS.stainedSheen)
+        .mul(select(isVolume, float(0), float(1))),
+    )
     .add(mix(i.lit, reflection, 0.5).mul(rimGlow))
     .add(highlight);
   // `shadowDebugMode` 9: a volume's path (see `volumeDebug`); 11-13, any
