@@ -17,10 +17,11 @@ import {
   createSurfaceWeatherUniforms,
   type SurfaceWeatherUniforms,
 } from "../surface-weather";
-import { makeWaterNormalTexture } from "../water-normal-texture";
 import { WATER_OPTICS } from "../water-optics";
+import { getWaterWaveTexture } from "../water-waves";
 
 import { textureSlot, uniformArray, worldUniform } from "./uniforms";
+import { createWaterModelUniforms } from "./water-model-uniforms";
 
 /**
  * A uniform array the CPU edits in place: `value` is the array of three
@@ -198,17 +199,16 @@ export function createChunkUniforms() {
      * texture of its own (the glass programs are at WebGPU's sixteen).
      */
     glassVolumeReady: worldUniform(0),
-    // Baked once per world, at construction: measured 20-30ms of CPU, in
-    // the load phase, shared by every fluid material.
-    waterNormalMap: textureSlot(
-      "color",
-      makeWaterNormalTexture(WATER_OPTICS.surfaceNormalTexture),
-    ),
+    // The shared wave field's tile (`water-waves.ts`): baked once a page
+    // (about 30 ms of CPU, in the load phase), read by the vertex swell, the
+    // surface normal and the caustics alike.
+    waterNormalMap: textureSlot("color", getWaterWaveTexture()),
     cameraSubmersion: worldUniform(0),
     cameraWaterPlaneY: worldUniform(0),
     underwaterAmbient: worldUniform(new Color(0, 0, 0)),
     /** The water's view extinction against its tuned clarity (sun-scaled). */
     underwaterViewScale: worldUniform(1),
+    ...createWaterModelUniforms(),
   };
 }
 

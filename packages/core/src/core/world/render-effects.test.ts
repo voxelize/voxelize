@@ -10,9 +10,10 @@ import {
   RENDER_QUALITIES,
   WORLD_QUALITY_PRESETS,
 } from "./render-effects";
+import { WATER_QUALITY_PRESETS } from "./water-settings";
 
 describe("world quality presets", () => {
-  it("draws as before at low: every optional effect off", () => {
+  it("draws as before at low: every optional effect off, the classic water", () => {
     expect(WORLD_QUALITY_PRESETS.low).toEqual({
       glass: false,
       translucentShadows: false,
@@ -20,11 +21,14 @@ describe("world quality presets", () => {
       smoothWater: false,
       glassDepth: false,
       fixtureShadows: false,
+      water: WATER_QUALITY_PRESETS.low,
     });
   });
 
   it("only ever adds effects as the quality rises", () => {
-    const keys = Object.keys(WORLD_QUALITY_PRESETS.low) as (keyof typeof WORLD_QUALITY_PRESETS.low)[];
+    const keys = (
+      Object.keys(WORLD_QUALITY_PRESETS.low) as (keyof typeof WORLD_QUALITY_PRESETS.low)[]
+    ).filter((key) => key !== "water");
     for (let i = 1; i < RENDER_QUALITIES.length; i++) {
       const lower = WORLD_QUALITY_PRESETS[RENDER_QUALITIES[i - 1]];
       const higher = WORLD_QUALITY_PRESETS[RENDER_QUALITIES[i]];

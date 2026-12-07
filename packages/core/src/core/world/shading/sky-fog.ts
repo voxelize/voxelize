@@ -29,7 +29,8 @@ import {
 import { WATER_OPTICS, WATER_VIEW_EXTINCTION } from "../water-optics";
 
 import type { ChunkUniforms, ShaderLightingUniforms } from "./chunk-uniforms";
-import type { FloatNode, Vec2Node, Vec3Node } from "./types";
+import type { FloatNode, Vec2Node, Vec3Node, Vec4Node } from "./types";
+import { waterlineViewNode } from "./water-view";
 
 /** The inputs every fogged surface reads: the chunk set and the beam. */
 export type SkyFogInputs = Pick<
@@ -63,7 +64,12 @@ export type SkyFogInputs = Pick<
   | "underwaterAmbient"
   | "underwaterViewScale"
 > &
-  Pick<ShaderLightingUniforms, "directSunlight">;
+  Pick<ShaderLightingUniforms, "directSunlight"> &
+  // The view split at the waterline (Water 2.0): where a caller has it,
+  // each pixel takes the side of the water its own view starts on.
+  Partial<
+    Pick<ChunkUniforms, "cameraWaterline" | "waterlineState" | "waterPixelAngle">
+  >;
 
 const WATER_VIEW_EXTINCTION_VEC = vec3(
   WATER_VIEW_EXTINCTION.red,
@@ -369,16 +375,37 @@ export function skyFog(u: SkyFogInputs) {
     isSolid = true,
   ): Vec3Node => {
     const ray = normalize(worldPosition.sub(cameraPosition));
+    // The side of the water this pixel's view starts on: the eye's, or at
+    // the waterline each pixel's own, with the meniscus between.
+    const split = waterlineOf(worldPosition);
+    const submersion = split?.submersion ?? u.cameraSubmersion;
     const factor = mix(
       1,
-      fogFactor(worldPosition, flatDistance).mul(u.cameraSubmersion.oneMinus()),
+      fogFactor(worldPosition, flatDistance).mul(submersion.oneMinus()),
       reveal,
     );
     const fogged = isEmission
       ? color.mul(factor.oneMinus())
       : haze(color, ray, factor, isSolid);
-    return underwater(fogged, worldPosition, isEmission);
+    const seen = underwater(fogged, worldPosition, isEmission, submersion);
+    // The meniscus: the waterline seen edge-on, a thin dark line.
+    return split
+      ? (seen.mul(split.meniscus.mul(-0.65).add(1)) as Vec3Node)
+      : seen;
   };
+
+  const waterlineOf = (worldPosition: Vec3Node) =>
+    u.cameraWaterline && u.waterlineState && u.waterPixelAngle
+      ? waterlineViewNode(
+          {
+            cameraSubmersion: u.cameraSubmersion,
+            cameraWaterline: u.cameraWaterline as unknown as Vec4Node,
+            waterlineState: u.waterlineState as unknown as Vec3Node,
+            waterPixelAngle: u.waterPixelAngle,
+          },
+          worldPosition,
+        )
+      : null;
 
   return { glow, discs, dome, fogFactor, fogTint, haze, underwater, apply };
 }
@@ -405,6 +432,8 @@ export function underwaterFog(u: UnderwaterFogInputs) {
     color: Vec3Node,
     worldPosition: Vec3Node,
     isEmission = false,
+    /** This pixel's side of the water (the waterline split); the eye's otherwise. */
+    submersion: FloatNode = u.cameraSubmersion,
   ): Vec3Node => {
     const ray = worldPosition.sub(cameraPosition);
     const dist = max(length(ray), 1e-4);
@@ -424,9 +453,9 @@ export function underwaterFog(u: UnderwaterFogInputs) {
     const fogged = isEmission
       ? color.mul(transmit)
       : color.mul(transmit).add(inScatter.mul(transmit.oneMinus()));
-    return u.cameraSubmersion
+    return submersion
       .greaterThan(0.001)
-      .select(mix(color, fogged, u.cameraSubmersion), color);
+      .select(mix(color, fogged, submersion), color);
   };
 }
 

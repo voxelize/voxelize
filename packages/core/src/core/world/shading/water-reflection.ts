@@ -65,6 +65,8 @@ export function marchWaterReflection(
   origin: Vec3Node,
   dir: Vec3Node,
   surfaceDistance: FloatNode,
+  /** Prefix of the march's variables, so two marches in one program differ. */
+  name = "reflection",
 ): { color: Vec3Node; weight: FloatNode } {
   const project = (p: Vec3Node) => {
     const view = cameraViewMatrix.mul(vec4(p, 1)) as unknown as Vec4Node;
@@ -79,8 +81,8 @@ export function marchWaterReflection(
       c.waterDepthClip.y,
     );
 
-  const color = vec3(0).toVar("reflectionColor");
-  const weight = float(0).toVar("reflectionWeight");
+  const color = vec3(0).toVar(`${name}Color`);
+  const weight = float(0).toVar(`${name}Weight`);
   const surfaceKeep = smoothstep(
     R.surfaceFadeStart,
     R.surfaceFadeEnd,
@@ -88,10 +90,10 @@ export function marchWaterReflection(
   ).oneMinus();
 
   If(surfaceKeep.greaterThan(0.001), () => {
-    const near = float(0).toVar("reflectionNear");
-    const far = float(-1).toVar("reflectionFar");
-    const t = float(R.firstStep).toVar("reflectionT");
-    const step = float(R.firstStep).toVar("reflectionStep");
+    const near = float(0).toVar(`${name}Near`);
+    const far = float(-1).toVar(`${name}Far`);
+    const t = float(R.firstStep).toVar(`${name}T`);
+    const step = float(R.firstStep).toVar(`${name}Step`);
     Loop(R.steps, () => {
       const at = project(origin.add(dir.mul(t)));
       const uv = at.uv;

@@ -3,6 +3,8 @@ import {
   cameraFar,
   cameraNear,
   cameraPosition,
+  cameraProjectionMatrix,
+  cameraViewMatrix,
   clamp,
   cos,
   Discard,
@@ -33,6 +35,7 @@ import {
   step,
   vec2,
   vec3,
+  vec4,
 } from "three/tsl";
 
 import { SURFACE_WEATHER as S } from "../surface-weather";
@@ -42,17 +45,28 @@ import {
   WATER_OPTICS as W,
   WATER_PANE_EXTINCTION,
 } from "../water-optics";
+import {
+  causticFocusNode,
+  prepareWaveLayers,
+  refractedTiltPerSlope,
+  rippleFieldNode,
+  WATER_WAVES,
+  waveCurvatureNode,
+  waveSlopeNode,
+  type WaveMapNode,
+} from "../water-waves";
 
 import type { BlendedPassInputs } from "./chunk-material";
 import type { ChunkUniforms, ShaderLightingUniforms } from "./chunk-uniforms";
 import type { ChunkVaryings } from "./chunk-vertex";
-import { perspectiveDepthToViewZ } from "./conventions";
+import { ndcToTargetUv, perspectiveDepthToViewZ } from "./conventions";
 import type { LocalLightShading } from "./local-lights";
 import { simplexNoise3Node } from "./noise";
 import type { SkyFogShading } from "./sky-fog";
 import type { SurfaceWeatherShading } from "./surface-weather";
 import type { FloatNode, Vec2Node, Vec3Node, Vec4Node } from "./types";
 import { marchWaterReflection } from "./water-reflection";
+import { waterlineViewNode, waterRefractionOffsetNode } from "./water-view";
 
 const vec3Of = (c: { red: number; green: number; blue: number }) =>
   vec3(c.red, c.green, c.blue);
@@ -185,31 +199,26 @@ function rippleLayers(
   worldPosition: Vec3Node,
   isSmooth: boolean,
 ) {
-  const seconds = chunk.time.mul(0.001);
   // The surface is drawn per 1/16-block texel: ripples sampled at texel
   // centres, so they step like the block art. Smooth water samples them
-  // where the fragment is, continuous across texels and blocks.
+  // where the fragment is, continuous across texels and blocks. Either way
+  // the layers are the shared wave field's (`water-waves.ts`): the swell
+  // the vertices ride, and the field the caustics and the camera read.
   const rippleXZ = isSmooth
     ? worldPosition.xz
     : floor(worldPosition.xz.mul(16)).add(0.5).div(16);
-  return W.surfaceNormalLayers.map((layer) => {
-    const c = Math.cos(layer.rotation);
-    const s = Math.sin(layer.rotation);
-    const [driftX, driftZ] = layer.drift;
-    // Tile size and stretch fold into one per-axis scale on the rotated
-    // position: the axis with the larger factor repeats sooner, so the
-    // ridges come out long along the other one.
-    const scale = vec2(
-      layer.stretch[0] / layer.tileBlocks,
-      layer.stretch[1] / layer.tileBlocks,
-    );
-    const uv = mat2(c, s, -s, c)
-      .mul(rippleXZ.add(vec2(driftX, driftZ).mul(seconds)))
-      .mul(scale)
-      .toVar();
-    return { uv, dx: dFdx(uv).toVar(), dy: dFdy(uv).toVar(), bump: layer.bump };
-  });
+  return prepareWaveLayers(rippleXZ as Vec2Node, chunk.time);
 }
+
+/** Projects a world point into the frame's uv (as the frame was drawn). */
+const projectToUv = (p: Vec3Node): Vec2Node => {
+  const view = cameraViewMatrix.mul(vec4(p, 1)) as unknown as Vec4Node;
+  const clip = cameraProjectionMatrix.mul(view) as unknown as Vec4Node;
+  return ndcToTargetUv(clip.xy.div(max(clip.w, 1e-4)) as Vec2Node);
+};
+
+/** The tilt a unit of surface slope gives a ray refracted into the water. */
+const REFRACTED_TILT = refractedTiltPerSlope(W.refractiveIndex);
 
 /**
  * The fluid branch of the chunk shading: the water surface seen from the
@@ -243,7 +252,11 @@ export function waterSurface(deps: WaterSurfaceDeps) {
     const absNormal = abs(normal);
     const topFace = smoothstep(0.45, 0.9, normal.y);
     const sideFace = smoothstep(0.45, 0.9, max(absNormal.x, absNormal.z));
-    const submersion = c.cameraSubmersion;
+    // Which side of the water this pixel's view starts on: the eye's own
+    // submersion, or, while the camera is at the surface, each pixel's own
+    // (`waterlineViewNode`): half the view under, half over.
+    const view = waterlineViewNode(c, wPos);
+    const submersion = view.submersion;
 
     // The regional look of the water here (a muddy pool, a swamp): how far
     // it has turned from the world's plain water, and the colour it takes.
@@ -264,6 +277,16 @@ export function waterSurface(deps: WaterSurfaceDeps) {
     If(submersion.lessThan(0.5).and(frontFacing.not()), () => {
       Discard();
     });
+    // While the view is split, each pixel looks from its lens point: water
+    // between the eye and the lens is behind the view.
+    If(
+      view.isLive
+        .greaterThan(0.5)
+        .and(length(cameraPosition.sub(wPos)).lessThan(c.cameraWaterline.w)),
+      () => {
+        Discard();
+      },
+    );
     // Under water, a vertical fluid face below the local surface is a seam
     // between two water voxels, not a boundary the eye can meet.
     If(
@@ -366,6 +389,9 @@ export function waterSurface(deps: WaterSurfaceDeps) {
     const flowTilt = vec2(0).toVar();
     const flowCrest = float(0).toVar();
     const ringCrest = float(0).toVar();
+    const rippleLaplacian = float(0).toVar("waterRippleLaplacian");
+    const foam = float(0).toVar("waterFoam");
+    const rippleEnvelope = float(0).toVar("waterRippleEnvelope");
     If(normal.y.greaterThanEqual(0.5), () => {
       // Flow: the rest height's contours are the crests of a flow running
       // downstream, continuous across the sheet; the wobble bends them so
@@ -387,40 +413,25 @@ export function waterSurface(deps: WaterSurfaceDeps) {
       flowTilt.assign(v.fluidFlow.mul(flowWave));
       flowCrest.assign(flowWave.mul(min(length(v.fluidFlow), 1)));
 
-      const slopeSum = vec2(0).toVar();
-      // Smooth water reads each ripple layer at one isotropic level: with
-      // its continuous uv the gradients are real, and a gradient read of
-      // this anisotropic map (`surfaceNormalTexture.anisotropy`) takes up
-      // to that many trilinear taps per layer on every grazing pixel, where
-      // the stepped water's texel-constant uv reads one bilinear tap. The
-      // bump fades toward grazing anyway, so the extra taps bought nothing.
-      const texels = prepared.layers.map((layer) =>
-        isSmooth
-          ? c.waterNormalMap
-              .sample(layer.uv)
-              .level(
-                max(
-                  log2(
-                    max(length(layer.dx), length(layer.dy)).mul(
-                      W.surfaceNormalTexture.size,
-                    ),
-                  ),
-                  0,
-                ),
-              )
-          : c.waterNormalMap.sample(layer.uv).grad(layer.dx, layer.dy),
+      // The shared wave field's slope (smooth water reads each layer at one
+      // isotropic level: with its continuous uv the gradients are real, and
+      // a gradient read of the anisotropic tile takes up to that many
+      // trilinear taps per layer on every grazing pixel, where the stepped
+      // water's texel-constant uv reads one bilinear tap), plus the live
+      // interactive ripples: one field, so the reflection, the refraction,
+      // the caustics and the Snell window all bend with a splash. The
+      // normal leans down the field's rise (`-gradient`).
+      const field = waveSlopeNode(
+        prepared.layers,
+        isSmooth,
+        c.waterNormalMap as unknown as WaveMapNode,
       );
-      const lastLayer = prepared.layers.length - 1;
-      const ripplePatch = mix(W.ripplePatchFloor, 1, texels[0].b);
-      prepared.layers.forEach((layer, index) => {
-        const gate =
-          index === lastLayer && index !== 0 ? ripplePatch : float(1);
-        slopeSum.addAssign(
-          texels[index].rg.mul(2).sub(1).mul(layer.bump).mul(gate),
-        );
-      });
-      crestMed.assign(texels[1].b);
-      crestFine.assign(texels[2].b);
+      const rings = rippleFieldNode(c.waterRipples, wPos.xz, c.time);
+      rippleLaplacian.assign(rings.laplacian);
+      rippleEnvelope.assign(rings.envelope);
+      const slopeSum = field.slope.add(rings.slope).negate().toVar();
+      crestMed.assign(field.crestMedium);
+      crestFine.assign(field.crestFine);
       // The bump eases off toward grazing incidence, on the geometric
       // normal so the ripples cannot pump their own fade.
       const bumpScale = mix(W.grazingBumpKeep, 1, geoNdotV);
@@ -527,7 +538,8 @@ export function waterSurface(deps: WaterSurfaceDeps) {
         .and(submersion.lessThan(0.5))
         .and(reflectDir.y.greaterThan(0))
         .and(c.sceneDepthReady.greaterThan(0.5))
-        .and(c.waterRefractionReady.greaterThan(0.5)),
+        .and(c.waterRefractionReady.greaterThan(0.5))
+        .and(c.waterScreenReflections.greaterThan(0.5)),
       () => {
         const mirrored = marchWaterReflection(
           c,
@@ -719,9 +731,14 @@ export function waterSurface(deps: WaterSurfaceDeps) {
       .mul(rippleLod)
       .mul(topFace)
       .mul(mix(1, R.causticKeep, turned));
+    // With the field's caustics on (`waterCaustics.x`), the bed's light is
+    // focused in the refraction below (`causticGain`), not by this lens.
+    const isFieldCaustics = c.waterCaustics.x.greaterThan(0.5);
     const floorShade = floorTransmit
       .mul(wetFloor)
-      .mul(caustic.mul(W.causticStrength).add(1));
+      .mul(
+        select(isFieldCaustics, float(1), caustic.mul(W.causticStrength).add(1)),
+      );
     const thicknessScatter = exp(floorDepth.mul(-W.shallowScatterDensity))
       .oneMinus()
       .mul(W.shallowScatterMaxMix);
@@ -796,21 +813,66 @@ export function waterSurface(deps: WaterSurfaceDeps) {
         .and(refracts.greaterThan(0.01))
         .and(submersion.lessThan(0.5)),
       () => {
-        // Displacement follows the surface slope, on up-facing water seen
-        // from above; vertical faces sample undistorted, grazing views fade.
+        // The view bends at the rippled surface and runs on to what lies
+        // behind it: the image there shifts by where the bent ray ends
+        // against where a flat surface's would, at the depth of what the
+        // frame drew behind this pixel (`waterRefractionOffsetNode`). So the
+        // shift grows with the water behind the surface and is nothing where
+        // the water meets what it lies on: a rock or a shore at the waterline
+        // never wobbles. (The shift was a fixed share of the screen per unit
+        // of slope, whatever lay behind: up to ~40 pixels of warp on rock
+        // under a film of water, and opaque pixels in front of the surface
+        // pulled in.) Grazing views still fade it, where the displaced read
+        // no longer lands behind the surface. `waterRefractionStrength` at
+        // its default (0.08) is the physical shift.
         const incidence = smoothstep(
           W.refractionGrazingCutoffCos,
           W.refractionFullStrengthCos,
           clamp(dot(normal, viewDir), 0, 1),
         );
-        const offset = waterNormal.xz
-          .mul(W.refractionSlopeScale)
-          .mul(c.waterRefractionStrength)
-          .mul(topFace)
-          .mul(incidence);
+        const behindRun = float(0).toVar("waterBehindRun");
+        If(c.sceneDepthReady.greaterThan(0.5), () => {
+          const behindZ = perspectiveDepthToViewZ(
+            c.sceneDepth.sample(screenUv).level(float(0)).r,
+            c.waterDepthClip.x,
+            c.waterDepthClip.y,
+          );
+          behindRun.assign(
+            max(behindZ.sub(paneZ), 0).mul(distToCamera).div(max(paneZ, 1e-3)),
+          );
+        }).Else(() => {
+          behindRun.assign(
+            v.fluidDepthBelow.mul(topFace).div(max(geoNdotV, 0.2)),
+          );
+        });
+        behindRun.assign(min(behindRun, W.paneMaxPathBlocks));
+        const behindDepth = behindRun.mul(geoNdotV).toVar("waterBehindDepth");
+        const shift = waterRefractionOffsetNode(
+          viewDir.negate(),
+          normal,
+          waterNormal,
+          float(1 / W.refractiveIndex),
+          behindDepth,
+        ).mul(c.waterRefractionStrength.mul(1 / 0.08).mul(incidence));
+        const behindPoint = wPos
+          .add(viewDir.negate().mul(behindRun))
+          .toVar("waterBehindPoint");
         refractedUv.assign(
-          clamp(screenUv.add(offset), vec2(0.001), vec2(0.999)),
+          clamp(projectToUv(behindPoint.add(shift)), vec2(0.001), vec2(0.999)),
         );
+        // What stands in front of the surface is not behind it: a read that
+        // lands on it (a rock rising out of the water, a bank) keeps the
+        // straight view, so nothing opaque is ever pulled into the water.
+        If(c.sceneDepthReady.greaterThan(0.5), () => {
+          const readZ = perspectiveDepthToViewZ(
+            c.sceneDepth.sample(refractedUv).level(float(0)).r,
+            c.waterDepthClip.x,
+            c.waterDepthClip.y,
+          );
+          If(readZ.lessThan(paneZ.sub(0.05)), () => {
+            refractedUv.assign(screenUv);
+          });
+        });
         const blended = deps.blended;
         if (blended) {
           // Split at the water (phase above OIT_PHASE_ALL): what stands
@@ -846,8 +908,70 @@ export function waterSurface(deps: WaterSurfaceDeps) {
             );
           });
         }
+        // Caustics from the same field (`waterCaustics`): the sun's ray to
+        // the bed point this pixel sees crossed the surface up-sun of it;
+        // the field's curvature there focuses the light (each ripple a
+        // lens), exactly as `causticFocusNode` lights the bed seen from
+        // below. Only the sunlit share of the bed's light is focused.
+        const causticGain = float(1).toVar("waterCausticGain");
+        If(isFieldCaustics.and(topFace.greaterThan(0.5)), () => {
+          const sunIn = refract(
+            l.celestialDirection.negate(),
+            vec3(0, 1, 0),
+            1 / W.refractiveIndex,
+          );
+          const sunDown = max(sunIn.y.negate(), 0.2);
+          // Up the sun's refracted ray from the bed to the surface.
+          const entry = behindPoint.xz.sub(
+            sunIn.xz.mul(behindDepth.div(sunDown)),
+          );
+          const fine = WATER_WAVES.layers[WATER_WAVES.layers.length - 1];
+          const footprint = length(behindPoint.sub(cameraPosition)).mul(
+            c.waterPixelAngle,
+          );
+          const lod = log2(
+            max(
+              footprint.mul(
+                (fine.stretch[1] / fine.tileBlocks) *
+                  WATER_WAVES.texture.size,
+              ),
+              1,
+            ),
+          );
+          const laplacian = waveCurvatureNode(
+            entry as Vec2Node,
+            c.time,
+            lod,
+            c.waterNormalMap as unknown as WaveMapNode,
+          ).add(rippleLaplacian);
+          const focus = causticFocusNode(
+            laplacian,
+            behindDepth,
+            float(REFRACTED_TILT).div(sunDown),
+            behindDepth.mul(0.03).add(0.12),
+          );
+          const sunlit = clamp(shadow.mul(sunExposure).mul(sunBeam), 0, 1);
+          causticGain.assign(
+            clamp(
+              mix(
+                1,
+                focus,
+                c.waterCaustics.y
+                  .mul(sunlit)
+                  .mul(0.75)
+                  .mul(rippleLod)
+                  .mul(mix(1, R.causticKeep, turned)),
+              ),
+              0.35,
+              3.5,
+            ),
+          );
+        });
         // The floor lit through the column, wet, lensed by the surface.
-        const floorSeen = c.sceneColor.sample(refractedUv).rgb.mul(floorShade);
+        const floorSeen = c.sceneColor
+          .sample(refractedUv)
+          .rgb.mul(floorShade)
+          .mul(causticGain);
 
         // Through a window, the scene lies at the end of its run of water.
         const refracted = mix(
@@ -924,6 +1048,46 @@ export function waterSurface(deps: WaterSurfaceDeps) {
         mix(mix(deepScatter, waterColor, turned), waterColor, deepTransmit),
       );
       alpha.assign(alpha.oneMinus().mul(deepTransmit).oneMinus());
+
+      // Foam (`waterFoam`): white water where the surface meets anything a
+      // hand's depth under it (a shore, a rock, a creature standing in it),
+      // and where rings churn it (a fall's foot, a splash), laced by the
+      // shared tile's crests, drifting with the field: a band that thins
+      // away from the contact, not a line per block.
+      If(c.waterFoam.x.greaterThan(0), () => {
+        const contact = smoothstep(
+          c.waterFoam.y,
+          0,
+          columnDepth,
+        );
+        const churn = clamp(rippleEnvelope.mul(18), 0, 1);
+        const amount = max(contact, churn).mul(rippleLod);
+        const lace = c.waterNormalMap
+          .sample(
+            wPos.xz
+              .mul(1 / 1.7)
+              .add(vec2(waveTime.mul(0.11), waveTime.mul(-0.07))),
+          )
+          .level(
+            log2(
+              max(
+                distToCamera
+                  .mul(c.waterPixelAngle)
+                  .mul(WATER_WAVES.texture.size / 1.7),
+                1,
+              ),
+            ),
+          ).b;
+        foam.assign(
+          smoothstep(
+            amount.oneMinus().mul(0.9),
+            amount.oneMinus().mul(0.9).add(0.12),
+            lace.mul(0.7).add(crestFine.mul(0.3)),
+          )
+            .mul(amount.mul(1.4).min(1))
+            .mul(c.waterFoam.x),
+        );
+      });
     });
 
     // Water running over an edge (a terrace's front, a fall, a slope down
@@ -953,6 +1117,13 @@ export function waterSurface(deps: WaterSurfaceDeps) {
         fresnel.mul(mix(1, l.waterLookMirror, turned)),
       ).add(specular.mul(mix(1, R.reflectionKeep, turned))),
     );
+    // Foam is white and rough: lit like a surface (the light this face
+    // takes, with the sky's share), mirroring nothing.
+    If(foam.greaterThan(0.001), () => {
+      const foamLight = totalLight.mul(0.92).add(skyAboveOrEnclosed.mul(0.08));
+      color.assign(mix(color, foamLight, foam));
+      alpha.assign(max(alpha, foam));
+    });
     // A rain ring's crest catches the sky it mirrors.
     If(ringCrest.greaterThan(0), () => {
       color.assign(
@@ -1045,7 +1216,52 @@ export function waterSurface(deps: WaterSurfaceDeps) {
         .mul(sunBeam);
 
       const snellAlpha = float(1).toVar();
-      If(c.waterRefractionReady.greaterThan(0.5), () => {
+      If(
+        c.waterRefractionReady
+          .greaterThan(0.5)
+          .and(c.waterUndersideMirror.greaterThan(0.5))
+          .and(c.sceneDepthReady.greaterThan(0.5)),
+        () => {
+          // One surface, both ways, from the field's normal: inside the
+          // window the view leaves the water bent away from the vertical
+          // (`out`), marched through the frame drawn before the water, so
+          // the bank, a tree or the shore show squeezed into the window as
+          // a real one shows them, and the sky along the bent ray where it
+          // meets nothing; past the rim the surface reflects everything, and
+          // the reflected ray marched down through the same frame mirrors
+          // the bed and whatever is in the water (total internal
+          // reflection), the water's in-scatter along it where it finds
+          // nothing. One march a pixel: inside, the reflected share is the
+          // in-scatter.
+          const isInside = sinT2.lessThan(1);
+          const airDir = normalize(out.add(vec3(0, 1e-4, 0)));
+          const marchDir = select(isInside, airDir, down);
+          const mirrored = marchWaterReflection(
+            c,
+            wPos.add(vec3(0, select(isInside, float(0.05), float(-0.05)), 0)),
+            marchDir,
+            distToCamera,
+            "underside",
+          );
+          const airH = normalize(
+            airDir.mul(c.skyFogDimension).add(c.skyFogOffset),
+          ).y;
+          const airSky = mix(
+            l.skyMiddleColor,
+            l.skyTopColor,
+            pow(max(airH, 0), c.skyFogExponent),
+          ).add(sky.glow(airDir));
+          const windowColor = mix(airSky, mirrored.color, mirrored.weight);
+          const reflected = mix(mirror, mirrored.color, mirrored.weight);
+          color.assign(
+            select(
+              isInside,
+              mix(mirror, windowColor.mul(W.undersideWindowGain), transmitted),
+              reflected,
+            ),
+          );
+        },
+      ).ElseIf(c.waterRefractionReady.greaterThan(0.5), () => {
         // The frame drawn before water, shifted along the ripple slope more
         // toward the rim, where the surface bends the view most.
         const snellUv = screenUv.add(
