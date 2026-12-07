@@ -70,7 +70,11 @@ staff-only showcase world (its own PR pins this branch).
   (not the mesh, which a mesher test pins sealed: the water's refraction
   read the frame before the ice above its surface was drawn, 998c4a57a, and
   the ice's face at the waterline sat inside the pass's 0.02-block margin
-  and drew after the water, f5f08a263).
+  and drew after the water, f5f08a263). Since run 10 clear ice reads white
+  and frosty (a white skin stronger at grazing, crisp white bubbles and
+  streaks frozen in layers, a faint cyan only where thick), it keeps its
+  face against a pane or leaves (seen from above under a glass roof), and
+  it reads its own path at every quality (see Run 10).
 - **Glass lets through what lies behind it again** (dfb087d2a): since
   e7df2f5ff the camera's glass layer cleared to white at alpha 0, and a
   renderer with an alpha canvas premultiplies the clear colour by its
@@ -106,7 +110,9 @@ staff-only showcase world (its own PR pins this branch).
   list, so local remeshes match.
 - **Correct transparency between kinds**: the face matrix of every pair of
   transparent kinds, inside a chunk and across a border, the same on the
-  server and in the wasm mesher (tests on both sides).
+  server and in the wasm mesher (tests on both sides); a see-through solid
+  (one that dims the light) keeps its face against a pane or a cutout mass,
+  so a volume always has its front (run 10).
 
 Off by default: every new effect is behind a flag in no preset;
 `translucentShadows` (from the render upgrade) is in `high` and `ultra`.
@@ -270,6 +276,64 @@ leaves).
   server's blocks) reads (12, 11, 9). The arrival scan is 0.22 ms a chunk
   on this host (131 072 voxels); only a chunk holding a changed block pays
   for a relight.
+
+## Run 10: a volume seen from above, two root causes; clear ice retuned white
+
+A consumer's review of its clear ice seen from above (a stone basin roofed
+with its ice under a layer of its glass): only the glass's frame lines
+along the rim, the dark basin straight through, no tint, no frost.
+
+- **A slot loaded with another slot's size** (98db2ee69). The glass layer
+  held the view's path through the ice (read back after the volume pass:
+  1.0 through a one-block sheet), but the ice read none (debug view 9: a
+  path of 0.1, the clamp's floor, on every pixel) at the medium quality,
+  and at the high one wherever its program built early. The accumulation
+  pass's WGSL loaded the layer as
+  `textureLoad(glassLayer, floor(uv * textureDimensions(translucentShadowAtlas)))`:
+  three's WGSL builder caches a texture's size per texture object
+  (`WGSLNodeBuilder.generateTextureDimension`), and every texture slot of a
+  kind started from, and went back to, one shared placeholder, so a program
+  built while two slots held it loaded the second with the first's size
+  for good; the translucent shadow atlas (1x1 while the coloured sun layer
+  is off) came first. Every pixel loaded texel (0, 0). Shown in the page:
+  the layer cleared to 1.5 read 0.5 (the clear, not the sums), a ramp
+  written into the layer read its texel (0, 0), and the WGSL above. Fix:
+  each slot holds its own 1x1 stand-in (`slotStandIn`), and every place
+  that empties a slot points it back at its own. Test:
+  `texture-slots.test.ts` builds the WGSL three emits for the chunk
+  uniforms' atlas read and then the glass layer read and checks every
+  `textureLoad` scales by its own texture's size (fails with the shared
+  placeholder).
+- **A volume's front given to a pane** (c73b10168). Roofed with the
+  consumer's glass, its ice drew nothing seen from above: the face matrix
+  kept the lower id's face where two different double-sided see-through
+  blocks meet (the glass's), and a volume is drawn from its front faces
+  alone. A see-through solid (drawn double-sided, dimming the light through
+  it) now keeps its face against a pane or a cutout mass, and a pane's face
+  there gives way to it; its face writes no depth, so nothing fights it.
+  The mesher's `Block` takes `light_attenuation` from the server's block
+  and, through the worker, from the client's registry, so a display
+  override's attenuation reaches the wasm mesher. Tests: the face matrix
+  (ice-like solid against panes and leaves, inside a chunk and across a
+  border, server and client halves), a solid roofed with a pane, ruby glass
+  or leaves keeps its top face.
+- **Clear ice white and frosty** (88a3e17ea, 3e06b210a; the consumer's
+  review with photographs of real ice: "feels too blue", "quite white").
+  A clear volume keeps a third of its art's hue and absorbs it at 0.5 a
+  block (a block tints by a few percent, three a faint cyan, which also
+  glows from a fill past its first block); its frosted skin is a cool white
+  times the light's brightness, 0.26 face-on so what lies behind still
+  shows, toward 0.8 at grazing; white specks, 2x2 flattened bubbles and
+  straight streaks lie in three layers under each face (0.15, 0.42 and
+  0.75 deep, read where the view's ray crosses each, so they shift with the
+  view), on the block texture's grid in world space (crisp, different in
+  every block, one streak direction per 1.5-block patch, fading to their
+  mean past 16-32 blocks); no stained sheen on a volume. Milky volumes
+  draw as before.
+
+The consumer's proof (its PR): the basin straight down and at three
+quarters at each quality, against its main, the two root causes' debug
+views, the look before and after, and its showcase's ice.
 
 ## Proof
 
