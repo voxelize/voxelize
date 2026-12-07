@@ -20,6 +20,9 @@ const DIM_LAMP: u32 = 3;
 const SWITCH_LAMP: u32 = 4;
 const WARM_LAMP: u32 = 5;
 const STAGED_WIRE: u32 = 6;
+const AMBER_PANE: u32 = 7;
+const AZURE_PANE: u32 = 8;
+const WHITE_LAMP: u32 = 9;
 
 const TORCH_LEVEL: u32 = 15;
 const DIM_LEVEL: u32 = 6;
@@ -132,7 +135,20 @@ fn registry() -> Registry {
     registry.register_block(&switch_lamp());
     registry.register_block(&lamp("Warm Lamp", WARM_LAMP, 12, 7, 2));
     registry.register_block(&staged_wire());
+    registry.register_block(&pane("Amber Pane", AMBER_PANE, [0, 2, 8]));
+    registry.register_block(&pane("Azure Pane", AZURE_PANE, [8, 3, 0]));
+    registry.register_block(&lamp("White Lamp", WHITE_LAMP, 15, 15, 15));
     registry
+}
+
+/// A see-through pane that takes `filter` levels off red, green and blue.
+fn pane(name: &str, id: u32, filter: [u8; 3]) -> Block {
+    Block::new(name)
+        .id(id)
+        .is_transparent(true)
+        .is_see_through(true)
+        .light_filter(filter)
+        .build()
 }
 
 fn config() -> WorldConfig {
@@ -548,4 +564,100 @@ fn every_test_chunk_is_loaded() {
             assert!(world.chunks.raw(&Vec2(cx, cz)).is_some());
         }
     }
+}
+
+
+/// A stone wall across the whole test world at `x`, but for the cells in
+/// `windows` (filled with the given blocks): light from one side reaches the
+/// other only through them.
+fn wall_with_windows(x: i32, windows: &[([i32; 3], u32)]) -> Vec<([i32; 3], u32, u32)> {
+    let mut edits = Vec::new();
+    for y in Y..MAX_HEIGHT as i32 {
+        for z in MIN_CHUNK[1] * 16..(MAX_CHUNK[1] + 1) * 16 {
+            if windows.iter().any(|(pos, _)| *pos == [x, y, z]) {
+                continue;
+            }
+            edits.push(([x, y, z], STONE, 0));
+        }
+    }
+    for &(pos, id) in windows {
+        edits.push((pos, id, 0));
+    }
+    edits
+}
+
+fn rgb(world: &World, pos: [i32; 3]) -> [u32; 3] {
+    [world.light(pos, &RED), world.light(pos, &GREEN), world.light(pos, &BLUE)]
+}
+
+#[test]
+fn a_stained_pane_filters_torchlight_channel_by_channel() {
+    let mut world = World::new();
+    world.edit(&wall_with_windows(2, &[([2, Y, 0], AMBER_PANE)]));
+    world.edit(&[([0, Y, 0], WHITE_LAMP, 0)]);
+    // 15 at the lamp, a level a step; entering the amber pane takes 0, 2 and
+    // 8 more off red, green and blue.
+    assert_eq!(rgb(&world, [1, Y, 0]), [14, 14, 14]);
+    assert_eq!(rgb(&world, [2, Y, 0]), [13, 11, 5]);
+    assert_eq!(rgb(&world, [3, Y, 0]), [12, 10, 4], "amber light past the pane");
+    assert_no_seams(&world);
+}
+
+#[test]
+fn torchlight_through_amber_and_azure_comes_out_green_in_either_order() {
+    let mut orders = Vec::new();
+    for (first, second) in [(AMBER_PANE, AZURE_PANE), (AZURE_PANE, AMBER_PANE)] {
+        let mut world = World::new();
+        world.edit(&wall_with_windows(2, &[([2, Y, 0], first)]));
+        world.edit(&wall_with_windows(3, &[([3, Y, 0], second)]));
+        world.edit(&[([0, Y, 0], WHITE_LAMP, 0)]);
+        let [r, g, b] = rgb(&world, [4, Y, 0]);
+        assert!(g > r && g > b, "green leads past both panes: {:?}", [r, g, b]);
+        assert_no_seams(&world);
+        orders.push([r, g, b]);
+    }
+    // Levels taken off add up in any order: the same light either way.
+    assert_eq!(orders[0], orders[1]);
+}
+
+#[test]
+fn swapping_a_pane_for_another_colour_relights_like_a_fresh_flood() {
+    let mut world = World::new();
+    world.edit(&wall_with_windows(2, &[([2, Y, 0], AMBER_PANE)]));
+    world.edit(&[([0, Y, 0], WHITE_LAMP, 0)]);
+    world.edit(&[([2, Y, 0], AZURE_PANE, 0)]);
+    assert_eq!(rgb(&world, [3, Y, 0]), [4, 9, 12], "azure light past the pane");
+    assert_no_seams(&world);
+    world.edit(&[([2, Y, 0], AIR, 0)]);
+    assert_eq!(rgb(&world, [3, Y, 0]), [12, 12, 12]);
+    assert_no_seams(&world);
+}
+
+#[test]
+fn a_world_override_gives_a_block_its_filter_and_leaves_the_server_registry_alone() {
+    let base = registry();
+    let mut world_registry = base.clone();
+    world_registry
+        .apply_overrides(&[
+            crate::BlockOverride::new("stone").see_through().light_filter([1, 2, 3]),
+        ])
+        .expect("stone is registered");
+    let stone = world_registry.get_block_by_id(STONE);
+    assert!(stone.is_see_through && !stone.is_opaque && stone.is_transparent == [true; 6]);
+    assert_eq!(world_registry.light_pass_info(STONE).light_filter, [1, 2, 3]);
+    assert!(!world_registry.light_pass_info(STONE).is_opaque);
+    // The registry it was cloned from is the server's: unchanged.
+    assert!(base.get_block_by_id(STONE).is_opaque);
+    assert_eq!(base.light_pass_info(STONE).light_filter, [0, 0, 0]);
+    // The mesher's copy follows the override.
+    assert!(world_registry
+        .mesher_registry()
+        .get_block_by_id(STONE)
+        .is_some_and(|block| block.is_see_through));
+    // An unknown name changes nothing.
+    let mut untouched = base.clone();
+    assert!(untouched
+        .apply_overrides(&[crate::BlockOverride::new("No Such Block").see_through()])
+        .is_err());
+    assert!(untouched.get_block_by_id(STONE).is_opaque);
 }

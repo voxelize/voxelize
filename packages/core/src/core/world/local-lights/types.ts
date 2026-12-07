@@ -57,6 +57,18 @@ export interface LocalLightDescriptor {
   flicker?: FlickerProfile;
   /** Additive selection-score bias for gameplay-critical lights. */
   priorityBias?: number;
+  /**
+   * Experimental, not effective yet: with the world's
+   * `renderEffects.fixtureShadows` on (in no preset), this light's shadow
+   * maps start at `FIXTURE_SHADOW_NEAR` (0.2 block) instead of half a block
+   * out and its lookups take eight more taps, so its own cap and bars could
+   * occlude it. Measured on a lamp whose roof and base sit flush on its
+   * glowing core, it changes nothing: the anchor (the centroid of every
+   * dynamic-pattern variant's emissive faces) sits on the ground variant's
+   * roof, and flush caps would need an area light's penumbra. See the glass
+   * and light docs page. Needs `shadowPolicy: "shadowMap"`.
+   */
+  fixtureShadow?: boolean;
 }
 
 /**

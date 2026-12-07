@@ -32,6 +32,7 @@ import {
   Mesh,
   MeshBasicNodeMaterial,
   MeshStandardNodeMaterial,
+  NoBlending,
   Object3D,
   type PerspectiveCamera,
   Scene,
@@ -129,6 +130,21 @@ import {
 } from "./chunk-geometry-merge";
 import { ChunkIdReplacementReport } from "./chunk-id-replacements";
 import {
+  applyBlockOverrides,
+  BLOCK_OVERRIDES_INIT_KEY,
+  type BlockOverride,
+  blockOverridesKey,
+  readBlockOverrides,
+} from "./block-overrides";
+import {
+  applyDisplayBlockOverrides,
+  dimsTorchlight,
+  type DisplayBlocks,
+  displayRelightUpdates,
+  displayRimRemovals,
+  findDisplayVoxels,
+} from "./display-blocks";
+import {
   ChunkMaterial,
   SEE_THROUGH_ALPHA_TEST,
   SHARED_CUTOUT_CUBE_MATERIAL_KEY,
@@ -214,6 +230,25 @@ import {
   OrderIndependentTransparency,
 } from "./order-independent-transparency";
 import {
+  DEFAULT_GLASS_OPTICS,
+  GLASS,
+  type GlassOptics,
+  isVolumeGlass,
+  meanGlassTexel,
+  meanGlassTransmittance,
+} from "./shading/glass";
+import {
+  applyThicknessBlending,
+  applyTransmittanceBlending,
+} from "./shading/transmittance-blending";
+import {
+  applyFoliageVariant,
+  applySmoothWaterVariant,
+  DEFAULT_WORLD_RENDER_EFFECTS,
+  type WorldRenderEffects,
+} from "./render-effects";
+import type { TranslucentCasterSource } from "./csm-renderer";
+import {
   ChunkPipeline,
   MeshPipeline,
   describeChunkRequestHistory,
@@ -235,6 +270,7 @@ import {
   texelPlanOf,
   textureTexelClasses,
 } from "./see-through-texels";
+import { SEPARATOR_BIAS_KEY } from "./oit-covering";
 import { ShaderClock, windAt } from "./shader-clock";
 import { WATER_DEPTH_BIAS_BLOCKS } from "./shaders";
 import {
@@ -248,7 +284,7 @@ import {
   type ChunkUniforms,
 } from "./shading/chunk-uniforms";
 import { type SkyFogInputs, worldFogNode } from "./shading/sky-fog";
-import { placeholderTexture } from "./shading/uniforms";
+import { slotStandIn } from "./shading/uniforms";
 import { singlePassWhenOneFacing } from "./single-pass-sides";
 import { getSunDiscDirection, getVisibleDiscDirection, Sky } from "./sky";
 import { applySurfaceCoatFace } from "./surface-weather";
@@ -321,6 +357,7 @@ import { WorldOptions, defaultWorldClientOptions } from "./world-options";
 export * from "./biome-tint";
 export * from "./block";
 export * from "./block-animations";
+export * from "./block-overrides";
 export * from "./branch";
 export * from "./chunk";
 export * from "./chunk-materials";
@@ -347,6 +384,7 @@ export * from "./loader";
 export * from "./memory-pressure";
 export * from "./order-independent-transparency";
 export * from "./pipelines";
+export * from "./render-effects";
 export * from "./lone-cube-light";
 export * from "./quad-light";
 export * from "./registry";
@@ -1055,6 +1093,72 @@ export class World<T = any> extends Scene implements NetIntercept {
   >();
   /** The blocks drawn by each chunk material bucket; rebuilt on demand. */
   private bucketBlocks: Map<string, Block[]> | null = null;
+  /** Blocks declared glass, by name or id (`setBlockGlass`). */
+  private readonly glassDeclarations = new Map<string | number, GlassOptics>();
+
+  /**
+   * This world's changes to the server's blocks ({@link setBlockOverrides}):
+   * declared by a host that preloads the registry, or taken from the INIT.
+   */
+  private blockOverrides: BlockOverride[] = [];
+
+  /** The overrides the loaded registry carries, by content; null before load. */
+  private appliedBlockOverridesKey: string | null = null;
+
+  /**
+   * Changes the client draws over the server's blocks, applied after the
+   * world's own ({@link setDisplayBlockOverrides}).
+   */
+  private displayBlockOverrides: BlockOverride[] = [];
+  /** What the loaded registry's display overrides changed; null with none. */
+  private displayBlocks: DisplayBlocks | null = null;
+  /** By chunk name: the voxels holding a block a display override changed. */
+  private readonly displayVoxelsByChunk = new Map<string, Coords3[]>();
+  /** The optional effects on now (`setRenderEffects`). */
+  private renderEffectsState: WorldRenderEffects = {
+    ...DEFAULT_WORLD_RENDER_EFFECTS,
+  };
+  /** Each see-through material's translucent-caster fork, made on first cast. */
+  private readonly transmittanceForks = new WeakMap<Material, Material>();
+  /** Each see-through material's lattice caster (`latticeForkOf`). */
+  private readonly latticeForks = new WeakMap<Material, Material>();
+  /** Each glass material's fork for the camera's glass layer. */
+  private readonly glassLayerForks = new WeakMap<Material, Material>();
+  /** Each volume glass material's thickness fork (`volumeThicknessOf`). */
+  private readonly glassVolumeThicknessForks = new WeakMap<
+    Material,
+    Material
+  >();
+  /**
+   * See-through blocks declared glass that dim the light through them
+   * (`lightAttenuation` above 0, not standalone): they keep their own
+   * material (`hasCustomBlockMaterial`), not the shared cutouts, so their
+   * glass draws.
+   */
+  private readonly glassOwnMaterialIds = new Set<number>();
+  private readonly translucentCasters: TranslucentCasterSource = {
+    // The face casters draw every texel of a face (`castsMean`,
+    // `castsLattice`), so a see-through split's translucent child, which
+    // draws the same faces from the same buffers, would cast them twice.
+    materialFor: (object, material) =>
+      object.userData?.isSeeThroughLayer
+        ? null
+        : this.transmittanceForkOf(material),
+    latticeMaterialFor: (object, material) =>
+      object.userData?.isSeeThroughLayer ? null : this.latticeForkOf(material),
+    beginLattice: (frame) => {
+      const lighting = this.chunkRenderer.shaderLightingUniforms;
+      lighting.translucentLatticeOrigin.value.copy(frame.origin);
+      lighting.translucentLatticeSunward0.value.copy(frame.sunward[0]);
+      lighting.translucentLatticeAxisU0.value.copy(frame.axisU[0]);
+      lighting.translucentLatticeAxisV0.value.copy(frame.axisV[0]);
+      if (frame.sunward.length > 1) {
+        lighting.translucentLatticeSunward1.value.copy(frame.sunward[1]);
+        lighting.translucentLatticeAxisU1.value.copy(frame.axisU[1]);
+        lighting.translucentLatticeAxisV1.value.copy(frame.axisV[1]);
+      }
+    },
+  };
   private orderIndependentSort: {
     camera: Camera;
     sort: ReturnType<typeof TRANSPARENT_SORT>;
@@ -1157,7 +1261,7 @@ export class World<T = any> extends Scene implements NetIntercept {
       this.refractionSourceKey !== sourceKey
     ) {
       if (sceneColor.value === capture) {
-        sceneColor.value = placeholderTexture("color");
+        sceneColor.value = slotStandIn(sceneColor);
       }
       capture.dispose();
       capture = this.refractionCapture = makeSceneColorTexture(width, height);
@@ -1322,6 +1426,24 @@ export class World<T = any> extends Scene implements NetIntercept {
     }
     const classes: TexelClasses = { solid: false, translucent: false };
     for (const block of this.blocksInBucket(bucket)) {
+      // A glass block's clear texels draw as panes in the blended layer,
+      // while the effect is on (off, the block draws as it always did).
+      if (
+        this.orderIndependent &&
+        this.renderEffectsState.glass &&
+        this.glassOpticsOf(block)
+      ) {
+        classes.translucent = true;
+        // A glass bucket always splits (solid texels with the depth
+        // writers, translucent ones blended), whatever its texture holds:
+        // drawn as-is (one blended draw), in play its panes went missing
+        // from the sun's translucent layer, so smooth stained glass threw
+        // no coloured light; the split's translucent half casts. The solid
+        // half of a smooth pane draws nothing (its mean texel never
+        // reaches the solid cut), nor does that of a texture with no
+        // solid texel.
+        classes.solid = true;
+      }
       for (const face of everyFaceOf(block)) {
         if (isOwnTextureFace(face)) continue;
         mergeTexelClasses(classes, atlas.rangeTexelClasses(face.range, cuts));
@@ -1501,6 +1623,10 @@ export class World<T = any> extends Scene implements NetIntercept {
    * panes in view (`WaterDepthPass`) and then the scene.
    */
   renderFrame(renderer: Renderer, camera: Camera, target: RenderTarget | null) {
+    // The mean texels smooth surfaces draw, once per texture write.
+    if (this.meanTexelGeneration !== this.blockTextureGeneration) {
+      this.refreshMeanTexels();
+    }
     // The GPU terrain's culls for this view, before any pass opens. A cull
     // asked for by the first bucket to draw runs in the middle of that
     // pass: the renderer ends it, computes, and opens it again, and a pass
@@ -1592,6 +1718,502 @@ export class World<T = any> extends Scene implements NetIntercept {
   /** See {@link TransparentMediumSource.orderIndependentBandOf}. */
   orderIndependentBandOf(object: Object3D, material: Material | undefined) {
     return this.orderIndependent?.bandOf(object, material);
+  }
+
+  /**
+   * Declares this world's block overrides ({@link BlockOverride}) before the
+   * registry loads. The server sends a world's overrides in its INIT and a
+   * world that loads its registry from the INIT takes them from there, so
+   * only a host that preloads the registry ({@link preloadRegistry}) for a
+   * world with overrides declares them, the same list the server's world
+   * declares: a preloaded registry whose overrides differ from the INIT's
+   * cannot be used (the world emits `world-definition-changed` and throws,
+   * as for another registry).
+   *
+   * @example
+   * ```ts
+   * world.setBlockOverrides([
+   *   { name: "Ice", isSeeThrough: true, isOpaque: false, isTransparent: [true, true, true, true, true, true] },
+   * ]);
+   * await world.preloadRegistry(blocks, digest);
+   * ```
+   */
+  setBlockOverrides(overrides: readonly BlockOverride[]) {
+    if (this.isRegistryLoaded || this.registryPreload) {
+      throw new Error(
+        "Block overrides must be declared before the block registry loads.",
+      );
+    }
+    this.blockOverrides = [...overrides];
+  }
+
+  /** The block overrides the loaded registry carries. */
+  get appliedBlockOverrides(): readonly BlockOverride[] {
+    return this.appliedBlockOverridesKey === null ? [] : this.blockOverrides;
+  }
+
+  /**
+   * Declares changes the client draws over the server's blocks, before the
+   * registry loads: a look (ice you can see into, stained glass that colours
+   * the torchlight through it) that must not change what the server stores
+   * or lights for gameplay. Unlike {@link setBlockOverrides}, the server never
+   * applies them. The client's registry takes them after the world's own, so
+   * its materials and its mesh and light workers draw and light the changed
+   * blocks; a chunk arrives lit the server's way, so its changed blocks (and
+   * those of the loaded chunks round it, within the light's reach) are relit
+   * on arrival as if each had just turned from the server's block into the
+   * drawn one, and from then on the client's relight of every edit, its own
+   * and the server's alike, keeps that light. Needs the client to mesh every
+   * chunk (`clientOnlyMeshing`): a world drawn from the server's meshes draws
+   * the server's blocks.
+   *
+   * @example
+   * ```ts
+   * world.setDisplayBlockOverrides([
+   *   { name: "Ice", isSeeThrough: true, isOpaque: false, lightAttenuation: 2 },
+   * ]);
+   * ```
+   */
+  setDisplayBlockOverrides(overrides: readonly BlockOverride[]) {
+    if (this.isRegistryLoaded || this.registryPreload) {
+      throw new Error(
+        "Display block overrides must be declared before the block registry loads.",
+      );
+    }
+    this.displayBlockOverrides = [...overrides];
+  }
+
+  /** The display overrides the loaded registry carries. */
+  get appliedDisplayBlockOverrides(): readonly BlockOverride[] {
+    return this.displayBlocks === null ? [] : this.displayBlockOverrides;
+  }
+
+  /**
+   * Draws a see-through block as glass: while the blended layers accumulate
+   * ({@link WorldClientOptions.orderIndependentTransparency}), each face seen
+   * from the front refracts the scene behind it as a slab of the glass would,
+   * mirrors the sky by Fresnel, catches the sun, and filters what lies
+   * behind it by the hue of its coloured texels (`glassPane`). Its clear
+   * texels draw as panes too, where they were holes. `optics` scales the
+   * defaults (`DEFAULT_GLASS_OPTICS`); `null` turns the block back into an
+   * ordinary see-through block. Declared by name before the registry
+   * loads, it resolves as the block materials are made, so the warmup
+   * compiles the glass program; declared later, the block's materials are
+   * rebuilt then. Without the accumulation (the sorted pipeline) nothing
+   * changes. A block that is not see-through is left alone, and said so.
+   * The panes draw while `renderEffects.glass` is on ({@link setRenderEffects});
+   * that flag is experimental and in no quality preset.
+   *
+   * @example
+   * ```ts
+   * const world = new VOXELIZE.World({
+   *   orderIndependentTransparency: VOXELIZE.defaultOrderIndependentTransparencyOptions,
+   *   renderEffects: { glass: true }, // experimental: in no preset
+   * });
+   * world.setBlockGlass("Glass", {});
+   * world.setBlockGlass("Stained Pane", { tint: 1, refraction: 0.8 });
+   * ```
+   */
+  setBlockGlass(block: string | number, optics: Partial<GlassOptics> | null) {
+    if (optics) {
+      this.glassDeclarations.set(block, {
+        ...DEFAULT_GLASS_OPTICS,
+        ...optics,
+      });
+    } else {
+      this.glassDeclarations.delete(block);
+    }
+    if (this.isRegistryLoaded) this.applyGlassDeclarations();
+  }
+
+  /**
+   * The bright light in the sky as a camera lens sees it (a lens flare's
+   * input): the disc the sky draws (the sun by day, the moon by night, as
+   * `celestialDirection`), its colour, and how much of it reaches the eye as
+   * a beam: the direct share the weather lets through, squared daylight (so
+   * the moon barely flares), faded out as the disc sinks below the horizon.
+   * Writes into `into` and returns it.
+   *
+   * @example
+   * ```ts
+   * const lensFlare = new LensFlareEffect(camera); // @voxelize/postprocessing
+   * // Each frame, before the composer renders:
+   * world.getCelestialLight(lensFlare.light);
+   * ```
+   */
+  getCelestialLight<
+    T extends { direction: Vector3; color: Color; intensity: number },
+  >(into: T): T {
+    const lighting = this.chunkRenderer.shaderLightingUniforms;
+    const direction = lighting.celestialDirection.value as Vector3;
+    into.direction.copy(direction);
+    into.color.copy(lighting.sunColor.value as Color);
+    const daylight = Math.min(Math.max(lighting.sunlightIntensity.value, 0), 1);
+    const horizon = ThreeMathUtils.smoothstep(direction.y, -0.02, 0.08);
+    into.intensity =
+      Math.min(Math.max(lighting.directSunlight.value, 0), 1) *
+      daylight *
+      daylight *
+      horizon;
+    return into;
+  }
+
+  /** The optional rendering effects on now (see {@link setRenderEffects}). */
+  get renderEffects(): Readonly<WorldRenderEffects> {
+    return this.renderEffectsState;
+  }
+
+  /**
+   * Switches the world's optional rendering effects (`WorldRenderEffects`;
+   * `WORLD_QUALITY_PRESETS` groups them by quality). Takes effect from the
+   * next frame. Each is a uniform the chunk shading branches on, so no
+   * chunk program is rebuilt; what a switch can build is what then draws in
+   * a new way, once: the glass blocks' blended pane layer when `glass` turns
+   * on, and the see-through materials' caster forks (and the layer's maps,
+   * made or freed here) when `translucentShadows` first does. Apply a new
+   * quality at a pause, such as a settings screen, not mid-play.
+   *
+   * @example
+   * ```ts
+   * world.setRenderEffects(VOXELIZE.WORLD_QUALITY_PRESETS.high);
+   * world.setRenderEffects({ translucentShadows: false });
+   * ```
+   */
+  setRenderEffects(effects: Partial<WorldRenderEffects>) {
+    const wasGlass = this.renderEffectsState.glass;
+    this.renderEffectsState = { ...this.renderEffectsState, ...effects };
+    const { glass, translucentShadows } = this.renderEffectsState;
+    // Smooth water is a program of its own on the fluid materials, built
+    // when first switched on, never while off.
+    applySmoothWaterVariant(
+      this.chunkRenderer.materials.values() as Iterable<{
+        isSmoothWater?: boolean;
+        kind?: string;
+        setVariant?: (options: { smoothWater: boolean }) => void;
+      }>,
+      this.renderEffectsState.smoothWater === true,
+    );
+    this.meanTexelGeneration = -1;
+    // Translucent leaves are a program of their own on the shared cutout
+    // materials: built when first switched on, never while off.
+    applyFoliageVariant(
+      this.chunkRenderer.materials.values() as Iterable<{
+        isFoliage?: boolean;
+        kind?: string;
+        setVariant?: (options: { foliage: boolean }) => void;
+      }>,
+      this.renderEffectsState.foliage === true,
+    );
+    if (glass !== wasGlass && this.glassDeclarations.size > 0) {
+      // A glass bucket draws a blended layer only while panes are on.
+      this.bucketTexelClasses.clear();
+      this.seeThroughPlanGeneration = -1;
+    }
+    this.chunkRenderer.uniforms.glassPanes.value = glass ? 1 : 0;
+    this.chunkRenderer.uniforms.glassDepth.value =
+      glass && this.renderEffectsState.glassDepth === true ? 1 : 0;
+    this.localLights.shadows.setFixtureShadows(
+      this.renderEffectsState.fixtureShadows === true,
+    );
+    this.chunkRenderer.shaderLightingUniforms.translucentShadowStrength.value =
+      translucentShadows && this.csmRenderer ? 1 : 0;
+    this.csmRenderer?.setTranslucentCasters(
+      translucentShadows ? this.translucentCasters : null,
+    );
+  }
+
+  /**
+   * What a see-through chunk material casts into the sun's translucent
+   * layer with: a fork of it that writes the light its texels let through
+   * (`ChunkMaterialOptions.transmittance`). Null for everything else.
+   */
+  private transmittanceForkOf(material: Material): Material | null {
+    if (!isChunkMaterial(material) || material.kind !== "seeThrough") {
+      return null;
+    }
+    let fork = this.transmittanceForks.get(material) as
+      | ChunkMaterial
+      | undefined;
+    if (!fork) {
+      fork = material.fork();
+      // Each face casts its texture's mean transmittance over the whole
+      // face, not its texels (`castsMean`): a stained pane's lattice cast
+      // texel by texel aliased in the half-resolution layer and crawled as
+      // the sun moved. Its texels come back by the lattice half
+      // (`latticeForkOf`), looked up per receiver at the texture's own
+      // resolution.
+      fork.setVariant({ transmittance: true, glass: false, castsMean: true });
+      fork.name = `${material.name || "see-through"} (transmittance)`;
+      // Stacked casters multiply (a yellow pane behind a blue one lets
+      // green through); the layer keeps the nearest caster's depth.
+      applyTransmittanceBlending(fork);
+      this.transmittanceForks.set(material, fork);
+    }
+    return fork;
+  }
+
+  /**
+   * What a see-through chunk material writes into the sun's layer's lattice
+   * half with (`ChunkMaterialOptions.castsLattice`): its face's plane, atlas
+   * cell and mean, opaque writes on the layer's depth, so the face nearest
+   * the sun holds each texel. Null for everything else.
+   */
+  private latticeForkOf(material: Material): Material | null {
+    if (!isChunkMaterial(material) || material.kind !== "seeThrough") {
+      return null;
+    }
+    let fork = this.latticeForks.get(material) as ChunkMaterial | undefined;
+    if (!fork) {
+      fork = material.fork();
+      fork.setVariant({
+        transmittance: true,
+        glass: false,
+        castsMean: false,
+        castsLattice: true,
+      });
+      fork.name = `${material.name || "see-through"} (lattice)`;
+      fork.transparent = false;
+      fork.blending = NoBlending;
+      fork.depthTest = true;
+      fork.depthWrite = true;
+      fork.colorWrite = true;
+      fork.side = DoubleSide;
+      this.latticeForks.set(material, fork);
+    }
+    return fork;
+  }
+
+  /**
+   * A volume glass material's thickness fork (`GlassOptics.volume`): each
+   * face's signed view depth added into the glass layer's alpha, for the
+   * order-independent transparency's volume pass. Null for anything else,
+   * and while glass is off.
+   */
+  private glassVolumeThicknessForkOf(material: Material): Material | null {
+    if (!this.renderEffectsState.glass) return null;
+    if (!isChunkMaterial(material) || !material.isGlass) return null;
+    if (material.glassOpticsB.z <= 0) return null;
+    let fork = this.glassVolumeThicknessForks.get(material) as
+      | ChunkMaterial
+      | undefined;
+    if (!fork) {
+      fork = material.fork();
+      fork.setVariant({ thickness: true, glass: false });
+      fork.name = `${material.name || "glass"} (volume thickness)`;
+      applyThicknessBlending(fork);
+      this.glassVolumeThicknessForks.set(material, fork);
+    }
+    return fork;
+  }
+
+  /**
+   * What a pane draws into the accumulation's glass layer with (the camera's
+   * counterpart of {@link transmittanceForkOf}): a fork of a glass block's
+   * blended material that multiplies what its texels let through into the
+   * pixel, on the scene's depth. Null for anything but glass drawn as panes.
+   */
+  private glassLayerForkOf(material: Material): Material | null {
+    if (!this.renderEffectsState.glass) return null;
+    if (!isChunkMaterial(material) || !material.isGlass) return null;
+    // A solid's own faces take no share of the layer: its path through it
+    // sets what it lets through. A pane's per-face product over a column of
+    // clear ice (its front and back faces at its art's opacity) dimmed the
+    // sky behind it to a dark navy.
+    if (material.glassOpticsB.z > 0) return null;
+    let fork = this.glassLayerForks.get(material) as ChunkMaterial | undefined;
+    if (!fork) {
+      fork = material.fork();
+      fork.setVariant({ transmittance: true, glass: false });
+      fork.name = `${material.name || "glass"} (glass layer)`;
+      applyTransmittanceBlending(fork, {
+        isDepthTested: true,
+        keepsAlpha: true,
+      });
+      this.glassLayerForks.set(material, fork);
+    }
+    return fork;
+  }
+
+  /** The texture generation the smooth surfaces' mean texels were read at. */
+  private meanTexelGeneration = -1;
+
+  /**
+   * Writes the mean texel (`ChunkMaterial.meanTexel`) of every surface that
+   * draws one: a smooth glass pane (`GlassOptics.smooth`, while `glass` is
+   * on) and the water (while `smoothWater` is on), read from their atlas
+   * slots once per texture write. Nothing is read while neither is on.
+   */
+  private refreshMeanTexels() {
+    this.meanTexelGeneration = this.blockTextureGeneration;
+    const { glass, smoothWater, translucentShadows } = this.renderEffectsState;
+    if (!glass && !smoothWater && !translucentShadows) return;
+    const atlas = this.chunkRenderer.materials.get(SHARED_OPAQUE_MATERIAL_KEY)
+      ?.map as AtlasTexture | undefined;
+    if (!atlas) return;
+    const solid = this.seeThroughTexels?.cuts.solid ?? GLASS.solidAlpha;
+    // Which materials draw from this atlas: the sun's lattice names its
+    // cells (a caster's) and reads them back (a receiver's).
+    if (translucentShadows) {
+      for (const material of this.chunkRenderer.materials.values()) {
+        if (!isChunkMaterial(material)) continue;
+        material.latticeAtlas.value = material.map === atlas ? 1 : 0;
+      }
+    }
+    for (const block of this.registry.blocksById.values()) {
+      const optics = glass ? this.glassOpticsOf(block) : null;
+      const isSmoothGlass = !!optics && optics.smooth > 0.5;
+      const isSmoothWater = smoothWater && block.isFluid;
+      // The sun's translucent caster draws every see-through face's mean
+      // (`castsMean`), so each see-through block needs it while it is on.
+      const isCaster =
+        !!translucentShadows && block.isSeeThrough && !block.isFluid;
+      if (!isSmoothGlass && !isSmoothWater && !isCaster) continue;
+      const material = this.chunkRenderer.materials.get(`${block.id}`);
+      if (!isChunkMaterial(material)) continue;
+      const hole = Math.max(material.alphaTest, 1 / 255);
+      // A connected block (joined glass) draws its faces as their frame
+      // alone, in thin quads: it casts as it did, its holes left out of its
+      // mean and out of the layer, and stays out of the lattice lookup (a
+      // frame line a texel wide is too thin for the lattice half to hold
+      // whole; looked up there, a joined wall's outline cast in dashes).
+      const isFramed =
+        (block as { connected?: unknown }).connected !== undefined &&
+        (block as { connected?: unknown }).connected !== null;
+      const sum = [0, 0, 0, 0];
+      const through = [0, 0, 0];
+      let faces = 0;
+      let castFaces = 0;
+      let isUnpainted = false;
+      for (const face of everyFaceOf(block)) {
+        if (isOwnTextureFace(face)) continue;
+        const pixels = atlas.readRangePixels(face.range);
+        if (!pixels) {
+          isUnpainted = true;
+          continue;
+        }
+        if (isSmoothGlass || isSmoothWater) {
+          const mean = meanGlassTexel(pixels, hole, solid);
+          if (mean) {
+            for (let c = 0; c < 4; c++) sum[c] += mean[c];
+            faces++;
+          }
+        }
+        if (isCaster) {
+          const mean = meanGlassTransmittance(pixels, hole, !isFramed);
+          if (mean) {
+            for (let c = 0; c < 3; c++) through[c] += mean[c];
+            castFaces++;
+          }
+        }
+      }
+      // Unpainted yet: the next texture write reads it again. (A block whose
+      // faces all own their textures has no atlas texels to read: it keeps
+      // its defaults instead of being read again every frame.)
+      if (isUnpainted) this.meanTexelGeneration = -1;
+      if (faces > 0) {
+        material.meanTexel.set(
+          sum[0] / faces,
+          sum[1] / faces,
+          sum[2] / faces,
+          sum[3] / faces,
+        );
+      }
+      if (castFaces > 0) {
+        material.meanTransmittance.set(
+          through[0] / castFaces,
+          through[1] / castFaces,
+          through[2] / castFaces,
+          isFramed ? 0 : 1,
+        );
+      }
+    }
+  }
+
+  /** The optics a block draws with, when it was declared glass. */
+  glassOpticsOf(block: Block): GlassOptics | null {
+    return (
+      this.glassDeclarations.get(block.id) ??
+      this.glassDeclarations.get(block.name) ??
+      null
+    );
+  }
+
+  /**
+   * Points every see-through block material at its glass declaration (or
+   * away from one). A material whose program changes rebuilds on its next
+   * draw; before the warmup, that is its first.
+   */
+  private applyGlassDeclarations() {
+    // Smooth water is a program of its own on the fluid materials, built
+    // when first switched on, never while off.
+    applySmoothWaterVariant(
+      this.chunkRenderer.materials.values() as Iterable<{
+        isSmoothWater?: boolean;
+        kind?: string;
+        setVariant?: (options: { smoothWater: boolean }) => void;
+      }>,
+      this.renderEffectsState.smoothWater === true,
+    );
+    this.meanTexelGeneration = -1;
+    // The cutouts' foliage program follows `renderEffects.foliage` from the
+    // moment the materials exist.
+    applyFoliageVariant(
+      this.chunkRenderer.materials.values() as Iterable<{
+        isFoliage?: boolean;
+        kind?: string;
+        setVariant?: (options: { foliage: boolean }) => void;
+      }>,
+      this.renderEffectsState.foliage === true,
+    );
+    if (!this.orderIndependent) return;
+    const materials = this.chunkRenderer.materials;
+    for (const block of this.registry.blocksById.values()) {
+      const optics = this.glassOpticsOf(block);
+      const material = materials.get(`${block.id}`);
+      if (!isChunkMaterial(material)) continue;
+      if (optics && (!block.isSeeThrough || material.kind !== "seeThrough")) {
+        console.warn(
+          `[glass] "${block.name}" is not drawn as a see-through block; it stays as it is`,
+        );
+        continue;
+      }
+      // A see-through block that dims the light through it draws, declared
+      // glass, with its own material: a pane (no depth written, light
+      // through it cast by the sun's translucent layer, not as a solid
+      // shadow). Its dimming stays what the light floods with. One that
+      // stands alone (as leaves do) draws with the shared cutouts: declared
+      // glass, it would silently draw as before, so it is said.
+      const dimsAsPane =
+        !!optics &&
+        block.isSeeThrough &&
+        !block.isFluid &&
+        !block.transparentStandalone &&
+        block.lightAttenuation > 0;
+      if (dimsAsPane) this.glassOwnMaterialIds.add(block.id);
+      else this.glassOwnMaterialIds.delete(block.id);
+      if (
+        optics &&
+        !this.hasCustomBlockMaterial(block.id) &&
+        sharedCutoutMaterialKeyFor(block) !== null
+      ) {
+        console.warn(
+          `[glass] "${block.name}" draws with the shared cutouts (transparentStandalone), not as glass; it stays as it is`,
+        );
+        continue;
+      }
+      const isGlass = optics !== null;
+      if (optics) material.setGlassOptics(optics);
+      applyPaneDrawing(material, {
+        dimsAsPane,
+        isVolume: isVolumeGlass(optics),
+      });
+      if (material.isGlass !== isGlass) {
+        material.setVariant({ glass: isGlass });
+        // A glass bucket always draws a blended layer (its clear texels).
+        this.bucketTexelClasses.delete(`${block.id}`);
+        this.seeThroughPlanGeneration = -1;
+      }
+    }
   }
 
   /**
@@ -5744,7 +6366,9 @@ export class World<T = any> extends Scene implements NetIntercept {
   }
 
   hasCustomBlockMaterial = (id: number) => {
-    return this.customMaterialBlockIds.has(id);
+    return (
+      this.customMaterialBlockIds.has(id) || this.glassOwnMaterialIds.has(id)
+    );
   };
 
   /**
@@ -5951,6 +6575,7 @@ export class World<T = any> extends Scene implements NetIntercept {
       this.chunkPositionUnits = positionUnitsPerBlock(this.options);
       this.loadBlockRegistry(blocks);
       await loadChunkMaterials(this);
+      this.applyGlassDeclarations();
       this.postRegistryToWorkers();
       this.preloadedRegistry = {
         digest,
@@ -5999,6 +6624,24 @@ export class World<T = any> extends Scene implements NetIntercept {
     });
     throw new Error(
       `The INIT names block registry ${next}, not the ${preloaded.digest} preloaded`,
+    );
+  }
+
+  /**
+   * A preloaded registry was loaded with the overrides the host declared;
+   * the INIT names the world's. Different lists cannot be mixed: the
+   * materials and the workers already hold the declared blocks.
+   */
+  private claimPreloadedBlockOverrides(serverOverrides: BlockOverride[]) {
+    const previous = this.appliedBlockOverridesKey ?? blockOverridesKey([]);
+    const next = blockOverridesKey(serverOverrides);
+    if (previous === next) return;
+    this.emitChunkEvent("world-definition-changed", {
+      previous: `block-overrides:${previous}`,
+      next: `block-overrides:${next}`,
+    });
+    throw new Error(
+      "The INIT names block overrides the preloaded registry was not loaded with; declare the world's list with setBlockOverrides before preloadRegistry",
     );
   }
 
@@ -6094,6 +6737,45 @@ export class World<T = any> extends Scene implements NetIntercept {
       this.registry.nameMap.set(lowerName, id);
       this.registry.idMap.set(id, lowerName);
     });
+
+    // The world's own changes to the server's blocks, on copies (the
+    // objects above may be shared with a preloaded or cached registry).
+    if (this.blockOverrides.length > 0) {
+      const { unknown } = applyBlockOverrides(
+        this.registry,
+        this.blockOverrides,
+      );
+      if (unknown.length > 0) {
+        console.warn(
+          `[block overrides] no block named ${unknown.map((name) => `"${name}"`).join(", ")}; left out`,
+        );
+      }
+    }
+    this.appliedBlockOverridesKey = blockOverridesKey(this.blockOverrides);
+
+    // The client's looks over the server's blocks, after the world's own.
+    this.displayBlocks = null;
+    this.displayVoxelsByChunk.clear();
+    if (this.displayBlockOverrides.length > 0) {
+      if (!this.options.clientOnlyMeshing) {
+        console.warn(
+          "[display overrides] this world is drawn from the server's meshes: its blocks stay the server's",
+        );
+      } else {
+        const displayBlocks = applyDisplayBlockOverrides(
+          this.registry,
+          this.displayBlockOverrides,
+        );
+        if (displayBlocks.unknown.length > 0) {
+          console.warn(
+            `[display overrides] no block named ${displayBlocks.unknown.map((name) => `"${name}"`).join(", ")}; left out`,
+          );
+        }
+        if (displayBlocks.serverBlocks.size > 0) {
+          this.displayBlocks = displayBlocks;
+        }
+      }
+    }
   }
 
   /**
@@ -6134,8 +6816,24 @@ export class World<T = any> extends Scene implements NetIntercept {
 
     // Loading the block registry, unless it was preloaded from the very
     // registry this INIT names (see preloadRegistry).
+    const serverOverrides = readBlockOverrides(extra[BLOCK_OVERRIDES_INIT_KEY]);
     const preloaded = this.claimPreloadedRegistry(blocks, extra);
-    if (!preloaded) this.loadBlockRegistry(blocks);
+    if (preloaded) {
+      this.claimPreloadedBlockOverrides(serverOverrides);
+    } else {
+      // The server's list is the world's: a remesh here must match its mesh.
+      if (
+        this.blockOverrides.length > 0 &&
+        blockOverridesKey(this.blockOverrides) !==
+          blockOverridesKey(serverOverrides)
+      ) {
+        console.warn(
+          "[block overrides] the declared overrides differ from the server's; the server's apply",
+        );
+      }
+      this.blockOverrides = serverOverrides;
+      this.loadBlockRegistry(blocks);
+    }
 
     // Loading the options
     this.options = {
@@ -6175,6 +6873,7 @@ export class World<T = any> extends Scene implements NetIntercept {
       this.requantizePreloadedMaterials(preloaded.positionUnits);
     } else {
       await loadChunkMaterials(this);
+      this.applyGlassDeclarations();
       this.postRegistryToWorkers();
     }
 
@@ -7136,6 +7835,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     } = this.options;
 
     const heldUpdates: UpdateProtocol[] = [];
+    const arrived: Coords2[] = [];
 
     const triggerInitListener = (chunk: Chunk) => {
       const listeners = this.chunkInitializeListeners.get(chunk.name);
@@ -7171,6 +7871,7 @@ export class World<T = any> extends Scene implements NetIntercept {
       chunk.isDirty = false;
 
       this.chunkPipeline.markLoaded([x, z], chunk);
+      arrived.push([x, z]);
       this.sectionVisibility?.addChunk(x, z);
       this.localLights.handleChunkLoaded(x, z, chunk);
 
@@ -7205,6 +7906,129 @@ export class World<T = any> extends Scene implements NetIntercept {
     // neighbours landed alongside it; ingest compares against the voxel it
     // finds, so one the snapshot already carries changes nothing.
     if (heldUpdates.length > 0) this.ingestServerUpdates(heldUpdates);
+
+    this.relightDisplayBlocks(arrived);
+  }
+
+  /**
+   * The display overrides' light (`setDisplayBlockOverrides`) for chunks
+   * that just arrived lit the server's way: each of their changed blocks,
+   * and each changed block of a loaded chunk round them close enough for
+   * its light to cross into them, relit as if it had just turned from the
+   * server's block into the drawn one. Relighting a block already relit
+   * takes its light away and floods it back the same; where the drawn
+   * block lets less torchlight through than the server's, the arrived
+   * chunk's rim near it loses the server's brighter light first
+   * (`displayRimRemovals`).
+   */
+  private relightDisplayBlocks(arrived: Coords2[]) {
+    const displayBlocks = this.displayBlocks;
+    if (displayBlocks === null || arrived.length === 0) return;
+    const { chunkSize, maxHeight, maxLightLevel } = this.options;
+
+    const voxels: Coords3[] = [];
+    const taken = new Set<string>();
+    const take = (voxel: Coords3) => {
+      const key = ChunkUtils.getVoxelName(voxel);
+      if (taken.has(key)) return;
+      taken.add(key);
+      voxels.push(voxel);
+    };
+
+    for (const [cx, cz] of arrived) {
+      const chunk = this.getChunkByCoords(cx, cz);
+      if (!chunk) continue;
+      const own = findDisplayVoxels(
+        chunk.voxels.data,
+        chunkSize,
+        maxHeight,
+        chunk.min,
+        displayBlocks.ids,
+      );
+      this.displayVoxelsByChunk.set(chunk.name, own);
+      own.forEach(take);
+    }
+    const arrivedNames = new Set(
+      arrived.map((coords) => ChunkUtils.getChunkName(coords)),
+    );
+    const rim = {
+      red: [] as Coords3[],
+      green: [] as Coords3[],
+      blue: [] as Coords3[],
+    };
+    const rimTaken = new Set<string>();
+    for (const [cx, cz] of arrived) {
+      const minX = cx * chunkSize - maxLightLevel;
+      const maxX = (cx + 1) * chunkSize - 1 + maxLightLevel;
+      const minZ = cz * chunkSize - maxLightLevel;
+      const maxZ = (cz + 1) * chunkSize - 1 + maxLightLevel;
+      const chunkMin: Coords3 = [cx * chunkSize, 0, cz * chunkSize];
+      const chunkMax: Coords3 = [
+        (cx + 1) * chunkSize - 1,
+        maxHeight - 1,
+        (cz + 1) * chunkSize - 1,
+      ];
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dz = -1; dz <= 1; dz++) {
+          if (dx === 0 && dz === 0) continue;
+          const name = ChunkUtils.getChunkName([cx + dx, cz + dz]);
+          // A neighbour that arrived in this batch holds the server's light
+          // too: relit with its own blocks above, nothing stale to clear.
+          const isRelit = !arrivedNames.has(name);
+          const near = this.displayVoxelsByChunk.get(name);
+          if (!near) continue;
+          for (const voxel of near) {
+            const [vx, vy, vz] = voxel;
+            if (vx < minX || vx > maxX || vz < minZ || vz > maxZ) continue;
+            take(voxel);
+            if (!isRelit) continue;
+            const id = this.getVoxelAt(vx, vy, vz);
+            const server = displayBlocks.serverBlocks.get(id);
+            const drawn = this.getBlockAt(vx, vy, vz);
+            if (!server || !drawn || !dimsTorchlight(server, drawn)) continue;
+            const removals = displayRimRemovals(
+              this,
+              voxel,
+              chunkMin,
+              chunkMax,
+              maxLightLevel,
+            );
+            for (const color of ["red", "green", "blue"] as const) {
+              for (const at of removals[color]) {
+                const key = `${color}:${ChunkUtils.getVoxelName(at)}`;
+                if (rimTaken.has(key)) continue;
+                rimTaken.add(key);
+                rim[color].push(at);
+              }
+            }
+          }
+        }
+      }
+    }
+    if (voxels.length === 0) return;
+
+    const updates = displayRelightUpdates(
+      this,
+      voxels,
+      displayBlocks.serverBlocks,
+    );
+    if (updates.length === 0) return;
+    const lightOps = analyzeLightOperations(this, updates);
+    lightOps.removals.red.push(...rim.red);
+    lightOps.removals.green.push(...rim.green);
+    lightOps.removals.blue.push(...rim.blue);
+    if (rim.red.length + rim.green.length + rim.blue.length > 0) {
+      lightOps.hasOperations = true;
+    }
+    if (!lightOps.hasOperations) return;
+    if (this.options.useLightWorkers) {
+      this.accumulatedLightOps = this.accumulatedLightOps
+        ? mergeLightOperations(this.accumulatedLightOps, lightOps)
+        : lightOps;
+      this.flushAccumulatedLightOps();
+    } else {
+      this.executeLightOperationsSyncAll(lightOps);
+    }
   }
 
   /**
@@ -7264,6 +8088,7 @@ export class World<T = any> extends Scene implements NetIntercept {
         this.borderSwapHold.dropChunk(x, z);
         this.chunkDetailFloor.delete(name);
         this.culledChunks.delete(name);
+        this.displayVoxelsByChunk.delete(name);
         toRemove.push(name);
         deleted.push(chunk.coords);
       }
@@ -7656,6 +8481,15 @@ export class World<T = any> extends Scene implements NetIntercept {
       if (csmUniforms.uShadowMaps[2]) {
         this.chunkRenderer.shaderLightingUniforms.shadowMap2.value =
           csmUniforms.uShadowMaps[2];
+      }
+      if (this.renderEffectsState.translucentShadows) {
+        const lighting = this.chunkRenderer.shaderLightingUniforms;
+        const layer = this.csmRenderer.getTranslucentMap();
+        if (layer) {
+          lighting.translucentShadowAtlas.value = layer.atlas;
+          lighting.translucentShadowLayers.value = layer.layers;
+          lighting.translucentLatticeOn.value = layer.hasLattice ? 1 : 0;
+        }
       }
 
       this.chunkRenderer.shaderLightingUniforms.shadowMatrix0.value.copy(
@@ -9026,6 +9860,23 @@ export class World<T = any> extends Scene implements NetIntercept {
         // Water refracts what lies beyond it: glass, particles and farther
         // water behind its nearest face join the scene it reads before it
         // draws.
+        // Glass behind glass multiplies (yellow over blue shows green):
+        // the panes' forks draw a per-pixel product the panes then read.
+        transmittanceOf: (material) => this.glassLayerForkOf(material),
+        onTransmittance: (layer) => {
+          const uniforms = this.chunkRenderer.uniforms;
+          // With no layer this frame, the slot's own stand-in: never a
+          // texture another slot holds (`textureSlot`).
+          uniforms.glassLayer.value = layer ?? slotStandIn(uniforms.glassLayer);
+          uniforms.glassLayerReady.value = layer ? 1 : 0;
+        },
+        // A solid drawn as glass (ice): its faces' signed depths add up,
+        // in the glass layer's alpha, to the view's path through it.
+        volumeThicknessOf: (material) =>
+          this.glassVolumeThicknessForkOf(material),
+        onVolumeThickness: (isDrawn) => {
+          this.chunkRenderer.uniforms.glassVolumeReady.value = isDrawn ? 1 : 0;
+        },
         separator: {
           depth: () => this.waterDepth.depthTexture,
           bias: WATER_DEPTH_BIAS_BLOCKS,
@@ -9151,6 +10002,9 @@ export class World<T = any> extends Scene implements NetIntercept {
       this.localLights.options.csmNearCascadeUnits,
       this.localLights.options.csmFarCascadeUnits,
     );
+    // The optional effects the host asked for (glass panes, translucent
+    // shadows), once the cascades they ride exist.
+    this.setRenderEffects(this.options.renderEffects ?? {});
 
     const chunkUniforms = this.chunkRenderer.uniforms;
     for (const [key, value] of Object.entries(
@@ -9434,6 +10288,18 @@ export class World<T = any> extends Scene implements NetIntercept {
     } finally {
       // Outside a slice every mark goes through.
       this.sliceTrackedSections = null;
+    }
+    // A changed block placed by an edit is relit with its chunk's when a
+    // neighbour arrives (`relightDisplayBlocks`).
+    const displayIds = this.displayBlocks?.ids;
+    if (displayIds) {
+      for (const { voxel, newId } of processedUpdates) {
+        if (displayIds[newId & 0xffff] === 0) continue;
+        const name = ChunkUtils.getChunkName(
+          ChunkUtils.mapVoxelToChunk(voxel, this.options.chunkSize),
+        );
+        this.displayVoxelsByChunk.get(name)?.push(voxel);
+      }
     }
     const lightOps = analyzeLightOperations(this, processedUpdates);
     this.blockUpdatesApplied += processedUpdates.length;
@@ -11167,4 +12033,57 @@ export class World<T = any> extends Scene implements NetIntercept {
       );
     }
   }
+}
+
+type PaneDefaults = {
+  depthWrite: boolean;
+  skipShadow: boolean;
+  side: Material["side"];
+};
+
+/**
+ * How a block's own material draws as glass (`applyGlassDeclarations`). A
+ * block that dims the light through it was made a cutout (its depth
+ * written, a solid shadow cast); declared glass it draws as a pane: no
+ * depth written (the accumulation blends it), and the sun's translucent
+ * layer casts its light, so it is left out of the solid shadows. A volume
+ * (`GlassOptics.volume`) draws its front faces only: its back faces end the
+ * view's path through it (the volume pass) and are never drawn as faces.
+ * What the material was made with comes back once neither holds.
+ */
+function applyPaneDrawing(
+  material: ChunkMaterial,
+  { dimsAsPane, isVolume }: { dimsAsPane: boolean; isVolume: boolean },
+) {
+  const userData = material.userData as {
+    paneDefaults?: PaneDefaults;
+    skipShadow?: boolean;
+  };
+  const defaults = (userData.paneDefaults ??= {
+    depthWrite: material.depthWrite,
+    skipShadow: userData.skipShadow === true,
+    side: material.side,
+  });
+  const depthWrite = dimsAsPane ? false : defaults.depthWrite;
+  const skipShadow = dimsAsPane ? true : defaults.skipShadow;
+  const side = isVolume ? FrontSide : defaults.side;
+  // A solid's face at the waterline lies under the surface by less than the
+  // pass's margin: it draws with what lies behind the water, where the
+  // water's refraction finds it (`SEPARATOR_BIAS_KEY`).
+  const separatorBias = isVolume ? -WATER_DEPTH_BIAS_BLOCKS : undefined;
+  const bias = material.userData as Record<string, unknown>;
+  if (
+    material.depthWrite === depthWrite &&
+    userData.skipShadow === skipShadow &&
+    material.side === side &&
+    bias[SEPARATOR_BIAS_KEY] === separatorBias
+  ) {
+    return;
+  }
+  material.depthWrite = depthWrite;
+  userData.skipShadow = skipShadow;
+  material.side = side;
+  if (separatorBias === undefined) delete bias[SEPARATOR_BIAS_KEY];
+  else bias[SEPARATOR_BIAS_KEY] = separatorBias;
+  material.needsUpdate = true;
 }

@@ -4,12 +4,14 @@ import type { Coords3 } from "../../types";
 import { BlockUtils, ChunkUtils, LightColor } from "../../utils";
 
 import { Block, BlockRotation } from "./block";
+import { displayRelightUpdates, displayRimRemovals } from "./display-blocks";
 import {
   analyzeLightOperations,
   buildLightJobs,
   floodLight,
   groupLightJobs,
   LightJobGroup,
+  LightNode,
   LightWorkerResult,
   mergeSingleColorResult,
   packLightSeeds,
@@ -37,6 +39,14 @@ const TORCH = 2;
 const DIM_LAMP = 3;
 const SWITCH_LAMP = 4;
 const WARM_LAMP = 5;
+const AMBER_PANE = 7;
+const AZURE_PANE = 8;
+const WHITE_LAMP = 9;
+/** Ice as the server has it (opaque, as main's), and as a client draws it. */
+const SERVER_ICE = 10;
+const ICE = 11;
+/** The amber pane as the server has it: no filter, plain glass to light. */
+const SERVER_AMBER = 12;
 
 const TORCH_LEVEL = 15;
 const DIM_LEVEL = 6;
@@ -131,6 +141,18 @@ const BLOCKS: Block[] = [
   lamp(DIM_LAMP, "Dim Lamp", DIM_LEVEL, DIM_LEVEL, DIM_LEVEL),
   switchLamp(),
   lamp(WARM_LAMP, "Warm Lamp", 12, 7, 2),
+  // Stained panes that take levels off red, green and blue (lightFilter),
+  // as the server's `lights_tests.rs` declares them.
+  block(AMBER_PANE, "Amber Pane", { lightFilter: [0, 2, 8] }),
+  block(AZURE_PANE, "Azure Pane", { lightFilter: [8, 3, 0] }),
+  lamp(WHITE_LAMP, "White Lamp", 15, 15, 15),
+  block(SERVER_ICE, "Server Ice", {
+    isOpaque: true,
+    isTransparent: [false, false, false, false, false, false],
+  }),
+  // A client's display override of it: see-through, taking 2 levels off.
+  block(ICE, "Ice", { lightAttenuation: 2 }),
+  block(SERVER_AMBER, "Server Amber Pane"),
 ];
 
 const registry = new Registry();
@@ -258,7 +280,49 @@ class ClientWorld implements VoxelLightVolume {
 
   /** One batch through the light workers, as World.processLightUpdates runs it. */
   edit(edits: { voxel: Coords3; id: number; stage?: number }[]) {
-    const ops = analyzeLightOperations(this, this.write(edits));
+    this.relight(this.write(edits));
+  }
+
+  /** Writes a block with no relight: the voxel data a chunk arrives with. */
+  place(voxel: Coords3, id: number) {
+    const [x, y, z] = voxel;
+    this.chunkAt(x, z)!.setVoxel(x, y, z, id);
+  }
+
+  /**
+   * Turns every `from` voxel into `to` with no relight: a client drawing its
+   * own block over the server's (the same voxel, the registry's other
+   * definition of it), its light still the server's.
+   */
+  swap(from: number, to: number): Coords3[] {
+    const swapped: Coords3[] = [];
+    this.forEachVoxel((x, y, z) => {
+      if (this.getVoxelAt(x, y, z) !== from) return;
+      this.place([x, y, z], to);
+      swapped.push([x, y, z]);
+    });
+    return swapped;
+  }
+
+  /** Analysed updates through the light workers, as World runs a batch. */
+  relight(
+    updates: ProcessedUpdate[],
+    removals: { red: Coords3[]; green: Coords3[]; blue: Coords3[] } = {
+      red: [],
+      green: [],
+      blue: [],
+    },
+  ) {
+    const ops = analyzeLightOperations(this, updates);
+    ops.removals.red.push(...removals.red);
+    ops.removals.green.push(...removals.green);
+    ops.removals.blue.push(...removals.blue);
+    if (
+      removals.red.length + removals.green.length + removals.blue.length >
+      0
+    ) {
+      ops.hasOperations = true;
+    }
     if (!ops.hasOperations) return;
 
     let jobCount = 0;
@@ -360,6 +424,23 @@ class ClientWorld implements VoxelLightVolume {
       chunkGridOffset: [minCX, minCZ],
       options: { ...VOLUME_OPTIONS, subChunks: CHUNK_OPTIONS.subChunks },
     };
+  }
+
+  /**
+   * As {@link relitFromScratch}, with the sky's light poured in at the top
+   * of every column as well.
+   */
+  relitWithSkyFromScratch(): ClientWorld {
+    const fresh = this.relitFromScratch();
+    const top = CHUNK_OPTIONS.maxHeight - 1;
+    const seeds: LightNode[] = [];
+    fresh.forEachVoxel((x, y, z) => {
+      if (y !== top || fresh.getBlockAt(x, y, z)?.isOpaque) return;
+      fresh.setSunlightAt(x, y, z, CHUNK_OPTIONS.maxLightLevel);
+      seeds.push({ voxel: [x, y, z], level: CHUNK_OPTIONS.maxLightLevel });
+    });
+    floodLight(fresh, seeds, "SUNLIGHT");
+    return fresh;
   }
 
   /** Every voxel of the world, lit again from nothing but its emitters. */
@@ -598,6 +679,81 @@ describe("client relight across job boxes and chunk borders", () => {
   });
 });
 
+/**
+ * A stone wall across the whole world at `x` but for `windows`: light from
+ * one side reaches the other only through them (mirrors the server's
+ * `wall_with_windows`).
+ */
+const wallWithWindows = (
+  x: number,
+  windows: { voxel: Coords3; id: number }[],
+) => {
+  const edits: { voxel: Coords3; id: number }[] = [];
+  const [minCX, minCZ] = VOLUME_OPTIONS.minChunk;
+  const [maxCX, maxCZ] = VOLUME_OPTIONS.maxChunk;
+  for (let y = Y; y < CHUNK_OPTIONS.maxHeight; y++) {
+    for (let z = minCZ * 16; z < (maxCZ + 1) * 16; z++) {
+      if (
+        windows.some(
+          ({ voxel }) => voxel[0] === x && voxel[1] === y && voxel[2] === z,
+        )
+      ) {
+        continue;
+      }
+      edits.push({ voxel: [x, y, z], id: STONE });
+    }
+  }
+  void minCX;
+  void maxCX;
+  return [...edits, ...windows];
+};
+
+const rgbAt = (world: ClientWorld, voxel: Coords3) =>
+  COLORS.map((color) => world.getTorchLightAt(...voxel, color));
+
+describe("coloured light through stained panes (lightFilter)", () => {
+  it("a stained pane filters torchlight channel by channel, as the server does", () => {
+    const world = new ClientWorld();
+    world.edit(wallWithWindows(2, [{ voxel: [2, Y, 0], id: AMBER_PANE }]));
+    world.edit([{ voxel: [0, Y, 0], id: WHITE_LAMP }]);
+    expect(rgbAt(world, [1, Y, 0])).toEqual([14, 14, 14]);
+    expect(rgbAt(world, [2, Y, 0])).toEqual([13, 11, 5]);
+    expect(rgbAt(world, [3, Y, 0])).toEqual([12, 10, 4]);
+    expectNoSeams(world);
+  });
+
+  it("torchlight through amber and azure comes out green in either order", () => {
+    const seen: number[][] = [];
+    for (const [first, second] of [
+      [AMBER_PANE, AZURE_PANE],
+      [AZURE_PANE, AMBER_PANE],
+    ]) {
+      const world = new ClientWorld();
+      world.edit(wallWithWindows(2, [{ voxel: [2, Y, 0], id: first }]));
+      world.edit(wallWithWindows(3, [{ voxel: [3, Y, 0], id: second }]));
+      world.edit([{ voxel: [0, Y, 0], id: WHITE_LAMP }]);
+      const [r, g, b] = rgbAt(world, [4, Y, 0]);
+      expect(g).toBeGreaterThan(r);
+      expect(g).toBeGreaterThan(b);
+      expectNoSeams(world);
+      seen.push([r, g, b]);
+    }
+    expect(seen[0]).toEqual(seen[1]);
+  });
+
+  it("swapping a pane for another colour relights like a fresh flood", () => {
+    const world = new ClientWorld();
+    world.edit(wallWithWindows(2, [{ voxel: [2, Y, 0], id: AMBER_PANE }]));
+    world.edit([{ voxel: [0, Y, 0], id: WHITE_LAMP }]);
+    world.edit([{ voxel: [2, Y, 0], id: AZURE_PANE }]);
+    expect(rgbAt(world, [3, Y, 0])).toEqual([4, 9, 12]);
+    expectNoSeams(world);
+    world.edit([{ voxel: [2, Y, 0], id: AIR }]);
+    expect(rgbAt(world, [3, Y, 0])).toEqual([12, 12, 12]);
+    expectNoSeams(world);
+  });
+});
+
 describe("main-thread removeLightsBatch", () => {
   it("reseeds a dim lamp the removal front zeroed", () => {
     const world = new ClientWorld();
@@ -622,5 +778,155 @@ describe("main-thread removeLightsBatch", () => {
       removeLightsBatch(world, [[16, Y, 0]], color);
     }
     expectNoSeams(world);
+  });
+});
+
+/**
+ * Display overrides (`World.setDisplayBlockOverrides`): the client draws its
+ * own block over the server's, and a chunk arrives with the server's light,
+ * so each such voxel is relit on arrival as if it had just turned from the
+ * server's block into the drawn one. Afterwards the client's light must be
+ * the drawn world's, as if lit from scratch with the drawn blocks.
+ */
+describe("display overrides relight what arrived lit the server's way", () => {
+  /** Every voxel whose sunlight or torchlight differs from `truth`. */
+  const lightOff = (world: ClientWorld, truth: ClientWorld) => {
+    const off: string[] = [];
+    world.forEachVoxel((x, y, z) => {
+      const sun = [world.getSunlightAt(x, y, z), truth.getSunlightAt(x, y, z)];
+      if (sun[0] !== sun[1])
+        off.push(`SUN (${x},${y},${z}) ${sun[0]}≠${sun[1]}`);
+      for (const color of COLORS) {
+        const got = world.getTorchLightAt(x, y, z, color);
+        const want = truth.getTorchLightAt(x, y, z, color);
+        if (got !== want) off.push(`${color} (${x},${y},${z}) ${got}≠${want}`);
+      }
+    });
+    return off;
+  };
+
+  it("lets the sky through a roof of ice the server keeps opaque, as the drawn ice lit from scratch", () => {
+    // A roof of ice 13 blocks across, its underside 4 over the floor, over
+    // two chunk borders.
+    const built = new ClientWorld();
+    const roofY = FLOOR_Y + 5;
+    for (let x = -6; x <= 6; x++) {
+      for (let z = -6; z <= 6; z++) built.place([x, roofY, z], SERVER_ICE);
+    }
+    // The chunk as it arrives: the server's light, its ice opaque.
+    const world = built.relitWithSkyFromScratch();
+    const under: Coords3 = [0, roofY - 1, 0];
+    const serverLevel = world.getSunlightAt(...under);
+    expect(world.getSunlightAt(0, roofY, 0)).toBe(0);
+
+    const drawn = world.swap(SERVER_ICE, ICE);
+    const serverIce = registry.blocksById.get(SERVER_ICE)!;
+    world.relight(
+      displayRelightUpdates(world, drawn, new Map([[ICE, serverIce]])),
+    );
+
+    const off = lightOff(world, world.relitWithSkyFromScratch());
+    expect(off.slice(0, 8), `${off.length} voxel(s) off`).toEqual([]);
+    // The sky comes through the ice now, into it and under it, where the
+    // server's opaque roof let in only what came round its edges.
+    expect(world.getSunlightAt(0, roofY, 0)).toBeGreaterThan(0);
+    expect(world.getSunlightAt(...under)).toBeGreaterThan(serverLevel);
+  });
+
+  it("takes a stained pane's filter off the torchlight the server let through unfiltered", () => {
+    // A stone wall across x = 0 with one window, a white lamp behind it.
+    const built = new ClientWorld();
+    for (let y = FLOOR_Y + 1; y < CHUNK_OPTIONS.maxHeight; y++) {
+      for (let z = -20; z <= 20; z++) built.place([0, y, z], STONE);
+    }
+    built.place([0, Y, 0], SERVER_AMBER);
+    built.place([-3, Y, 0], WHITE_LAMP);
+    const world = built.relitFromScratch();
+    const beyond: Coords3 = [2, Y, 0];
+    const serverBlue = world.getTorchLightAt(...beyond, "BLUE");
+    const serverRed = world.getTorchLightAt(...beyond, "RED");
+
+    const drawn = world.swap(SERVER_AMBER, AMBER_PANE);
+    const serverPane = registry.blocksById.get(SERVER_AMBER)!;
+    world.relight(
+      displayRelightUpdates(world, drawn, new Map([[AMBER_PANE, serverPane]])),
+    );
+
+    const off = lightOff(world, world.relitFromScratch());
+    expect(off.slice(0, 8), `${off.length} voxel(s) off`).toEqual([]);
+    // Amber takes 8 levels of blue off and none of red.
+    expect(world.getTorchLightAt(...beyond, "BLUE")).toBe(serverBlue - 8);
+    expect(world.getTorchLightAt(...beyond, "RED")).toBe(serverRed);
+  });
+
+  it("relit twice (a neighbour arriving later) lands on the same light", () => {
+    const built = new ClientWorld();
+    for (let x = 14; x <= 18; x++) {
+      for (let z = -2; z <= 2; z++)
+        built.place([x, FLOOR_Y + 5, z], SERVER_ICE);
+    }
+    built.place([16, Y, 0], TORCH);
+    const world = built.relitWithSkyFromScratch();
+    const drawn = world.swap(SERVER_ICE, ICE);
+    const serverIce = new Map([[ICE, registry.blocksById.get(SERVER_ICE)!]]);
+    world.relight(displayRelightUpdates(world, drawn, serverIce));
+    world.relight(displayRelightUpdates(world, drawn, serverIce));
+    const off = lightOff(world, world.relitWithSkyFromScratch());
+    expect(off.slice(0, 8), `${off.length} voxel(s) off`).toEqual([]);
+  });
+
+  it("clears the server's brighter light from a neighbour that arrives after a pane was relit", () => {
+    // The pane at x = 15 (chunk 0), its light running east into chunk 1.
+    const built = new ClientWorld();
+    for (let y = FLOOR_Y + 1; y < CHUNK_OPTIONS.maxHeight; y++) {
+      for (let z = -20; z <= 20; z++) built.place([15, y, z], STONE);
+    }
+    built.place([15, Y, 0], SERVER_AMBER);
+    built.place([12, Y, 0], WHITE_LAMP);
+    const world = built.relitFromScratch();
+    const east = world.chunkAt(16, 0)!;
+    // What chunk 1 arrives with: the server's light, through plain glass.
+    const serverLight = new Uint32Array(east.lights.data);
+
+    const drawn = world.swap(SERVER_AMBER, AMBER_PANE);
+    const serverPane = new Map([
+      [AMBER_PANE, registry.blocksById.get(SERVER_AMBER)!],
+    ]);
+    world.relight(displayRelightUpdates(world, drawn, serverPane));
+    const truth = world.relitFromScratch();
+    expect(lightOff(world, truth)).toEqual([]);
+
+    // Chunk 1 leaves and comes back with the server's light: brighter blue
+    // beyond the pane than the drawn pane passes.
+    east.lights.data.set(serverLight);
+    const beyond: Coords3 = [17, Y, 0];
+    expect(world.getTorchLightAt(...beyond, "BLUE")).toBeGreaterThan(
+      truth.getTorchLightAt(...beyond, "BLUE"),
+    );
+    const rim = () =>
+      displayRimRemovals(
+        world,
+        [15, Y, 0],
+        // Chunk 1's first and last voxels, as World.relightDisplayBlocks
+        // passes an arrived chunk's.
+        [16, 0, 0],
+        [31, CHUNK_OPTIONS.maxHeight - 1, 15],
+        CHUNK_OPTIONS.maxLightLevel,
+      );
+
+    // The pane relit again alone cannot take it: a removal from the pane
+    // stops at light brighter than its own.
+    const stale = world.relitFromScratch();
+    stale.chunks.forEach((chunk, name) =>
+      chunk.lights.data.set(world.chunks.get(name)!.lights.data),
+    );
+    stale.relight(displayRelightUpdates(stale, drawn, serverPane));
+    expect(lightOff(stale, truth).length).toBeGreaterThan(0);
+
+    // With the arrived chunk's rim cleared first, the light is the drawn
+    // world's again.
+    world.relight(displayRelightUpdates(world, drawn, serverPane), rim());
+    const off = lightOff(world, truth);
+    expect(off.slice(0, 8), `${off.length} voxel(s) off`).toEqual([]);
   });
 });

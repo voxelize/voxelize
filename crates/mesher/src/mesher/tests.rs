@@ -546,7 +546,9 @@ fn full_block_diagonal_block() -> Block {
         transparent_standalone: true,
         standalone_face_depth: 0,
         occludes_fluid: false,
+        light_attenuation: 0,
         is_plant: true,
+        smooth_light: false,
         stack_group: 0,
         is_animated: false,
         faces: vec![BlockFace::new(
@@ -1190,7 +1192,9 @@ fn upward_stair_face_samples_light_from_opaque_block_above() {
         transparent_standalone: false,
         standalone_face_depth: 0,
         occludes_fluid: false,
+        light_attenuation: 0,
         is_plant: false,
+        smooth_light: false,
         stack_group: 0,
         is_animated: false,
         faces: vec![],
@@ -1220,7 +1224,9 @@ fn upward_stair_face_samples_light_from_opaque_block_above() {
         transparent_standalone: false,
         standalone_face_depth: 0,
         occludes_fluid: false,
+        light_attenuation: 0,
         is_plant: false,
+        smooth_light: false,
         stack_group: 0,
         is_animated: false,
         faces: vec![],
@@ -1332,7 +1338,9 @@ fn plain_block(id: u32, name: &str) -> Block {
         transparent_standalone: false,
         standalone_face_depth: 0,
         occludes_fluid: false,
+        light_attenuation: 0,
         is_plant: false,
+        smooth_light: false,
         stack_group: 0,
         is_animated: false,
         faces: vec![],
@@ -1491,6 +1499,7 @@ fn water_exposed_bit_marks_faces_touching_fluid_or_waterlogged_blocks() {
     };
     let seagrass = Block {
         is_plant: true,
+        smooth_light: false,
         is_waterloggable: true,
         is_see_through: true,
         is_transparent: [true; 6],
@@ -1861,6 +1870,7 @@ fn a_fluid_run_is_measured_down_from_its_surface() {
     };
     let kelp = Block {
         is_plant: true,
+        smooth_light: false,
         is_waterloggable: true,
         is_see_through: true,
         is_transparent: [true; 6],
@@ -4311,3 +4321,243 @@ const LIT_CORNER_PINS: [([i32; 4], [i32; 4], bool); 6] = [
     ([1, 1, 2, 3], [43010, 34817, 42754, 38657], true),
     ([0, 1, 1, 3], [37892, 41988, 41732, 45828], true),
 ];
+
+/// A space with one block at the origin and stone filling the 3x3 plane at
+/// `x = plane_x` around it, but for the cell straight across that plane
+/// from the origin (kept open, so a face toward it is drawn).
+struct PlaneOfStoneSpace {
+    block_id: u32,
+    stone_id: u32,
+    plane_x: i32,
+}
+
+impl VoxelAccess for PlaneOfStoneSpace {
+    fn get_voxel(&self, vx: i32, vy: i32, vz: i32) -> u32 {
+        if (vx, vy, vz) == (0, 0, 0) {
+            self.block_id
+        } else if vx == self.plane_x && vy.abs() <= 1 && vz.abs() <= 1 && (vy, vz) != (0, 0) {
+            self.stone_id
+        } else {
+            0
+        }
+    }
+
+    fn get_raw_voxel(&self, vx: i32, vy: i32, vz: i32) -> u32 {
+        self.get_voxel(vx, vy, vz)
+    }
+
+    fn get_voxel_rotation(&self, _vx: i32, _vy: i32, _vz: i32) -> BlockRotation {
+        BlockRotation::PY(0.0)
+    }
+
+    fn get_voxel_stage(&self, _vx: i32, _vy: i32, _vz: i32) -> u32 {
+        0
+    }
+
+    fn get_voxel_waterlogged(&self, _vx: i32, _vy: i32, _vz: i32) -> bool {
+        false
+    }
+
+    fn get_voxel_fluid_level(&self, _vx: i32, _vy: i32, _vz: i32) -> u32 {
+        0
+    }
+
+    fn get_sunlight(&self, _vx: i32, _vy: i32, _vz: i32) -> u32 {
+        15
+    }
+
+    fn get_torch_light(&self, _vx: i32, _vy: i32, _vz: i32, _color: LightColor) -> u32 {
+        0
+    }
+
+    fn get_all_lights(&self, _vx: i32, _vy: i32, _vz: i32) -> (u32, u32, u32, u32) {
+        (15, 0, 0, 0)
+    }
+
+    fn get_max_height(&self, _vx: i32, _vz: i32) -> u32 {
+        2
+    }
+
+    fn contains(&self, vx: i32, vy: i32, vz: i32) -> bool {
+        vx.abs() <= 2 && vy.abs() <= 2 && vz.abs() <= 2
+    }
+}
+
+/// The four corners' occlusion of one face of a light-passing block whose
+/// face lies inside its cell at `x` (a wide trunk's bark in its shell
+/// cell), turned toward `dir_x`, with stone filling the plane at `plane_x`.
+fn interior_face_aos(x: f32, dir_x: i32, plane_x: i32) -> Vec<i32> {
+    let mut block = plain_block(1, "Bark Shell");
+    block.is_transparent = [true; 6];
+    let face = BlockFace {
+        name: if dir_x < 0 { "nx" } else { "px" }.to_string(),
+        name_lower: if dir_x < 0 { "nx" } else { "px" }.to_string(),
+        dir: [dir_x, 0, 0],
+        corners: [
+            CornerData { pos: [x, 1.0, 0.0], uv: [0.0, 1.0] },
+            CornerData { pos: [x, 0.0, 0.0], uv: [0.0, 0.0] },
+            CornerData { pos: [x, 1.0, 1.0], uv: [1.0, 1.0] },
+            CornerData { pos: [x, 0.0, 1.0], uv: [1.0, 0.0] },
+        ],
+        ..Default::default()
+    };
+    block.faces = vec![face.clone()];
+    let mut stone = plain_block(2, "Stone");
+    stone.is_opaque = true;
+    let mut air = plain_block(0, "Air");
+    air.is_empty = true;
+    air.is_transparent = [true; 6];
+    air.aabbs = vec![];
+    let mut registry = Registry::new(vec![(0, air), (1, block.clone()), (2, stone)]);
+    registry.build_cache();
+    let space = PlaneOfStoneSpace {
+        block_id: 1,
+        stone_id: 2,
+        plane_x,
+    };
+    let (_, lights) = mesh_single_face_data_at([0, 0, 0], &block, &face, &registry, &space);
+    assert_eq!(lights.len(), 4, "the face is drawn (x {x}, dir {dir_x}, plane {plane_x})");
+    lights
+        .iter()
+        .map(|packed| (packed >> AO_SHIFT) & AO_BITS)
+        .collect()
+}
+
+#[test]
+fn a_face_inside_its_cell_takes_occlusion_from_the_side_it_faces() {
+    // Turned toward -x, with the solid behind it (+x) and open air in front:
+    // nothing occludes it. Read off the corner's position, the corners sat
+    // past the cell's low bound and took the solid behind for occlusion
+    // (0 of 3): a wide trunk's bark facing west or north drew dark.
+    assert_eq!(interior_face_aos(0.4, -1, 1), vec![3, 3, 3, 3]);
+    // The same face with the solid in front of it is occluded.
+    assert!(interior_face_aos(0.4, -1, -1).iter().all(|&ao| ao < 3));
+    // Turned toward +x, behind it the solid at -x: open, as it was.
+    assert_eq!(interior_face_aos(0.6, 1, -1), vec![3, 3, 3, 3]);
+    assert!(interior_face_aos(0.6, 1, 1).iter().all(|&ao| ao < 3));
+}
+
+#[test]
+fn a_face_on_its_cells_bounds_reads_the_same_neighbours_as_before() {
+    let aabb = full_cube_aabb()[0].clone();
+    // A cube's faces: the side along the normal is the side the corner is on.
+    for (dir, pos) in [
+        ([-1, 0, 0], [0.0, 1.0, 0.0]),
+        ([1, 0, 0], [1.0, 0.0, 1.0]),
+        ([0, -1, 0], [1.0, 0.0, 0.0]),
+        ([0, 1, 0], [0.0, 1.0, 1.0]),
+        ([0, 0, -1], [0.0, 1.0, 0.0]),
+        ([0, 0, 1], [1.0, 0.0, 1.0]),
+    ] {
+        let by_position = [0, 1, 2].map(|axis| {
+            let min = [aabb.min_x, aabb.min_y, aabb.min_z][axis];
+            if pos[axis] <= min + 0.01 { -1 } else { 1 }
+        });
+        assert_eq!(super::faces::corner_side(dir, pos, &aabb), by_position, "{dir:?}");
+    }
+}
+
+#[cfg(test)]
+mod stepped_stream_probe {
+    use super::*;
+
+    struct StreamSpace {
+        voxels: HashMap<(i32, i32, i32), (u32, u32)>,
+        rotation: BlockRotation,
+    }
+
+    impl VoxelAccess for StreamSpace {
+        fn get_voxel(&self, vx: i32, vy: i32, vz: i32) -> u32 {
+            self.voxels.get(&(vx, vy, vz)).map_or(0, |(id, _)| *id)
+        }
+        fn get_raw_voxel(&self, vx: i32, vy: i32, vz: i32) -> u32 {
+            self.get_voxel(vx, vy, vz)
+        }
+        fn get_voxel_rotation(&self, _vx: i32, _vy: i32, _vz: i32) -> BlockRotation {
+            self.rotation.clone()
+        }
+        fn get_voxel_stage(&self, _vx: i32, _vy: i32, _vz: i32) -> u32 {
+            0
+        }
+        fn get_voxel_waterlogged(&self, _vx: i32, _vy: i32, _vz: i32) -> bool {
+            false
+        }
+        fn get_voxel_fluid_level(&self, vx: i32, vy: i32, vz: i32) -> u32 {
+            self.voxels.get(&(vx, vy, vz)).map_or(0, |(_, level)| *level)
+        }
+        fn get_sunlight(&self, _vx: i32, _vy: i32, _vz: i32) -> u32 {
+            15
+        }
+        fn get_torch_light(&self, _vx: i32, _vy: i32, _vz: i32, _color: LightColor) -> u32 {
+            0
+        }
+        fn get_all_lights(&self, _vx: i32, _vy: i32, _vz: i32) -> (u32, u32, u32, u32) {
+            (15, 0, 0, 0)
+        }
+        fn get_max_height(&self, _vx: i32, _vz: i32) -> u32 {
+            12
+        }
+        fn contains(&self, vx: i32, vy: i32, vz: i32) -> bool {
+            (-4..=16).contains(&vx) && (-4..=8).contains(&vz) && (0..=12).contains(&vy)
+        }
+    }
+
+    #[test]
+    fn a_stepped_stream_s_top_faces_meet_at_every_shared_corner() {
+        const WATER_ID: u32 = 2;
+        const SAND_ID: u32 = 3;
+        let air = Block { is_empty: true, aabbs: vec![], ..plain_block(0, "Air") };
+        let water = Block {
+            is_fluid: true,
+            is_waterlogging_fluid: true,
+            is_see_through: true,
+            is_transparent: [true; 6],
+            faces: six_faces(),
+            ..plain_block(WATER_ID, "Water")
+        };
+        let sand = Block { is_opaque: true, ..plain_block(SAND_ID, "Sand") };
+        let mut registry = Registry::new(vec![(0, air), (WATER_ID, water.clone()), (SAND_ID, sand)]);
+        registry.build_cache();
+
+        // A channel three wide (z 0..2) between sand walls, stepping down a
+        // block every two along x; every water voxel a source block.
+        let level = |x: i32| 8 - x.div_euclid(2);
+        let mut voxels = HashMap::new();
+        for x in 0..12 {
+            let top = level(x);
+            for z in -1..=3 {
+                for y in 0..=top {
+                    let is_channel = (0..=2).contains(&z) && y == top;
+                    voxels.insert((x, y, z), if is_channel { (WATER_ID, 0) } else { (SAND_ID, 0) });
+                }
+            }
+        }
+        let space = StreamSpace { voxels, rotation: BlockRotation::default() };
+        let mut corners: HashMap<(i32, i32, i32), Vec<(f32, (i32, i32, i32))>> = HashMap::new();
+        for x in 0..12 {
+            let y = level(x);
+            for z in 0..=2 {
+                let faces = create_fluid_faces(x, y, z, WATER_ID, &space, &water.faces, &registry);
+                if let Some(top) = faces.iter().find(|f| f.name == "py") {
+                    for c in &top.corners {
+                        let key = (x + c.pos[0] as i32, y, z + c.pos[2] as i32);
+                        corners.entry(key).or_default().push((c.pos[1], (x, y, z)));
+                    }
+                }
+            }
+        }
+        let mut cracks = vec![];
+        for (key, heights) in &corners {
+            let lo = heights.iter().map(|h| h.0).fold(f32::MAX, f32::min);
+            let hi = heights.iter().map(|h| h.0).fold(f32::MIN, f32::max);
+            if hi - lo > 1e-4 {
+                cracks.push((*key, heights.clone()));
+            }
+        }
+        cracks.sort_by_key(|c| c.0);
+        for c in &cracks {
+            eprintln!("crack at {:?}: {:?}", c.0, c.1);
+        }
+        assert!(cracks.is_empty(), "{} corners where neighbouring top faces disagree", cracks.len());
+    }
+}

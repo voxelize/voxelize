@@ -623,6 +623,26 @@ export const WATER_OPTICS = Object.freeze({
   refractedSurfaceAlphaFloor: 0.8,
 
   /**
+   * Water running over an edge (`waterSpillNode`): a wall standing in the
+   * air (the front of a terrace, a fall, a spread's leading edge; never a
+   * tank window) and a surface sloping down to a lower level. Moving water
+   * is its own body, not a window: drawn at `spillAlpha` at least, its
+   * colour `spillBody` of the way to the body's own (lit, tinted) colour
+   * from the refracted bed. A stream stepping down sand drew each step's
+   * slope as the bed behind it at the alpha floor (half that on a slope
+   * only half a "top"), so a cascade read as steps of sand with the water's
+   * faces missing. `spillBody` is all the way: a slope still refracts the
+   * bed below it (a free wall does not), so with the refraction capture
+   * live the share of the bed left in it (0.15 at 0.85) kept a cascade's
+   * sloped corners lighter than its walls once both took the same light
+   * (`waterLightNormalNode`). `spillSlope`: the up-facing range (normal y)
+   * a slope spans, from steep to all but level.
+   */
+  spillAlpha: 0.9,
+  spillBody: 1,
+  spillSlope: [0.3, 0.5, 0.95, 0.995] as const,
+
+  /**
    * A vertical water face pressed against a see-through solid (a Barrier or
    * glass tank wall) is a window pane, not a lake surface. Fluids draw
    * DoubleSide and do not write depth, so the near pane, its back, and the
@@ -739,7 +759,6 @@ export const FLOW_CREST_PHASE_PER_HEIGHT =
 export const FLUID_SPILL_CORNER_MIN_HEIGHT =
   (WATER_OPTICS.fluidSurfaceHeight + 1) / 2;
 
-
 export const WATER_SURFACE_SCATTER_COLOR = new Color(
   WATER_OPTICS.surfaceScatterColor,
 );
@@ -767,9 +786,6 @@ export const WATER_PANE_EXTINCTION: WaterChannelCoefficients =
     WATER_OPTICS.downwellingExtinction,
     WATER_OPTICS.paneViewExtinctionScale,
   );
-
-
-
 
 /**
  * The underwater in-scatter's brightness, against the scatter colour, for
@@ -1109,9 +1125,24 @@ export class WaterOptics {
         delta,
       );
       this.lookPremultiplied.setRGB(
-        expSmooth(this.lookPremultiplied.r, to ? to.r * amount : 0, R.smoothingSpeed, delta),
-        expSmooth(this.lookPremultiplied.g, to ? to.g * amount : 0, R.smoothingSpeed, delta),
-        expSmooth(this.lookPremultiplied.b, to ? to.b * amount : 0, R.smoothingSpeed, delta),
+        expSmooth(
+          this.lookPremultiplied.r,
+          to ? to.r * amount : 0,
+          R.smoothingSpeed,
+          delta,
+        ),
+        expSmooth(
+          this.lookPremultiplied.g,
+          to ? to.g * amount : 0,
+          R.smoothingSpeed,
+          delta,
+        ),
+        expSmooth(
+          this.lookPremultiplied.b,
+          to ? to.b * amount : 0,
+          R.smoothingSpeed,
+          delta,
+        ),
       );
       if (this.lookTurned < 0.002 && amount === 0) {
         this.lookTurned = 0;
@@ -1132,9 +1163,7 @@ export class WaterOptics {
         R.scatterGain *
         Math.exp(-R.scatterDepthDimming * Math.max(this.depth, 0));
       this.ambientColor.lerp(
-        this.transmittanceScratch
-          .copy(this.lookColor)
-          .multiplyScalar(scatter),
+        this.transmittanceScratch.copy(this.lookColor).multiplyScalar(scatter),
         this.lookAmount,
       );
       this.viewExtinctionScale *= 1 + R.viewExtinctionBoost * this.lookAmount;

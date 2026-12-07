@@ -2,6 +2,7 @@ import {
   cameraFar,
   cameraNear,
   abs,
+  depth as fragmentDepth,
   attribute,
   batch,
   batchColor,
@@ -31,6 +32,7 @@ import {
   screenUV,
   select,
   smoothstep,
+  sqrt,
   uniform,
   varyingProperty,
   vec2,
@@ -43,6 +45,7 @@ import {
   type InstancedMesh,
   Matrix4,
   NodeMaterial,
+  type Node,
   type NodeBuilder,
   type Object3D,
   type Texture,
@@ -57,6 +60,11 @@ import {
 } from "../block-light-transfer";
 import type { GpuTerrainSections } from "../gpu-terrain-bucket";
 import { type LightConeUniforms, markLightConesCovered } from "../light-cones";
+import {
+  OIT_COVERING_ALPHA,
+  OIT_PHASE_IDLE,
+  separatorBiasOf,
+} from "../oit-covering";
 import { WATER_DEPTH_BIAS_BLOCKS } from "../water-depth-constants";
 import {
   WATER_OPTICS as W,
@@ -65,6 +73,7 @@ import {
 
 import {
   acesFitNode,
+  analyticFilterTintNode,
   blockLightAdaptNode,
   blockLightCurveNode,
   blockLightCurveFilledNode,
@@ -83,14 +92,28 @@ import {
 } from "./chunk-vertex";
 import { perspectiveDepthToViewZ } from "./conventions";
 import { markMaterialPropertyRead, narrowRefresh } from "./draw-refresh";
+import { greedyFaceUv } from "./face-uv";
 import { farSeam } from "./far-seam";
+import { foliageTransmission } from "./foliage";
+import {
+  DEFAULT_GLASS_OPTICS,
+  GLASS,
+  glassPane,
+  glassTransmittance,
+  packGlassOptics,
+} from "./glass";
 import { lightConeShading } from "./light-cones";
 import { type LocalLightInputs, localLightShading } from "./local-lights";
 import { simplexNoise3Node } from "./noise";
 import { shadeSkyTint } from "./shade-tint";
-import { sunShadow } from "./shadows";
+import { type SunLatticeInputs, sunShadow, sunTransmittance } from "./shadows";
 import { skyFog } from "./sky-fog";
 import { surfaceWeather } from "./surface-weather";
+import {
+  LATTICE_LUMA,
+  LATTICE_MAP_TOLERANCE,
+  LATTICE_PLANE_STRIDE,
+} from "./translucent-lattice";
 import {
   type FloatNode,
   materialValue,
@@ -100,7 +123,7 @@ import {
 } from "./types";
 import { materialTexture, perDrawInputs, placeholderTexture } from "./uniforms";
 import { waterCausticWeb } from "./water-caustics";
-import { waterSurface } from "./water-surface";
+import { waterLightNormalNode, waterSurface } from "./water-surface";
 
 /**
  * How a chunk material draws:
@@ -223,9 +246,14 @@ export type ChunkShadingInputs = {
 
 /** See {@link ChunkShadingInputs.blended}. */
 export type BlendedPassInputs = {
-  /** 0 all, 1 what lies behind the separating surface, 2 the rest. */
+  /**
+   * 0 all, 1 what lies behind the separating surface, 2 the rest; -1 in
+   * every render that is not an accumulation pass (`OIT_PHASE_IDLE`).
+   */
   phase: FloatNode;
-  separatorDepth: { sample(uv: Vec2Node): { level(level: FloatNode): Vec4Node } };
+  separatorDepth: {
+    sample(uv: Vec2Node): { level(level: FloatNode): Vec4Node };
+  };
   separatorBias: FloatNode;
 };
 
@@ -238,6 +266,69 @@ export type ChunkMaterialOptions = {
    * stage that writes nothing but depth: the water's depth passes.
    */
   depthOnly?: boolean;
+  /**
+   * A see-through block declared glass (`World.setBlockGlass`): drawn from
+   * the front while blended layers accumulate, its faces refract the scene
+   * behind them, mirror the sky and catch the sun (`glassPane`), its clear
+   * texels included. Its own program; other see-through blocks pay nothing.
+   */
+  glass?: boolean;
+  /**
+   * With `transmittance`: the face casts its texture's mean transmittance
+   * (`meanTransmittance`, written by the world) over the whole face, holes
+   * and solid texels too, not texel by texel. The sun's translucent layer
+   * is drawn at half the depth map's resolution and redrawn as the sun
+   * moves: a stained pane's lead lattice (a sixteenth of a block) cast
+   * texel by texel aliased in it into a mottled patch whose mottling
+   * crawled while the camera stood still. The face's texels come back by
+   * the lattice half (`castsLattice`). The camera's glass layer keeps its
+   * texels (`glassLayerForkOf`).
+   */
+  castsMean?: boolean;
+  /**
+   * With `transmittance`: the face writes itself into the sun's layer's
+   * lattice half instead (`translucent-lattice.ts`): its plane, its atlas
+   * cell and its mean's luminance, the nearest face to the sun winning on
+   * depth. A receiver then takes the face's own texel where its sun ray
+   * crosses the face, so the face's pattern (a stained pane's lead lattice,
+   * a frame's line) lands as drawn, at the texture's resolution, wherever
+   * the layer's texels fall.
+   */
+  castsLattice?: boolean;
+  /**
+   * The light a see-through texel lets through the sun's translucent caster
+   * layer (`CSMRenderer.setTranslucentCasters`): rgb transmittance per
+   * face, multiplied into the layer with the nearest depth kept
+   * (`applyTransmittanceBlending`), nothing lit. Holes are dropped; a solid
+   * texel lets nothing through.
+   */
+  transmittance?: boolean;
+  /**
+   * A glass volume's thickness (`GlassOptics.volume`), into the camera's
+   * glass layer's alpha: a face turned toward the camera writes the way from
+   * it to the scene, any other the way back from the scene, negated, and
+   * the layer adds them (`applyThicknessBlending`), so per pixel it holds
+   * the view's path through every solid of glass in front of the scene,
+   * a run that ends in the scene (its face there culled) included. Nothing
+   * lit.
+   */
+  thickness?: boolean;
+  /**
+   * A cutout (leaves, grass, tufts) lets the sun through: seen against the
+   * light, its texels glow in their own colour, the way a leaf does held up
+   * to the sun (`foliageTransmission`). Off, the program is built without
+   * it. The world sets it on its shared cutout materials while
+   * `renderEffects.foliage` is on.
+   */
+  foliage?: boolean;
+  /**
+   * The water is shaded continuously in world space (`waterSurface`'s
+   * `isSmooth`) and draws its mean colour instead of its texture's texels:
+   * no 1/16-block step, no lattice repeated block by block. Off, the
+   * program is built without it. Set on fluid materials while
+   * `renderEffects.smoothWater` is on.
+   */
+  smoothWater?: boolean;
 };
 
 const vChunk = [0, 1, 2, 3, 4, 5, 6, 7].map((i) =>
@@ -276,32 +367,6 @@ function readVaryings(): ChunkVaryings {
   } as unknown as ChunkVaryings;
 }
 
-/** A greedy face's coordinates inside its atlas cell, from its normal. */
-function greedyFaceUv(normal: Vec3Node, local: Vec3Node): Vec2Node {
-  const absNormal = abs(normal);
-  return select(
-    absNormal.y.greaterThan(0.5),
-    select(
-      normal.y.greaterThan(0),
-      vec2(local.x.oneMinus(), local.z),
-      vec2(local.x, local.z.oneMinus()),
-    ),
-    select(
-      absNormal.x.greaterThan(0.5),
-      select(
-        normal.x.greaterThan(0),
-        vec2(local.z.oneMinus(), local.y),
-        vec2(local.z, local.y),
-      ),
-      select(
-        normal.z.greaterThan(0),
-        vec2(local.x, local.y),
-        vec2(local.x.oneMinus(), local.y),
-      ),
-    ),
-  );
-}
-
 type FragmentState = {
   v: ChunkVaryings;
   sampled: Vec4Node;
@@ -313,8 +378,15 @@ type FragmentState = {
    * heavy steps are branched on this instead.
    */
   isKept: FloatNode | null;
+  /** A glass face drawn as a pane this fragment (`glassPane`), or null. */
+  isPane: Node<"bool"> | null;
   weatherRainHere: FloatNode;
   weatherFootprint: FloatNode;
+  /** How the world position moves per screen pixel (x, y), for the sun's lattice. */
+  footprintX: Vec3Node;
+  footprintY: Vec3Node;
+  /** What a lattice caster writes (`castsLattice`), or null. */
+  latticeFace: Vec4Node | null;
   water: ReturnType<ReturnType<typeof waterSurface>["prepare"]> | null;
 };
 
@@ -497,6 +569,39 @@ export class ChunkMaterial extends NodeMaterial {
   cutsSolidTexels = false;
   solidTexelCut = 1;
   /**
+   * A glass material's optics as its program reads them
+   * (`packGlassOptics`): (refraction, ior, tint, highlight), (reflection,
+   * smooth, volume, veins) and (glow, -, -, -). Shared with every fork
+   * (the texel split's halves, a GPU bucket's material), written in place:
+   * the narrow refresh holds a copy of a material reference's value and
+   * compares by value, so a change reaches every fork's next draw.
+   */
+  glassOpticsA = new Vector4();
+  glassOpticsB = new Vector4();
+  glassOpticsC = new Vector4();
+  /**
+   * The mean texel a smooth surface draws instead of its texels (linear
+   * rgb, alpha): a smooth glass pane (`GlassOptics.smooth`) and the smooth
+   * water (`smoothWater`). Shared with every fork, written in place.
+   */
+  meanTexel = new Vector4(1, 1, 1, 0.5);
+  /**
+   * The light a see-through face lets through, averaged over its texture's
+   * texels, a hole letting all of it through (linear rgb;
+   * `meanGlassTransmittance`): what the sun's caster draws with
+   * `castsMean`, and what the lattice measures a face's texels against
+   * (`castsLattice`). Shared with every fork, written in place.
+   */
+  meanTransmittance = new Vector4(1, 1, 1, 1);
+  /**
+   * `value` 1 when this material's map is the world's shared block atlas,
+   * whose cells the sun's lattice half names (`castsLattice`) and a
+   * receiver reads a caster's texel from; 0 (a texture of its own) keeps a
+   * caster out of the lattice and a receiver on the face's mean. Shared
+   * with every fork, written by the world.
+   */
+  latticeAtlas = { value: 0 };
+  /**
    * Drawn by a GPU terrain bucket (`gpu-terrain-bucket.ts`): a vertex takes
    * its section's origin and reveal from the bucket's records by its
    * `sectionId`. A flag of its own, so such a material keys its own graph.
@@ -509,11 +614,20 @@ export class ChunkMaterial extends NodeMaterial {
     sway: ChunkSwayConstants | null;
     hooks: ChunkShadingHooks | null;
     depthOnly: boolean;
+    glass: boolean;
+    transmittance: boolean;
+    castsMean: boolean;
+    castsLattice: boolean;
+    thickness: boolean;
+    foliage: boolean;
+    smoothWater: boolean;
   };
   // What the build hands from one setup stage to the next. Underscored, so
   // three's material key (which skips `_` properties) reads a built and an
   // unbuilt material alike: they share one graph.
   private _fragmentState: FragmentState | null = null;
+  /** The map's texture node this build samples (the sun's lattice reads it too). */
+  private _mapNode: ReturnType<typeof materialTexture> | null = null;
 
   /** The fixed sway's speed, amplitude times scale, y scale and rooted (0
    *  or 1), and its cross shading, as `FIXED_SWAY` reads them per draw
@@ -531,6 +645,7 @@ export class ChunkMaterial extends NodeMaterial {
     this.variant = ChunkMaterial.resolveVariant(options);
     this.applySway();
     this.hookValues = { ...(options.hooks?.values ?? {}) };
+    this.setGlassOptics(DEFAULT_GLASS_OPTICS);
     // Its lighting takes the light cones per pixel.
     markLightConesCovered(this);
     this.fog = false;
@@ -615,6 +730,14 @@ export class ChunkMaterial extends NodeMaterial {
       sway: options.sway ? { ...DEFAULT_CHUNK_SWAY, ...options.sway } : null,
       hooks: options.hooks ?? null,
       depthOnly: options.depthOnly === true,
+      glass: options.glass === true && options.kind === "seeThrough",
+      transmittance: options.transmittance === true,
+      castsMean: options.castsMean === true && options.transmittance === true,
+      castsLattice:
+        options.castsLattice === true && options.transmittance === true,
+      thickness: options.thickness === true,
+      foliage: options.foliage === true && options.kind === "cutout",
+      smoothWater: options.smoothWater === true && options.kind === "fluid",
     };
   }
 
@@ -624,8 +747,43 @@ export class ChunkMaterial extends NodeMaterial {
     sway: ChunkSwayConstants | null;
     hooks: ChunkShadingHooks | null;
     depthOnly: boolean;
+    glass: boolean;
+    transmittance: boolean;
+    castsMean: boolean;
+    castsLattice: boolean;
+    thickness: boolean;
+    foliage: boolean;
+    smoothWater: boolean;
   }> {
     return this.variant;
+  }
+
+  /** Whether this water is shaded continuously (see `smoothWater`). */
+  get isSmoothWater(): boolean {
+    return this.variant.smoothWater;
+  }
+
+  /** Whether this cutout lets the sun through (see `foliage`). */
+  get isFoliage(): boolean {
+    return this.variant.foliage;
+  }
+
+  /** Whether this material draws its faces as glass panes. */
+  get isGlass(): boolean {
+    return this.variant.glass;
+  }
+
+  /**
+   * The optics a glass material draws with (see `GlassOptics`). Read per
+   * draw, so changing them builds nothing.
+   */
+  setGlassOptics(optics: import("./glass").GlassOptics) {
+    packGlassOptics(
+      optics,
+      this.glassOpticsA,
+      this.glassOpticsB,
+      this.glassOpticsC,
+    );
   }
 
   get kind(): ChunkMaterialKind {
@@ -657,6 +815,13 @@ export class ChunkMaterial extends NodeMaterial {
       sway: options.sway === undefined ? this.variant.sway : options.sway,
       hooks: options.hooks === undefined ? this.variant.hooks : options.hooks,
       depthOnly: options.depthOnly ?? this.variant.depthOnly,
+      glass: options.glass ?? this.variant.glass,
+      transmittance: options.transmittance ?? this.variant.transmittance,
+      castsMean: options.castsMean ?? this.variant.castsMean,
+      castsLattice: options.castsLattice ?? this.variant.castsLattice,
+      thickness: options.thickness ?? this.variant.thickness,
+      foliage: options.foliage ?? this.variant.foliage,
+      smoothWater: options.smoothWater ?? this.variant.smoothWater,
     });
     if (options.hooks !== undefined) {
       this.hookValues = { ...(options.hooks?.values ?? {}) };
@@ -688,13 +853,25 @@ export class ChunkMaterial extends NodeMaterial {
 
   /** The program this material compiles to: same key, same program. */
   get variantKey(): string {
-    const { kind, sway, hooks, depthOnly } = this.chunkOptions;
+    const {
+      kind,
+      sway,
+      hooks,
+      depthOnly,
+      glass,
+      transmittance,
+      castsMean,
+      castsLattice,
+      thickness,
+      foliage,
+      smoothWater,
+    } = this.chunkOptions;
     // The sway's values are read per draw (`FIXED_SWAY`): one program for
     // every sway.
     const swayKey = sway ? "sway" : "-";
     // A blended draw reads the accumulation's pass (`setupDiffuseColor`).
     const isBlended = this.transparent && !this.depthWrite;
-    return `${kind}|${swayKey}|${hooks?.key ?? "-"}|${depthOnly ? "depth" : "color"}|${isBlended ? "blended" : "written"}`;
+    return `${kind}|${swayKey}|${hooks?.key ?? "-"}|${depthOnly ? "depth" : "color"}|${isBlended ? "blended" : "written"}${glass ? "|glass" : ""}${transmittance ? "|transmit" : ""}${castsMean ? "|mean" : ""}${castsLattice ? "|lattice" : ""}${thickness ? "|thickness" : ""}${foliage ? "|foliage" : ""}${smoothWater ? "|smoothWater" : ""}`;
   }
 
   override customProgramCacheKey(): string {
@@ -738,6 +915,13 @@ export class ChunkMaterial extends NodeMaterial {
     this._gpuCasterPosition = null;
     this.cutsSolidTexels = source.cutsSolidTexels;
     this.solidTexelCut = source.solidTexelCut;
+    // Shared, not copied: optics set on the block reach every fork.
+    this.glassOpticsA = source.glassOpticsA;
+    this.glassOpticsB = source.glassOpticsB;
+    this.glassOpticsC = source.glassOpticsC;
+    this.meanTexel = source.meanTexel;
+    this.meanTransmittance = source.meanTransmittance;
+    this.latticeAtlas = source.latticeAtlas;
     // A GPU bucket's forks (its water's depth draws) read its sections too.
     this.drawsGpuSections = source.drawsGpuSections;
     return this;
@@ -804,8 +988,11 @@ export class ChunkMaterial extends NodeMaterial {
 
     // A blended pane draws twice, once on each side of the water, and each
     // draw drops what the other one owns. Compared as distances along the
-    // view, so the bias stays a block-scale constant far off.
-    if (kind === "seeThrough") {
+    // view, so the bias stays a block-scale constant far off. Only the
+    // sorted pipeline splits panes so: drawn order-independently, the
+    // water's depth is not read here (one sampled texture fewer, against
+    // WebGPU's sixteen per stage).
+    if (kind === "seeThrough" && !this.shading.blended) {
       const side = materialValue("waterDepthSide", "float");
       If(side.greaterThan(0.5), () => {
         const waterDepthAt = select(
@@ -883,10 +1070,13 @@ export class ChunkMaterial extends NodeMaterial {
     const uvDx = cap(dFdx(seamlessUv)).toVar();
     const uvDy = cap(dFdy(seamlessUv)).toVar();
 
-    // The surface weather's footprint, in uniform control flow.
+    // How the world position moves per pixel, in uniform control flow: the
+    // surface weather's footprint, and where the sun's lattice fades.
+    const footprintX = dFdx(v.worldPosition).toVar();
+    const footprintY = dFdy(v.worldPosition).toVar();
     const weatherFootprint = max(
-      length(dFdx(v.worldPosition)),
-      length(dFdy(v.worldPosition)),
+      length(footprintX),
+      length(footprintY),
     ).toVar();
     const water =
       kind === "fluid"
@@ -899,6 +1089,7 @@ export class ChunkMaterial extends NodeMaterial {
             }),
             weather,
             local: localLightShading(this.shading.local, chunk),
+            isSmooth: this.variant.smoothWater,
           }).prepare(v)
         : null;
 
@@ -912,10 +1103,81 @@ export class ChunkMaterial extends NodeMaterial {
     }
     // A chunk material can be built before its atlas is painted: the
     // placeholder stands in until the material being drawn has a map.
-    const sampled = materialTexture("color", this, "map")
+    const map = materialTexture("color", this, "map");
+    this._mapNode = map;
+    const sampled = map
       .sample(sampleUv)
       .grad(sampleDx, sampleDy)
       .toVar("chunkTexel");
+
+    // A smooth glass pane (and its translucent caster) draws its texture's
+    // mean texel, not the texels: no lattice, no lead nodes, no speckle.
+    // Only glass and caster programs read it, behind the pane's own optics.
+    if (this.variant.glass || this.variant.transmittance) {
+      If(materialValue("glassOpticsB", "vec4").y.greaterThan(0.5), () => {
+        sampled.assign(materialValue("meanTexel", "vec4"));
+      });
+    }
+    // The smooth water's program draws the water's mean colour: the
+    // texture's lattice repeated block by block gives way to one body.
+    if (this.variant.smoothWater && kind === "fluid") {
+      sampled.assign(materialValue("meanTexel", "vec4"));
+    }
+
+    // The sun's lattice caster (`castsLattice`): the face as the lattice
+    // half holds it (`translucent-lattice.ts`). Only a face whose texels a
+    // receiver can find by its plane goes in: an axis-aligned face of the
+    // world's atlas whose uvs are its plane's (`greedyFaceUv`, as every
+    // greedy face's are), drawn as its texels (not a smooth pane's mean, an
+    // animation's frame or a moving box's); any other writes "no face", and
+    // the receivers behind it keep its mean.
+    let latticeFace: Vec4Node | null = null;
+    if (this.variant.castsLattice) {
+      const facing = v.worldNormal;
+      const along = abs(facing);
+      const isX = along.x.greaterThan(0.99);
+      const isY = along.y.greaterThan(0.99);
+      const isZ = along.z.greaterThan(0.99);
+      const mask = vec3(
+        select(isX, float(1), float(0)),
+        select(isY, float(1), float(0)),
+        select(isZ, float(1), float(0)),
+      );
+      const code = select(isX, float(0), select(isY, float(2), float(4))).add(
+        select(dot(facing, mask).greaterThan(0), float(1), float(2)),
+      );
+      const plane = dot(mask, v.worldPosition).sub(
+        dot(mask, this.shading.lighting.translucentLatticeOrigin),
+      );
+      const cell = floor(finalUv.mul(atlasSize));
+      const inCell = finalUv.sub(innerMin).div(innerSize);
+      const byPlane = greedyFaceUv(facing, v.worldPosition.fract());
+      const drift = abs(inCell.sub(byPlane).add(0.5).fract().sub(0.5));
+      const isLatticed = isX
+        .or(isY)
+        .or(isZ)
+        .and(max(drift.x, drift.y).lessThan(LATTICE_MAP_TOLERANCE))
+        .and(materialValue("latticeAtlas.value", "float").greaterThan(0.5))
+        .and(materialValue("meanTransmittance", "vec4").w.greaterThan(0.5))
+        .and(materialValue("glassOpticsB", "vec4").y.lessThan(0.5))
+        .and(hasFrame.not());
+      const meanLuminance = dot(
+        materialValue("meanTransmittance", "vec4").rgb,
+        vec3(...LATTICE_LUMA),
+      );
+      latticeFace = hooks?.sampleUv
+        ? vec4(0, 0, 0, 1)
+        : vec4(
+            plane,
+            cell.x,
+            select(
+              isLatticed,
+              code.mul(LATTICE_PLANE_STRIDE).add(cell.y),
+              float(0),
+            ),
+            meanLuminance,
+          ).toVar("latticeFace");
+    }
 
     const albedo = sampled.rgb.toVar("chunkAlbedo");
     If(chunk.showGreedyDebug.greaterThan(0.5), () => {
@@ -966,7 +1228,39 @@ export class ChunkMaterial extends NodeMaterial {
     let isKept: FloatNode | null = null;
     const blended =
       this.transparent && !this.depthWrite ? this.shading.blended : null;
-    if (this.alphaTest > 0 || this.cutsSolidTexels || blended) {
+    // A glass face seen from the front while the layers accumulate is a
+    // pane over the scene drawn before it (`glassPane`): its clear texels
+    // draw too, refracting what lies behind them.
+    const isPane =
+      this.variant.glass && kind === "seeThrough" && blended
+        ? blended.phase
+            .greaterThan(OIT_PHASE_IDLE + 0.5)
+            .and(chunk.glassPanes.greaterThan(0.5))
+            .and(chunk.waterRefractionReady.greaterThan(0.5))
+            .and(
+              dot(
+                v.worldNormal,
+                cameraPosition.sub(v.worldPosition),
+              ).greaterThan(0),
+            )
+            .toVar("isGlassPane")
+        : null;
+    // The sun's face casters draw every texel of a face, holes and solid
+    // texels too: the light half lets the face's mean through over it all,
+    // and the lattice half names the face for its texels' lookup. A framed
+    // block (joined glass, `meanTransmittance.w` 0) casts as it did: its
+    // holes are left out of the light half.
+    const castsWholeFace = this.variant.castsMean || this.variant.castsLattice;
+    if (this.variant.castsMean && this.alphaTest > 0) {
+      diffuseColor.a
+        .lessThan(materialAlphaTest)
+        .and(materialValue("meanTransmittance", "vec4").w.lessThan(0.5))
+        .discard();
+    }
+    if (
+      !castsWholeFace &&
+      (this.alphaTest > 0 || this.cutsSolidTexels || blended)
+    ) {
       const kept = float(1).toVar("isKeptTexel");
       if (blended) {
         // The accumulation's own test (it discards after the shading), made
@@ -975,9 +1269,11 @@ export class ChunkMaterial extends NodeMaterial {
           const separator = blended.separatorDepth
             .sample(screenUV)
             .level(float(0)).r;
+          // The same margin the encoder builds with (`separatorBiasOf`).
+          const ownBias = separatorBiasOf(this);
           const isBehind = v.viewDepth.greaterThan(
             perspectiveDepthToViewZ(separator, cameraNear, cameraFar).add(
-              blended.separatorBias,
+              ownBias === null ? blended.separatorBias : float(ownBias),
             ),
           );
           const keepsBehind = blended.phase.lessThan(1.5);
@@ -986,8 +1282,9 @@ export class ChunkMaterial extends NodeMaterial {
       }
       if (this.alphaTest > 0) {
         const isHole = diffuseColor.a.lessThan(materialAlphaTest);
-        isHole.discard();
-        kept.assign(select(isHole, float(0), kept));
+        const isDropped = isPane ? isHole.and(isPane.not()) : isHole;
+        isDropped.discard();
+        kept.assign(select(isDropped, float(0), kept));
       }
       if (this.cutsSolidTexels) {
         const isSolid = diffuseColor.a.greaterThanEqual(
@@ -1006,13 +1303,20 @@ export class ChunkMaterial extends NodeMaterial {
       v,
       sampled,
       isKept,
+      isPane,
       weatherRainHere: rainHere,
       weatherFootprint,
+      footprintX,
+      footprintY,
+      latticeFace,
       water,
     };
   }
 
   override setupLighting(/* builder */) {
+    // A translucent caster lights nothing: its output is what it lets
+    // through (`setupOutput`).
+    if (this.variant.transmittance) return vec3(0);
     const state = this._fragmentState!;
     const { v } = state;
     const { chunk: c, lighting: l, cones } = this.shading;
@@ -1030,7 +1334,30 @@ export class ChunkMaterial extends NodeMaterial {
           : float(0);
     const voxelLight = bilinearVoxelLight(v).toVar("voxelLight");
     const sunExposure = voxelLight.w;
-    const normal = v.worldNormal;
+    // A fluid face is lit by `waterLightNormalNode`: a slope down to the
+    // next level takes the light of the wall it runs into.
+    const normal =
+      kind === "fluid"
+        ? waterLightNormalNode(
+            v.worldNormal.x,
+            v.worldNormal.y,
+            v.worldNormal.z,
+            c.cameraSubmersion,
+          ).toVar()
+        : v.worldNormal;
+    // A solid of glass (`GlassOptics.volume`) shows the light it scatters,
+    // and that light entered wherever it reached the solid: it is lit as a
+    // solid, not a surface. Its faces take no direction of their own (a
+    // lamp lights them by distance alone, the sky and a lamp's ceiling
+    // weight as a side, no face shade, the sun half wrapped), so two faces
+    // of one pillar, or of a skylight's column seen from under it, meet
+    // without a step of light down the edge between them. Only glass
+    // programs test it.
+    const isSolidLit = state.isPane
+      ? state.isPane
+          .and(materialValue("glassOpticsB", "vec4").z.greaterThan(0))
+          .toVar("isGlassSolidLit")
+      : null;
 
     // A texel the alpha test dropped takes none of the heavy steps: the
     // cascade taps here, the clustered lights below (`FragmentState.isKept`).
@@ -1055,22 +1382,73 @@ export class ChunkMaterial extends NodeMaterial {
     }
 
     const rawNdotL = dot(normal, l.sunDirection);
-    const ndotl = max(rawNdotL.mul(0.85).add(0.15), 0);
+    const surfaceNdotL = max(rawNdotL.mul(0.85).add(0.15), 0);
+    const ndotl = isSolidLit
+      ? select(isSolidLit, max(rawNdotL.mul(0.5).add(0.5), 0), surfaceNdotL)
+      : surfaceNdotL;
+    // What see-through casters between the face and the sun let through: a
+    // stained pane's hue on the floor below it (1, and nothing read, while
+    // the translucent layer is off).
+    // Only where the sun reaches at all, and only for a texel that draws.
+    const sunTint = vec3(1).toVar("sunTint");
+    if (kind !== "fluid") {
+      const isLit = shadow.greaterThan(0.001);
+      If(isKept ? isLit.and(isKept) : isLit, () => {
+        sunTint.assign(
+          sunTransmittance(l)({
+            worldPosition: v.worldPosition,
+            normal,
+            viewDepth: v.viewDepth,
+            lattice: this._mapNode
+              ? {
+                  atlas: this._mapNode as unknown as SunLatticeInputs["atlas"],
+                  atlasCells: c.atlasSize,
+                  isOn: materialValue("latticeAtlas.value", "float"),
+                  footprintX: state.footprintX,
+                  footprintY: state.footprintY,
+                }
+              : undefined,
+          }),
+        );
+      });
+    }
     const sunContribution = l.sunColor
       .mul(ndotl)
       .mul(shadow)
+      .mul(sunTint)
       .mul(c.sunlightIntensity)
       .mul(sunExposure)
       .toVar();
+    // Foliage against the light (`foliage`, only in its own program): the
+    // sun through a leaf lights its far side in the texel's own colour.
+    if (this.variant.foliage && kind === "cutout") {
+      sunContribution.addAssign(
+        l.sunColor
+          .mul(
+            foliageTransmission({
+              toCamera: normalize(cameraPosition.sub(v.worldPosition)),
+              sunDirection: l.sunDirection,
+              normal,
+            }),
+          )
+          .mul(shadow)
+          .mul(sunTint)
+          .mul(c.sunlightIntensity)
+          .mul(sunExposure),
+      );
+    }
 
     // Flood level to light: a geometric per-level decay that keeps a
     // coloured light's hue while its channels are alive. A lamp's ceiling
     // keeps ceilingWeight of it: the flood has no direction.
-    const ceiling = mix(
+    const surfaceCeiling = mix(
       1,
       BLOCK_LIGHT_TRANSFER.ceilingWeight,
       max(normal.y.negate(), 0),
     );
+    const ceiling = isSolidLit
+      ? select(isSolidLit, float(1), surfaceCeiling)
+      : surfaceCeiling;
     const cpuTorch = voxelLight.xyz;
     const smoothTorch = blockLightCurveNode(cpuTorch).mul(ceiling).toVar();
 
@@ -1085,6 +1463,7 @@ export class ChunkMaterial extends NodeMaterial {
       kind === "fluid" ? 0 : 8,
       true,
       isKept,
+      isSolidLit ? select(isSolidLit, float(1), float(0)) : null,
     );
     const clusterLight = vec3(cluster.total).toVar("clusterLight");
     const floodRemainder = cluster.floodRemainder;
@@ -1098,6 +1477,12 @@ export class ChunkMaterial extends NodeMaterial {
         // the channels it has run out of, so a lamp's pool ends amber.
         smoothTorch.assign(
           blockLightCurveFilledNode(cpuTorch, cluster.lightHue).mul(ceiling),
+        );
+        // And the analytic light takes what stained glass took from the
+        // flood on its way here (`analyticFilterTint`): the lamp's own light
+        // ignores the glass, the flood does not.
+        clusterLight.mulAssign(
+          analyticFilterTintNode(smoothTorch, cluster.lightHue),
         );
       },
     );
@@ -1169,10 +1554,12 @@ export class ChunkMaterial extends NodeMaterial {
 
     const ambientOcclusion = mix(0.72, 1, shadow);
     const tunnelDarkening = mix(ambientFloor, 1, sunVisibility);
+    // The sky's share by how far a face looks up; a solid's, a side's.
+    const skyward = normal.y.mul(0.5).add(0.5);
     const skyAmbient = mix(
       l.ambientColor.mul(0.4),
       l.ambientColor,
-      normal.y.mul(0.5).add(0.5),
+      isSolidLit ? select(isSolidLit, float(0.5), skyward) : skyward,
     );
 
     const albedo = diffuseColor.rgb;
@@ -1198,7 +1585,7 @@ export class ChunkMaterial extends NodeMaterial {
       c.faceShades.w,
       c.faceShades.z,
     );
-    const faceShade = mix(
+    const surfaceShade = mix(
       weights.x
         .mul(c.faceShades.x)
         .add(weights.z.mul(c.faceShades.y))
@@ -1206,6 +1593,11 @@ export class ChunkMaterial extends NodeMaterial {
       1,
       crossShading,
     );
+    // A solid takes no face shade: it is a device that keeps an opaque
+    // cube's faces apart, and a solid's faces are one mass.
+    const faceShade = isSolidLit
+      ? select(isSolidLit, float(1), surfaceShade)
+      : surfaceShade;
 
     const sunTotal = skyAmbient
       .mul(ambientOcclusion)
@@ -1227,7 +1619,15 @@ export class ChunkMaterial extends NodeMaterial {
       .add(underwaterFill)
       // Room fill: the lamps the camera sees lift sky-less surfaces past
       // their flood's reach, like bounce light.
-      .add(local.roomFill(v.worldPosition, normal, sunExposure, cpuTorch))
+      .add(
+        local.roomFill(
+          v.worldPosition,
+          // No normal, no facing: a solid takes the room's fill evenly.
+          isSolidLit ? select(isSolidLit, vec3(0), normal) : normal,
+          sunExposure,
+          cpuTorch,
+        ),
+      )
       .toVar("sunTotal");
 
     const screen = (a: Vec3Node, b: Vec3Node) =>
@@ -1373,6 +1773,9 @@ export class ChunkMaterial extends NodeMaterial {
         sky,
         weather,
         local,
+        isSmooth: this.variant.smoothWater,
+        blended:
+          this.transparent && !this.depthWrite ? this.shading.blended : null,
       });
       const surface = water.shade(
         {
@@ -1414,6 +1817,61 @@ export class ChunkMaterial extends NodeMaterial {
 
   override setupOutput(builder: NodeBuilder, outputNode: Vec4Node) {
     if (this.variant.depthOnly) return outputNode;
+    if (this.variant.thickness) {
+      // Where the view enters the solid (a face turned toward the camera,
+      // read from its normal, not the side drawn: the program stays
+      // side-agnostic) it writes the way from it to the scene; where it
+      // leaves, the way back from the scene, negated. Added up along the
+      // view (`applyThicknessBlending`), a run through the solid that ends
+      // at a back face leaves its length, and one that ends in the scene
+      // (the solid pressed against a wall, its face there culled) the way
+      // to the scene: the view's path through the ice either way. The
+      // scene's depth is capped so the sums stay within half float's
+      // precision with the sky behind.
+      const v = readVaryings();
+      const { chunk } = this.shading;
+      const isFront = dot(
+        v.worldNormal,
+        cameraPosition.sub(v.worldPosition),
+      ).greaterThan(0);
+      const sceneUv = screenCoordinate.div(
+        max(chunk.sceneTextureSize, vec2(1)),
+      );
+      const sceneZ = min(
+        select(
+          chunk.sceneDepthReady.greaterThan(0.5),
+          perspectiveDepthToViewZ(
+            chunk.sceneDepth.sample(sceneUv).level(float(0)).r,
+            cameraNear,
+            cameraFar,
+          ),
+          float(GLASS.volumeSceneCap),
+        ),
+        GLASS.volumeSceneCap,
+      );
+      return vec4(
+        0,
+        0,
+        0,
+        select(isFront, sceneZ.sub(v.viewDepth), v.viewDepth.sub(sceneZ)),
+      );
+    }
+    if (this.variant.transmittance && this.variant.castsLattice) {
+      return this._fragmentState!.latticeFace ?? vec4(0, 0, 0, 1);
+    }
+    if (this.variant.transmittance) {
+      // The light this face lets through, and its depth in the cascade.
+      // The layer multiplies casters together and keeps the nearest depth
+      // (`applyTransmittanceBlending`): a ray crosses a block's two faces,
+      // so each passes the square root and the block filters once, and a
+      // yellow pane behind a blue one lets green through.
+      // The sun's caster (`castsMean`) lets the face's mean through at
+      // every texel it draws: no pattern finer than a block in the layer.
+      const through = this.variant.castsMean
+        ? materialValue("meanTransmittance", "vec4").rgb
+        : glassTransmittance(diffuseColor.rgb, diffuseColor.a);
+      return vec4(sqrt(through), fragmentDepth);
+    }
     const state = this._fragmentState!;
     const lighting = this._lightingState!;
     const { v } = state;
@@ -1483,7 +1941,34 @@ export class ChunkMaterial extends NodeMaterial {
       );
     });
 
-    return super.setupOutput(builder, vec4(color, outputNode.a));
+    let alpha: FloatNode = outputNode.a;
+    if (state.isPane) {
+      const paneAlpha = float(outputNode.a).toVar("chunkAlpha");
+      If(state.isPane, () => {
+        const pane = glassPane({
+          chunk: c,
+          lighting: l,
+          sky,
+          worldPosition: v.worldPosition,
+          normal: v.worldNormal,
+          viewDepth: v.viewDepth,
+          albedo: diffuseColor.rgb,
+          alpha: diffuseColor.a,
+          lit: color,
+          shadow: lighting.shadow,
+          sunExposure: lighting.sunExposure,
+          opticsA: materialValue("glassOpticsA", "vec4"),
+          opticsB: materialValue("glassOpticsB", "vec4"),
+          opticsC: materialValue("glassOpticsC", "vec4"),
+          depth: c.glassDepth,
+        });
+        color.assign(pane.color);
+        paneAlpha.assign(pane.weight.add(OIT_COVERING_ALPHA));
+      });
+      alpha = paneAlpha;
+    }
+
+    return super.setupOutput(builder, vec4(color, alpha));
   }
 }
 

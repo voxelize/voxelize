@@ -5,6 +5,7 @@ import {
   DepthTexture,
   DoubleSide,
   FloatType,
+  HalfFloatType,
   type Material,
   Mesh,
   MeshBasicNodeMaterial,
@@ -19,6 +20,7 @@ import {
   RenderTarget,
   Scene,
   SrcAlphaFactor,
+  type Texture,
 } from "three/webgpu";
 import { renderGroup, vec4 } from "three/tsl";
 import { describe, expect, it, vi } from "vitest";
@@ -34,6 +36,7 @@ import {
   OIT_PHASE_ALL,
   OIT_PHASE_BEHIND,
   OIT_PHASE_FRONT,
+  OIT_PHASE_IDLE,
   OIT_SPLIT_RENDER_ORDER,
   ORDER_INDEPENDENT_KEY,
   OrderIndependentTransparency,
@@ -492,8 +495,9 @@ describe("OrderIndependentTransparency render", () => {
     expect(phases(water)).toEqual([OIT_PHASE_BEHIND, OIT_PHASE_FRONT]);
     // The scene is handed over again once what lies behind is in it.
     expect(opened).toEqual([target, target]);
-    // And the phase is back for every other render.
-    expect(oit.uniforms.phase.value).toBe(OIT_PHASE_ALL);
+    // And the phase is idle for every other render: below every pass's,
+    // so a fragment can tell it is not accumulating.
+    expect(oit.uniforms.phase.value).toBe(OIT_PHASE_IDLE);
   });
 
   it("keeps the pass-wide values in the render's shared group, moved on per phase", () => {
@@ -516,5 +520,181 @@ describe("OrderIndependentTransparency render", () => {
     oit.render(fake.renderer, scene, camera, sceneTarget());
     // Behind, front, and back to all.
     expect(renderGroup.version - before).toBe(3);
+  });
+});
+
+describe("OrderIndependentTransparency glass layer", () => {
+  /** A scene with two panes and a cloud of smoke, the panes forked. */
+  function glassScene() {
+    const scene = new Scene();
+    const layers: (Texture | null)[] = [];
+    const paneA = blended();
+    const paneB = blended();
+    const smoke = blended();
+    const forks = new Map<Material, Material>([
+      [paneA, new MeshBasicNodeMaterial({ name: "pane A fork" })],
+      [paneB, new MeshBasicNodeMaterial({ name: "pane B fork" })],
+    ]);
+    const oit: OrderIndependentTransparency = new OrderIndependentTransparency(
+      scene,
+      defaultOrderIndependentTransparencyOptions,
+      {
+        transmittanceOf: (material) => forks.get(material) ?? null,
+        onTransmittance: (layer) => layers.push(layer),
+      },
+    );
+    const fake = fakeRenderer(() => oit);
+    for (const material of [paneA, paneB, smoke]) {
+      scene.add(new Mesh(new PlaneGeometry(), material));
+    }
+    return { oit, scene, fake, layers, forks, paneA, paneB, smoke };
+  }
+
+  it("draws the panes' forks, before the accumulation, into a layer on the scene's depth", () => {
+    const { oit, scene, fake, layers, forks } = glassScene();
+    const camera = new PerspectiveCamera(70, 2, 0.5, 400);
+    const target = sceneTarget();
+    oit.render(fake.renderer, scene, camera, target);
+
+    const forked = fake.draws.filter((draw) =>
+      [...forks.values()].includes(draw.material),
+    );
+    // Each pane once, with its fork, nothing else in that layer.
+    expect(forked).toHaveLength(2);
+    const layer = forked[0].target as RenderTarget;
+    expect(forked.every((draw) => draw.target === layer)).toBe(true);
+    expect(fake.draws.filter((draw) => draw.target === layer)).toHaveLength(2);
+    expect(layer.texture.name).toBe("glass-transmittance");
+    expect(layer.depthTexture).toBe(target.depthTexture);
+    expect(forked[0].mrt).toBeNull();
+    // Before anything accumulates, which reads it.
+    const firstAccumulated = fake.draws.findIndex(
+      (draw) => draw.phase === OIT_PHASE_ALL,
+    );
+    expect(firstAccumulated).toBeGreaterThan(fake.draws.indexOf(forked[1]));
+    expect(layers).toEqual([layer.texture]);
+  });
+
+  it("draws no layer, and says so, in a frame without panes", () => {
+    const { oit, scene, fake, layers, paneA, paneB } = glassScene();
+    paneA.visible = false;
+    paneB.visible = false;
+    for (const child of scene.children) {
+      const mesh = child as Mesh;
+      if (mesh.material === paneA || mesh.material === paneB) mesh.visible = false;
+    }
+    const camera = new PerspectiveCamera(70, 2, 0.5, 400);
+    oit.render(fake.renderer, scene, camera, sceneTarget());
+    expect(
+      fake.draws.some(
+        (draw) => (draw.target as RenderTarget | null)?.texture?.name === "glass-transmittance",
+      ),
+    ).toBe(false);
+    expect(layers).toEqual([null]);
+  });
+});
+
+describe("OrderIndependentTransparency volume pass", () => {
+  /** A scene with an ice block and a pane, both glass: only the ice is a volume. */
+  function volumeScene() {
+    const scene = new Scene();
+    const drawn: boolean[] = [];
+    const ice = blended();
+    const pane = blended();
+    const iceLayerFork = new MeshBasicNodeMaterial({ name: "ice layer" });
+    const paneLayerFork = new MeshBasicNodeMaterial({ name: "pane layer" });
+    const thicknessFork = new MeshBasicNodeMaterial({ name: "ice thickness" });
+    const layerForks = new Map<Material, Material>([
+      [ice, iceLayerFork],
+      [pane, paneLayerFork],
+    ]);
+    const oit: OrderIndependentTransparency = new OrderIndependentTransparency(
+      scene,
+      defaultOrderIndependentTransparencyOptions,
+      {
+        transmittanceOf: (material) => layerForks.get(material) ?? null,
+        onTransmittance: () => undefined,
+        volumeThicknessOf: (material) =>
+          material === ice ? thicknessFork : null,
+        onVolumeThickness: (isDrawn) => drawn.push(isDrawn),
+      },
+    );
+    const fake = fakeRenderer(() => oit);
+    const meshes = [ice, pane].map((material) => {
+      const mesh = new Mesh(new PlaneGeometry(), material);
+      scene.add(mesh);
+      return mesh;
+    });
+    return { oit, scene, fake, drawn, ice, pane, meshes, thicknessFork };
+  }
+
+  it("adds the volumes' thickness forks into the glass layer, after the panes' transmittance, before the accumulation", () => {
+    const { oit, scene, fake, drawn, thicknessFork } = volumeScene();
+    const camera = new PerspectiveCamera(70, 2, 0.5, 400);
+    const target = sceneTarget();
+    oit.render(fake.renderer, scene, camera, target);
+
+    const thick = fake.draws.filter((draw) => draw.material === thicknessFork);
+    // The ice once; the pane is no volume.
+    expect(thick).toHaveLength(1);
+    const layer = thick[0].target as RenderTarget;
+    // Into the glass layer itself (no texture of its own), on the scene's
+    // depth, after the transmittance drew there.
+    expect(layer.texture.name).toBe("glass-transmittance");
+    expect(layer.depthTexture).toBe(target.depthTexture);
+    expect(layer.texture.type).toBe(HalfFloatType);
+    const lastTransmittance = fake.draws.reduce(
+      (last, draw, index) =>
+        draw.target === layer && draw.material !== thicknessFork ? index : last,
+      -1,
+    );
+    expect(fake.draws.indexOf(thick[0])).toBeGreaterThan(lastTransmittance);
+    const firstAccumulated = fake.draws.findIndex(
+      (draw) => draw.phase === OIT_PHASE_ALL,
+    );
+    expect(firstAccumulated).toBeGreaterThan(fake.draws.indexOf(thick[0]));
+    expect(drawn).toEqual([true]);
+    oit.dispose();
+  });
+
+  it("draws the glass layer for volumes alone, with no pane in view (a volume draws no transmittance)", () => {
+    const scene = new Scene();
+    const drawn: boolean[] = [];
+    const layers: (unknown | null)[] = [];
+    const ice = blended();
+    const thicknessFork = new MeshBasicNodeMaterial({ name: "ice thickness" });
+    const oit: OrderIndependentTransparency = new OrderIndependentTransparency(
+      scene,
+      defaultOrderIndependentTransparencyOptions,
+      {
+        // A solid's own faces take no share of the layer.
+        transmittanceOf: () => null,
+        onTransmittance: (layer) => layers.push(layer),
+        volumeThicknessOf: (material) =>
+          material === ice ? thicknessFork : null,
+        onVolumeThickness: (isDrawn) => drawn.push(isDrawn),
+      },
+    );
+    const fake = fakeRenderer(() => oit);
+    scene.add(new Mesh(new PlaneGeometry(), ice));
+    oit.render(
+      fake.renderer,
+      scene,
+      new PerspectiveCamera(70, 2, 0.5, 400),
+      sceneTarget(),
+    );
+    expect(fake.draws.filter((draw) => draw.material === thicknessFork)).toHaveLength(1);
+    expect(drawn).toEqual([true]);
+    expect(layers).toHaveLength(1);
+    expect(layers[0]).not.toBeNull();
+    oit.dispose();
+  });
+
+  it("adds nothing, and says so, in a frame without volumes", () => {
+    const { oit, scene, fake, drawn, meshes } = volumeScene();
+    meshes[0].visible = false;
+    const camera = new PerspectiveCamera(70, 2, 0.5, 400);
+    oit.render(fake.renderer, scene, camera, sceneTarget());
+    expect(drawn).toEqual([false]);
   });
 });

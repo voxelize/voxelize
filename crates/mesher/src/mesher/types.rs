@@ -35,8 +35,24 @@ pub struct Block {
     pub standalone_face_depth: u32,
     #[serde(default)]
     pub occludes_fluid: bool,
+    /// How many levels of light the block takes off what passes it (0 lets
+    /// it through whole). A see-through block that dims the light is a
+    /// solid of its kind, not a pane: the client draws it as a volume from
+    /// its front faces, so on a plane it shares with a pane or a cutout mass
+    /// it keeps its own face (`is_see_through_solid`).
+    #[serde(default)]
+    pub light_attenuation: u8,
     #[serde(default)]
     pub is_plant: bool,
+    /// A see-through block whose faces take light averaged at each corner
+    /// from the voxels around it, as an opaque block's do, instead of its
+    /// own voxel's light on every corner (`uses_center_voxel_light`). Flat
+    /// light draws each block of a lake, a sheet of ice or a canopy in one
+    /// constant brightness, so where the light varies (a cave mouth, the
+    /// shade of a roof) the blocks show as a grid of squares; averaged, the
+    /// light runs on across the sheet. Off by default.
+    #[serde(default)]
+    pub smooth_light: bool,
     /// Vertically contiguous voxels whose blocks share a non-zero group are
     /// shaded as one object: each vertex learns its index in the run and the
     /// run's length. The library assigns no groups itself — a game decides
@@ -155,6 +171,15 @@ pub struct ConnectedFrame {
     /// inside its outline. A face nothing joins always keeps its own.
     #[serde(default = "every_interior")]
     pub interior_one_in: u32,
+    /// With a clear interior, a texel of the face texture known to be clear
+    /// (`[u, v]` in texels): where the clear inside is left undrawn, the
+    /// joined face draws it instead as quads that sample only this texel.
+    /// The sheet then has a surface everywhere, clear (an alpha-tested hole,
+    /// so it looks exactly as before), for a glass shading to refract and
+    /// mirror, and no glint repeats on it. `None` (the default) leaves the
+    /// clear inside undrawn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clear_texel: Option<[u32; 2]>,
 }
 
 fn every_interior() -> u32 {

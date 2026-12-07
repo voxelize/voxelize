@@ -194,6 +194,9 @@ export async function setupWorld(world: VOXELIZE.World) {
     { idOrName: "Oak Slab Bottom", faceNames: all, source: OakPlanksImage },
     { idOrName: "ChoGe", faceNames: ["px", "nx"], source: ChoGeImage },
     { idOrName: "Glass", faceNames: all, source: GlassImage },
+    // Pale blue ice at partial alpha: a pane lets through what its alpha
+    // leaves; as a volume its path through the ice sets how much shows.
+    { idOrName: "Ice", faceNames: all, source: translucentFill("#BFE3FF", 0.6) },
     {
       idOrName: "Mushroom",
       faceNames: all.map((name) => `bottom-${name}`),
@@ -300,4 +303,17 @@ export async function setupWorld(world: VOXELIZE.World) {
       aabbs: topIsWater ? [new AABB(0, 0, 0, 1, 1, 1)] : originalAABB.aabbs,
     };
   });
+}
+
+/** A one-colour texture at `alpha`, as a data URL (a block texture source). */
+function translucentFill(color: string, alpha: number): string | THREE.Color {
+  const canvas = document.createElement("canvas");
+  canvas.width = 16;
+  canvas.height = 16;
+  const context = canvas.getContext("2d");
+  if (!context) return new THREE.Color(color);
+  context.globalAlpha = alpha;
+  context.fillStyle = color;
+  context.fillRect(0, 0, 16, 16);
+  return canvas.toDataURL();
 }

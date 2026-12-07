@@ -484,6 +484,14 @@ pub fn setup_registry() -> Registry {
             .is_transparent(true)
             .is_see_through(true)
             .build(),
+        // See-through ice that dims the light through it; the client draws
+        // it as a solid of glass with `?glass=1` (`GlassOptics.volume`).
+        Block::new("Ice")
+            .id(161)
+            .is_transparent(true)
+            .is_see_through(true)
+            .light_attenuation(2)
+            .build(),
         Block::new("Lol")
             .id(200)
             .faces(&BlockFaces::six_faces().scale_y(0.2).offset_y(0.4).build())

@@ -175,6 +175,52 @@ export interface CSMShadowLedger {
   requestCsmFar(units: number): boolean;
 }
 
+/**
+ * What draws the sun's translucent caster layer
+ * ({@link CSMRenderer.setTranslucentCasters}): for each object the scene
+ * would draw from a near cascade, the material it casts its transmittance
+ * with (rgb: the light it lets through, written with depth), or null to
+ * leave it out. Opaque casters stay in the depth pass.
+ */
+export interface TranslucentCasterSource {
+  materialFor(object: Object3D, material: THREE.Material): THREE.Material | null;
+  /**
+   * The lattice pass (optional): the material each see-through caster
+   * writes its face into the layer's lattice half with (which plane, which
+   * atlas cell, its mean's luminance; the nearest face to the sun wins on
+   * depth), so a receiver can look the face's own texel up where the sun
+   * ray through it crosses that face (`sunTransmittance`). Null leaves the
+   * object out.
+   */
+  latticeMaterialFor?(
+    object: Object3D,
+    material: THREE.Material,
+  ): THREE.Material | null;
+  /**
+   * Called right before the lattice pass draws, with the frame it draws in:
+   * the uniforms the lattice casters write with and the receivers read the
+   * lattice back with must hold these until the next draw.
+   */
+  beginLattice?(frame: TranslucentLatticeFrame): void;
+}
+
+/**
+ * The frame the translucent layer's lattice half is drawn in, per near
+ * cascade: where the sun is, and how the layer's uv steps through the
+ * world. A plane's place is written relative to `origin` (whole blocks), so
+ * half floats hold it exactly.
+ */
+export type TranslucentLatticeFrame = {
+  /** Whole blocks: a face's plane is written relative to it. */
+  readonly origin: Vector3;
+  /** Per near cascade: unit vector toward the sun the cascade is drawn from. */
+  readonly sunward: readonly Vector3[];
+  /** Per near cascade: the world step for one unit of the cascade's uv x. */
+  readonly axisU: readonly Vector3[];
+  /** Per near cascade: the world step for one unit of the cascade's uv y. */
+  readonly axisV: readonly Vector3[];
+};
+
 export class CSMRenderer {
   private config: CSMConfig;
   private cascades: Cascade[] = [];
@@ -221,6 +267,24 @@ export class CSMRenderer {
   private reachSphere = new Sphere();
   private cascadeMatrix = new Matrix4();
   private hiddenObjects: VisibilitySnapshot[] = [];
+  /** The translucent caster layer, per near cascade (`setTranslucentCasters`). */
+  private translucentSource: TranslucentCasterSource | null = null;
+  /**
+   * Both near cascades' layers side by side (rgb light let through, a
+   * depth), then, when the source has a lattice pass, both near cascades'
+   * lattice halves (`TranslucentCasterSource.latticeMaterialFor`).
+   */
+  private translucentTarget: RenderTarget | null = null;
+  private translucentLayerSize = 0;
+  /** The frame the lattice half was last drawn in (`latticeFrame`). */
+  private readonly latticeFrameState = {
+    origin: new Vector3(),
+    sunward: [new Vector3(0, 1, 0), new Vector3(0, 1, 0)],
+    axisU: [new Vector3(), new Vector3()],
+    axisV: [new Vector3(), new Vector3()],
+  };
+  private readonly translucentScratchColor = new THREE.Color();
+  private readonly renderedThisFrame: number[] = [];
   private hiddenEntities: VisibilitySnapshot[] = [];
   private activePoolsScratch: Group[] = [];
   private poolOriginalMaterials = new Map<
@@ -563,7 +627,15 @@ export class CSMRenderer {
     }
 
     const shadowMapSize = cascade.renderTarget.width;
-    const texelSize = (2 * radius) / shadowMapSize;
+    // The grid the fit snaps to: the depth map's texel, or, for a near
+    // cascade while the translucent layer is drawn, the layer's coarser
+    // texel (a whole number of the depth map's). A fit moved by a camera
+    // step then moves both maps by whole texels of their own, so a redraw
+    // re-rasterises the same samples in both: snapped to the depth texel
+    // alone, the half-resolution layer's grid moved by half a texel and
+    // re-sampled every pane edge in it as the player walked.
+    const texelSize =
+      ((2 * radius) / shadowMapSize) * this.snapTexelsOf(index, shadowMapSize);
 
     this.tempLookAtTarget.addVectors(
       this.frustumCenter,
@@ -621,6 +693,19 @@ export class CSMRenderer {
     this.fitMatrix.multiply(camera.matrixWorldInverse);
 
     return !this.fitMatrix.equals(cascade.matrix);
+  }
+
+  /**
+   * How many of a cascade's depth texels its fit snaps by: 1, or the
+   * translucent layer's texel in depth texels for a near cascade while the
+   * layer is drawn (see `fitCascade`).
+   */
+  private snapTexelsOf(index: number, shadowMapSize: number): number {
+    if (index >= NEAR_CASTER_CASCADES || !this.translucentTarget) return 1;
+    const size = this.translucentLayerSize;
+    return size > 0 && shadowMapSize > size
+      ? Math.max(1, Math.round(shadowMapSize / size))
+      : 1;
   }
 
   private applyCascadeFit(index: number) {
@@ -820,6 +905,7 @@ export class CSMRenderer {
     }
 
     const originalOverrideMaterial = scene.overrideMaterial;
+    this.renderedThisFrame.length = 0;
 
     const hiddenObjects = this.hiddenObjects;
     hiddenObjects.length = 0;
@@ -932,6 +1018,7 @@ export class CSMRenderer {
       );
       this.cascadeNeedsRender[i] = false;
       this.cascadeDrawCounts[i] += 1;
+      this.renderedThisFrame.push(i);
       if (i > 0) {
         hasRenderedFarCascade = true;
       }
@@ -953,7 +1040,182 @@ export class CSMRenderer {
     }
 
     scene.overrideMaterial = originalOverrideMaterial;
+    if (
+      this.translucentSource &&
+      this.renderedThisFrame.some((index) => index < NEAR_CASTER_CASCADES)
+    ) {
+      this.renderTranslucentCasters(renderer, scene);
+    }
     renderer.setRenderTarget(null);
+  }
+
+  /**
+   * Casts the sun through see-through blocks: per near cascade, a layer
+   * holding, where a see-through caster stands, the light it lets through
+   * (rgb) and its depth (a), both near cascades side by side in one
+   * half-float texture (one binding for the chunk shading, which is close to
+   * WebGPU's sixteen sampled textures per stage). `source` picks each
+   * caster's material. Drawn when a near cascade redraws (both halves: a
+   * clear wipes the whole texture), so a still scene keeps it; receivers
+   * read it with `sunTransmittance`. `null` frees it.
+   */
+  setTranslucentCasters(source: TranslucentCasterSource | null) {
+    const hasLattice = !!source?.latticeMaterialFor;
+    if (
+      this.translucentTarget &&
+      (!source || hasLattice !== this.translucentHasLattice)
+    ) {
+      this.translucentTarget.dispose();
+      this.translucentTarget = null;
+    }
+    this.translucentSource = source;
+    if (source && !this.translucentTarget) {
+      // Half the near depth map's texels: a pane's tint has soft edges
+      // anyway, and the layer costs a quarter of the fill. The lattice half
+      // needs no more: a receiver finds the face's own texel by the plane,
+      // at the texture's resolution, whatever the layer's.
+      const size = Math.max(256, Math.floor(this.config.shadowMapSize / 2));
+      const layers = Math.min(NEAR_CASTER_CASCADES, this.cascades.length);
+      const regions = layers * (hasLattice ? 2 : 1);
+      const target = new RenderTarget(size * regions, size, {
+        type: THREE.HalfFloatType,
+        depthBuffer: true,
+        generateMipmaps: false,
+      });
+      target.texture.name = "csm-translucent";
+      this.translucentTarget = target;
+      this.translucentLayerSize = size;
+      this.translucentHasLattice = hasLattice;
+    }
+    this.markAllCascadesDirty();
+  }
+
+  private translucentHasLattice = false;
+
+  /**
+   * The translucent layer (see {@link setTranslucentCasters}): `layers`
+   * regions side by side, region `i` in `[i / layers, (i + 1) / layers)` of
+   * u: the near cascades' light (rgb) and depth (a) first, then, when
+   * `hasLattice`, each near cascade's lattice half in the same order
+   * (region `layers / 2 + i` for cascade `i`). Null while there is none.
+   */
+  getTranslucentMap(): {
+    atlas: Texture;
+    layers: number;
+    hasLattice: boolean;
+  } | null {
+    const target = this.translucentTarget;
+    if (!target || this.translucentLayerSize === 0) return null;
+    return {
+      atlas: target.texture,
+      layers: Math.round(target.width / this.translucentLayerSize),
+      hasLattice: this.translucentHasLattice,
+    };
+  }
+
+  /** The frame the lattice half was last drawn in (`TranslucentLatticeFrame`). */
+  get latticeFrame(): TranslucentLatticeFrame {
+    return this.latticeFrameState;
+  }
+
+  /**
+   * Fills the lattice frame from the near cascades as they were fitted for
+   * this draw: each camera's basis (it looks from the sun down its -z), its
+   * span, and the player's whole-block position as the origin.
+   */
+  private updateLatticeFrame(layers: number) {
+    const frame = this.latticeFrameState;
+    frame.origin.set(
+      Math.floor(this.lastCameraPosition.x),
+      Math.floor(this.lastCameraPosition.y),
+      Math.floor(this.lastCameraPosition.z),
+    );
+    for (let index = 0; index < layers; index++) {
+      const camera = this.cascades[index].camera;
+      const basis = camera.matrixWorld.elements;
+      const width = camera.right - camera.left;
+      const height = camera.top - camera.bottom;
+      // uv x runs with the camera's right, uv y against its up
+      // (`ndcToTargetUv`: v runs down from the top row).
+      frame.axisU[index]
+        .set(basis[0], basis[1], basis[2])
+        .normalize()
+        .multiplyScalar(width);
+      frame.axisV[index]
+        .set(basis[4], basis[5], basis[6])
+        .normalize()
+        .multiplyScalar(-height);
+      frame.sunward[index].set(basis[8], basis[9], basis[10]).normalize();
+    }
+  }
+
+  private renderTranslucentCasters(renderer: Renderer, scene: Scene) {
+    const target = this.translucentTarget;
+    const source = this.translucentSource;
+    if (!target || !source) return;
+    const size = this.translucentLayerSize;
+    const regions = Math.round(target.width / size);
+    const latticeMaterialFor = this.translucentHasLattice
+      ? source.latticeMaterialFor
+      : undefined;
+    const layers = latticeMaterialFor ? regions / 2 : regions;
+    renderer.setRenderTarget(target);
+    const clearColor = renderer.getClearColor(this.translucentScratchColor);
+    const clearAlpha = renderer.getClearAlpha();
+    const previous = renderer.getRenderObjectFunction();
+    // Nothing in the way: all light through, at the far end of the depth.
+    // (The lattice half reads the same clear as "no face": its plane code
+    // is 0 there.)
+    renderer.setClearColor(0xffffff, 1);
+    let pick = (object: Object3D, material: THREE.Material) =>
+      source.materialFor(object, material);
+    // Only see-through casters draw, each with its transmittance material.
+    renderer.setRenderObjectFunction(
+      (object, drawScene, drawCamera, geometry, material, group, lightsNode, clippingContext, passId) => {
+        const caster = pick(object, material);
+        if (!caster) return;
+        renderer.renderObject(
+          object,
+          drawScene,
+          drawCamera,
+          geometry,
+          caster,
+          group,
+          lightsNode,
+          clippingContext,
+          passId,
+        );
+      },
+    );
+    try {
+      for (let index = 0; index < layers; index++) {
+        target.viewport.set(index * size, 0, size, size);
+        renderClearing(
+          renderer,
+          scene,
+          this.cascades[index].camera,
+          index === 0 ? { color: true, depth: true } : {},
+        );
+      }
+      if (latticeMaterialFor) {
+        // The light pass leaves the depth as the clear left it (its casters
+        // neither test nor write it): the lattice casters test and write
+        // it, each region its own viewport, so the face nearest the sun
+        // wins.
+        this.updateLatticeFrame(layers);
+        source.beginLattice?.(this.latticeFrameState);
+        pick = (object, material) =>
+          latticeMaterialFor.call(source, object, material);
+        for (let index = 0; index < layers; index++) {
+          target.viewport.set((layers + index) * size, 0, size, size);
+          renderClearing(renderer, scene, this.cascades[index].camera, {});
+        }
+      }
+    } finally {
+      target.viewport.set(0, 0, target.width, target.height);
+      renderer.setRenderObjectFunction(previous);
+      renderer.setClearColor(clearColor, clearAlpha);
+    }
   }
 
   /**
@@ -1207,6 +1469,8 @@ export class CSMRenderer {
       cascade.renderTarget.dispose();
       cascade.renderTarget.depthTexture?.dispose();
     }
+    this.translucentTarget?.dispose();
+    this.translucentTarget = null;
     this.depthMaterial.dispose();
     this.cascades = [];
   }

@@ -35,6 +35,7 @@ fn frame(key: u32) -> ConnectedFrame {
         texels_per_block: T as u32,
         clear_interior: false,
         interior_one_in: 1,
+        clear_texel: None,
     }
 }
 
@@ -166,7 +167,9 @@ fn block(id: u32, name: &str) -> Block {
         transparent_standalone: false,
         standalone_face_depth: 0,
         occludes_fluid: false,
+        light_attenuation: 0,
         is_plant: false,
+        smooth_light: false,
         stack_group: 0,
         is_animated: false,
         faces: box_faces("", [0.0; 3], [1.0; 3]),
@@ -1279,4 +1282,71 @@ fn a_pane_wall_top_edge_is_one_frame_coloured_cap() {
     let top = &planes[&(1, 1, T)];
     assert_eq!(region(top), rect(7..2 * T + 9, 7..9));
     assert!(top.values().all(|s| is_frame(s[0])));
+}
+
+#[test]
+fn a_clear_texel_draws_the_clear_inside_as_a_surface_sampling_only_that_texel() {
+    // A sheet kept clear inside its outline (no glints), and the same sheet
+    // with a clear texel named: every texel the first leaves undrawn the
+    // second draws, sampling only the clear texel; every frame texel stays.
+    let bare_registry = registry_with(|frame| {
+        frame.clear_interior = true;
+        frame.interior_one_in = 0;
+    });
+    let pane_registry = registry_with(|frame| {
+        frame.clear_interior = true;
+        frame.interior_one_in = 0;
+        frame.clear_texel = Some([7, 7]);
+    });
+    for (name, scene, id) in [
+        (
+            "glass 8x8",
+            Scene::default().fill((-2, -2, 0), (5, 5, 0), GLASS),
+            GLASS,
+        ),
+        (
+            "glass 4x4x2",
+            Scene::default().fill((0, 0, 0), (3, 3, 1), GLASS),
+            GLASS,
+        ),
+    ] {
+        let clear = rendered(&mesh_space_greedy(&LO, &HI, &scene, &clear_registry()), id);
+        let bare = rendered(&mesh_space_greedy(&LO, &HI, &scene, &bare_registry), id);
+        let pane_meshes = mesh_space_greedy(&LO, &HI, &scene, &pane_registry);
+        let pane = rendered(&pane_meshes, id);
+        let mut clear_samples = HashSet::new();
+        for (plane, texels) in &clear {
+            let outline = bare.get(plane).cloned().unwrap_or_default();
+            let drawn = pane.get(plane).cloned().unwrap_or_default();
+            for texel in texels.keys() {
+                let samples = drawn
+                    .get(texel)
+                    .unwrap_or_else(|| panic!("{name} {plane:?} {texel:?}: the sheet has a hole"));
+                match outline.get(texel) {
+                    // The outline is drawn exactly as before.
+                    Some(frame) => assert_eq!(samples, frame, "{name} {plane:?} {texel:?}"),
+                    // The inside samples one texel only.
+                    None => clear_samples.extend(samples.iter().copied()),
+                }
+            }
+        }
+        assert_eq!(clear_samples.len(), 1, "{name}: {clear_samples:?}");
+        // Every corner of a clear piece sits on the middle of texel (7, 7).
+        let texel = 1.0 / T as f32;
+        let constant_quads = pane_meshes
+            .iter()
+            .filter(|g| g.voxel == id)
+            .flat_map(|g| g.uvs.chunks_exact(8).map(|q| q.to_vec()).collect::<Vec<_>>())
+            .filter(|q| q.chunks_exact(2).all(|uv| uv == &q[0..2]))
+            .collect::<Vec<_>>();
+        assert!(!constant_quads.is_empty(), "{name}: no clear pieces drawn");
+        for quad in constant_quads {
+            assert!((quad[0] - 7.5 * texel).abs() < 1e-5 && (quad[1] - 7.5 * texel).abs() < 1e-5);
+        }
+    }
+
+    // A block nothing joins is drawn as before: its whole texture.
+    let lone = Scene::of(&[((0, 0, 0), GLASS)]);
+    let meshes = mesh_space_greedy(&LO, &HI, &lone, &pane_registry);
+    assert_eq!(quads(&meshes, GLASS), 6);
 }

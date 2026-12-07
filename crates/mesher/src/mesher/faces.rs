@@ -230,6 +230,15 @@ pub(super) fn is_drawn_double_sided(block: &Block) -> bool {
     block.is_see_through && !block.is_fluid && !is_cutout_mass(block)
 }
 
+/// Whether a block is a see-through solid, not a pane: drawn double-sided
+/// and dimming the light through it (`light_attenuation`), as ice is. The
+/// client draws such a block as a volume (`GlassOptics.volume`, a block that
+/// dims the light drawing with a material of its own): from its front faces
+/// alone, its path through the solid starting at them, and writing no depth.
+pub(super) fn is_see_through_solid(block: &Block) -> bool {
+    is_drawn_double_sided(block) && block.light_attenuation > 0
+}
+
 /// The rectangle a face covers on its cell's boundary toward `dir`, as
 /// `[u0, v0, u1, v1]` in the two axes across that plane (ascending), after
 /// the voxel's rotation; `None` for a face that is not an axis-aligned
@@ -702,10 +711,21 @@ pub(super) fn uncovered_by_neighbor_faces<S: VoxelAccess>(
     if neighbor.is_empty || neighbor.is_fluid || neighbor.is_opaque {
         return None;
     }
+    // A see-through solid keeps its face against a neighbour that is not
+    // one (a pane, a cutout mass): it is drawn from its front faces alone, so
+    // the face it gave way to theirs took its whole front off on that side.
+    // Ice roofed with glass (glass's lower id kept the shared face) drew
+    // nothing of itself seen from above, the glass's frame lines alone. Its
+    // face writes no depth, so no coplanar face fights it, and a pane's own
+    // face there gives way to it (below).
+    if is_see_through_solid(block) && !is_see_through_solid(neighbor) {
+        return None;
+    }
     if is_drawn_double_sided(neighbor) {
         let gives_way = match (block.is_animated, neighbor.is_animated) {
             (true, false) => false,
             (false, true) => true,
+            _ if is_see_through_solid(neighbor) && !is_see_through_solid(block) => true,
             _ if neighbor_id == voxel_id => dir[0] + dir[1] + dir[2] < 0,
             _ => voxel_id > neighbor_id,
         };
@@ -1017,6 +1037,31 @@ fn stack_position<S: VoxelAccess>(
     (below, below + above + 1)
 }
 
+/// The side (-1 or 1 per axis) of a face's corner whose neighbours give it
+/// its occlusion and light. Along the face's normal it is the side the face
+/// is turned to, wherever in its cell the face lies; across the face, the
+/// side of the block's bounds the corner sits on. A face on its block's
+/// bounds (a cube's, a slab's) reads the same cells either way. One inside
+/// its cell (a wide trunk's bark drawn in its shell cells, a leaning drift)
+/// read, by its position alone, the cells behind it whenever it faced the
+/// low side: a trunk's bark turned west or north took the opaque inner
+/// shell behind it for occlusion and drew dark from the level where the
+/// trunk steps out wider down.
+pub(super) fn corner_side(dir: [i32; 3], pos: [f32; 3], block_aabb: &AABB) -> [i32; 3] {
+    let mins = [block_aabb.min_x, block_aabb.min_y, block_aabb.min_z];
+    let mut side = [0i32; 3];
+    for axis in 0..3 {
+        side[axis] = if dir[axis] != 0 {
+            dir[axis].signum()
+        } else if pos[axis] <= mins[axis] + 0.01 {
+            -1
+        } else {
+            1
+        };
+    }
+    side
+}
+
 /// [`process_face_in`] with the face's texture range looked up by its name.
 #[cfg(test)]
 pub(super) fn process_face<S: VoxelAccess>(
@@ -1069,6 +1114,25 @@ pub(super) fn process_face<S: VoxelAccess>(
 /// Draws one face of the voxel at `(vx, vy, vz)` into the buffers, unless
 /// its neighbour covers it: `uv_range` is the face's tile in the atlas,
 /// `opaque` the neighbourhood's `NeighborCache::opaque_mask`.
+/// The diagonal a fluid's top face folds along, from its four corners'
+/// heights (in index order): `Some(true)` for the 0-3 diagonal, `Some(false)`
+/// for 1-2, `None` when the corners lie on one plane (either diagonal draws
+/// the same surface). It folds through the corner that stands furthest from
+/// the other three's mean, so a face dropping (or rising) to one corner is two
+/// sloped triangles, never a level one beside a steep one.
+pub(super) fn fluid_fold(heights: [f32; 4]) -> Option<bool> {
+    let bend = (heights[0] + heights[3]) - (heights[1] + heights[2]);
+    if bend.abs() < 1e-4 {
+        return None;
+    }
+    let total: f32 = heights.iter().sum();
+    let reach = |i: usize| (heights[i] - (total - heights[i]) / 3.0).abs();
+    let odd = (0..4)
+        .max_by(|&a, &b| reach(a).partial_cmp(&reach(b)).unwrap_or(std::cmp::Ordering::Equal))
+        .unwrap_or(0);
+    Some(odd == 0 || odd == 3)
+}
+
 pub(super) fn process_face_in<S: VoxelAccess>(
     vx: i32,
     vy: i32,
@@ -1437,21 +1501,11 @@ pub(super) fn process_face_in<S: VoxelAccess>(
         uvs.push(corner.uv[0] * (end_u - start_u) + start_u);
         uvs.push(corner.uv[1] * (end_v - start_v) + start_v);
 
-        let dx = if pos[0] <= block_aabb.min_x + 0.01 {
-            -1
-        } else {
-            1
-        };
-        let dy = if pos[1] <= block_aabb.min_y + 0.01 {
-            -1
-        } else {
-            1
-        };
-        let dz = if pos[2] <= block_aabb.min_z + 0.01 {
-            -1
-        } else {
-            1
-        };
+        // Which neighbours a corner reads its occlusion and light from: along
+        // the face's own normal always the side it faces (`corner_side`); a
+        // face inside its cell (a wide trunk's bark, a leaning drift) read
+        // the cells behind it when this followed the corner's position.
+        let [dx, dy, dz] = corner_side(dir, pos, &block_aabb);
 
         let mut b011 = !opaque_at(opaque, 0, dy, dz);
         let mut b101 = !opaque_at(opaque, dx, 0, dz);
@@ -1606,13 +1660,35 @@ pub(super) fn process_face_in<S: VoxelAccess>(
     let anz_g = one_tg0 && anzp1_g;
     let anz_b = one_tb0 && anzp1_b;
 
+    // A fluid's top face whose corners do not lie on one plane (a surface
+    // dropping to one corner at a terrace's edge, or rising to one where a
+    // fall meets it) folds along the diagonal through its odd corner, so both
+    // its triangles slope. Folded the other way, as the light rule below
+    // may pick, the odd corner sat alone in one triangle and the other was
+    // level: the water shading weighs a face by its slope (a level surface
+    // shows the bed, water running over an edge its own body), and every
+    // sloped corner of a fall drew one lighter, level triangle.
+    let fold = if is_fluid && dir == [0, 1, 0] {
+        let at = ndx as usize * 3;
+        fluid_fold([
+            positions[at + 1],
+            positions[at + 4],
+            positions[at + 7],
+            positions[at + 10],
+        ])
+    } else {
+        None
+    };
+
     indices.push(ndx);
     indices.push(ndx + 1);
 
-    if face_aos[0] + face_aos[3] > face_aos[1] + face_aos[2]
-        || (ozao_r || ozao_g || ozao_b)
-        || (anz_r || anz_g || anz_b)
-    {
+    let folds_through_0_3 = fold.unwrap_or_else(|| {
+        face_aos[0] + face_aos[3] > face_aos[1] + face_aos[2]
+            || (ozao_r || ozao_g || ozao_b)
+            || (anz_r || anz_g || anz_b)
+    });
+    if folds_through_0_3 {
         indices.push(ndx + 3);
         indices.push(ndx + 3);
         indices.push(ndx + 2);
@@ -1622,5 +1698,29 @@ pub(super) fn process_face_in<S: VoxelAccess>(
         indices.push(ndx + 2);
         indices.push(ndx + 1);
         indices.push(ndx + 3);
+    }
+}
+
+#[cfg(test)]
+mod fluid_fold_tests {
+    use super::fluid_fold;
+
+    #[test]
+    fn a_fluid_surface_folds_through_the_corner_it_drops_or_rises_to() {
+        // Heights in corner order 0..3; 0-3 and 1-2 are the diagonals.
+        // Dropping to one corner (a terrace's outer edge): the fold runs
+        // through that corner, so both triangles slope down to it.
+        assert_eq!(fluid_fold([0.5, 1.0, 1.0, 1.0]), Some(true));
+        assert_eq!(fluid_fold([1.0, 1.0, 1.0, 0.5]), Some(true));
+        assert_eq!(fluid_fold([1.0, 0.5, 1.0, 1.0]), Some(false));
+        assert_eq!(fluid_fold([1.0, 1.0, 0.5, 1.0]), Some(false));
+        // Rising to one corner (where a fall meets a pool): the same.
+        assert_eq!(fluid_fold([1.5, 1.0, 1.0, 1.0]), Some(true));
+        assert_eq!(fluid_fold([1.0, 1.5, 1.0, 1.0]), Some(false));
+        // On one plane (level, or a ramp down one side): either diagonal
+        // draws the same surface, so the light's rule keeps choosing.
+        assert_eq!(fluid_fold([0.875, 0.875, 0.875, 0.875]), None);
+        assert_eq!(fluid_fold([1.0, 1.0, 0.5, 0.5]), None);
+        assert_eq!(fluid_fold([1.0, 0.5, 1.0, 0.5]), None);
     }
 }

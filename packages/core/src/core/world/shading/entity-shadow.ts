@@ -35,6 +35,7 @@ import {
 } from "../entity-shadow-uniforms";
 
 import { clipDepthTo01, ndcToTargetUv } from "./conventions";
+import { TRANSLUCENT_BIAS } from "./shadows";
 import type { FloatNode, Mat4Node, Vec3Node, Vec4Node } from "./types";
 
 const POISSON_DISK = [
@@ -49,6 +50,9 @@ const POISSON_DISK = [
 ] as const;
 
 const EDGE_FADE = 0.08;
+
+/** The shade a body keeps out of the sun (its visibility's floor). */
+const SHADE_FLOOR = 0.6;
 
 /**
  * The sun's shadow on an entity (a character's parts, a creature, the
@@ -152,11 +156,79 @@ export function entityShadow(
               mix(raw, 1, viewDepth.sub(fadeStart).div(u.uCascadeSplit1.sub(fadeStart))),
             );
           });
-          visibility.assign(max(mix(1, raw, strength.mul(0.65)), 0.6));
+          visibility.assign(max(mix(1, raw, strength.mul(0.65)), SHADE_FLOOR));
         },
       );
       return visibility;
     })() as FloatNode;
+
+  /**
+   * The sun's colour through the see-through casters between a body point
+   * and the sun (a stained pane's hue; 1 outside a coloured pool, past the
+   * near cascades, at night, and while the translucent layer is off), read
+   * from the near cascades' translucent layer at the body's shadow-space
+   * position, as the chunk shading reads it (`sunTransmittance`).
+   */
+  const tintAt = (
+    worldPosition: Vec3Node,
+    shadowPositionWorld: Vec3Node,
+  ): Vec3Node =>
+    Fn(() => {
+      const tint = vec3(1).toVar("entitySunTint");
+      const sun = clamp(u.uShadowStrength.mul(u.uSunlightIntensity), 0, 1);
+      If(
+        u.uTranslucentStrength.greaterThan(0.001).and(sun.greaterThan(0.001)),
+        () => {
+          const viewDepth = cameraViewMatrix
+            .mul(vec4(worldPosition, 1))
+            .z.negate();
+          const through = (matrix: Mat4Node, layer: number, bias: number) => {
+            const clip = matrix.mul(vec4(shadowPositionWorld, 1));
+            const ndc = clip.xyz.div(clip.w);
+            const uv = ndcToTargetUv(ndc.xy);
+            const depth = clipDepthTo01(ndc.z);
+            const layers = u.uTranslucentLayers;
+            const atlasUv = vec2(
+              clamp(uv.x, 0, 1).add(layer).div(layers),
+              clamp(uv.y, 0, 1),
+            );
+            // Level 0: a read in a branch, where no derivative is allowed.
+            const caster = u.uTranslucentAtlas.sample(atlasUv).level(float(0));
+            const isBehind = depth.sub(bias).greaterThan(caster.a);
+            const inside = uv.x
+              .greaterThanEqual(0)
+              .and(uv.x.lessThanEqual(1))
+              .and(uv.y.greaterThanEqual(0))
+              .and(uv.y.lessThanEqual(1));
+            return select(inside.and(isBehind), caster.rgb, vec3(1));
+          };
+          If(viewDepth.lessThan(u.uCascadeSplit0), () => {
+            tint.assign(through(u.uShadowMatrix0, 0, TRANSLUCENT_BIAS[0]));
+          }).ElseIf(viewDepth.lessThan(u.uCascadeSplit1), () => {
+            tint.assign(through(u.uShadowMatrix1, 1, TRANSLUCENT_BIAS[1]));
+          });
+          tint.assign(mix(vec3(1), tint, u.uTranslucentStrength.mul(sun)));
+        },
+      );
+      return tint;
+    })() as unknown as Vec3Node;
+
+  /**
+   * A body's light under the sun as an rgb factor: its shade floor, plus
+   * the sunlit share above it (`visibility`) in the colour of the light that
+   * reaches it (`tintAt`): a sheep in a ruby window's pool turns pink where
+   * the sun lights it, its shadowed side does not.
+   */
+  const lit = (
+    visibility: FloatNode,
+    worldPosition: Vec3Node,
+    shadowPositionWorld: Vec3Node,
+  ): Vec3Node =>
+    vec3(SHADE_FLOOR).add(
+      tintAt(worldPosition, shadowPositionWorld).mul(
+        max(visibility.sub(SHADE_FLOOR), 0),
+      ),
+    ) as unknown as Vec3Node;
 
   /**
    * Shadow-map depth from `worldPosition` toward the sun to where the ray
@@ -179,12 +251,17 @@ export function entityShadow(
    * The plain entity shadow: slope-scaled bias off the sun-averted faces.
    * `normal` is in the body's shadow space (`shadowNormal`).
    */
-  const at = (normal: Vec3Node, worldPosition: Vec3Node): FloatNode => {
+  const at = (normal: Vec3Node, worldPosition: Vec3Node): Vec3Node => {
     const cosTheta = clamp(dot(normal, u.uSunDirection), 0, 1);
-    return withBias(
+    const position = shadowPosition(worldPosition).xyz;
+    return lit(
+      withBias(
+        worldPosition,
+        position,
+        u.uShadowBias.add(u.uShadowNormalBias.mul(cosTheta.oneMinus())),
+      ),
       worldPosition,
-      shadowPosition(worldPosition).xyz,
-      u.uShadowBias.add(u.uShadowNormalBias.mul(cosTheta.oneMinus())),
+      position,
     );
   };
 
@@ -202,7 +279,7 @@ export function entityShadow(
     normal: Vec3Node,
     worldPosition: Vec3Node,
     bounds: Vec4Node = body.selfBounds,
-  ): FloatNode => {
+  ): Vec3Node => {
     const cosTheta = clamp(dot(normal, u.uSunDirection), 0, 1);
     const slopeBias = u.uShadowNormalBias.mul(cosTheta.oneMinus());
     const position = shadowPosition(worldPosition).xyz.toVar();
@@ -212,7 +289,11 @@ export function entityShadow(
       select(selfDepth.lessThan(1e8), selfDepth, 0),
       min(slopeBias, selfDepth),
     );
-    return withBias(worldPosition, position, u.uShadowBias.add(selfBias));
+    return lit(
+      withBias(worldPosition, position, u.uShadowBias.add(selfBias)),
+      worldPosition,
+      position,
+    );
   };
 
   return { at, within, shadowNormal, shadowPosition };

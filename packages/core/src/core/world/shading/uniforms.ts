@@ -133,16 +133,8 @@ export type TextureSlotKind =
 
 const placeholders = new Map<TextureSlotKind, Texture>();
 
-/**
- * A 1x1 stand-in of the right kind for a slot whose texture comes later (a
- * shadow map before the first cascade, the light grid before the first
- * scan). A binding's type is fixed when its shader is built, so a depth
- * slot has to start with a depth texture, an integer slot with an integer
- * one.
- */
-export function placeholderTexture(kind: TextureSlotKind): Texture {
-  const cached = placeholders.get(kind);
-  if (cached) return cached;
+/** A new 1x1 texture of `kind`, white (colour) or zero. */
+function makeStandIn(kind: TextureSlotKind): Texture {
   let texture: Texture;
   switch (kind) {
     case "depth": {
@@ -185,25 +177,79 @@ export function placeholderTexture(kind: TextureSlotKind): Texture {
   texture.generateMipmaps = false;
   texture.needsUpdate = true;
   texture.name = `voxelize-placeholder-${kind}`;
-  placeholders.set(kind, texture);
   return texture;
 }
 
 /**
+ * A 1x1 stand-in of the right kind for a texture that comes later, shared
+ * by every caller of a kind (a material's map before its atlas). A binding's
+ * type is fixed when its shader is built, so a depth input has to start
+ * with a depth texture, an integer input with an integer one. A texture
+ * slot never holds this one: it has its own ({@link slotStandIn}).
+ */
+export function placeholderTexture(kind: TextureSlotKind): Texture {
+  const cached = placeholders.get(kind);
+  if (cached) return cached;
+  const texture = makeStandIn(kind);
+  placeholders.set(kind, texture);
+  return texture;
+}
+
+/** Each texture slot's own stand-in, by its node. */
+const standIns = new WeakMap<object, Texture>();
+
+/**
+ * The texture `slot` (a {@link textureSlot}) holds while it has none of its
+ * own: its own 1x1 stand-in of its kind, never another slot's. Point a slot
+ * whose texture went away back at this, not at {@link placeholderTexture}.
+ */
+export function slotStandIn(slot: object): Texture {
+  const standIn = standIns.get(slot);
+  if (!standIn) throw new Error("not a texture slot (textureSlot)");
+  return standIn;
+}
+
+/**
  * A texture input whose texture can be swapped at runtime (`node.value =
- * texture`), starting from `initial` or a placeholder of `kind`.
+ * texture`), starting from `initial` or the slot's own stand-in of `kind`
+ * ({@link slotStandIn}).
+ *
+ * No two slots ever hold one stand-in. three's WGSL builder works out a
+ * texture's size once per shader and texture object
+ * (`WGSLNodeBuilder.generateTextureDimension` caches the
+ * `textureDimensions(...)` it emits by the texture, not the binding), and a
+ * slot read without filtering (a nearest-filtered or integer texture) is
+ * loaded at its uv times that size. Two slots holding one shared
+ * placeholder when a program built therefore loaded the second with the
+ * first's size for good: clear ice read its glass layer (screen-sized) with
+ * the translucent shadow atlas's size (1x1 wherever the coloured sun layer
+ * is off), so every pixel loaded texel (0, 0), found no thickness and drew
+ * the ice with no tint.
  */
 export function textureSlot(kind: TextureSlotKind, initial?: Texture | null) {
-  const node = textureNode(initial ?? placeholderTexture(kind));
+  const standIn = makeStandIn(kind);
+  const node = textureNode(initial ?? standIn);
+  standIns.set(node, standIn);
   // A slot is its own binding: merged by texture (three's default), every
-  // slot still holding the shared placeholder would bind as one, and the
-  // shadow maps assigned later would all read the first.
+  // slot still holding one placeholder would bind as one, and the shadow
+  // maps assigned later would all read the first.
   node.mergeable = false;
   // A slot's textures are data and atlases, never offset or repeated: with
   // three's default every sample of it would transform its uv by the
   // texture matrix, a mat3 uniform rewritten per draw (seven or more per
-  // chunk draw). Samples keep this (three patch: `TextureNode.clone`).
+  // chunk draw). Its samples are clones (`sample`, `load`), and three's
+  // `TextureNode.clone` drops the flag, so every clone carries it on here
+  // (a host whose three is patched to keep it loses nothing).
+  return withoutTextureMatrix(node);
+}
+
+/** Turns off `node`'s texture matrix, and that of every clone made of it. */
+function withoutTextureMatrix<T extends { updateMatrix: boolean; clone(): T }>(
+  node: T,
+): T {
   node.updateMatrix = false;
+  const clone = node.clone.bind(node);
+  node.clone = () => withoutTextureMatrix(clone());
   return node;
 }
 
@@ -231,10 +277,11 @@ export function materialTexture(
   material: object,
   property: string,
 ) {
-  const read = (owner: object) =>
-    ((owner as Record<string, unknown>)[property] as Texture | null) ??
-    placeholderTexture(kind);
-  const node = textureSlot(kind, read(material));
+  const own = (owner: object) =>
+    ((owner as Record<string, unknown>)[property] as Texture | null) ?? null;
+  const node = textureSlot(kind, own(material));
+  const standIn = slotStandIn(node);
+  const read = (owner: object) => own(owner) ?? standIn;
   const repoint = OnObjectUpdate(({ material: drawn }) => {
     if (drawn) node.value = read(drawn);
   });

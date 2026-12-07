@@ -72,6 +72,31 @@ export const blockLightCurveNode = (level: Vec3Node): Vec3Node =>
 export const blockLightCurve1Node = (level: FloatNode): FloatNode =>
   blockLightCurveNode(vec3(level)).x;
 
+/**
+ * The stained glass's share of a lamp's analytic light at a fragment: the
+ * flood's hue over the analytic hue, per channel (`analyticFilterTint`, its
+ * CPU twin).
+ */
+export const analyticFilterTintNode = (
+  flood: Vec3Node,
+  hue: Vec3Node,
+): Vec3Node => {
+  const floodPeak = max(max(flood.x, flood.y), flood.z);
+  const huePeak = max(max(hue.x, hue.y), hue.z);
+  const tint = clamp(
+    flood
+      .div(max(floodPeak, 1e-6))
+      .div(max(hue.div(max(huePeak, 1e-6)), vec3(1e-3))),
+    vec3(0),
+    vec3(1),
+  );
+  return select(
+    floodPeak.greaterThan(0).and(huePeak.greaterThan(0)),
+    tint,
+    vec3(1),
+  ) as unknown as Vec3Node;
+};
+
 /** The ACES fit the chunk light multiplier is tone-mapped through. */
 export const acesFitNode = <T extends FloatNode | Vec3Node>(x: T): T =>
   x.mul(x.mul(2.51).add(0.03)).div(x.mul(x.mul(2.43).add(0.59)).add(0.14)) as T;

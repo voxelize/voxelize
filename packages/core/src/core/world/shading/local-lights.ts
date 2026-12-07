@@ -94,6 +94,27 @@ const PCF_TAPS = [
   [0.2, -0.6],
 ] as const;
 
+/**
+ * A fixture-shadowed light's extra taps (its near plane under
+ * `FIXTURE_NEAR_BELOW`): two rings past the base kernel, so a bar's shadow
+ * has a soft edge that, at a fixed width in shadow texels, widens with the
+ * distance from the light (an area light's penumbra), not a stepped one.
+ */
+const FIXTURE_TAPS = [
+  [1.3, 1.3],
+  [-1.3, 1.3],
+  [1.3, -1.3],
+  [-1.3, -1.3],
+  [2.6, 0],
+  [-2.6, 0],
+  [0, 2.6],
+  [0, -2.6],
+] as const;
+/** Near planes under this are fixture shadows (`FIXTURE_SHADOW_NEAR` is 0.2). */
+const FIXTURE_NEAR_BELOW = 0.3;
+/** The widest fixture tap, in kernel units (border clamp). */
+const FIXTURE_REACH = 2.6;
+
 /** Light-record flags (t1.w). */
 const FLAG_MASKED = 1;
 const FLAG_FLICKER = 2;
@@ -238,7 +259,9 @@ export function localLightShading(
           const cellPx = params.y;
           const perRow = floor(atlasPx.div(cellPx).add(0.5));
           const pcf = params2.x;
-          const border = pcf.add(1).div(cellPx);
+          const isFixture = near.lessThan(FIXTURE_NEAR_BELOW);
+          const reach = select(isFixture, pcf.mul(FIXTURE_REACH), pcf);
+          const border = reach.add(1).div(cellPx);
           const clamped = clamp(faceUv, vec2(border), vec2(border.oneMinus()));
           const texel = vec2(pcf.div(atlasPx));
           const masks = int(floor(t4.y.add(0.5))).bitOr(
@@ -258,15 +281,26 @@ export function localLightShading(
                 .mul(cellPx)
                 .add(clamped.mul(cellPx))
                 .div(atlasPx);
-              let hits: FloatNode = float(0);
-              for (const [tx, ty] of PCF_TAPS) {
+              const tap = (tx: number, ty: number) => {
                 const depth = u.shadow.atlas.sample(
                   glUvToTargetUv(baseUv.add(vec2(tx, ty).mul(texel))),
                 ).r;
                 const stored = perspectiveDepthToViewZ(depth, near, far);
-                hits = hits.add(select(w.sub(bias).greaterThan(stored), 0, 1));
-              }
-              occlusion.assign(min(occlusion, hits.mul(0.25)));
+                return select(w.sub(bias).greaterThan(stored), 0, 1);
+              };
+              let hits: FloatNode = float(0);
+              for (const [tx, ty] of PCF_TAPS) hits = hits.add(tap(tx, ty));
+              const lit = hits.mul(0.25).toVar();
+              // A fixture's own shadow (its cap, its bars): a wider kernel,
+              // only for fixture-shadowed lights.
+              If(isFixture, () => {
+                let more: FloatNode = float(0);
+                for (const [tx, ty] of FIXTURE_TAPS) more = more.add(tap(tx, ty));
+                lit.assign(
+                  hits.add(more).div(PCF_TAPS.length + FIXTURE_TAPS.length),
+                );
+              });
+              occlusion.assign(min(occlusion, lit));
             });
           }
           // t5.z fades a shadow in once its faces exist and out before its
@@ -377,6 +411,7 @@ export function localLightShading(
     slotWeight: FloatNode,
     claim: FloatNode,
     lightHue: Vec3Node,
+    wrapFloor: FloatNode | null,
   ): Vec3Node => {
     const lit = vec3(0).toVar();
     const t0 = record(rec, 0);
@@ -473,11 +508,14 @@ export function localLightShading(
         });
         // The wrap rises with distance: past its core a lamp's light has
         // lost its direction (`LAMBERT_REACH`).
-        const wrap = mix(
+        const reachWrap = mix(
           LAMBERT_WRAP,
           LAMBERT_REACH.farWrap,
           smoothstep(LAMBERT_REACH.start, LAMBERT_REACH.end, dist.div(range)),
         );
+        // A caller's floor (`surface`'s `wrapFloor`): 1 lights by distance
+        // alone, whatever way the face looks.
+        const wrap = wrapFloor ? max(reachWrap, wrapFloor) : reachWrap;
         const lambert = max(dot(normal, litDir), 0)
           .mul(wrap.oneMinus())
           .add(wrap);
@@ -563,6 +601,12 @@ export function localLightShading(
     slotLimit: number,
     useShadows: boolean,
     gate: BoolNode | null = null,
+    /**
+     * The least Lambert wrap the lights take here (null: their own): a
+     * solid that scatters what reaches it (a glass volume) passes 1, so a
+     * lamp lights each of its faces by distance alone.
+     */
+    wrapFloor: FloatNode | null = null,
   ) => {
     const total = vec3(0).toVar();
     const floodRemainder = float(1).toVar();
@@ -605,6 +649,7 @@ export function localLightShading(
             slot.weight,
             claim,
             lightHue,
+            wrapFloor,
           ).toVar();
           if (useShadows) {
             // Second rung of the occlusion ladder: a granted shadow slot's
@@ -650,6 +695,7 @@ export function localLightShading(
               slot.weight,
               claim,
               lightHue,
+              wrapFloor,
             ),
           );
         });

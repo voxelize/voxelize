@@ -1002,6 +1002,19 @@ fn hop_launch_speed(apex: f32, gravity: f32, drag_per_second: f32, dt: f32) -> f
     hi
 }
 
+/// Serializes the tests that flip the process-wide
+/// `PerfToggle::LedgeHopStep`: `cargo test` runs test functions in parallel,
+/// and one test's toggle flipped mid-run made another flaky.
+#[cfg(test)]
+static LEDGE_HOP_TOGGLE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
+fn hold_ledge_hop_toggle() -> std::sync::MutexGuard<'static, ()> {
+    LEDGE_HOP_TOGGLE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 #[cfg(test)]
 mod sleeping_tests {
     use super::*;
@@ -1411,12 +1424,12 @@ mod ledge_hop_tests {
 
     // `PerfToggle::LedgeHopStep` is a process-wide atomic shared by every
     // test in this binary, and `cargo test` runs test *functions* in
-    // parallel by default — a separate test toggling it mid-run would make
-    // this one flaky. Both halves of the A/B live in one test function so
-    // the toggle's value is never contended across threads; nothing else in
-    // the suite reads or writes it.
+    // parallel by default. Both halves of the A/B live in one test function,
+    // and every test that flips the toggle holds `LEDGE_HOP_TOGGLE` (the
+    // auto-step test sets it off while it runs).
     #[test]
     fn ledge_hop_toggle_changes_the_climb_from_a_hop_to_an_instant_step() {
+        let _toggle = super::hold_ledge_hop_toggle();
         let floor_y = 10;
         let config = WorldConfig::new().build();
 
@@ -1538,6 +1551,7 @@ mod ledge_hop_tests {
     #[test]
     #[ignore = "timing proof; run by hand on a quiet machine"]
     fn ledge_hop_step_tick_cost_on_vs_off() {
+        let _toggle = super::hold_ledge_hop_toggle();
         const BODIES: usize = 20;
         const TICKS: usize = 200;
         let floor_y = 10;
@@ -1653,6 +1667,7 @@ mod auto_step_hit_box_tests {
 
     #[test]
     fn auto_step_rises_to_the_box_it_hits_not_the_tallest_in_the_voxel() {
+        let _toggle = super::hold_ledge_hop_toggle();
         let floor_y = 10;
         let config = WorldConfig::new().build();
         // The instant step lands the body exactly on the box it met, so its

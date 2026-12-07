@@ -171,6 +171,33 @@ export function createChunkUniforms() {
     sceneDepth: textureSlot("depth"),
     sceneDepthReady: worldUniform(0),
     waterRefractionStrength: worldUniform(0.08),
+    /**
+     * 1 while blocks declared glass draw as panes (`World.setRenderEffects`):
+     * at 0 they draw as ordinary see-through blocks.
+     */
+    glassPanes: worldUniform(1),
+    /**
+     * 1 while glass panes draw their depth (`renderEffects.glassDepth`): the
+     * tint deepens with the path through the block (Beer-Lambert) and the
+     * faces catch a Fresnel rim of sky, so a glass cube's faces separate.
+     */
+    glassDepth: worldUniform(0),
+    /**
+     * Per pixel, the product of what every pane in front of the scene lets
+     * through (the accumulation's transmittance layer), while `ready` is 1
+     * this frame: a pane filters what lies behind it by every pane in the
+     * pixel, so a yellow pane over a blue one shows green.
+     */
+    glassLayer: textureSlot("color"),
+    glassLayerReady: worldUniform(0),
+    /**
+     * 1 while the glass layer's alpha holds the view's path through the
+     * glass volumes in view this frame (`GlassOptics.volume`: the
+     * order-independent transparency's volume pass adds each of their
+     * faces' signed view depths into it). Read only by a volume's panes; no
+     * texture of its own (the glass programs are at WebGPU's sixteen).
+     */
+    glassVolumeReady: worldUniform(0),
     // Baked once per world, at construction: measured 20-30ms of CPU, in
     // the load phase, shared by every fluid material.
     waterNormalMap: textureSlot(
@@ -223,6 +250,37 @@ export function createShaderLightingUniforms() {
     shadowTopFaceBiasScale: worldUniform(1.0),
     shadowSideFaceBiasScale: worldUniform(1.0),
     shadowStrength: worldUniform(1.0),
+    /**
+     * The sun through see-through casters (`CSMRenderer`'s translucent
+     * layer): the near cascades side by side, per texel the light the
+     * nearest see-through caster lets through (rgb) and its depth (a). One
+     * texture: the chunk shading is close to WebGPU's sixteen per stage.
+     * Read only while `translucentShadowStrength` is above 0
+     * (`sunTransmittance`).
+     */
+    translucentShadowAtlas: textureSlot("color"),
+    /**
+     * How many regions lie side by side in it: the near cascades' light,
+     * then (while `translucentLatticeOn`) their lattice halves.
+     */
+    translucentShadowLayers: worldUniform(2),
+    translucentShadowStrength: worldUniform(0),
+    /**
+     * 1 while the layer carries its lattice half (`translucent-lattice.ts`):
+     * a receiver in a see-through face's light takes that face's own texel
+     * where its sun ray crosses the face, so a stained pane's lead lattice
+     * lands on the floor as drawn, as sharp as the texture and wherever the
+     * layer's texels fall. The frame below is the one the half was drawn in
+     * (`TranslucentLatticeFrame`), held until it is drawn again.
+     */
+    translucentLatticeOn: worldUniform(0),
+    translucentLatticeOrigin: worldUniform(new Vector3()),
+    translucentLatticeSunward0: worldUniform(new Vector3(0, 1, 0)),
+    translucentLatticeSunward1: worldUniform(new Vector3(0, 1, 0)),
+    translucentLatticeAxisU0: worldUniform(new Vector3()),
+    translucentLatticeAxisU1: worldUniform(new Vector3()),
+    translucentLatticeAxisV0: worldUniform(new Vector3()),
+    translucentLatticeAxisV1: worldUniform(new Vector3()),
     /**
      * The sun's intensity as the sky gives it (the chunk set's own copy
      * keeps a floor of 0.05): what entity shadows fade with at night.

@@ -1131,6 +1131,7 @@ fn commit_batch(
         // The client light analysis (`analyzeLightOperations`) mirrors this.
         let light_invariant = current_type.is_opaque == updated_type.is_opaque
             && current_type.light_attenuation == updated_type.light_attenuation
+            && current_type.light_filter == updated_type.light_filter
             && current_transparency == updated_transparency
             && !current_is_light
             && !updated_is_light;
@@ -1138,7 +1139,12 @@ fn commit_batch(
             continue;
         }
 
-        if updated_type.is_opaque || updated_type.light_attenuation > 0 {
+        // A coloured filter takes torch light off like attenuation does: the
+        // light through the cell is removed and flooded back through it.
+        if updated_type.is_opaque
+            || updated_type.light_attenuation > 0
+            || updated_type.light_filter != [0, 0, 0]
+        {
             if chunks.get_sunlight(vx, vy, vz) != 0 {
                 sunlight_removals.push(voxel.clone());
             }

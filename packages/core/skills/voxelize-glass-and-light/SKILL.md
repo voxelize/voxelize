@@ -1,0 +1,158 @@
+---
+name: voxelize-glass-and-light
+description: The lighting engine upgrade - make a Voxelize game's glass, sunlight and sky read like a shader pack (coloured light through glass, leaves and water; smooth light on see-through blocks; stained glass that tints torchlight; ice a world can make see-through; glass with depth) without costing frames at its default setting - glass blocks that refract the scene behind them, mirror the sky by Fresnel and filter it by their colour (World.setBlockGlass; experimental, in no preset), stained glass that colours the sun's light on the floor (translucent sun shadows), a lens flare on the sun, half-float frames with a tone map, and one low/medium/high/ultra graphics setting over all of it. Use when adding glass, stained glass or windows, coloured light through glass, a sun flare or starburst, HDR or tone mapping, or a graphics quality setting, or when glass looks flat, stained glass casts no coloured light, or a quality step costs frames.
+library: "@voxelize/core"
+library_version: "3.0.0"
+sources:
+  - packages/core/src/core/world/render-effects.ts
+  - packages/core/src/core/world/shading/glass.ts
+  - packages/core/src/core/world/shading/shadows.ts
+  - packages/core/src/core/world/csm-renderer.ts
+  - packages/core/src/core/world/oit-covering.ts
+  - packages/core/src/core/world/block-overrides.ts
+  - packages/core/src/core/world/shading/foliage.ts
+  - packages/core/src/utils/light-utils.ts
+  - packages/core/src/core/world/index.ts
+  - packages/postprocessing/src/effects/lens-flare.ts
+  - packages/postprocessing/src/effects/tone-map.ts
+  - packages/postprocessing/src/effects/bloom.ts
+  - packages/postprocessing/src/quality.ts
+  - examples/client/src/main.ts
+  - docs/docs/wiki/rendering/glass-and-light.md
+---
+
+# The lighting engine upgrade in Voxelize: coloured light, glass and the lens
+
+The lighting engine upgrade: coloured light through glass, leaves and water; smooth light on see-through blocks; torchlight tinted by stained glass; glass panes with refraction, Fresnel and depth; the lens (flare, god rays, tone map). Optional effects, grouped into one quality setting. Each costs nothing while it is off, and `low` draws exactly as the engine did before they existed: same passes, same buffers, uniform branches that are not taken. A game ships `low` as its default until it has measured the next step on the hardware its players use.
+
+The worked version is `examples/client/src/main.ts` (`?graphics=low|medium|high|ultra`); the docs page is `docs/docs/wiki/rendering/glass-and-light.md`.
+
+## One setting, two halves
+
+The world's half is `renderEffects` (`WorldRenderEffects`); the frame's half comes from `@voxelize/postprocessing`.
+
+```ts
+import * as VOXELIZE from "@voxelize/core";
+import {
+  BloomEffect,
+  EffectComposer,
+  EffectPass,
+  LensFlareEffect,
+  POST_QUALITY_PRESETS,
+  ToneMapEffect,
+} from "@voxelize/postprocessing";
+import { HalfFloatType } from "three/webgpu";
+
+const quality = VOXELIZE.parseRenderQuality(params.get("graphics")) ?? "low";
+const post = POST_QUALITY_PRESETS[quality];
+
+const world = new VOXELIZE.World({
+  orderIndependentTransparency: VOXELIZE.defaultOrderIndependentTransparencyOptions,
+  renderEffects: VOXELIZE.WORLD_QUALITY_PRESETS[quality],
+});
+// Experimental glass panes: only with renderEffects.glass (in no preset).
+// world.setBlockGlass("Glass", {}); // by name, before the registry loads
+
+const composer = new EffectComposer(renderer, post.hdr ? { frameBufferType: HalfFloatType } : {});
+const bloom = new BloomEffect({ isHdr: post.hdr });
+const lensFlare = post.lensFlare ? new LensFlareEffect(camera) : null;
+const toneMap = post.toneMap ? new ToneMapEffect({ operator: post.toneMap }) : null;
+composer.addPass(
+  new EffectPass(bloom, ...(lensFlare ? [lensFlare] : []), ...(toneMap ? [toneMap] : []), grade),
+);
+
+// Each frame, before composer.render():
+if (lensFlare) world.getCelestialLight(lensFlare.light);
+```
+
+| Quality | World | Frame |
+| --- | --- | --- |
+| `low` | as before | as before |
+| `medium` | as before | lens flare |
+| `high` | translucent sun shadows | lens flare, god rays, half-float buffers, `highlights` tone map |
+| `ultra` | as `high` | as `high` |
+
+`world.setRenderEffects(...)` switches the world's half at run time. No chunk program is rebuilt, but what then draws in a new way builds once (the glass buckets' blended layer, the caster forks on the first translucent-shadow cast), so apply it at a pause such as a settings screen. The frame's buffers are made with the composer: a new frame quality applies on the next join.
+
+## Glass (experimental)
+
+Glass panes are in no preset: opt in with `renderEffects: { glass: true }`. They are experimental, compiled and tested, and off unless a host asks for them; nothing below happens without the flag.
+
+`world.setBlockGlass(name, optics)` makes a see-through block glass. It needs the order-independent accumulation (`orderIndependentTransparency`); with the sorted pipeline nothing changes. While `renderEffects.glass` is on, each glass face seen from the front:
+
+- refracts the scene behind it as a voxel-thick slab would (read from the scene target the water already uses, so nothing is copied), less for what lies far behind;
+- mirrors the sky dome by Schlick's Fresnel (4% head-on, all of it at grazing angles) and catches the sun as a sharp highlight;
+- filters what lies behind it by the hue of a saturated texel (stained glass turns the scene behind it red); pale texels (frame lines) keep the alpha-blended look;
+- multiplies with the glass behind or in front of it: a yellow pane over a blue one shows green (a per-pixel product of the panes in view, drawn only while glass is in view).
+
+`GlassOptics` scales the physical defaults (`DEFAULT_GLASS_OPTICS`): `refraction`, `ior`, `reflection`, `tint`, `highlight`. Changing optics later builds nothing.
+
+Pitfalls:
+
+- A block that is not drawn see-through is left as it is, with a console warning naming it.
+- A connected block (`connected_frame` with `clear_interior` on the server) has no face inside its frame where blocks join: there is nothing there to refract or mirror. Give a window that should read as glass a full face.
+- WebGPU allows 16 sampled textures per fragment stage. See-through chunk programs sit at 13 and glass ones at 16 (measured: one more made them 17, "exceeds the maximum per-stage limit", and nothing glass drew); a texture added to the glass shading breaks them with only a console GPU validation error. Put new per-pixel data in a texture they read already (the volumes' thickness rides in the glass layer's alpha).
+
+## Solid glass: ice (experimental)
+
+`GlassOptics.volume` (with `glass` on) makes a glass block a solid, not a pane: `setBlockGlass("Ice", { ior: 1.31, smooth: 1, volume: 1, milk: 0, veins: 0.35, bubbles: 0.6, glow: 0.3 })` (clear ice; `milk` 1, the default, is milky ice that whitens with thickness). It draws only its front faces (no back faces or inner edges showing through); before the blended layers its faces are redrawn into the glass layer's alpha (a face toward the camera adding its way to the scene, others subtracting theirs), so each pixel reads the view's path through the whole solid, also where it ends against a wall, and Beer-Lambert over it sets how much of what lies behind shows (`exp(-volume * path)`), the rest scattered as the face's own lit colour: a thin edge clear, a pillar milky. It is lit as a solid, not a surface (lamps by distance alone, no face shade, the sky's share of a side; only the sun keeps its direction, half wrapped), so a pillar's faces meet without a step of light at the corner. `veins` adds faint world-space noise cracks inside and `bubbles` sparse trapped bubbles (no per-block repeat), `glow` a rim glow. All default 0 but `milk` (1). Let the block dim the light too (`light_attenuation`): undimmed ice skylights flood a cave with daylight, which washes out its lanterns.
+
+## Glass depth (experimental)
+
+`renderEffects.glassDepth` (with `glass`; in no preset) gives glass panes their depth: the tint deepens with the view's path through the block (Beer-Lambert from a ray-box exit: face-on keeps the tint, a side seen edge-on reads deeper), and every face mirrors a floor of sky plus a Fresnel rim toward grazing, so a glass cube's faces read apart. A branch of the glass pane program: off, nothing changes.
+
+## Fixture shadows (experimental, not effective yet)
+
+`renderEffects.fixtureShadows` (in no preset) with `fixtureShadow: true` on a shadow-mapped light's block profile starts that light's cube faces at `FIXTURE_SHADOW_NEAR` (0.2 block) instead of half a block out and adds eight shadow taps, so its own cap and bars could shade it. It does not yet: measured on a lamp whose roof and base sit flush on its glowing core, the frame with the flag on matches the frame with it off. A light without a declared `offset` anchors at the centroid of its block's emissive faces, which for a dynamic-pattern block joins every variant's (the lamp's light sits on top of its ground variant's roof), and flush caps cut ~57 degree cones from one point: a point shadow would black out what the core's glowing sides still light. It needs a per-variant anchor and an area-light penumbra. Do not turn it on for a game; do not promise it in a changelog.
+
+## Translucent sun shadows
+
+With `renderEffects.translucentShadows`, see-through meshes in the two near cascades draw into a half-resolution layer: the light their texels let through (a stained texel's colour, a frame line's grey) and their depth. Casters multiply into it, so light through a yellow pane and a blue one lands green, and lit fragments multiply the sun by it: a ruby pane lays a pink pool on the floor and clear glass casts its frame lines. Bodies (creatures, characters, the arm) read it too: one standing in the pool turns its colour where the sun lights it, its shadow stays inside the pool. The layer redraws only with its cascade (a still scene keeps it), but that redraw is real work while the sun or camera moves: keep it at `high` unless measured.
+
+## Lens flare
+
+`new LensFlareEffect(camera)` adds a starburst, glow, chromatic halo and ghosts around the sun, faded by a one-pixel visibility pass (depth on a ring around the light; the frame's colour there, so a cloud dims it and a stained pane in front of the sun tints it). Feed it every frame with `world.getCelestialLight(lensFlare.light)`: the sky's disc, its colour, and a beam that follows the weather, daylight and the horizon. With the sun behind the camera or off the frame it skips its pass and is one uniform branch. `lensFlare.enabled = false` turns it off without a rebuild. It builds its pipeline in the first frame drawn, so warm the composer during load.
+
+## God rays
+
+`new GodRaysEffect(camera)` adds shafts of sunlight through gaps in trees, terrain and clouds: two half-size passes (the open sky around the sun, then a gather toward it) while the sun is near the view, nothing otherwise. Feed it like the flare, `world.getCelestialLight(godRays.light)`, and put it before the flare in the pass.
+
+## Half-float frame and tone map
+
+`EffectComposer`'s `frameBufferType: HalfFloatType` keeps light past white for the bloom and the tone map (twice the frame's bandwidth). Build the bloom with `isHdr: true` (`BloomOptions`): a NaN or an infinite texel otherwise spreads through its mip chain and blacks out the frame. Put `ToneMapEffect` after the bloom and before a grade. Its operators (`ToneMapOperator`): `highlights`, the one the presets pick, is the identity up to a 0.9 knee with a soft shoulder above, so a look graded for 8 bits is unchanged; `agx`, `aces` and `neutral` are three's curves.
+
+## Coloured torchlight through stained glass (light filters)
+
+Torchlight is voxel light: red, green and blue levels flooded per voxel on the server and again by the client's light workers. A block's `light_filter: [r, g, b]` (`BlockBuilder::light_filter`, client `Block.lightFilter`) takes that many levels off each channel as the light enters it, on top of the usual step. A ruby pane `[0, 6, 6]` passes red; amber `[0, 2, 8]` then azure `[8, 3, 0]` leave green in either order (levels taken off add, so filters multiply). Sunlight is one channel and is never filtered (the translucent sun shadows colour the sun). It costs no frame: it runs where light already floods, per edit. Declaring filters changes how a world is lit at every quality, so ship it as its own change with before/after stills.
+
+## A world's own blocks (block overrides)
+
+One server, one registry: a world that wants a block drawn another way declares `World::set_block_overrides(vec![BlockOverride::new("Ice").see_through(), ...])` before the server adds it. Its copy of the registry is changed (meshing, lighting, the mesher's copy), its INIT carries the list (`blockOverrides`), and the client applies the same list to its copy before materials and workers read a block, so a local remesh agrees with the server's mesh. Fields: `is_see_through`, `is_opaque`, `is_transparent`, `transparent_standalone`, `light_attenuation`, `light_filter`, `occludes_fluid`, `connected_clear_interior` (`false` draws a joined glass wall's panes, so the glass shader has a surface there). Other worlds keep the blocks as registered.
+
+- A host that preloads the registry (`preloadRegistry`) declares the same list first with `world.setBlockOverrides(list)`; a preloaded registry whose list differs from the INIT's is refused like another registry (`world-definition-changed`).
+- A look the server must not apply (gameplay reads the server's light) is a display override: `world.setDisplayBlockOverrides(list)` before the registry loads, client-side only. The client's registry takes it after the world's list; each chunk arrives lit the server's way and its changed blocks (and the loaded neighbours' within light reach) are relit on arrival as if just turned from the server's block into the drawn one (`display-blocks.ts`; `light-seams.test.ts` checks the result equals the drawn world lit from scratch). Needs `clientOnlyMeshing`.
+- An ice block made see-through draws its translucent texels blended; declare it glass too (`setBlockGlass("Ice", { ior: 1.31, volume: 2.2 })`) for refraction, Fresnel and a solid's milkiness. It may dim the light (`light_attenuation` above 0): declared glass it keeps its own material and draws as a pane. Only `transparent_standalone` blocks draw with the shared cutouts whatever they are declared (the client warns: `draws with the shared cutouts`). A pane's texture alpha is what it lets through: opaque art (alpha 1 everywhere, as ice usually is) draws solid even as a pane; apply a translucent copy (`world.applyTextureGroup`), or declare it a volume.
+
+## Translucent foliage (experimental)
+
+`renderEffects: { foliage: true }` (in no preset) gives the shared cutout materials (leaves, plants, tufts) a program of their own that lets the sun through: seen against a low sun, a canopy glows in its own colour, gated by the leaf's cascade shadow and the translucent sun tint. Off, the cutouts build exactly as before (no new program key); switching it on builds that one program once.
+
+## No grid on transparent surfaces
+
+Three things draw a block-sized or texel-sized pattern on a transparent surface; each has an opt-in fix that costs nothing while off:
+
+- **Authored patterns stay.** A checker of stained-glass blocks, or a stained texture's lead lattice, is art: it is drawn and cast as drawn (its coloured light lays the same pattern on the floor). Only a pattern the renderer makes on a surface meant to be continuous (water, ice, plain glass) is a defect.
+- **A texture's mottling repeated block by block on a surface meant to be continuous** (ice): declare the glass smooth, `setBlockGlass("Ice", { smooth: 1 })` (needs `renderEffects.glass`). The pane, and the light it lets through, take the texture's mean texel (`meanGlassTexel`: its translucent texels' colour in linear light, every kept texel's opacity). Never on stained glass whose lead lattice is the point: smooth erases it from the window and from its light.
+- **Water shaded per 1/16-block texel** (the ripples, the Snell window, rain rings, stepped Fresnel and glint) and its texture repeated per block: `renderEffects.smoothWater` (in no preset) builds a fluid program that samples all of it at the fragment and draws the water's mean colour.
+- **Flat light**: a see-through block's faces take its own voxel's light, so where light varies a lake or a canopy shows as squares. `BlockBuilder::smooth_light(true)` (or a world's `BlockOverride::smooth_light`) averages the light at each corner instead.
+
+A joined glass sheet with a clear interior draws nothing inside its outline; name a clear texel of its texture (`ConnectedFrame::clear_texel`, or `BlockOverride::connected_clear_texel`) and the inside is drawn as quads sampling only that texel: the same look, a surface for the glass panes, no glint repeated.
+
+## Which faces a pair of transparent blocks keeps
+
+Pinned on both meshers (`crates/mesher/src/mesher/transparency_tests.rs`, `workers/transparency-parity.test.ts`), inside a chunk and across a border: a kind against itself draws nothing between (a cutout mass keeps both faces within its depth); two different double-sided see-through blocks keep exactly one face, the lower id's; a cutout mass keeps its face over a pane's; water keeps its window face against a pane and loses it to a solid that occludes fluid; an opaque neighbour keeps its face and hides the see-through one.
+
+## Proving it
+
+- Measure before you ship a default: frame time and GPU frame time at the game's default quality, the same scene, camera and render radius, with and without the change. A default that costs frames is a regression, whatever it looks like.
+- Look at it in the running game at golden hour: a stained pane's light on a pale floor, the sun through glass and over water, the sun in view for the flare, and once with the effects off (`world.setRenderEffects(VOXELIZE.WORLD_QUALITY_PRESETS.low)`) from the same pose.

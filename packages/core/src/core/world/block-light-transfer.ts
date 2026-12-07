@@ -170,6 +170,39 @@ export function blockLightCurveRGB(
   return out;
 }
 
+/**
+ * What the stained glass between a lamp and a point takes from the lamp's
+ * analytic light there, per channel: the flood's hue at the point (`flood`,
+ * the curve's colour, `blockLightCurveRGB`) over the analytic lights' hue
+ * (`hue`), each over its brightest channel, clamped to 0..1. Writes `out`.
+ *
+ * The flood is filtered as it passes a block's `light_filter`; a lamp's
+ * analytic light is not (its shadows are depth only), and near the lamp it
+ * owns the light (the flood yields): through a ruby cage the flood is red
+ * and the lamp's light warm white, so a floor or a body in front of the cage
+ * took the white. Unfiltered, the flood keeps the lamp's hue (a light's
+ * analytic hue is the flood's at its core, `analyticColorFromLevels`, and
+ * the curve's hue rides the level gaps, which the flood keeps), so the tint
+ * is 1. No flood or no analytic hue: 1.
+ */
+export function analyticFilterTint(
+  flood: readonly [number, number, number],
+  hue: readonly [number, number, number],
+  out: [number, number, number],
+): [number, number, number] {
+  const floodPeak = Math.max(flood[0], flood[1], flood[2]);
+  const huePeak = Math.max(hue[0], hue[1], hue[2]);
+  for (let c = 0; c < 3; c++) {
+    out[c] =
+      floodPeak > 0 && huePeak > 0
+        ? clamp01(
+            flood[c] / floodPeak / Math.max(hue[c] / huePeak, 1e-3),
+          )
+        : 1;
+  }
+  return out;
+}
+
 /** The ACES fit the chunk fragment tone-maps its light multiplier through. */
 export const acesFit = (x: number) =>
   (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14);

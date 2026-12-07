@@ -806,3 +806,315 @@ describe("BorrowedCasterScene", () => {
     expect([at.x, at.y, at.z]).toEqual([10, 5, 0]);
   });
 });
+
+describe("CSMRenderer translucent caster layer", () => {
+  type Draw = { target: string; object: string; material: string };
+  /**
+   * A renderer whose scene renders call the installed render-object
+   * function for every mesh in the scene, as three's lists would.
+   */
+  const makeLayerRenderer = () => {
+    const draws: Draw[] = [];
+    let target: RenderTarget | null = null;
+    let renderObjectFunction: ((...args: unknown[]) => void) | null = null;
+    const stub = {
+      autoClear: true,
+      autoClearColor: true,
+      autoClearDepth: true,
+      autoClearStencil: true,
+      setRenderTarget: (next: RenderTarget | null) => {
+        target = next;
+      },
+      getRenderTarget: () => target,
+      cameras: [] as unknown[],
+      clear: () => undefined,
+      getClearColor: (color: { set: (v: number) => unknown }) => color,
+      getClearAlpha: () => 1,
+      setClearColor: () => undefined,
+      getRenderObjectFunction: () => renderObjectFunction,
+      setRenderObjectFunction: (fn: ((...args: unknown[]) => void) | null) => {
+        renderObjectFunction = fn;
+      },
+      renderObject: (object: Object3D, _s: unknown, _c: unknown, _g: unknown, material: Material) => {
+        draws.push({
+          target: target?.texture.name ?? "screen",
+          object: object.name,
+          material: material.name,
+        });
+      },
+      render: (scene: Scene) => {
+        const name = target?.texture.name ?? "screen";
+        if (!renderObjectFunction) {
+          draws.push({ target: name, object: "scene", material: "depth" });
+          return;
+        }
+        scene.traverse((object) => {
+          const mesh = object as Mesh;
+          if (!mesh.isMesh || !mesh.visible) return;
+          renderObjectFunction!(object, scene, null, mesh.geometry, mesh.material, null, null, null, "default");
+        });
+      },
+    };
+    return { draws, renderer: stub as unknown as WebGPURenderer };
+  };
+
+  const pane = (name: string) => {
+    const material = new MeshBasicNodeMaterial();
+    material.name = `${name}-material`;
+    const mesh = new Mesh(new BoxGeometry(), material);
+    mesh.name = name;
+    return mesh;
+  };
+
+  it("lays the near cascades side by side in one half-size layer, and frees it", () => {
+    const csm = new CSMRenderer({ shadowMapSize: 1024, farShadowMapSize: 512 });
+    expect(csm.getTranslucentMap()).toBeNull();
+    csm.setTranslucentCasters({ materialFor: () => null });
+    const layer = csm.getTranslucentMap();
+    expect(layer?.layers).toBe(2);
+    const image = layer?.atlas.image as { width: number; height: number };
+    expect(image.width).toBe(1024);
+    expect(image.height).toBe(512);
+    csm.setTranslucentCasters(null);
+    expect(csm.getTranslucentMap()).toBeNull();
+  });
+
+  it("draws only the casters its source names, with their materials, when a cascade redraws", () => {
+    const csm = new CSMRenderer();
+    const scene = new Scene();
+    const glass = pane("glass");
+    const stone = pane("stone");
+    scene.add(glass, stone);
+    const transmittance = new MeshBasicNodeMaterial();
+    transmittance.name = "transmittance";
+    csm.setTranslucentCasters({
+      materialFor: (object) => (object === glass ? transmittance : null),
+    });
+    const { draws, renderer } = makeLayerRenderer();
+    const camera = makeCamera(new Vector3(0, 40, 0), new Vector3(10, 40, 0));
+    for (let i = 0; i < 8; i++) {
+      csm.update(camera, SUN, camera.position);
+      csm.render(renderer, scene);
+    }
+    const layer = draws.filter((d) => d.target.startsWith("csm-translucent"));
+    expect(layer.length).toBeGreaterThan(0);
+    expect(layer.every((d) => d.object === "glass" && d.material === "transmittance")).toBe(true);
+    // One layer, both near cascades into it.
+    expect(new Set(layer.map((d) => d.target))).toEqual(new Set(["csm-translucent"]));
+
+    // A still frame redraws nothing, the layer included.
+    draws.length = 0;
+    csm.update(camera, SUN, camera.position);
+    csm.render(renderer, scene);
+    expect(draws).toEqual([]);
+  });
+
+  it("draws the lattice half after the light half, each near cascade into its own region, the frame handed over first", () => {
+    const csm = new CSMRenderer({ shadowMapSize: 1024, farShadowMapSize: 1024 });
+    const scene = new Scene();
+    const glass = pane("glass");
+    scene.add(glass, pane("stone"));
+    const transmittance = new MeshBasicNodeMaterial();
+    transmittance.name = "transmittance";
+    const lattice = new MeshBasicNodeMaterial();
+    lattice.name = "lattice";
+    const frames: { origin: Vector3; sunward: Vector3[]; axisU: Vector3[]; axisV: Vector3[] }[] = [];
+    const { draws, renderer } = makeLayerRenderer();
+    const order: string[] = [];
+    csm.setTranslucentCasters({
+      materialFor: (object) => (object === glass ? transmittance : null),
+      latticeMaterialFor: (object) => (object === glass ? lattice : null),
+      beginLattice: (frame) => {
+        order.push(`begin after ${draws.length}`);
+        frames.push({
+          origin: frame.origin.clone(),
+          sunward: frame.sunward.map((v) => v.clone()),
+          axisU: frame.axisU.map((v) => v.clone()),
+          axisV: frame.axisV.map((v) => v.clone()),
+        });
+      },
+    });
+    // Two light regions, then two lattice regions, one texture.
+    const layer = csm.getTranslucentMap()!;
+    expect(layer.layers).toBe(4);
+    expect(layer.hasLattice).toBe(true);
+    const image = layer.atlas.image as { width: number; height: number };
+    expect(image.width).toBe(4 * 512);
+    expect(image.height).toBe(512);
+
+    const position = new Vector3(3.2, 40, -1.7);
+    const camera = makeCamera(position, new Vector3(13, 40, 0));
+    for (let i = 0; i < 8; i++) {
+      csm.update(camera, SUN, position);
+      csm.render(renderer, scene);
+    }
+    const layerDraws = draws.filter((d) => d.target === "csm-translucent");
+    const firstLattice = layerDraws.findIndex((d) => d.material === "lattice");
+    expect(firstLattice).toBeGreaterThan(0);
+    // Each layer draw: the light half's casters, then the lattice half's.
+    expect(layerDraws.slice(0, firstLattice).every((d) => d.material === "transmittance")).toBe(true);
+    expect(frames.length).toBeGreaterThan(0);
+
+    // The frame describes the cascades the lattice was drawn with: a step
+    // of axisU moves a point one whole cascade across in u, axisV in v, and
+    // the sun's direction moves it nowhere in the map.
+    const frame = frames[frames.length - 1];
+    expect(frame.origin.toArray()).toEqual([3, 40, -2]);
+    for (const index of [0, 1]) {
+      const matrix = csm.getCascadeMatrix(index)!;
+      const uvOf = (p: Vector3) => {
+        const ndc = p.clone().applyMatrix4(matrix);
+        return [ndc.x * 0.5 + 0.5, -ndc.y * 0.5 + 0.5];
+      };
+      const point = new Vector3(5.5, 41, -3.25);
+      const [u0, v0] = uvOf(point);
+      const [u1, v1] = uvOf(point.clone().add(frame.axisU[index]));
+      const [u2, v2] = uvOf(point.clone().add(frame.axisV[index]));
+      const [u3, v3] = uvOf(point.clone().addScaledVector(frame.sunward[index], 7));
+      expect(u1 - u0).toBeCloseTo(1, 6);
+      expect(v1 - v0).toBeCloseTo(0, 6);
+      expect(u2 - u0).toBeCloseTo(0, 6);
+      expect(v2 - v0).toBeCloseTo(1, 6);
+      expect(u3 - u0).toBeCloseTo(0, 6);
+      expect(v3 - v0).toBeCloseTo(0, 6);
+      // Toward the sun (the cascades' light direction points at it).
+      expect(frame.sunward[index].dot(SUN.clone().normalize())).toBeGreaterThan(0.999);
+    }
+  });
+
+  it("snaps the near cascades to the layer's texel, so a walk moves the layer's grid by whole texels of its own", () => {
+    const csm = new CSMRenderer();
+    const scene = new Scene();
+    csm.setTranslucentCasters({ materialFor: () => null });
+    const { renderer } = makeLayerRenderer();
+    const start = makeCamera(new Vector3(0, 40, 0), new Vector3(10, 40, 0));
+    for (let i = 0; i < 8; i++) {
+      csm.update(start, SUN, start.position);
+      csm.render(renderer, scene);
+    }
+    const layerSize = (csm.getTranslucentMap()!.atlas.image as { height: number }).height;
+    const point = new Vector3(3.7, 40, -2.1);
+    const texel = (x: number): [number, number] => {
+      const position = new Vector3(x, 40, 0);
+      csm.update(makeCamera(position, new Vector3(x + 10, 40, 0)), SUN, position);
+      csm.render(renderer, scene);
+      const ndc = point.clone().applyMatrix4(csm.getCascadeMatrix(0)!);
+      return [(ndc.x * 0.5 + 0.5) * layerSize, (ndc.y * 0.5 + 0.5) * layerSize];
+    };
+    const base = texel(0);
+    // Steps of about a depth texel (a sixth of a layer texel): snapped to
+    // the depth texel alone, the half-size layer's grid moved by half its
+    // texel and re-sampled every pane edge in it.
+    for (let step = 1; step <= 12; step++) {
+      const [tx, ty] = texel(step * 0.13);
+      expect(Math.abs(tx - base[0] - Math.round(tx - base[0]))).toBeLessThan(1e-3);
+      expect(Math.abs(ty - base[1] - Math.round(ty - base[1]))).toBeLessThan(1e-3);
+    }
+  });
+
+  it("draws the layer again as it was for the same sun and scene: the same fit and frame, to a millionth of a texel", () => {
+    const csm = new CSMRenderer();
+    const scene = new Scene();
+    const glass = pane("glass");
+    scene.add(glass);
+    const material = new MeshBasicNodeMaterial();
+    csm.setTranslucentCasters({
+      materialFor: (object) => (object === glass ? material : null),
+      latticeMaterialFor: (object) => (object === glass ? material : null),
+    });
+    const { renderer } = makeLayerRenderer();
+    const position = new Vector3(-656.4, 89.2, 78.6);
+    const camera = makeCamera(position, new Vector3(-640, 93, 79.5));
+    for (let i = 0; i < 8; i++) {
+      csm.update(camera, SUN, position);
+      csm.render(renderer, scene);
+    }
+    // Where the layer's texels fall (each cascade's x and y rows: its depth
+    // row places no sample) and the lattice frame.
+    const snapshot = () => ({
+      rows: [0, 1].flatMap((i) => {
+        const e = csm.getCascadeMatrix(i)!.elements;
+        return [e[0], e[4], e[8], e[12], e[1], e[5], e[9], e[13]];
+      }),
+      frame: [
+        ...csm.latticeFrame.origin.toArray(),
+        ...csm.latticeFrame.sunward.flatMap((v) => v.toArray()),
+        ...csm.latticeFrame.axisU.flatMap((v) => v.toArray()),
+        ...csm.latticeFrame.axisV.flatMap((v) => v.toArray()),
+      ],
+    });
+    const first = snapshot();
+    // Drawn again where it stands: bit for bit.
+    csm.markAllCascadesDirty();
+    for (let i = 0; i < 4; i++) {
+      csm.update(camera, SUN, position);
+      csm.render(renderer, scene);
+    }
+    expect(snapshot()).toEqual(first);
+    const drawsBefore = csm.getDebugState().cascadeDrawCounts;
+    // A redraw for the same sun (an entity's shadow refresh, a chunk's
+    // remesh) and a sub-texel nudge of the player: the near cascades and
+    // the layer are drawn again from exactly the same fit and frame.
+    csm.markAllCascadesDirty();
+    const nudged = position.clone().add(new Vector3(0.004, 0, -0.003));
+    for (let i = 0; i < 4; i++) {
+      csm.update(makeCamera(nudged, new Vector3(-640, 93, 79.5)), SUN, nudged);
+      csm.render(renderer, scene);
+    }
+    expect(csm.getDebugState().cascadeDrawCounts[0]).toBeGreaterThan(drawsBefore[0]);
+    const after = snapshot();
+    // A millionth of a texel (the layer is 1024 texels across 2 in ndc):
+    // the same samples, rasterised again.
+    after.rows.forEach((value, i) => expect(value).toBeCloseTo(first.rows[i], 9));
+    after.frame.forEach((value, i) => expect(value).toBeCloseTo(first.frame[i], 9));
+  });
+
+  it("moves a coloured pool with the shadows: a slow sun redraws the near cascades and the layer in the same frames", () => {
+    const csm = new CSMRenderer();
+    const scene = new Scene();
+    const glass = pane("glass");
+    scene.add(glass, pane("stone"));
+    const transmittance = new MeshBasicNodeMaterial();
+    transmittance.name = "transmittance";
+    csm.setTranslucentCasters({
+      materialFor: (object) => (object === glass ? transmittance : null),
+    });
+    const { draws, renderer } = makeLayerRenderer();
+    const camera = makeCamera(new Vector3(0, 40, 0), new Vector3(10, 40, 0));
+    // A day of 1200 s (a showcase's): the sun turns 0.3 degrees a second,
+    // seen at 30 frames a second.
+    const perSecond = (2 * Math.PI) / 1200;
+    const dt = 1 / 30;
+    const sunAt = (seconds: number) => {
+      const angle = Math.PI / 3 + perSecond * seconds;
+      return new Vector3(Math.cos(angle), -Math.sin(angle), 0.3).normalize();
+    };
+    for (let i = 0; i < 8; i++) {
+      csm.update(camera, sunAt(0), camera.position, 1, dt);
+      csm.render(renderer, scene);
+    }
+    let layerFrames = 0;
+    let apart = 0;
+    let maxLag = 0;
+    for (let frame = 1; frame <= 30 * 20; frame++) {
+      draws.length = 0;
+      const before = csm.getDebugState().cascadeDrawCounts;
+      csm.update(camera, sunAt(frame * dt), camera.position, 1, dt);
+      csm.render(renderer, scene);
+      const after = csm.getDebugState().cascadeDrawCounts;
+      const isNearDrawn = after[0] > before[0] || after[1] > before[1];
+      const isLayerDrawn = draws.some((d) => d.target === "csm-translucent");
+      if (isNearDrawn !== isLayerDrawn) apart++;
+      if (isLayerDrawn) layerFrames++;
+      maxLag = Math.max(maxLag, csm.getDebugState().lightLagRadians);
+    }
+    // The pool redraws exactly when the shadows do, never a frame apart.
+    expect(apart).toBe(0);
+    // 0.105 rad of sun in 20 s, a redraw per 0.01: the pool keeps moving.
+    expect(layerFrames).toBeGreaterThanOrEqual(9);
+    // The drawn light never trails the sun by more than that step: a pool
+    // five blocks under its window is never 0.06 block from where the sun
+    // puts it (under a texel of a 16-texel block).
+    expect(maxLag).toBeLessThan(0.0105);
+  });
+});

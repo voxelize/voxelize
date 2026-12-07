@@ -14,6 +14,7 @@ import {
   pow,
   renderGroup,
   screenCoordinate,
+  select,
   screenUV,
   vec4,
 } from "three/tsl";
@@ -50,7 +51,14 @@ import {
 
 import { type PassClears, renderClearing } from "./clearing-render";
 import { exemptFromLightCones } from "./light-cones";
+import {
+  OIT_COVERING_ALPHA,
+  OIT_COVERING_WEIGHT_MAX,
+  OIT_PHASE_IDLE,
+  separatorBiasOf,
+} from "./oit-covering";
 import { perspectiveDepthToViewZ } from "./shading/conventions";
+import { GLASS_LAYER_ALPHA_BASE } from "./shading/transmittance-blending";
 import type { Vec4Node } from "./shading/types";
 import { passUniform, textureSlot } from "./shading/uniforms";
 
@@ -130,6 +138,7 @@ export const OIT_AFTER_RENDER_ORDER = 999_999.5;
 /** Set `material.userData[ORDER_INDEPENDENT_KEY] = false` to keep a material out. */
 export const ORDER_INDEPENDENT_KEY = "orderIndependent";
 
+
 /** How a blended material's colour reaches the accumulation. */
 export type BlendedKind = "straight" | "premultiplied";
 
@@ -153,6 +162,13 @@ export type OrderIndependentSeparator = {
 export const OIT_PHASE_ALL = 0;
 export const OIT_PHASE_BEHIND = 1;
 export const OIT_PHASE_FRONT = 2;
+// The phase outside the accumulation passes (every other render): read as
+// OIT_PHASE_ALL by everything that splits on the phase, and below every
+// accumulation phase, so a fragment can tell it is accumulating without a
+// uniform of its own.
+export { OIT_PHASE_IDLE } from "./oit-covering";
+
+export { coveringAlpha, OIT_COVERING_ALPHA } from "./oit-covering";
 
 /**
  * Whether a material can accumulate, and how: it blends (normal blending,
@@ -262,7 +278,7 @@ export class OrderIndependentTransparency {
      * a pass. In an object's own group every blended draw rewrote its
      * buffer twice a frame, ~350 writes over a lake.
      */
-    phase: passUniform(OIT_PHASE_ALL),
+    phase: passUniform(OIT_PHASE_IDLE),
     /** (scale, near distance, far distance, unused) of the depth weight. */
     weight: passUniform(new Vector4()),
     /** The depth weight's clamp. */
@@ -311,6 +327,13 @@ export class OrderIndependentTransparency {
   /** The object whose draw replays a list of kept draws. */
   private readonly marker: Mesh;
   private readonly markerScene = new Scene();
+  /** Kept draws with their transmittance forks, for `drawTransmittance`. */
+  private readonly transmitting: RecordedDraw[] = [];
+  private transmittance: RenderTarget | null = null;
+  /** Kept draws with their volume thickness forks, for `drawVolumeThickness`. */
+  private readonly thickening: RecordedDraw[] = [];
+  /** Whether the glass layer drew this frame (the volumes add into it). */
+  private isTransmittanceDrawn = false;
 
   constructor(
     /** The scene whose renders accumulate. */
@@ -343,6 +366,28 @@ export class OrderIndependentTransparency {
        */
       beforeAfter?: (renderer: Renderer, camera: Camera) => void;
       separator?: OrderIndependentSeparator;
+      /**
+       * Glass seen through glass. A blended material's transmittance fork
+       * (null for anything that does not filter what lies behind it): where
+       * a frame's kept draws have any, they draw again with their forks,
+       * before the accumulation, into a layer that multiplies what each lets
+       * through, tested against the scene's depth. A yellow pane behind a
+       * blue one leaves green there. {@link onTransmittance} gets that
+       * layer, or null for a frame without one.
+       */
+      transmittanceOf?: (material: Material) => Material | null;
+      onTransmittance?: (layer: Texture | null) => void;
+      /**
+       * A solid drawn as glass (ice). A blended material's thickness fork
+       * (null for anything that is not a volume): where a frame's kept
+       * draws have any and the glass layer drew, they draw again with their
+       * forks into that layer's alpha (each face adding its signed way to
+       * the scene), so per pixel it holds the view's path through the
+       * solids.
+       * {@link onVolumeThickness} hears whether it did.
+       */
+      volumeThicknessOf?: (material: Material) => Material | null;
+      onVolumeThickness?: (isDrawn: boolean) => void;
     } = {},
   ) {
     this.setWeights(options.weights);
@@ -552,6 +597,8 @@ export class OrderIndependentTransparency {
       this.hooks.onOpen?.(renderer, target);
       if (this.blendedCount > 0) {
         this.stats.opened += 1;
+        this.drawTransmittance(renderer, camera, target);
+        this.drawVolumeThickness(renderer, camera, target);
         const accumulation = this.accumulationFor(target);
         const separatorDepth = this.hooks.separator?.depth() ?? null;
         if (separatorDepth) {
@@ -579,7 +626,7 @@ export class OrderIndependentTransparency {
       }
     } finally {
       this.isAccumulating = false;
-      this.setPhase(OIT_PHASE_ALL);
+      this.setPhase(OIT_PHASE_IDLE);
       renderer.setMRT(null);
       renderer.setRenderObjectFunction(previous);
       renderer.autoClear = autoClear;
@@ -616,6 +663,7 @@ export class OrderIndependentTransparency {
 
   dispose() {
     this.releaseAccumulation();
+    this.releaseTransmittance();
     this.compositeMaterial.dispose();
     this.composite.geometry.dispose();
     this.marker.geometry.dispose();
@@ -636,8 +684,16 @@ export class OrderIndependentTransparency {
   private createEncoder() {
     const u = this.uniforms;
     const distance = positionView.z.negate();
+    // A covering fragment (OIT_COVERING_ALPHA and up) covers fully and
+    // weighs what it wrote past the mark; any other weighs its alpha.
+    const layerAlpha = () =>
+      select(
+        output.a.greaterThanEqual(OIT_COVERING_ALPHA),
+        clamp(output.a.sub(OIT_COVERING_ALPHA), 0, OIT_COVERING_WEIGHT_MAX),
+        clamp(output.a, 0, 1),
+      );
     const weightOf = Fn(() => {
-      const alpha = clamp(output.a, 0, 1);
+      const alpha = layerAlpha();
       const depthWeight = clamp(
         u.weight.x.div(
           distance
@@ -653,9 +709,10 @@ export class OrderIndependentTransparency {
     const color = Fn((builder) => {
       If(u.phase.greaterThan(OIT_PHASE_ALL + 0.5), () => {
         const separator = u.separatorDepth.sample(screenUV).level(float(0)).r;
+        const ownBias = separatorBiasOf(builder.material as Material);
         const isBehind = distance.greaterThan(
           perspectiveDepthToViewZ(separator, cameraNear, cameraFar).add(
-            u.separatorBias,
+            ownBias === null ? u.separatorBias : float(ownBias),
           ),
         );
         const keepsBehind = u.phase.lessThan(OIT_PHASE_BEHIND + 0.5);
@@ -702,6 +759,7 @@ export class OrderIndependentTransparency {
     this.uniforms.phase.value = phase;
     renderGroup.needsUpdate = true;
   }
+
 
   /** One accumulation pass of the kept blended draws. */
   private accumulate(
@@ -860,6 +918,150 @@ export class OrderIndependentTransparency {
     accumulation.textures[1].format = RGFormat;
     this.accumulation = accumulation;
     return accumulation;
+  }
+
+  /**
+   * The kept draws that filter what lies behind them, again, with their
+   * transmittance forks (`transmittanceOf`): into a layer cleared to all
+   * light through, on the scene's own depth (tested, never written), so the
+   * forks multiply per pixel what the panes in front of the scene let
+   * through. Skipped, and reported as null, in a frame with none.
+   */
+  private drawTransmittance(
+    renderer: Renderer,
+    camera: Camera,
+    target: RenderTarget,
+  ) {
+    const forkOf = this.hooks.transmittanceOf;
+    const onTransmittance = this.hooks.onTransmittance;
+    if (!forkOf || !onTransmittance) return;
+    let count = 0;
+    for (let i = 0; i < this.blendedCount; i++) {
+      const draw = this.blended[i];
+      const fork = forkOf(draw.material);
+      if (!fork) continue;
+      const kept = this.transmitting[count];
+      if (kept) {
+        Object.assign(kept, draw);
+        kept.material = fork;
+      } else {
+        this.transmitting.push({ ...draw, material: fork });
+      }
+      count += 1;
+    }
+    this.isTransmittanceDrawn = false;
+    // A volume draws no transmittance, but its thickness rides in the
+    // layer's alpha: the layer is drawn for it too.
+    const thicknessOf = this.hooks.volumeThicknessOf;
+    let hasVolumes = false;
+    for (let i = 0; i < this.blendedCount && thicknessOf && !hasVolumes; i++) {
+      hasVolumes = thicknessOf(this.blended[i].material) !== null;
+    }
+    if ((count === 0 && !hasVolumes) || !target.depthTexture) {
+      onTransmittance(null);
+      return;
+    }
+    const layer = this.transmittanceFor(target);
+    renderer.setRenderTarget(layer);
+    const clearColor = renderer.getClearColor(scratchColor);
+    const clearAlpha = renderer.getClearAlpha();
+    // All light through, opaque: the volumes' thickness sums start at the
+    // base (a clear alpha of 0 premultiplied the white away, see
+    // GLASS_LAYER_ALPHA_BASE).
+    renderer.setClearColor(0xffffff, GLASS_LAYER_ALPHA_BASE);
+    try {
+      // Colour only: the depth is the scene's.
+      this.replay(renderer, camera, this.transmitting, count, { color: true });
+    } finally {
+      renderer.setClearColor(clearColor, clearAlpha);
+      renderer.setRenderTarget(target);
+      this.release(this.transmitting, count);
+    }
+    this.isTransmittanceDrawn = true;
+    onTransmittance(layer.texture);
+  }
+
+  /** The transmittance layer, on `target`'s depth, sized as it is. */
+  private transmittanceFor(target: RenderTarget) {
+    const depthTexture = target.depthTexture;
+    const current = this.transmittance;
+    if (
+      current &&
+      current.depthTexture === depthTexture &&
+      current.width === target.width &&
+      current.height === target.height
+    ) {
+      return current;
+    }
+    this.releaseTransmittance();
+    // Half float: its alpha adds up view depths (a volume's thickness).
+    const layer = new RenderTarget(target.width, target.height, {
+      type: HalfFloatType,
+      format: RGBAFormat,
+      depthBuffer: true,
+      minFilter: NearestFilter,
+      magFilter: NearestFilter,
+      generateMipmaps: false,
+    });
+    layer.depthTexture = depthTexture;
+    layer.texture.name = "glass-transmittance";
+    this.transmittance = layer;
+    return layer;
+  }
+
+  /**
+   * The kept draws that are volumes (`volumeThicknessOf`), again, with
+   * their thickness forks: into the alpha of the glass layer the panes'
+   * transmittance just drew (on the scene's depth, tested, never written),
+   * each face adding its signed way to the scene, so per pixel the layer
+   * holds the view's path through the solids in front of the scene.
+   * Skipped in a frame with none, or without the layer.
+   */
+  private drawVolumeThickness(
+    renderer: Renderer,
+    camera: Camera,
+    target: RenderTarget,
+  ) {
+    const thicknessOf = this.hooks.volumeThicknessOf;
+    const onVolumeThickness = this.hooks.onVolumeThickness;
+    if (!thicknessOf || !onVolumeThickness) return;
+    const layer = this.transmittance;
+    let count = 0;
+    if (layer && this.isTransmittanceDrawn) {
+      for (let i = 0; i < this.blendedCount; i++) {
+        const draw = this.blended[i];
+        const fork = thicknessOf(draw.material);
+        if (!fork) continue;
+        const kept = this.thickening[count];
+        if (kept) {
+          Object.assign(kept, draw);
+          kept.material = fork;
+        } else {
+          this.thickening.push({ ...draw, material: fork });
+        }
+        count += 1;
+      }
+    }
+    if (count === 0 || !layer) {
+      onVolumeThickness(false);
+      return;
+    }
+    renderer.setRenderTarget(layer);
+    try {
+      this.replay(renderer, camera, this.thickening, count);
+    } finally {
+      renderer.setRenderTarget(target);
+      this.release(this.thickening, count);
+    }
+    onVolumeThickness(true);
+  }
+
+  /** Frees the transmittance layer, never the depth texture it borrows. */
+  private releaseTransmittance() {
+    if (!this.transmittance) return;
+    this.transmittance.depthTexture = null;
+    this.transmittance.dispose();
+    this.transmittance = null;
   }
 
   /** Frees the accumulation target but never the depth texture it borrows. */

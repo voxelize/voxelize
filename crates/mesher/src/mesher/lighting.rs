@@ -36,6 +36,9 @@ pub(super) fn fallback_face_light(
 }
 
 pub(super) fn uses_center_voxel_light(block: &Block) -> bool {
+    if block.smooth_light {
+        return false;
+    }
     let is_all_transparent = block.is_transparent.iter().all(|&face| face);
     block.is_see_through || (is_all_transparent && block.aabbs.len() <= 1)
 }
