@@ -4,6 +4,7 @@ use hashbrown::HashMap;
 
 use voxelize_core::{BlockFace, BlockRotation, LightUtils, VoxelAccess, UV};
 
+use super::watertight::Seams;
 use super::*;
 
 /// One cell of a sweep's face mask: everything two faces must share to merge
@@ -706,6 +707,8 @@ pub(super) fn mesh_window<S: VoxelAccess>(
     // runs of them are drawn as single quads once every voxel has drawn.
     let mut coplanar = CoplanarQuads::default();
     let mut scratch = GeometryProtocol::default();
+    // Where faces end, for closing the mesh once it is drawn (`watertight`).
+    let mut seams = Seams::new([max[0] - min[0], max[1] - min[1], max[2] - min[2]]);
 
     for (sweep, dir) in DIRECTIONS.into_iter().enumerate() {
         let (axis, u_axis, v_axis) = if dir[0] != 0 {
@@ -1125,6 +1128,8 @@ pub(super) fn mesh_window<S: VoxelAccess>(
                     plain_slots[block_index] as usize - 1
                 };
 
+                let geometry = buckets.at(slot);
+                let quad_index = geometry.indices.len() / 6;
                 emit_greedy_quad(
                     &quad,
                     [u_min, v_min],
@@ -1134,8 +1139,14 @@ pub(super) fn mesh_window<S: VoxelAccess>(
                     min,
                     block,
                     face,
-                    buckets.at(slot),
+                    geometry,
                 );
+                // A see-through face is set off its plane and meets nothing
+                // edge to edge; a fluid's surface moves. A quad one block
+                // square has no point inside an edge.
+                if block.is_opaque && !block.is_fluid && (quad.w > 1 || quad.h > 1) {
+                    seams.candidate(slot, quad_index);
+                }
             }
 
             // Faces of one voxel arrive together and read one neighbourhood.
@@ -1309,6 +1320,16 @@ pub(super) fn mesh_window<S: VoxelAccess>(
             }
         }
     }
+
+    // Split each greedy quad wherever another face's corner lies on its
+    // edge, and every edge on the section's sides at each block, so the
+    // mesh is closed and meets its neighbours' on the same vertices.
+    seams.close(&mut buckets.geometries, |[x, y, z]| {
+        // Beyond the box by a block, inside the window's margin. A voxel the
+        // access does not hold may draw once its chunk arrives.
+        let bits = window.flags[window.index_inside(min[0] + x, min[1] + y, min[2] + z)];
+        bits & F_PRESENT == 0 || bits & F_KNOWN == 0 || bits & F_EMPTY == 0
+    });
 
     coplanar.emit(registry, &mut buckets);
 
