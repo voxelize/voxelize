@@ -381,31 +381,34 @@ time per frame reads ~11% higher on the branch's sessions, which ran at the
 higher loads, with runs spreading 6.4-18.2 s: not resolvable here; a machine
 with a GPU decides it.
 
-## Tests (run 9 head, run locally)
+## Tests (run 10 head, run locally)
 
-At 12d958a88 (run 9: the falls' light, display overrides):
+At 27752cab0 (run 10: a texture slot's own stand-in, a see-through solid's
+face against a pane, clear ice retuned white):
 
-- `cargo test -p voxelize-mesher --lib`: 149 passed, 4 ignored (run 8's
-  `a_fluid_surface_folds_through_the_corner_it_drops_or_rises_to`,
-  `a_bent_quad_s_halves_meet_with_one_normal_and_a_flat_quad_keeps_its_own`,
-  `a_stepped_stream_s_top_faces_meet_at_every_shared_corner`). Run at
-  4b5de4bc8; no Rust changed after it.
-- `cargo test --lib`: 550 passed, 1 ignored (the branch fixture regenerated
-  for the fold, 028072cb0). Run at 4b5de4bc8; no Rust changed after it.
-- `pnpm test` (vitest, every package, and the boundary gate's tests): 1944
-  passed, 1 skipped, 4 failed: the four `packages/viewer/src/node/server.test.ts`
-  cases that serve on a free OS port (this sandbox reaches only 5100-5999).
-  (`border-swap-hold.test.ts`'s server-bound case, which failed on the run
-  7 head too, passed this run.) New in run 9: `light-seams.test.ts`
-  through the real light worker module: a roof of ice the server keeps
-  opaque, relit on arrival, equals the drawn ice lit from scratch voxel for
-  voxel; an amber pane the server let white light through unfiltered,
-  relit, equals the drawn pane lit from scratch (8 levels of blue off, red
-  kept); relit twice, the same; a pane relit and the chunk beyond it
-  reloaded with the server's light: the pane alone leaves voxels off, with
-  the rim removals the drawn world's light. `display-blocks.test.ts`: the
-  registry takes the overrides on copies and keeps the server's blocks;
-  every changed voxel of a chunk found where its data holds it.
+- `cargo test -p voxelize-mesher --lib`: 150 passed, 4 ignored (new:
+  `a_see_through_solid_roofed_with_a_pane_or_leaves_keeps_its_top_face`,
+  fails without the rule; the face matrix's ice|pane and ice|leaves rows).
+  Run at c73b10168; no Rust changed after it.
+- `cargo test --lib`: 550 passed, 1 ignored (the server hands the mesher a
+  block's light attenuation). Run at the run 10 head.
+- `pnpm test` (vitest, every package, and the boundary gate's tests): 1950
+  passed, 1 skipped, 5 failed: the four `packages/viewer/src/node/server.test.ts`
+  cases that serve on a free OS port (this sandbox reaches only 5100-5999),
+  and `border-swap-hold.test.ts`'s server-bound timing case under the
+  parallel run's load (its file alone: 6 passed; it failed on the run 7
+  head too). New in run 10: `texture-slots.test.ts` (the WGSL three emits
+  for the atlas read then the glass layer read: every `textureLoad` scaled
+  by its own texture's size; two slots never share a texture; a material
+  texture falls back to its slot's own stand-in; fails with the shared
+  placeholder), `transparency-parity.test.ts` (the matrix's solid rows on
+  the client, a display override's attenuation reaching the mesher, a block
+  a display override makes a see-through solid keeps its face against
+  glass), `local-lights/shadows.test.ts` (a disposed atlas leaves the slot
+  on its own depth stand-in). Since run 9: `light-seams.test.ts` through
+  the real light worker module (a roof of ice the server keeps opaque,
+  relit on arrival, equals the drawn ice lit from scratch; an amber pane
+  likewise; the rim removals), `display-blocks.test.ts`;
   `water-spill.test.ts` runs the generated WGSL of `waterLightNormalNode`
   (folds facing -z, +x and a diagonal take their wall's normal and its
   N.L; level surfaces, walls, undersides and the view from under water
