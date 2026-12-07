@@ -381,23 +381,42 @@ time per frame reads ~11% higher on the branch's sessions, which ran at the
 higher loads, with runs spreading 6.4-18.2 s: not resolvable here; a machine
 with a GPU decides it.
 
-## Tests (run 10 head, run locally)
+## Tests (merged with main at eac490d5c, run locally)
 
-At 27752cab0 (run 10: a texture slot's own stand-in, a see-through solid's
-face against a pane, clear ice retuned white):
+At eac490d5c, the merge of origin/main ffca076a0 (greedy-mesh T-junctions
+closed at chunk edges, the mesh-reveal fade reset moved to `mesh-reveal.ts`;
+far terrain's real water top, #159) into the run 10 head 6da9c64da. The
+mesher and world/index.ts merged cleanly; the two parity fixtures conflicted
+and were regenerated with the server's writers (`UPDATE_CONNECTED_PARITY=1
+UPDATE_STAGE_FACES_PARITY=1 cargo test --lib -- ..._parity_fixture_is_what_the_server_meshes`):
+this branch's `blocks` registry plus main's geometry, the only geometry
+change being main's T-junction splits in one scene each ("panes in a stone
+wall", "a wall with its middle painted, on stone"). The rust-ci.yml jobs,
+mirrored:
 
-- `cargo test -p voxelize-mesher --lib`: 150 passed, 4 ignored (new:
-  `a_see_through_solid_roofed_with_a_pane_or_leaves_keeps_its_top_face`,
-  fails without the rule; the face matrix's ice|pane and ice|leaves rows).
-  Run at c73b10168; no Rust changed after it.
-- `cargo test --lib`: 550 passed, 1 ignored (the server hands the mesher a
-  block's light attenuation). Run at the run 10 head.
-- `pnpm test` (vitest, every package, and the boundary gate's tests): 1950
-  passed, 1 skipped, 5 failed: the four `packages/viewer/src/node/server.test.ts`
-  cases that serve on a free OS port (this sandbox reaches only 5100-5999),
-  and `border-swap-hold.test.ts`'s server-bound timing case under the
-  parallel run's load (its file alone: 6 passed; it failed on the run 7
-  head too). New in run 10: `texture-slots.test.ts` (the WGSL three emits
+- engine boundary: `node --test scripts/engine-boundary/check.test.mjs` 18
+  passed; `node scripts/engine-boundary/check.mjs` clean (run with the
+  untracked scratch `tmp/` excluded; the gate lists untracked files).
+- `cargo test --lib`: 550 passed, 1 ignored.
+- `cargo test -p voxelize-gen --release`: 97 passed. With
+  `--features unstable-landscape,kit,gen-counters`: 152 passed, 2 ignored.
+  `cargo bench -p voxelize-gen --features unstable-landscape --no-run`
+  builds; the `walk_bench --quick --workers 1` smoke runs.
+- `cargo test -p voxelize-mesher`: 154 passed, 4 ignored (the branch's 150
+  plus main's 4 `watertight_tests`, which pass alongside the glass and
+  transparency rules).
+- `pnpm test` (vitest, every package, against a wasm mesher rebuilt from
+  the merged tree; then the boundary gate's tests): 1956 passed, 1 skipped,
+  5 failed, all environmental and the same five as at the run 10 head: the
+  four `packages/viewer/src/node/server.test.ts` cases that serve on a free
+  OS port (ECONNREFUSED on 127.0.0.1:37223; this sandbox reaches only
+  5100-5999), and `border-swap-hold.test.ts`'s server-bound timing case
+  under the parallel run's load (its file alone: 6 passed). The parity
+  files (connected 9, stage-faces 7, transparency 5, branch 23, tufts 4,
+  mesh-packing 3) pass on the regenerated fixtures; main's
+  `mesh-reveal.test.ts` (4) and `neighbour-arrival-remesh.test.ts` (1) pass.
+- `tsc --noEmit` core: clean. eslint (no CI job): main's merged files are clean; `world/index.ts` has 25 `import/order` errors that were already there at the run 10 head, none from the merge.
+- Test files the branch added, by run (as listed at the run 10 head). New in run 10: `texture-slots.test.ts` (the WGSL three emits
   for the atlas read then the glass layer read: every `textureLoad` scaled
   by its own texture's size; two slots never share a texture; a material
   texture falls back to its slot's own stand-in; fails with the shared
@@ -419,9 +438,6 @@ face against a pane, clear ice retuned white):
   the lattice fork in `render-effects-world.test.ts`, holes in the face mean
   in `glass-caster.test.ts`; `branch-parity.test.ts` (23) and
   `mesh-packing-parity.test.ts` pass.
-- `tsc --noEmit` core: clean. Engine boundary gate (the consumer's
-  `check:engine-boundary` over this tree): clean.
-- Not run here: `cargo test -p voxelize-gen --release` (untouched).
 
 ## Edge-case checklist
 
