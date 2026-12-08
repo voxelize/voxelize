@@ -57,11 +57,8 @@ import type { ChunkUniforms } from "../../core/world/shading/chunk-uniforms";
 import { skyFog, type SkyFogInputs } from "../../core/world/shading/sky-fog";
 import { WATER_OPTICS } from "../../core/world/water-optics";
 import {
-  causticFocusNode,
-  WATER_CAUSTICS,
+  causticLightNode,
   refractedTiltPerSlope,
-  WATER_WAVES,
-  waveCurvatureNode,
   type WaveMapNode,
 } from "../../core/world/water-waves";
 import {
@@ -694,29 +691,18 @@ export class InstancedSkinnedMaterial extends THREE.NodeMaterial {
         );
         const sunDown = max(sunIn.y.negate(), 0.2);
         const entry = position.xz.sub(sunIn.xz.mul(depth.div(sunDown)));
-        const fine = WATER_WAVES.layers[WATER_WAVES.layers.length - 1];
-        const lod = log2(
-          max(
-            length(position.sub(cameraPosition))
-              .mul(pixelAngle)
-              .mul((fine.stretch[1] / fine.tileBlocks) * WATER_WAVES.texture.size),
-            1,
-          ),
-        );
-        const focus = causticFocusNode(
-          waveCurvatureNode(entry as Vec2Node, time, lod, map),
+        const gain = causticLightNode({
+          entryXZ: entry as Vec2Node,
           depth,
-          float(refractedTiltPerSlope(WATER_OPTICS.refractiveIndex)).div(sunDown),
-          depth.mul(WATER_CAUSTICS.blurPerBlock).add(WATER_CAUSTICS.blurBase),
-        );
+          timeMs: time,
+          footprintBlocks: length(position.sub(cameraPosition)).mul(pixelAngle),
+          sunHeight: sun.y,
+          tilt: float(refractedTiltPerSlope(WATER_OPTICS.refractiveIndex)).div(sunDown),
+          strength: caustics.y,
+          map,
+        });
         const facing = clamp(dot(normalize(normal), sun).mul(0.5).add(0.5), 0, 1);
-        color.mulAssign(
-          mix(
-            1,
-            clamp(focus, WATER_CAUSTICS.floor, WATER_CAUSTICS.ceiling),
-            caustics.y.mul(0.6).mul(facing).mul(a.directSunlight),
-          ),
-        );
+        color.mulAssign(mix(1, gain, facing.mul(a.directSunlight)));
       },
     );
   }

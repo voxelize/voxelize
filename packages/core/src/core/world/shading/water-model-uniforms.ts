@@ -29,6 +29,8 @@ export function createWaterModelUniforms() {
     waterScreenReflections: worldUniform(1),
     /** 1: the underside mirrors the underwater scene outside the Snell window. */
     waterUndersideMirror: worldUniform(1),
+    /** Falling water as a moving aerated sheet: x on (0/1), y its whitewater scale. */
+    waterFalls: worldUniform(new Vector2(1, 1)),
     /** Foam: x its opacity (0 off), y the contact band's width in blocks. */
     waterFoam: worldUniform(new Vector2(0, 0.3)),
     /**

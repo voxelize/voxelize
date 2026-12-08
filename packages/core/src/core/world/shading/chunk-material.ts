@@ -17,6 +17,7 @@ import {
   float,
   floor,
   Fn,
+  fwidth,
   If,
   instancedMesh,
   length,
@@ -126,12 +127,9 @@ import {
 import { materialTexture, perDrawInputs, placeholderTexture } from "./uniforms";
 import { waterCausticWeb } from "./water-caustics";
 import {
-  causticFocusNode,
-  WATER_CAUSTICS,
+  causticLightNode,
   refractedTiltPerSlope,
   rippleFieldNode,
-  WATER_WAVES,
-  waveCurvatureNode,
   type WaveMapNode,
 } from "../water-waves";
 import {
@@ -1547,6 +1545,9 @@ export class ChunkMaterial extends NodeMaterial {
     const downTransmit = vec3(1).toVar();
     const underwaterFill = vec3(0).toVar();
     const underwaterCaustic = float(0).toVar();
+    // Blocks of world one pixel covers here (in uniform control flow): what
+    // the caustics fade by before their net is under a few pixels.
+    const bedFootprint = length(fwidth(v.worldPosition)).toVar("bedFootprint");
     // Seen from under water, terrain is lit by what the column above it lets
     // down, measured from the surface of the water the camera is in. Only a
     // face that touches water is under it.
@@ -1557,8 +1558,13 @@ export class ChunkMaterial extends NodeMaterial {
       () => {
         const depth = c.cameraWaterPlaneY.sub(v.worldPosition.y);
         const shade = c.cameraSubmersion.mul(max(v.isWaterExposed, v.isFluid));
+        // The light reaching the face, absorbed over the depth that absorbs
+        // (`absorbingDepth`): bright and its own colour in the shallows.
+        const absorbing = depth
+          .mul(depth)
+          .div(depth.add(W.shallowClearDepth));
         downTransmit.assign(
-          mix(vec3(1), exp(DOWNWELLING.negate().mul(depth)), shade),
+          mix(vec3(1), exp(DOWNWELLING.negate().mul(absorbing)), shade),
         );
         underwaterFill.assign(
           SCATTER_COLOR.mul(
@@ -1608,39 +1614,24 @@ export class ChunkMaterial extends NodeMaterial {
             const entry = v.worldPosition.xz.sub(
               sunIn.xz.mul(depth.div(sunDown)),
             );
-            const fine = WATER_WAVES.layers[WATER_WAVES.layers.length - 1];
-            const lod = log2(
-              max(
-                length(v.worldPosition.sub(cameraPosition))
-                  .mul(c.waterPixelAngle)
-                  .mul(
-                    (fine.stretch[1] / fine.tileBlocks) *
-                      WATER_WAVES.texture.size,
-                  ),
-                1,
-              ),
-            );
-            const rings = rippleFieldNode(
-              c,
-              entry as Vec2Node,
-              c.time,
-            );
-            const laplacian = waveCurvatureNode(
-              entry as Vec2Node,
-              c.time,
-              lod,
-              c.waterNormalMap as unknown as WaveMapNode,
-            ).add(rings.laplacian);
-            const focus = causticFocusNode(
-              laplacian,
+            const rings = rippleFieldNode(c, entry as Vec2Node, c.time);
+            const gain = causticLightNode({
+              entryXZ: entry as Vec2Node,
               depth,
-              float(refractedTiltPerSlope(W.refractiveIndex)).div(sunDown),
-              depth.mul(WATER_CAUSTICS.blurPerBlock).add(WATER_CAUSTICS.blurBase),
-            );
+              timeMs: c.time,
+              footprintBlocks: bedFootprint,
+              sunHeight: l.celestialDirection.y,
+              tilt: float(refractedTiltPerSlope(W.refractiveIndex)).div(
+                sunDown,
+              ),
+              strength: c.waterCaustics.y,
+              map: c.waterNormalMap as unknown as WaveMapNode,
+              ringLaplacian: rings.laplacian,
+            });
             underwaterCaustic.assign(
-              clamp(focus, WATER_CAUSTICS.floor, WATER_CAUSTICS.ceiling)
+              gain
                 .sub(1)
-                .mul(c.waterCaustics.y.mul(WATER_CAUSTICS.share / W.bedCausticStrength))
+                .div(W.bedCausticStrength)
                 .mul(shade)
                 .mul(v.isFluid.oneMinus()),
             );

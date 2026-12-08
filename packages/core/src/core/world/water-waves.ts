@@ -1,5 +1,6 @@
 import {
   abs,
+  clamp,
   cos,
   dFdx,
   dFdy,
@@ -14,6 +15,7 @@ import {
   max,
   mix,
   sin,
+  smoothstep,
   sqrt,
   texture,
   vec2,
@@ -505,24 +507,131 @@ export function waveCurvatureNode(
 }
 
 /**
- * How the caustics' focus reaches the image (`causticFocusNode`), shared by
- * the bed seen from above (the water shading), from below (the chunk
- * shading) and the bodies in the water (the entity shading).
+ * How the caustics reach the image (`causticLightNode`), shared by the bed
+ * seen from above (the water shading), from below (the chunk shading) and
+ * the bodies in the water (the entity shading). Real caustics are a gentle,
+ * broken brightening in shallow sunlit water that fades with depth: each
+ * ripple focuses light only within a few of its own focal lengths, so the
+ * fine ripples' tight net is gone a couple of blocks down and deeper water
+ * shows only the swell's larger, softer cells; the sun's disc blurs every
+ * line; patches of calm water between gusts carry little.
  */
 export const WATER_CAUSTICS = Object.freeze({
   /**
-   * The sun is a disc, not a point: no line of light is sharper than this
-   * share of the area a ray tube spreads to, softer as the light goes
-   * deeper (`blurBase + blurPerBlock * depth`).
+   * Depth (blocks) over which each wave layer's focusing fades
+   * (`exp(-depth / reach)`), per layer of `WATER_WAVES.layers` (swell,
+   * ripples, capillary texture): deeper water takes larger cells.
    */
-  blurBase: 0.15,
-  blurPerBlock: 0.05,
-  /** The darkest a cell between lines goes, and the brightest a line. */
-  floor: 0.5,
-  ceiling: 4,
-  /** The share of a face's light the focus moves (the direct sun's, about). */
-  share: 0.75,
+  layerReach: [20, 5, 1.6] as const,
+  /** Caustics show in shallow water and are gone between these depths (blocks). */
+  fadeStartBlocks: 2.5,
+  fadeEndBlocks: 9,
+  /** The sun's disc: no line sharper than this share of the area a ray tube spreads to, softer deeper. */
+  blurBase: 0.35,
+  blurPerBlock: 0.09,
+  /** How much of the physical focus reaches the image: a gentle brightening, not white lines. */
+  contrast: 0.45,
+  floor: 0.86,
+  ceiling: 1.55,
+  /** Calm patches between gusts (the swell's troughs) keep this share. */
+  patchFloor: 0.2,
+  /** Blocks of bed one pixel covers between which the net fades (it would only sparkle past them). */
+  footprintFade: [0.035, 0.11] as const,
+  /** The sun's height (its direction's y) between which caustics come on: none at dusk and night. */
+  sunRise: [0.18, 0.55] as const,
 });
+
+/**
+ * The light the waves focus onto a point `depth` blocks under the surface,
+ * against the plain light (1): the field's curvature where the sun's
+ * refracted ray to it crossed the surface (`entryXZ`), each layer weighted
+ * by how far its focusing reaches at that depth, through `causticFocusNode`,
+ * softened (`contrast`, `floor`, `ceiling`), and faded by depth, by the
+ * bed's footprint on the screen (`footprintBlocks`), by the swell's calm
+ * patches and by the sun's height (`sunHeight`, the celestial direction's
+ * y). `strength` is the setting's (0..2). Reads the tile at explicit
+ * levels, so it runs in any control flow.
+ */
+export function causticLightNode(input: {
+  entryXZ: Vec2Node;
+  depth: FloatNode;
+  timeMs: FloatNode;
+  footprintBlocks: FloatNode;
+  sunHeight: FloatNode;
+  /** The tilt a unit of slope gives the refracted sun, over its steepness. */
+  tilt: FloatNode;
+  strength: FloatNode;
+  map: WaveMapNode;
+  /** The live rings' Laplacian at the entry point, if the caller has it. */
+  ringLaplacian?: FloatNode;
+}): FloatNode {
+  const C = WATER_CAUSTICS;
+  const bake = getWaterWaveBake();
+  const seconds = input.timeMs
+    .mul(0.001)
+    .mul(WATER_WAVE_UNIFORMS.speed) as FloatNode;
+  const amplitude = WATER_WAVE_UNIFORMS.amplitude as unknown as FloatNode;
+  let lap: FloatNode = float(0);
+  let swell: FloatNode = float(0.5);
+  WATER_WAVES.layers.forEach((layer, index) => {
+    // The layer's texels across the bed's footprint: its own mip level.
+    const level = max(
+      log2(
+        max(
+          input.footprintBlocks.mul(
+            (Math.max(layer.stretch[0], layer.stretch[1]) / layer.tileBlocks) *
+              bake.size,
+          ),
+          1,
+        ),
+      ),
+      0,
+    );
+    const texel = input.map
+      .sample(waveLayerUvNode(layer, input.entryXZ, seconds))
+      .level(level) as unknown as Vec4Node;
+    if (index === 0) swell = texel.b as unknown as FloatNode;
+    const reach = C.layerReach[Math.min(index, C.layerReach.length - 1)];
+    lap = lap.add(
+      layerCurvatureToWorld(
+        layer,
+        texel.a.mul(2).sub(1) as unknown as FloatNode,
+        bake,
+        amplitude,
+      ).mul(exp(input.depth.div(-reach))),
+    ) as FloatNode;
+  });
+  if (input.ringLaplacian) {
+    const fineReach = C.layerReach[C.layerReach.length - 1];
+    lap = lap.add(
+      input.ringLaplacian.mul(exp(input.depth.div(-fineReach))),
+    ) as FloatNode;
+  }
+  const focus = causticFocusNode(
+    lap,
+    input.depth,
+    input.tilt,
+    input.depth.mul(C.blurPerBlock).add(C.blurBase),
+  );
+  const soft = clamp(
+    focus.sub(1).mul(C.contrast).add(1),
+    C.floor,
+    C.ceiling,
+  );
+  const shown = smoothstep(C.fadeStartBlocks, C.fadeEndBlocks, input.depth)
+    .oneMinus()
+    .mul(
+      smoothstep(
+        C.footprintFade[0],
+        C.footprintFade[1],
+        input.footprintBlocks,
+      ).oneMinus(),
+    )
+    .mul(mix(C.patchFloor, 1, smoothstep(0.25, 0.75, swell)))
+    .mul(smoothstep(C.sunRise[0], C.sunRise[1], input.sunHeight))
+    .mul(input.strength);
+  return mix(float(1), soft, clamp(shown, 0, 2)) as FloatNode;
+}
 
 /** How foam is drawn (`WaterSettings.foam` sets its strength and width). */
 export const WATER_FOAM = Object.freeze({

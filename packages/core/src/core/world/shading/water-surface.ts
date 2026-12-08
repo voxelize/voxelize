@@ -46,9 +46,8 @@ import {
   WATER_PANE_EXTINCTION,
 } from "../water-optics";
 import {
-  causticFocusNode,
+  causticLightNode,
   prepareWaveLayers,
-  WATER_CAUSTICS,
   WATER_FOAM,
   refractedTiltPerSlope,
   rippleFieldNode,
@@ -269,6 +268,9 @@ const projectToUv = (p: Vec3Node): Vec2Node => {
 
 /** The tilt a unit of surface slope gives a ray refracted into the water. */
 const REFRACTED_TILT = refractedTiltPerSlope(W.refractiveIndex);
+
+/** The share of the bed's light, seen through the water, that is the direct sun the caustics move. */
+const WATER_CAUSTICS_SUN_SHARE = 0.8;
 
 /**
  * The fluid branch of the chunk shading: the water surface seen from the
@@ -802,8 +804,12 @@ export function waterSurface(deps: WaterSurfaceDeps) {
     const bodyHides = turned.mul(
       exp(floorDepth.mul(-R.bodyDensity)).oneMinus(),
     );
+    // Down and back over the depth that absorbs (`absorbingDepth`), so a
+    // shallow bed keeps its colour, as it does seen from below.
     const floorTransmit = exp(
-      DOWNWELLING.negate().mul(floorDepth).mul(W.floorAbsorptionPathScale),
+      DOWNWELLING.negate()
+        .mul(floorDepth.mul(floorDepth).div(floorDepth.add(W.shallowClearDepth)))
+        .mul(W.floorAbsorptionPathScale),
     ).mul(bodyHides.oneMinus());
     const wetFloor = mix(1, W.wetFloorDarken, topFace);
     const caustic = causticLens
@@ -1007,48 +1013,25 @@ export function waterSurface(deps: WaterSurfaceDeps) {
           const entry = behindPoint.xz.sub(
             sunIn.xz.mul(behindDepth.div(sunDown)),
           );
-          const fine = WATER_WAVES.layers[WATER_WAVES.layers.length - 1];
-          const footprint = length(behindPoint.sub(cameraPosition)).mul(
-            c.waterPixelAngle,
-          );
-          const lod = log2(
-            max(
-              footprint.mul(
-                (fine.stretch[1] / fine.tileBlocks) *
-                  WATER_WAVES.texture.size,
-              ),
-              1,
-            ),
-          );
-          const laplacian = waveCurvatureNode(
-            entry as Vec2Node,
-            c.time,
-            lod,
-            c.waterNormalMap as unknown as WaveMapNode,
-          ).add(rippleLaplacian);
-          const focus = causticFocusNode(
-            laplacian,
-            behindDepth,
-            float(REFRACTED_TILT).div(sunDown),
-            behindDepth
-              .mul(WATER_CAUSTICS.blurPerBlock)
-              .add(WATER_CAUSTICS.blurBase),
-          );
+          // The bed's footprint on the screen (it lies about level).
+          const footprint = length(behindPoint.sub(cameraPosition))
+            .mul(c.waterPixelAngle)
+            .div(max(viewDir.y, 0.15));
+          const gain = causticLightNode({
+            entryXZ: entry as Vec2Node,
+            depth: behindDepth,
+            timeMs: c.time,
+            footprintBlocks: footprint,
+            sunHeight: l.celestialDirection.y,
+            tilt: float(REFRACTED_TILT).div(sunDown),
+            strength: c.waterCaustics.y.mul(mix(1, R.causticKeep, turned)),
+            map: c.waterNormalMap as unknown as WaveMapNode,
+            ringLaplacian: rippleLaplacian,
+          });
+          // Only the bed's sunlit share is focused.
           const sunlit = clamp(shadow.mul(sunExposure).mul(sunBeam), 0, 1);
           causticGain.assign(
-            clamp(
-              mix(
-                1,
-                focus,
-                c.waterCaustics.y
-                  .mul(sunlit)
-                  .mul(WATER_CAUSTICS.share)
-                  .mul(rippleLod)
-                  .mul(mix(1, R.causticKeep, turned)),
-              ),
-              WATER_CAUSTICS.floor,
-              WATER_CAUSTICS.ceiling,
-            ),
+            mix(1, gain, sunlit.mul(WATER_CAUSTICS_SUN_SHARE)),
           );
         });
         // The floor lit through the column, wet, lensed by the surface.
@@ -1183,7 +1166,85 @@ export function waterSurface(deps: WaterSurfaceDeps) {
     // Water running over an edge (a terrace's front, a fall, a slope down
     // to the next level) is moving water: its own body, not a window onto
     // the bed (`WATER_OPTICS.spillAlpha`).
-    If(spill.greaterThan(0.001), () => {
+    // Falling water and rapids (`water.falls`): one moving, aerated sheet of
+    // the same water. The shared wave tile is laid in the sheet's own frame,
+    // across the fall and down it (down the flow on water running to a
+    // drop), stretched long and running down at the fall's speed: streaks of
+    // water pouring. Air taken in grows with how far the water has fallen
+    // below its column's top, turning streaks to whitewater toward the foot;
+    // between them the sheet is the water's own tinted body, see-through.
+    // Root cause of the "flat opaque slab": water running over an edge drew
+    // its plain lit tint at 0.9 alpha whatever its height or motion (its
+    // streaks moved the colour by a few percent), so a fall, a cascade's
+    // risers and its folds read as one painted box per step.
+    const isSheet = c.waterFalls.x
+      .greaterThan(0.5)
+      .and(submersion.lessThan(0.5));
+    const rapids = topFace
+      .mul(min(length(v.fluidFlow), 1))
+      .mul(W.falls.rapidsShare);
+    const sheetShare = max(spill, rapids).toVar("waterSheetShare");
+    If(isSheet.and(sheetShare.greaterThan(0.001)), () => {
+      const F = W.falls;
+      const seconds = c.time.mul(0.001);
+      // A wall's frame: its horizontal axis across, the height down. Water
+      // running to a drop: across and along its flow.
+      const flow = normalize(v.fluidFlow.add(vec2(1e-4, 0)));
+      const wallAcross = mix(wPos.z, wPos.x, step(absNormal.x, absNormal.z));
+      const isWall = spill.greaterThan(rapids);
+      const across = select(
+        isWall,
+        wallAcross,
+        dot(wPos.xz, vec2(flow.y.negate(), flow.x)),
+      );
+      const along = select(
+        isWall,
+        wPos.y.add(seconds.mul(F.speed)),
+        dot(wPos.xz, flow).negate().add(seconds.mul(F.speed * 0.6)),
+      );
+      const footprint = distToCamera
+        .mul(c.waterPixelAngle)
+        .div(max(geoNdotV, 0.25));
+      const levelFor = (blocks: number) =>
+        log2(max(footprint.mul(W.surfaceNormalTexture.size / blocks), 1));
+      const coarse = c.waterNormalMap
+        .sample(vec2(across.div(F.streakWide), along.div(F.streakLong)))
+        .level(levelFor(F.streakWide)) as unknown as Vec4Node;
+      const fine = c.waterNormalMap
+        .sample(
+          vec2(
+            across.div(F.streakFine).add(0.37),
+            along.mul(1.35).div(F.streakLong * 0.45),
+          ),
+        )
+        .level(levelFor(F.streakFine)) as unknown as Vec4Node;
+      const streak = coarse.b.mul(0.62).add(fine.b.mul(0.38));
+      const fallen = clamp(
+        v.waterSurfaceY.sub(wPos.y).div(F.aerateBlocks),
+        0,
+        1,
+      );
+      const aeration = clamp(
+        fallen.mul(F.aerationGain).add(F.aerationBase),
+        0,
+        1,
+      ).mul(c.waterFalls.y);
+      const white = smoothstep(
+        aeration.oneMinus(),
+        aeration.oneMinus().add(F.whiteSoftness),
+        streak,
+      );
+      const whiteLight = totalLight.mul(0.94).add(skyAboveOrEnclosed.mul(0.06));
+      const body = bodyColor.mul(mix(0.82, 1.18, streak));
+      const sheetColor = mix(body, whiteLight, white.mul(0.92));
+      const sheetAlpha = mix(F.clearAlpha, 0.97, white);
+      waterColor.assign(mix(waterColor, sheetColor, sheetShare));
+      // A falling face is see-through between its streaks; water running to
+      // a drop keeps at least the surface's own opacity.
+      alpha.assign(
+        mix(alpha, select(isWall, sheetAlpha, max(alpha, sheetAlpha)), sheetShare),
+      );
+    }).ElseIf(spill.greaterThan(0.001), () => {
       waterColor.assign(mix(waterColor, bodyColor, spill.mul(W.spillBody)));
       alpha.assign(max(alpha, spill.mul(W.spillAlpha)));
     });

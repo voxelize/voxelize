@@ -97,6 +97,20 @@ export type WaterlineSettings = {
   meniscus: number;
 };
 
+/** Falling water and rapids. */
+export type WaterFallsSettings = {
+  /**
+   * Falling water (a waterfall, the front of a step, a stream pouring over a
+   * ledge) and water flowing toward a drop are drawn as one moving, aerated
+   * sheet of the same water: streaks of the shared wave field running down
+   * the fall, whitewater growing as it falls, see-through between. Off, the
+   * falling body is the water's plain tinted colour. Default true.
+   */
+  enabled: boolean;
+  /** Scales how much of it turns to whitewater. Range 0..2, default 1. */
+  foam: number;
+};
+
 /** White water. */
 export type WaterFoamSettings = {
   /**
@@ -119,6 +133,7 @@ export type WaterSettings = {
   reflections: WaterReflectionSettings;
   waterline: WaterlineSettings;
   foam: WaterFoamSettings;
+  falls: WaterFallsSettings;
 };
 
 /** Any part of {@link WaterSettings}: what `World.setWater` and the `water` option take. */
@@ -138,6 +153,7 @@ export const DEFAULT_WATER_SETTINGS: Readonly<WaterSettings> = Object.freeze({
   reflections: Object.freeze({ screenSpace: true, underside: true }),
   waterline: Object.freeze({ enabled: true, lensDepth: 0.3, meniscus: 0.6 }),
   foam: Object.freeze({ enabled: false, contactWidth: 0.12, strength: 0.85 }),
+  falls: Object.freeze({ enabled: true, foam: 1 }),
 });
 
 /**
@@ -155,6 +171,7 @@ export const WATER_QUALITY_PRESETS = Object.freeze({
     reflections: Object.freeze({ screenSpace: true, underside: false }),
     waterline: Object.freeze({ enabled: false, lensDepth: 0.3, meniscus: 0.6 }),
     foam: Object.freeze({ enabled: false, contactWidth: 0.12, strength: 0.85 }),
+    falls: Object.freeze({ enabled: false, foam: 1 }),
   }),
   medium: DEFAULT_WATER_SETTINGS,
   high: Object.freeze({
@@ -191,6 +208,7 @@ export function resolveWaterSettings(
   const reflections = { ...base.reflections, ...i.reflections };
   const waterline = { ...base.waterline, ...i.waterline };
   const foam = { ...base.foam, ...i.foam };
+  const falls = { ...base.falls, ...i.falls };
   return {
     waves: {
       amplitude: clampTo(waves.amplitude, 0, 3, base.waves.amplitude),
@@ -217,6 +235,10 @@ export function resolveWaterSettings(
       enabled: flag(foam.enabled, base.foam.enabled),
       contactWidth: clampTo(foam.contactWidth, 0, 1, base.foam.contactWidth),
       strength: clampTo(foam.strength, 0, 1, base.foam.strength),
+    },
+    falls: {
+      enabled: flag(falls.enabled, base.falls.enabled),
+      foam: clampTo(falls.foam, 0, 2, base.falls.foam),
     },
   };
 }

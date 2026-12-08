@@ -2011,6 +2011,7 @@ export class World<T = any> extends Scene implements NetIntercept {
       next.foam.enabled ? next.foam.strength : 0,
       next.foam.contactWidth,
     );
+    u.waterFalls.value.set(next.falls.enabled ? 1 : 0, next.falls.foam);
     u.cameraWaterline.value.w = next.waterline.lensDepth;
     u.waterlineState.value.y = next.waterline.meniscus;
     if (!next.waterline.enabled) u.waterlineState.value.x = 0;

@@ -27,6 +27,17 @@ export const WATER_OPTICS = Object.freeze({
   downwellingExtinction: { red: 0.14, green: 0.055, blue: 0.038 },
 
   /**
+   * Depth (blocks) under which the light reaching a face keeps its colour
+   * (Water 2.0): the downwelling extinction acts on `absorbingDepth(d) =
+   * d^2 / (d + shallowClearDepth)`, about the depth itself past a dozen
+   * blocks and a fraction of it in the shallows, so sand two to four blocks
+   * down stays bright, clear and sunlit and the blue-green ramps in only
+   * with depth. Read by the light on submerged faces, the ambient around a
+   * diver and the bed seen from above alike.
+   */
+  shallowClearDepth: 6,
+
+  /**
    * Scale from downwelling extinction to extinction along the camera's view
    * ray, which drives the exponential in-scattering fog while submerged.
    * 0.22 lets shallow daylight water carry about 1.6 times as far as the
@@ -653,6 +664,30 @@ export const WATER_OPTICS = Object.freeze({
    * same water would read as polished glass).
    */
   spillMirror: 0.35,
+
+  /**
+   * Falling water as a moving, aerated sheet (Water 2.0, `water.falls`): the
+   * shared wave tile laid in the sheet's own frame (across the fall and down
+   * it), stretched long down the fall and running down at `speed` blocks a
+   * second, so it reads as streaks of water pouring; air taken in grows with
+   * how far the water has fallen below its column's top
+   * (`aerationBase + aerationGain * fallen / aerateBlocks`), turning the
+   * streaks to whitewater toward the foot. Between the streaks the sheet is
+   * the water's own tinted body, see-through at `clearAlpha`.
+   */
+  falls: Object.freeze({
+    speed: 3.2,
+    streakWide: 1.6,
+    streakFine: 0.55,
+    streakLong: 5,
+    aerateBlocks: 4,
+    aerationBase: 0.32,
+    aerationGain: 0.45,
+    whiteSoftness: 0.32,
+    clearAlpha: 0.62,
+    /** Rapids: water flowing toward a drop takes this share of the falling sheet's whitewater. */
+    rapidsShare: 0.55,
+  }),
   spillSlope: [0.3, 0.5, 0.95, 0.995] as const,
 
   /**
@@ -874,8 +909,18 @@ export function undersideSceneShare(cosIncidence: number): number {
   return window + (1 - window) * leak;
 }
 
+/**
+ * How much of a depth the downwelling extinction acts on
+ * (`WATER_OPTICS.shallowClearDepth`): d^2 / (d + clear), so shallow water
+ * keeps its light and deep water absorbs as before.
+ */
+export function absorbingDepth(depth: number): number {
+  const d = Math.max(depth, 0);
+  return (d * d) / (d + WATER_OPTICS.shallowClearDepth);
+}
+
 export function getDownwellingTransmittance(depth: number, out: Color): Color {
-  const clampedDepth = Math.max(depth, 0);
+  const clampedDepth = absorbingDepth(depth);
   const { red, green, blue } = WATER_OPTICS.downwellingExtinction;
   return out.setRGB(
     Math.exp(-red * clampedDepth),

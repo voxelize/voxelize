@@ -50,6 +50,8 @@ console.log(world.water.waterline.enabled); // read the settings in force
 | `foam.enabled` | Foam where water meets anything (a shore, a rock, a creature) and where rings churn it (a fall's foot). | false (on in `high`) |
 | `foam.contactWidth` (0..1) | Width of the contact band, blocks of depth. | 0.12 |
 | `foam.strength` (0..1) | Opacity of the densest foam. | 0.85 |
+| `falls.enabled` | Falling water and water running to a drop as one moving, aerated sheet: streaks of the wave field running down, whitewater growing as it falls, see-through between. | true |
+| `falls.foam` (0..2) | Scales how much of it turns to whitewater. | 1 |
 
 `WATER_QUALITY_PRESETS` (`low`, `medium`, `high`, `ultra`) are also carried by `WORLD_QUALITY_PRESETS`, so one quality setting switches the world's effects and its water together. `low` is the water as the engine drew it before this model; `medium` is the default.
 
@@ -72,7 +74,8 @@ world.addWaterRipple({ x: body.position.x, z: body.position.z, strength: 0.06 })
 - **Looking down.** The refracted view bends at the rippled surface and lands on whatever lies behind it at its own depth: the shift is zero where the water meets what it lies on and grows with depth, and a read that would land on something in front of the surface keeps the straight view, so nothing opaque ever wobbles. The bed is absorbed per channel over the down-and-back path and lit by caustics: the light the field's curvature focuses where the sun's refracted ray crossed the surface (`causticFocusNode`: one over the area a ray tube spreads to). Deep water tints toward the in-scatter. Reflection follows Fresnel.
 - **Looking up.** Inside the critical angle (48.6 degrees for n = 1.333) the view leaves the water bent away from the vertical and is marched through the frame drawn before the water: the sky, the sun and the shore squeezed into the window. Outside it, total internal reflection marches the mirrored ray down through the same frame: the bed reflected. The underwater fog is the same in-scatter colour the surface shows from above.
 - **At the surface.** Each pixel's view starts at its lens point (`waterline.lensDepth` along its ray); below the surface there it sees the underwater view, above it the air, with a meniscus line between, following the waves at the camera.
-- **Falling water.** Water running over an edge is lit as one scattering volume (one face shade, mostly its scattered light with a gentle lean to the sun), so the folds and walls of a stepped stream meet without a step.
+- **Falling water.** Water running over an edge is one material whatever its tilt: lit as one scattering volume (one face shade, mostly its scattered light with a gentle lean to the sun) and drawn as a moving, aerated sheet (the wave tile laid down the fall and running at its speed, whitewater growing with the height fallen, see-through between the streaks), so the folds and walls of a stepped stream meet without a step.
+- **Caustics** are a gentle, broken brightening in shallow sunlit water: each wave layer focuses only within a few of its own focal lengths (the fine ripples' net is gone a couple of blocks down, deep water shows the swell's larger cells), they fade out by about nine blocks, with the bed's footprint on the screen, in calm patches and with a low sun. Shallow water keeps its light: the absorption acts on `d^2 / (d + 6)` blocks of depth.
 
 ## Runnable example
 
