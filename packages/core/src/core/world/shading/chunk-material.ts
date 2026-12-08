@@ -1945,6 +1945,17 @@ export class ChunkMaterial extends NodeMaterial {
     if (state.isPane) {
       const paneAlpha = float(outputNode.a).toVar("chunkAlpha");
       If(state.isPane, () => {
+        // A pane works on its surface before the sky fog, and takes the
+        // air between it and the eye itself (`GlassPaneInputs.haze`): fog
+        // laid on first was tinted again by the pane. A debug view goes
+        // in as it is drawn.
+        const isDebugView = l.shadowDebugMode
+          .greaterThan(0.5)
+          .or(local.isDebugging);
+        const airless = coneShading.applyScatter(
+          sky.underwater(outputNode.rgb, v.worldPosition),
+          v.worldPosition,
+        );
         const pane = glassPane({
           chunk: c,
           lighting: l,
@@ -1954,7 +1965,12 @@ export class ChunkMaterial extends NodeMaterial {
           viewDepth: v.viewDepth,
           albedo: diffuseColor.rgb,
           alpha: diffuseColor.a,
-          lit: color,
+          lit: select(isDebugView, color, airless),
+          haze: select(
+            isDebugView,
+            float(0),
+            sky.air(v.worldPosition, reveal),
+          ),
           shadow: lighting.shadow,
           sunExposure: lighting.sunExposure,
           opticsA: materialValue("glassOpticsA", "vec4"),

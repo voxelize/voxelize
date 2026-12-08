@@ -353,6 +353,22 @@ export function skyFog(u: SkyFogInputs) {
   const underwater = underwaterFog(u);
 
   /**
+   * The sky fog's share of the view at `worldPosition`, 0 (none) to 1 (all
+   * of it): {@link fogFactor} out of the water, under the terrain fade-in
+   * (`reveal` 0 is all fog). What {@link apply} hazes a surface by.
+   */
+  const air = (
+    worldPosition: Vec3Node,
+    reveal: FloatNode,
+    flatDistance?: FloatNode,
+  ): FloatNode =>
+    mix(
+      1,
+      fogFactor(worldPosition, flatDistance).mul(u.cameraSubmersion.oneMinus()),
+      reveal,
+    );
+
+  /**
    * The finished fog on `color` at `worldPosition`: the sky fog (into the
    * sky's own colour, glow and discs), then the water the camera looks
    * through. `reveal` 0 draws the surface as pure fog tint (the terrain
@@ -369,18 +385,24 @@ export function skyFog(u: SkyFogInputs) {
     isSolid = true,
   ): Vec3Node => {
     const ray = normalize(worldPosition.sub(cameraPosition));
-    const factor = mix(
-      1,
-      fogFactor(worldPosition, flatDistance).mul(u.cameraSubmersion.oneMinus()),
-      reveal,
-    );
+    const factor = air(worldPosition, reveal, flatDistance);
     const fogged = isEmission
       ? color.mul(factor.oneMinus())
       : haze(color, ray, factor, isSolid);
     return underwater(fogged, worldPosition, isEmission);
   };
 
-  return { glow, discs, dome, fogFactor, fogTint, haze, underwater, apply };
+  return {
+    glow,
+    discs,
+    dome,
+    fogFactor,
+    fogTint,
+    haze,
+    underwater,
+    air,
+    apply,
+  };
 }
 
 export type SkyFogShading = ReturnType<typeof skyFog>;
