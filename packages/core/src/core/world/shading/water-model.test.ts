@@ -9,6 +9,7 @@ import {
   refractedTiltPerSlope,
   rippleRing,
   WATER_RIPPLE,
+  WaterRipples,
   WaterWaveField,
 } from "../water-waves";
 
@@ -224,6 +225,23 @@ describe("interactive ripples", () => {
         Math.abs(lap) * 0.35 + 0.05,
       );
     }
+  });
+
+  it("write the very nodes the shaders read, adopted from the chunk uniforms", () => {
+    const nodes = WaterRipples.createNodes(4);
+    const ripples = new WaterRipples(16, {
+      sourcesNode: nodes.waterRippleSources,
+      countNode: nodes.waterRippleCount,
+    });
+    expect(ripples.capacity).toBe(4);
+    ripples.add({ x: 3, z: -2, strength: 0.05 }, 1000);
+    const array = (nodes.waterRippleSources as unknown as { array: { x: number }[] })
+      .array;
+    expect(array[0].x).toBe(3);
+    expect(nodes.waterRippleCount.value).toBe(1);
+    expect(ripples.heightAt(3.45, -2, 1000 + 300)).not.toBe(0);
+    for (let i = 0; i < 6; i++) ripples.add({ x: i, z: 0, strength: 0.01 }, 2000);
+    expect(nodes.waterRippleCount.value).toBe(4);
   });
 
   it("run outward, fade, and end", () => {

@@ -702,8 +702,9 @@ export class WaterRipples {
     if (nodes) {
       this.sourcesNode = nodes.sourcesNode;
       this.countNode = nodes.countNode;
-      this.sources = (nodes.sourcesNode as unknown as { value: Vector4[] })
-        .value;
+      // A uniform array node keeps its values in `array` (its `value` is null).
+      this.sources = (nodes.sourcesNode as unknown as { array: Vector4[] })
+        .array;
       this.capacity = this.sources.length;
       return;
     }
