@@ -93,8 +93,8 @@ describe("the falling sheet's pixel art", () => {
     expect(whiteShare(0)).toBe(0);
     // A lip is blue water with a few white streaks; the foot gathers white.
     expect(whiteShare(0.4)).toBeLessThan(0.15);
-    expect(whiteShare(1)).toBeGreaterThan(0.3);
-    expect(whiteShare(1)).toBeLessThan(0.6);
+    expect(whiteShare(1)).toBeGreaterThan(0.2);
+    expect(whiteShare(1)).toBeLessThan(0.5);
     expect(whiteShare(1)).toBeGreaterThan(whiteShare(0.4) * 3);
   });
 

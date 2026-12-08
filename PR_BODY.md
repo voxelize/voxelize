@@ -242,6 +242,23 @@ grade run after it).
   inside each texel). The geometry behind the surface keeps each pixel's
   ray. Docs and skill (294db1272) name the stepped default.
 
+- 4614aa117 falling water in the block art's dashes (stepped water): each
+  1/16-block column of a falling sheet a run of flat-toned dashes scrolling
+  down a texel at a time, air whitening them toward the foot, the mean tone
+  far off (`water-falls.ts`, `FALLS_ART`). Root cause of the owner's "this
+  water is so ugly" (a flat pale sheet with blue blotches): the stepped
+  water laid the smooth wave tile on a fall at block scale and snapped it to
+  texels, a few soft blobs per face and no fall in them.
+- 4614aa117 (particles) ambient sweeps paced by real time: a frame slower
+  than 1/20 s sweeps the share of its box its real duration is owed. Root
+  cause of a fall's bare foot on any slow client (and every capture): the
+  sweep ran on the host's clamped frame step under a per-frame ceiling, so a
+  client drawing a frame every few seconds found a fall's foot minutes after
+  it came into view.
+- f26914a72 the sheet blue with white streaks, white gathering at the foot
+  (air squared, at most 45% white; the first look was a pale sheet with
+  blue specks).
+
 ## Perf
 
 Measured in the consumer game on a GPU-less host (software WebGPU, 5-11 s a

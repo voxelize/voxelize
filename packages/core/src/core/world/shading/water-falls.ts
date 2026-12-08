@@ -15,18 +15,24 @@ export const FALLS_ART = Object.freeze({
   /** Texels per block, the block art's own grid. */
   texels: 16,
   /** A column's dashes are `dashMin .. dashMin + dashSpread - 1` texels long. */
-  dashMin: 3,
-  dashSpread: 6,
+  dashMin: 4,
+  dashSpread: 8,
+  /**
+   * How much a column's own lean (lighter or darker all the way down) weighs
+   * against each dash's: a fall reads as streams of water side by side, not
+   * as static.
+   */
+  columnBias: 0.5,
   /** Dashes below this hash are the deep tone: the water's shadowed body. */
-  deepBelow: 0.3,
+  deepBelow: 0.28,
   /**
    * How much of the tone range air can whiten (a fully aerated foot). The
    * sheet takes the air squared, so a lip stays blue water with a few white
    * streaks and white water gathers toward the foot.
    */
-  foamShare: 0.45,
+  foamShare: 0.4,
   /** The light tone sits just under the white: a band of this width. */
-  lightBand: 0.16,
+  lightBand: 0.2,
   /** The tones, as shares of the body colour / of the way to white. */
   deepShade: 0.8,
   bodyShade: 1,
@@ -92,7 +98,9 @@ export const fallToneNode = /*@__PURE__*/ Fn(
     const columnHash = hash21Node(vec2(column, 7));
     const dash = floor(columnHash.mul(A.dashSpread)).add(A.dashMin);
     const row = floor(along.mul(A.texels)).add(floor(columnHash.mul(61)));
-    const h = hash21Node(vec2(column, floor(row.div(dash))));
+    const h = hash21Node(vec2(column, floor(row.div(dash))))
+      .mul(1 - A.columnBias)
+      .add(hash21Node(vec2(column, 13)).mul(A.columnBias));
     const whiteFrom = float(1).sub(aeration.mul(aeration).mul(A.foamShare));
     return step(A.deepBelow, h)
       .add(step(whiteFrom.sub(A.lightBand), h))
@@ -107,7 +115,9 @@ export function fallTone(across: number, along: number, aeration: number): numbe
   const columnHash = hash21(column, 7);
   const dash = Math.floor(columnHash * A.dashSpread) + A.dashMin;
   const row = Math.floor(along * A.texels) + Math.floor(columnHash * 61);
-  const h = hash21(column, Math.floor(row / dash));
+  const h =
+    hash21(column, Math.floor(row / dash)) * (1 - A.columnBias) +
+    hash21(column, 13) * A.columnBias;
   const whiteFrom = 1 - aeration * aeration * A.foamShare;
   return (
     (h >= A.deepBelow ? 1 : 0) +
