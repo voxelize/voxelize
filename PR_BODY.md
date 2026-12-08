@@ -26,10 +26,10 @@ frame times).
 - **Foam** (the `high` preset) where the water meets anything and where
   rings churn it.
 - **Falling water** is a moving, aerated sheet of the same water: streaks
-  pouring down, the water's own colour at the lip, whitewater growing down
-  a tall fall, a cascade churned white from its first step; lit as one body
-  from every angle (no lighter or darker triangle where a fold meets a
-  wall).
+  pouring down, blue water between white ones at the lip, whitewater
+  growing down a tall fall, a cascade churned white from its first step;
+  lit as one body from every angle (no lighter or darker triangle where a
+  fold meets a wall); a thin film spreading over stone stays clear.
 - **Rock under a film of water no longer shimmers.**
 
 ## The shared water model (designed first)
@@ -111,10 +111,11 @@ caustics) and its height (the camera, the waterline).
   volume (`waterBodyLightNode`: one face shade for all its sides, the sky as
   a side, the sun mostly scattered, 0.5 + 0.15 N.L), drawn as a sheet of the
   shared wave tile laid down the fall and running at 3.2 blocks/s; the air
-  it takes grows over six blocks of fall below its column's top, and a
-  steep fold (a cascade's step) takes at least 0.58 of it whatever its
-  column; streaks turn white by it; between them the water's own body,
-  see-through. Water running to a drop (rapids) shares the whitewater.
+  it takes starts at 0.4 and grows over five blocks of fall below its
+  column's top, and a steep fold (a cascade's step) takes at least 0.58 of
+  it whatever its column; streaks turn white by it; between them the
+  water's own body, see-through (0.62). Water running to a drop (rapids,
+  where the surface tilts past an ordinary spread) shares the whitewater.
 
 ## The API (engine-friendly, zero config, opt-in)
 

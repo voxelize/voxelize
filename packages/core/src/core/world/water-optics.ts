@@ -684,13 +684,13 @@ export const WATER_OPTICS = Object.freeze({
     streakWide: 2.6,
     streakFine: 0.95,
     streakLong: 4,
-    aerateBlocks: 6,
-    aerationBase: 0.22,
-    aerationGain: 0.62,
+    aerateBlocks: 5,
+    aerationBase: 0.4,
+    aerationGain: 0.55,
     foldAeration: 0.58,
     foldTilt: [0.05, 0.3, 0.97, 0.75] as const,
     whiteSoftness: 0.5,
-    clearAlpha: 0.72,
+    clearAlpha: 0.62,
     /**
      * Rapids: water flowing toward a drop takes this share of the falling
      * sheet's whitewater, where its surface tilts past an ordinary spread
