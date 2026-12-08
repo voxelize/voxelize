@@ -315,7 +315,7 @@ the scene stage; nothing here tone maps or encodes before stage 4.
 Each new test fails without its fix (the review fixes' tests call API that
 did not exist or assert values the old code got wrong).
 
-- `packages/core/src/core/world/hdr.test.ts`: 27 pass (the filmic curve's
+- `packages/core/src/core/world/hdr.test.ts`: 28 pass (the filmic curve's
   identity below the knee, value and slope continuity at it, never
   reaching white, its inverse, hue held through the shoulder, whitening
   only by `desaturation`; adaptation: target -> 0 stops, strength, limits,
@@ -323,7 +323,8 @@ did not exist or assert values the old code got wrong).
   frame-rate independence; the HDR light response equal to the fit below 1
   and growing past it; presets as bundles of the public settings, copies
   never aliasing the defaults, in-place patches; grade keys by the hour
-  wrapping midnight, the dark blend, equal dark/day edges never NaN;
+  wrapping midnight, the dark blend, equal dark/day edges never NaN; the
+  dead band settling within a fifth of itself from darker and from brighter;
   WorldRendering: the 8-bit light until an HDR frame is bound, the bound
   frame followed with one warning when `hdr.enabled` no longer matches it,
   a disposed chain never unbinding its replacement, eased darkness,
