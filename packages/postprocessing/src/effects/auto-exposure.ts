@@ -79,6 +79,8 @@ export type AutoExposureSettings = {
    * it resolves a frame (into `minExposure`); not read here.
    */
   submergedMinExposure?: number | null;
+  /** The engine's night cap, applied the same way (into `maxExposure`). */
+  nightMaxExposure?: number | null;
 };
 
 export const DEFAULT_AUTO_EXPOSURE: AutoExposureSettings = {

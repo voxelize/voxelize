@@ -105,10 +105,11 @@ world.rendering.hdr.adaptation = {
   deadband: 0.15,       // stops: a small turn of the head moves nothing
   centerWeight: 0.5,
   submergedMinExposure: 0, // under water the eye never stops down past this
+  nightMaxExposure: 0.5,    // under a dark sky the eye opens only this far
 };
 ```
 
-Under water (`world.waterOptics.submersion` past a half) the exposure never falls below `submergedMinExposure`: daylit shallows stay bright and their sand readable however bright the surface overhead meters, while deep, dark water still opens the eye up. Null turns the floor off.
+Under water (`world.waterOptics.submersion` past a half) the exposure never falls below `submergedMinExposure`: daylit shallows stay bright and their sand readable however bright the surface overhead meters, while deep, dark water still opens the eye up. Null turns the floor off. At night (the sun's strength under 0.15, blended up to 0.6) the eye opens only to `nightMaxExposure`: a cave by day is lifted up to `maxExposure`, but a moonlit field stays a moonlit field instead of a dim day.
 
 `strength` under 1 keeps some of the difference: a cave four stops darker than the day outside is lifted by about three, so it still reads as a cave, and night stays night. The dead band is the reason the exposure does not pump while the view moves a little: changes in the metered light smaller than it are left alone. Nothing is read back to the CPU, so the frame never waits on the meter. Without compute (WebGL 2) the exposure is `exposure.compensation` alone.
 

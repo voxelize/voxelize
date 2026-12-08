@@ -269,6 +269,14 @@ export type HdrAdaptationSettings = {
    * applies under water too. Default 0.
    */
   submergedMinExposure: number | null;
+  /**
+   * The most exposure at night, in stops: under a dark sky the eye opens
+   * only this far, so night stays night (moonlit, readable, never crushed)
+   * instead of being lifted to a dim day; by day `maxExposure` applies
+   * (a cave still opens up). Blended between them by the sun's strength.
+   * Null: `maxExposure` at every hour. Default 0.5.
+   */
+  nightMaxExposure: number | null;
 };
 
 /** The lens's bloom (`world.rendering.hdr.bloom`). */
@@ -387,6 +395,7 @@ export const DEFAULT_HDR_SETTINGS: Readonly<HdrSettings> = Object.freeze({
     deadband: 0.15,
     centerWeight: 0.5,
     submergedMinExposure: 0,
+    nightMaxExposure: 0.5,
   }),
   tonemap: Object.freeze({
     operator: "filmic" as HdrToneMapOperator,
@@ -666,6 +675,34 @@ export function adaptedExposure(
     Math.min(Math.max(wanted, adaptation.minExposure), adaptation.maxExposure) +
     compensation
   );
+}
+
+/**
+ * The exposure limits for a frame: `maxExposure` by day, `nightMaxExposure`
+ * under a dark sky (blended by the sun's strength 0..1 from 0.15 to 0.6),
+ * and the floor `submergedMinExposure` under water (submersion past a half).
+ */
+export function exposureLimits(
+  adaptation: Pick<
+    HdrAdaptationSettings,
+    "minExposure" | "maxExposure" | "submergedMinExposure" | "nightMaxExposure"
+  >,
+  sunStrength: number,
+  submersion: number,
+): { minExposure: number; maxExposure: number } {
+  let { minExposure, maxExposure } = adaptation;
+  if (adaptation.nightMaxExposure !== null) {
+    const day = smoothstep(0.15, 0.6, Math.min(Math.max(sunStrength, 0), 1));
+    maxExposure = lerp(
+      Math.min(adaptation.nightMaxExposure, adaptation.maxExposure),
+      adaptation.maxExposure,
+      day,
+    );
+  }
+  if (adaptation.submergedMinExposure !== null && submersion > 0.5) {
+    minExposure = Math.max(minExposure, adaptation.submergedMinExposure);
+  }
+  return { minExposure: Math.min(minExposure, maxExposure), maxExposure };
 }
 
 /**

@@ -5,6 +5,7 @@ import {
   createHdrSettings,
   darknessForDaylight,
   easeDarkness,
+  exposureLimits,
   type HdrFrame,
   type HdrSettings,
   type HdrSettingsPatch,
@@ -24,6 +25,8 @@ export type WorldRenderingHost = {
   setHdrLight(isOn: boolean): void;
   /** How far the eye is under water now, 0..1 (absent: never). */
   submersion?(): number;
+  /** The sun's strength now, 0..1 (absent: full day). */
+  sunStrength?(): number;
 };
 
 /** What `resolveHdrFrame` is given each frame. */
@@ -137,16 +140,16 @@ export class WorldRendering {
     );
     const resetAdaptation = this.isResetPending;
     this.isResetPending = false;
-    // Under water the eye never stops down past `submergedMinExposure`:
-    // daylit shallows stay sunlit with the bright surface overhead.
-    const adaptation = { ...hdr.adaptation };
-    const floor = adaptation.submergedMinExposure;
-    if (floor !== null && (this.host.submersion?.() ?? 0) > 0.5) {
-      adaptation.minExposure = Math.min(
-        Math.max(adaptation.minExposure, floor),
-        adaptation.maxExposure,
-      );
-    }
+    // The limits for this frame: night opens the eye less than a cave by
+    // day; under water it never stops down past the shallows' floor.
+    const adaptation = {
+      ...hdr.adaptation,
+      ...exposureLimits(
+        hdr.adaptation,
+        this.host.sunStrength?.() ?? 1,
+        this.host.submersion?.() ?? 0,
+      ),
+    };
     return {
       enabled: hdr.enabled,
       exposure: { ...hdr.exposure },

@@ -10,6 +10,7 @@ import {
   createHdrSettings,
   darknessForDaylight,
   DEFAULT_HDR_SETTINGS,
+  exposureLimits,
   filmicShoulder,
   filmicShoulderInverse,
   filmicToneMap,
@@ -334,5 +335,20 @@ describe("the eye under water", () => {
     });
     const frame = rendering.resolveHdrFrame({ camera, delta: 0.016 });
     expect(frame.adaptation.minExposure).toBe(DEFAULT_HDR_SETTINGS.adaptation.minExposure);
+  });
+});
+
+describe("night stays night", () => {
+  it("opens the eye only to the night cap under a dark sky, fully by day", () => {
+    const a = DEFAULT_HDR_SETTINGS.adaptation;
+    expect(exposureLimits(a, 0.05, 0).maxExposure).toBeCloseTo(a.nightMaxExposure ?? 0, 9);
+    expect(exposureLimits(a, 1, 0).maxExposure).toBe(a.maxExposure);
+    const dusk = exposureLimits(a, 0.4, 0).maxExposure;
+    expect(dusk).toBeGreaterThan(a.nightMaxExposure ?? 0);
+    expect(dusk).toBeLessThan(a.maxExposure);
+    // Off: the day's limit at every hour.
+    expect(exposureLimits({ ...a, nightMaxExposure: null }, 0.05, 0).maxExposure).toBe(a.maxExposure);
+    // A dark night scene is lifted by the cap at most, not by the day's 2.5 stops.
+    expect(Math.min(adaptedExposure(-7, a), exposureLimits(a, 0.05, 0).maxExposure)).toBe(0.5);
   });
 });
