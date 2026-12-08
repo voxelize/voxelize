@@ -266,9 +266,16 @@ every frame and number):
 - **Lava and lamps at night**: the night stays night (the eye at the 0.5
   stop night cap) and reads better: crushed pixels 7.5% -> 0.9%; the
   cracks keep their orange.
-- **Two more worlds** (their arrival poses): a hot, hazy grade (mean luma
-  98 -> 115 at High, nothing clipped) and a humid, green one looking into
-  dark foliage (72 -> 104: the eye opens about a stop on a dark view).
+- **Two more worlds** (their arrival poses, High, Medium and Low): a hot,
+  hazy grade (mean luma 98 -> 117 at High, nothing clipped) and a humid,
+  green one looking into dark foliage (72 -> 104 at High, 73 -> 108 at
+  Medium: the eye opens about a stop on a dark view; Low 77 -> 77).
+- **The dead band settles the same from either side** (root cause 10): the
+  hot world's arrival re-taken at High and Medium settles at +0.536 and
+  +0.539 stop (adapted light 0.02 stop from the metered, inside the 0.03
+  settle), where the single band left the same pose at +0.46 and +0.66;
+  the two frames match (mean luma 117.4 and 117.5, clipped 0.06% each,
+  where Medium's old frame clipped 4.3% at the horizon).
 - **Midday** with the default target (0.18): a mostly sunlit-ground view
   meters 0.12 and opens about half a stop (mean luma 110 -> 126, p95
   215 -> 235, clipped 0.1% -> 0.3%); views with sky land within 0.1 stop
