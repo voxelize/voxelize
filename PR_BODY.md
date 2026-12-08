@@ -84,6 +84,8 @@ Every field has JSDoc (meaning, range, default) in
 | `adaptation.toBrightSeconds` / `toDarkSeconds` | s | 0.6 / 2.5 | time constants (dark to bright faster) |
 | `adaptation.deadband` | stops | 0.15 | metered changes inside it move nothing (no pumping) |
 | `adaptation.centerWeight` | 0..1 | 0.5 | centre-weighted metering |
+| `adaptation.submergedMinExposure` | stops or null | 0 | under water (`waterOptics.submersion` > 0.5) the eye never stops down past it: daylit shallows stay bright and their sand readable |
+| `adaptation.nightMaxExposure` | stops or null | 0.5 | the most the eye opens under a dark sky (blended to `maxExposure` by the sun's strength 0.15..0.6): night stays night, caves by day still open up |
 | `tonemap.operator` | `filmic` \| `agx` \| `aces` \| `neutral` \| `highlights` | `filmic` | the one curve |
 | `tonemap.knee` | 0..0.95 | 0.7 | `filmic`/`highlights` shoulder start |
 | `tonemap.desaturation` | 0..1 | 0.15 | `filmic`: light far past white toward white |
@@ -150,6 +152,14 @@ its `hdr`/`toneMap` are documented as the hand-built chain's.
    areas grew halos and the frame went milky). `composite: "conserve"`
    takes the spread share from each pixel and lays it back blurred; only
    the light above the threshold (soft knee) spreads.
+6. **Night was lifted to a dim afternoon** (found in game: the eye opened
+   1.9 stops on a moonlit scene, which meters as dark as a cave):
+   `nightMaxExposure` caps the eye under a dark sky (01157fcb6).
+7. **Daylit shallows must stay bright under water** (a review note: the
+   bright surface overhead could stop the eye down over the seabed):
+   `submergedMinExposure` (64ebaa921).
+8. **The reduce kernel did not build** in the browser (a plain index into a
+   workgroup array has no node type): every index is a node (3c88f53ab).
 5. **Grades lived in each host.** `ColorGradeEffect` and the core's
    resolver (`gradeForTime`, `resolveColorGrade`, `easeDarkness`) make a
    world's grade data: a day grade, keys by the hour, a dark grade by the
@@ -157,7 +167,61 @@ its `hdr`/`toneMap` are documented as the hand-built chain's.
 
 ## Perf
 
-PERF_TABLE_PLACEHOLDER
+Measured on the agent host (software WebGPU, SwiftShader, 48 shared cores,
+1200x780, render radius 6): frame times follow the host's load (siblings
+capture at the same time), so read them for shape, not as a player's
+numbers. Baseline measured first, on main's own build, before any change.
+
+**High, golden-hour pose (a consumer's world at golden hour),
+40 s windows:**
+
+| build | window | frames | median ms | p95 ms | GPU-process CPU s/frame | host load |
+| --- | --- | --- | --- | --- | --- | --- |
+| base (c8ef8a6ba) | a | 5 | 7866 | 9283 | 103.7 | 33-38 |
+| base | b | 4 | 8716 | 9250 | 109.6 | 38-36 |
+| branch | a | 4 | 8966 | 9633 | 92.9 | 53-52 |
+| branch | b | 4 | 9233 | 10016 | 93.5 | 52 |
+
+The branch's frames ran 5-14% longer at 15 more points of host load, while
+the GPU process spent 11-15% less CPU per frame: inside this host's noise
+either way; no cost shows.
+
+**Each stage on and off in one page (branch, High, same pose; ABBA, 3
+frames a window, medians and p95 over 6 frames each):**
+
+| stage | on median / p95 ms | off median / p95 ms |
+| --- | --- | --- |
+| bloom (`hdr.bloom.enabled`) | 6478 / 6951 | 6183 / 6536 |
+| eye adaptation (`hdr.adaptation.enabled`) | 6704 / 7594 | 8988 / 10340 (load spikes in the off windows) |
+| grade (`hdr.grade.enabled`) | 6068 / 6651 | 5891 / 6022 |
+| tone map `filmic` vs `highlights` | 7191 / 7701 | 7276 / 7915 |
+
+All within the host's noise (the bloom +5% and the grade +3% are smaller
+than the spread between identical windows). What a GPU pays, by
+construction: the meter is two compute dispatches (9216 bilinear taps, one
+256-thread workgroup); the tone map and grade are a few operations in the
+pass that already draws to the screen (one 1x1 texture read); the bloom
+runs 6 mip levels at High and 5 at Medium where it ran 8 before (cheaper);
+Medium's frame is now half float (twice the 8-bit frame's bandwidth: the
+one new cost, on Medium only). Low is the frame of before. Medium and Low
+against main: next run (below).
+
+## Proof (in a consumer game, software WebGPU, 1200x780, no HUD)
+
+- Golden hour into the sun, base vs this branch at the same camera and
+  hour: the disc a flat white blob with the clouds round it blown out
+  before; a round disc with the cloud bars across it and the sky's peach
+  and lilac kept after. Mean luma 136.2 -> 136.5 (the exposure lands where
+  the base frame was), p95 229.7 -> 214.3, clipped pixels 14.3% -> 11.0%,
+  saturation +6%. Sunset: clipped 13.3% -> 9.8%; the sky gradient's
+  row-to-row steps of two or more levels 0.01% -> 0.00% (no banding).
+- A dark tunnel walked out of, the eye settled at each step (GPU meter read
+  back): +2.5, +2.5, +1.19, +0.49 stops; stepping straight from the deep
+  tunnel into daylight the exposure settles monotonically (+2.5 -> +1.49 ->
+  +0.56 -> +0.47 -> +0.45), no overshoot or pumping.
+- Daylit shallows under water: the eye opened 1.5 stops, never stopped down.
+- Lava and lamps at night: the cracks keep their orange, the night
+  readable and dark (+0.5, the night cap; +1.9 without it).
 
 ## Shared files touched
 
@@ -187,4 +251,28 @@ the scene stage; nothing here tone maps or encodes before stage 4.
 
 ## Tests
 
-TESTS_PLACEHOLDER
+- `packages/core/src/core/world/hdr.test.ts`: 25 pass (the filmic curve's
+  identity below the knee, value and slope continuity at it, never
+  reaching white, its inverse, hue held through the shoulder, whitening
+  only by `desaturation`; adaptation: target -> 0 stops, strength, limits,
+  bright faster than dark, the dead band against pumping, no overshoot,
+  frame-rate independence; the HDR light response equal to the fit below 1
+  and growing past it; presets as bundles of the public settings, copies
+  never aliasing the defaults, in-place patches; grade keys by the hour
+  wrapping midnight, the dark blend; WorldRendering: the light switch,
+  eased darkness, one-frame reset, live edits; the underwater floor; the
+  night cap).
+- With the neighbouring suites (`entity-light`, `render-effects`,
+  `render-effects-world`, `lighting`, `far-terrain`): 82/82 pass.
+- `packages/postprocessing`: 47/47 pass (new `hdr.test.ts`, 10: the
+  stages' order, the 8-bit chain without a tone map, settings written
+  once a frame, the grade off, the meter's fixed fallback without compute
+  and its fixed step for captures, white balance keeping luminance,
+  clamps, the bloom's chain skipped while off).
+- `tsc --noEmit` for core and postprocessing: clean.
+- The kernels and the merged pass were built and run in the browser
+  (software WebGPU): the reduce kernel's build error (3c88f53ab) was found
+  there; the GPU meter's state read back matches the CPU twin's arithmetic
+  (metered 0.177, adapted 0.161, +0.11 stops at golden hour).
+- Not yet run in this run (next run): `cargo test --lib`, `cargo test -p
+  voxelize-mesher` (no Rust changed), the whole vitest run.
