@@ -146,6 +146,12 @@ const RANGE_RECHECK_DISTANCE = 0.25;
 /** Mixed into a beat's seed for its emission's random source. */
 const EMIT_SALT = 0x2f6b;
 
+/** Mixed into a beat's seed for the slow-frame share (`planSiteBeats`). */
+const SHARE_SALT = 0x51a7;
+
+/** Beats a slow frame looks back over before its share picks among them. */
+const MAX_SHARED_CATCH_UP = 512;
+
 /**
  * The beats `site` emits on between its last beat and `clock`, appended to
  * `out`, advancing `site.lastBeat`. Pure: the same site, clock and chance
@@ -159,17 +165,28 @@ export function planSiteBeats(
   chance: number,
   maxCatchUpBeats: number,
   out: number[],
+  /**
+   * The share of the beats due that the host's frame step covers (1 on a
+   * smooth frame): a host that clamps its step and draws slowly simulates
+   * its particles a tenth of a second a frame while the shared clock runs
+   * on seconds, so emitting every beat due crowded each frame with seconds'
+   * worth of emissions living a tenth of a second's worth of life. Below 1,
+   * each due beat (as far back as `MAX_SHARED_CATCH_UP`) emits with this
+   * chance on top of its own, so the density in the frame is the one its
+   * step would show.
+   */
+  share = 1,
 ): void {
   const now = Math.floor((clock + site.phase) / beatSeconds);
   const last = site.lastBeat;
   site.lastBeat = now;
   if (!Number.isFinite(last) || now <= last) return;
-  for (
-    let beat = Math.max(last + 1, now - maxCatchUpBeats + 1);
-    beat <= now;
-    beat += 1
-  ) {
-    if (unitOf(hashSeed(site.seed, beat)) < chance) out.push(beat);
+  const catchUp = share >= 1 ? maxCatchUpBeats : MAX_SHARED_CATCH_UP;
+  for (let beat = Math.max(last + 1, now - catchUp + 1); beat <= now; beat += 1) {
+    if (unitOf(hashSeed(site.seed, beat)) >= chance) continue;
+    if (share < 1 && unitOf(hashSeed(site.seed ^ SHARE_SALT, beat)) >= share)
+      continue;
+    out.push(beat);
   }
 }
 
@@ -210,6 +227,7 @@ export class AmbientSiteScheduler<TSource> {
   private sweepIndex = 0;
   private sweepCarry = 0;
   private lastSweepAt = Number.NaN;
+  private lastUpdateAt = Number.NaN;
   private localClock = 0;
   private stopListening: (() => void) | null = null;
   private centerX = 0;
@@ -316,6 +334,17 @@ export class AmbientSiteScheduler<TSource> {
       this.updateRange();
     }
 
+    // The share of the beats due that this frame's step can show: a host
+    // that clamps its step on a slow frame shows a step's worth of them.
+    const now = this.options.now ? this.options.now() : performance.now() / 1000;
+    const realStep = Number.isFinite(this.lastUpdateAt)
+      ? Math.max(now - this.lastUpdateAt, 0)
+      : 0;
+    this.lastUpdateAt = now;
+    const share =
+      realStep > SLOW_FRAME_SECONDS && deltaSec > 0
+        ? Math.min(1, deltaSec / realStep)
+        : 1;
     const density = getAmbientParticleDensity();
     const clock = this.readClock();
     const o = this.options;
@@ -341,6 +370,7 @@ export class AmbientSiteScheduler<TSource> {
         chance,
         o.maxCatchUpBeats,
         this.beats,
+        share,
       );
       site.nextBeatAt = (site.lastBeat + 1) * o.beatSeconds - site.phase;
       for (let b = 0; b < this.beats.length; b += 1) {

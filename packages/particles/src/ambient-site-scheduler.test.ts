@@ -286,6 +286,32 @@ describe("ambient site beats", () => {
       expect(scheduler.siteAt(x, y, z)).toBeDefined();
   });
 
+  it("emits a slow frame's share of the beats due, the density its step shows", () => {
+    // A host stepping 0.1 s a frame while 5 s pass: its particles live a
+    // tenth of a second's worth a frame, so each site emits about
+    // 0.1 / beatSeconds beats a frame, not the catch-up ceiling every time.
+    const world = fakeWorld();
+    const sites = populate(world);
+    const log: Emission[] = [];
+    let wall = 0;
+    const scheduler = makeScheduler(world, log, {
+      emitChance: 1,
+      beatSeconds: 0.5,
+      maxCatchUpBeats: 3,
+      now: () => wall,
+    });
+    const center = new Vector3(0.5, 62, 0.5);
+    const frames = 60;
+    for (let frame = 0; frame < frames; frame += 1) {
+      wall += 5;
+      world.clockValue += 5;
+      scheduler.update(center, 0.1);
+    }
+    const perSiteFrame = log.length / (sites.length * frames);
+    expect(perSiteFrame).toBeGreaterThan(0.1);
+    expect(perSiteFrame).toBeLessThan(0.35);
+  });
+
   it("keeps a smooth frame's sweep under its ceiling", () => {
     const world = fakeWorld();
     populate(world);
