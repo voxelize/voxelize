@@ -67,7 +67,17 @@ export function marchWaterReflection(
   surfaceDistance: FloatNode,
   /** Prefix of the march's variables, so two marches in one program differ. */
   name = "reflection",
+  /**
+   * How forgiving the hit test is (a multiple of `thickness` and
+   * `thicknessPerStep`) and how wide the frame-edge fade is (uv). The
+   * underside's mirror marches down through steps of terrain, where a thin
+   * test lets the ray slip behind each step and leaves holes.
+   */
+  tuning: { thicknessScale?: number; edgeFade?: number } = {},
 ): { color: Vec3Node; weight: FloatNode } {
+  const thickness = R.thickness * (tuning.thicknessScale ?? 1);
+  const thicknessPerStep = R.thicknessPerStep * (tuning.thicknessScale ?? 1);
+  const edgeFade = tuning.edgeFade ?? R.edgeFade;
   const project = (p: Vec3Node) => {
     const view = cameraViewMatrix.mul(vec4(p, 1)) as unknown as Vec4Node;
     const clip = cameraProjectionMatrix.mul(view) as unknown as Vec4Node;
@@ -112,7 +122,7 @@ export function marchWaterReflection(
       If(
         behind
           .greaterThan(0)
-          .and(behind.lessThan(step.mul(R.thicknessPerStep).add(R.thickness))),
+          .and(behind.lessThan(step.mul(thicknessPerStep).add(thickness))),
         () => {
           far.assign(t);
           Break();
@@ -141,7 +151,7 @@ export function marchWaterReflection(
         (c.sceneColor.sample(uv).level(float(0)) as unknown as Vec4Node).rgb,
       );
       weight.assign(
-        smoothstep(0, R.edgeFade, edge)
+        smoothstep(0, edgeFade, edge)
           .mul(smoothstep(R.rayFadeStart, R.rayFadeEnd, far).oneMinus())
           .mul(surfaceKeep),
       );

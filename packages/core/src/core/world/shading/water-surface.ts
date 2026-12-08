@@ -48,6 +48,7 @@ import {
 import {
   causticLightNode,
   prepareWaveLayers,
+  WATER_CAUSTICS,
   WATER_FOAM,
   refractedTiltPerSlope,
   rippleFieldNode,
@@ -268,6 +269,9 @@ const projectToUv = (p: Vec3Node): Vec2Node => {
 
 /** The tilt a unit of surface slope gives a ray refracted into the water. */
 const REFRACTED_TILT = refractedTiltPerSlope(W.refractiveIndex);
+
+/** Past this depth (blocks) the caustics are gone (`WATER_CAUSTICS.fadeEndBlocks`). */
+const WATER_CAUSTICS_FADE_END = WATER_CAUSTICS.fadeEndBlocks;
 
 /** The share of the bed's light, seen through the water, that is the direct sun the caustics move. */
 const WATER_CAUSTICS_SUN_SHARE = 0.8;
@@ -506,10 +510,15 @@ export function waterSurface(deps: WaterSurfaceDeps) {
         isSmooth,
         c.waterNormalMap as unknown as WaveMapNode,
       );
-      const rings = rippleFieldNode(c, wPos.xz, c.time);
-      rippleLaplacian.assign(rings.laplacian);
-      rippleEnvelope.assign(rings.envelope);
-      const slopeSum = field.slope.add(rings.slope).negate().toVar();
+      // Rings are a near thing (their crests are under a pixel far off).
+      const ringSlope = vec2(0).toVar("waterRingSlope");
+      If(c.waterRippleCount.greaterThan(0).and(rippleLod.greaterThan(0.001)), () => {
+        const rings = rippleFieldNode(c, wPos.xz, c.time);
+        rippleLaplacian.assign(rings.laplacian);
+        rippleEnvelope.assign(rings.envelope);
+        ringSlope.assign(rings.slope.mul(rippleLod));
+      });
+      const slopeSum = field.slope.add(ringSlope).negate().toVar();
       crestMed.assign(field.crestMedium);
       crestFine.assign(field.crestFine);
       // The bump eases off toward grazing incidence, on the geometric
@@ -1002,7 +1011,11 @@ export function waterSurface(deps: WaterSurfaceDeps) {
         // lens), exactly as `causticFocusNode` lights the bed seen from
         // below. Only the sunlit share of the bed's light is focused.
         const causticGain = float(1).toVar("waterCausticGain");
-        If(isFieldCaustics.and(topFace.greaterThan(0.5)), () => {
+        If(
+          isFieldCaustics
+            .and(topFace.greaterThan(0.5))
+            .and(behindDepth.lessThan(WATER_CAUSTICS_FADE_END)),
+          () => {
           const sunIn = refract(
             l.celestialDirection.negate(),
             vec3(0, 1, 0),
@@ -1033,7 +1046,8 @@ export function waterSurface(deps: WaterSurfaceDeps) {
           causticGain.assign(
             mix(1, gain, sunlit.mul(WATER_CAUSTICS_SUN_SHARE)),
           );
-        });
+          },
+        );
         // The floor lit through the column, wet, lensed by the surface.
         const floorSeen = c.sceneColor
           .sample(refractedUv)
@@ -1135,7 +1149,8 @@ export function waterSurface(deps: WaterSurfaceDeps) {
           WATER_FOAM.fadeEndBlocks,
           distToCamera,
         ).oneMinus();
-        const amount = max(contact, churn).mul(near);
+        const amount = max(contact, churn).mul(near).toVar("waterFoamAmount");
+        If(amount.greaterThan(0.002), () => {
         const lace = c.waterNormalMap
           .sample(
             wPos.xz
@@ -1160,6 +1175,7 @@ export function waterSurface(deps: WaterSurfaceDeps) {
             .mul(sqrt(amount))
             .mul(c.waterFoam.x),
         );
+        });
       });
     });
 
@@ -1389,6 +1405,7 @@ export function waterSurface(deps: WaterSurfaceDeps) {
             marchDir,
             distToCamera,
             "underside",
+            { thicknessScale: 2.6, edgeFade: 0.16 },
           );
           const airH = normalize(
             airDir.mul(c.skyFogDimension).add(c.skyFogOffset),
@@ -1399,7 +1416,13 @@ export function waterSurface(deps: WaterSurfaceDeps) {
             pow(max(airH, 0), c.skyFogExponent),
           ).add(sky.glow(airDir));
           const windowColor = mix(airSky, mirrored.color, mirrored.weight);
-          const reflected = mix(mirror, mirrored.color, mirrored.weight);
+          // The mirror the frame cannot supply (the ray left the frame or ran
+          // far) is the water's in-scatter, no brighter than what it mirrors.
+          const reflected = mix(
+            mirror.mul(1 / W.undersideReflectionScale),
+            mirrored.color,
+            mirrored.weight.mul(0.85),
+          );
           color.assign(
             select(
               isInside,

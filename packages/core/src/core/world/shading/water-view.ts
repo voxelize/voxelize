@@ -3,11 +3,12 @@ import {
   cameraPosition,
   cameraViewMatrix,
   dot,
+  float,
   Fn,
+  If,
   max,
   normalize,
   refract,
-  select,
   smoothstep,
   vec3,
 } from "three/tsl";
@@ -48,6 +49,25 @@ export function waterlineViewNode(
 ): { submersion: FloatNode; meniscus: FloatNode; isLive: FloatNode } {
   const line = u.cameraWaterline;
   const isLive = u.waterlineState.x;
+  // Worked out only while the split is live (a uniform branch): every
+  // surface's fog reads this, and away from the surface it is the eye's.
+  const submersion = float(u.cameraSubmersion).toVar("viewSubmersion");
+  const meniscus = float(0).toVar("viewMeniscus");
+  If(isLive.greaterThan(0.5), () => {
+    const split = waterlineSplitOf(u, worldPosition);
+    submersion.assign(split.submersion);
+    meniscus.assign(split.meniscus);
+  });
+  return {
+    submersion: submersion as unknown as FloatNode,
+    meniscus: meniscus as unknown as FloatNode,
+    isLive: isLive as unknown as FloatNode,
+  };
+}
+
+/** The split itself (`waterlineViewNode`), at a live waterline. */
+function waterlineSplitOf(u: WaterlineInputs, worldPosition: Vec3Node) {
+  const line = u.cameraWaterline;
   const ray = normalize(worldPosition.sub(cameraPosition));
   // The lens is a plane `lensDepth` in front of the eye, square to the view
   // (as a port in front of a camera is): its points' heights run straight
@@ -71,13 +91,8 @@ export function waterlineViewNode(
   const split = smoothstep(pixel.negate(), pixel, below);
   const band = smoothstep(pixel.mul(2.5), pixel.mul(0.5), abs(below));
   return {
-    submersion: select(
-      isLive.greaterThan(0.5),
-      split,
-      u.cameraSubmersion,
-    ) as unknown as FloatNode,
-    meniscus: band.mul(u.waterlineState.y).mul(isLive) as unknown as FloatNode,
-    isLive: isLive as unknown as FloatNode,
+    submersion: split as unknown as FloatNode,
+    meniscus: band.mul(u.waterlineState.y) as unknown as FloatNode,
   };
 }
 
