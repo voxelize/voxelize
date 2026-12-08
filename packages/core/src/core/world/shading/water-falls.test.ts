@@ -44,26 +44,30 @@ describe("the falling sheet's pixel art", () => {
     }
   });
 
-  it("is streaks down the fall, not blobs: a column holds a tone for a dash, neighbours differ", () => {
+  it("is a see-through blue sheet with sparse light streaks down it, not a painted slab", () => {
+    // The body is the sheet's plain see-through blue; the rock behind a fall
+    // shows through it.
+    expect(FALLS_ART.alpha[1]).toBeLessThanOrEqual(0.55);
+    expect(FALLS_ART.alpha[3]).toBeLessThan(1);
+    // Light and white dashes are a few streaks, and each runs down its
+    // column for whole dashes.
+    let marked = 0;
     let runs = 0;
-    let rows = 0;
-    let sideChanges = 0;
+    let n = 0;
     for (let column = 0; column < 64; column += 1) {
       const across = (column + 0.5) / T;
-      let last = fallTone(across, 0.5 / T, 0.5);
+      let last = fallTone(across, 0.5 / T, 1) >= 2;
       for (let row = 1; row < 128; row += 1) {
-        const tone = fallTone(across, (row + 0.5) / T, 0.5);
-        rows += 1;
-        if (tone !== last) runs += 1;
-        last = tone;
-        if (fallTone(across + 1 / T, (row + 0.5) / T, 0.5) !== tone)
-          sideChanges += 1;
+        const isMarked = fallTone(across, (row + 0.5) / T, 1) >= 2;
+        n += 1;
+        if (isMarked) marked += 1;
+        if (isMarked && !last) runs += 1;
+        last = isMarked;
       }
     }
-    // Down a column the tone holds for whole dashes (2..6 texels)...
-    expect(rows / Math.max(runs, 1)).toBeGreaterThan(FALLS_ART.dashMin);
-    // ...while the column beside it is its own run of dashes.
-    expect(sideChanges / rows).toBeGreaterThan(0.4);
+    expect(marked / n).toBeGreaterThan(0.08);
+    expect(marked / n).toBeLessThan(0.3);
+    expect(marked / Math.max(runs, 1)).toBeGreaterThanOrEqual(FALLS_ART.dashMin);
   });
 
   it("scrolls down: the pattern a texel lower is the pattern a texel of fall earlier", () => {
@@ -78,7 +82,7 @@ describe("the falling sheet's pixel art", () => {
     }
   });
 
-  it("turns white with the air the water has taken: none at a still lip, most at a churned foot", () => {
+  it("turns white with the air the water has taken: none at a clear lip, a few dashes at a churned foot", () => {
     const whiteShare = (aeration: number) => {
       let white = 0;
       let n = 0;
@@ -91,11 +95,9 @@ describe("the falling sheet's pixel art", () => {
       return white / n;
     };
     expect(whiteShare(0)).toBe(0);
-    // A lip is blue water with a few white streaks; the foot gathers white.
-    expect(whiteShare(0.4)).toBeLessThan(0.15);
-    expect(whiteShare(1)).toBeGreaterThan(0.2);
-    expect(whiteShare(1)).toBeLessThan(0.5);
-    expect(whiteShare(1)).toBeGreaterThan(whiteShare(0.4) * 3);
+    expect(whiteShare(0.4)).toBeLessThan(0.02);
+    expect(whiteShare(1)).toBeGreaterThan(0.02);
+    expect(whiteShare(1)).toBeLessThan(0.15);
   });
 
   it("builds its hash to WGSL (the tone calls it; a nested call needs a material to build in)", () => {

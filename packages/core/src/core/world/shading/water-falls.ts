@@ -23,22 +23,28 @@ export const FALLS_ART = Object.freeze({
    * as static.
    */
   columnBias: 0.5,
-  /** Dashes below this hash are the deep tone: the water's shadowed body. */
-  deepBelow: 0.28,
+  /** Dashes below this hash are the deep tone (none: a dark dash read as a solid slab). */
+  deepBelow: 0,
   /**
    * How much of the tone range air can whiten (a fully aerated foot). The
-   * sheet takes the air squared, so a lip stays blue water with a few white
-   * streaks and white water gathers toward the foot.
+   * sheet takes the air squared, so a lip stays clear blue water and white
+   * dashes gather sparsely toward the foot.
    */
-  foamShare: 0.4,
+  foamShare: 0.15,
   /** The light tone sits just under the white: a band of this width. */
-  lightBand: 0.2,
+  lightBand: 0.15,
   /** The tones, as shares of the body colour / of the way to white. */
   deepShade: 0.8,
   bodyShade: 1,
-  lightMix: 0.38,
-  /** Opacity of each tone, deep to white. */
-  alpha: Object.freeze([0.6, 0.7, 0.88, 0.97] as const),
+  lightMix: 0.35,
+  /** The white tone's share of the way to white: churned water, still water. */
+  whiteMix: 0.8,
+  /**
+   * Opacity of each tone, deep to white: falling water is a see-through
+   * blue sheet (the rock behind it shows), its light and white dashes
+   * a little more solid.
+   */
+  alpha: Object.freeze([0.5, 0.5, 0.7, 0.85] as const),
   /**
    * The share of its Fresnel mirror the stepped sheet keeps: churned water
    * scatters, and a smooth sky gradient laid over the dashes washed them

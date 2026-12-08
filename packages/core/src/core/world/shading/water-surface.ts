@@ -1339,13 +1339,14 @@ export function waterSurface(deps: WaterSurfaceDeps) {
         const deep = bodyColor.mul(FALLS_ART.deepShade);
         const body = bodyColor.mul(FALLS_ART.bodyShade);
         const light = mix(bodyColor, whiteLight, FALLS_ART.lightMix);
+        const white = mix(bodyColor, whiteLight, FALLS_ART.whiteMix);
         const toneColor = select(
           tone.lessThan(0.5),
           deep,
           select(
             tone.lessThan(1.5),
             body,
-            select(tone.lessThan(2.5), light, whiteLight),
+            select(tone.lessThan(2.5), light, white),
           ),
         );
         const [a0, a1, a2, a3] = FALLS_ART.alpha;
@@ -1368,8 +1369,9 @@ export function waterSurface(deps: WaterSurfaceDeps) {
           FALLS_ART.detailTo,
           texelPixels,
         );
-        const meanColor = mix(body, whiteLight, aeration.mul(0.6));
-        const meanAlpha = mix(float(a1), float(a3), aeration.mul(0.7));
+        const airSq = aeration.mul(aeration);
+        const meanColor = mix(body, whiteLight, airSq.mul(0.12).add(0.04));
+        const meanAlpha = mix(float(a1), float(a3), airSq.mul(0.25));
         sheetColor = mix(meanColor, toneColor, detail) as Vec3Node;
         sheetAlpha = mix(meanAlpha, toneAlpha, detail) as FloatNode;
       }
