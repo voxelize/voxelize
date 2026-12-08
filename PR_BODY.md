@@ -82,7 +82,7 @@ Every field has JSDoc (meaning, range, default) in
 | `adaptation.strength` | 0..1 | 0.7 | share of a change of light made up (night stays night) |
 | `adaptation.minExposure` / `maxExposure` | stops | -2 / 2.5 | limits |
 | `adaptation.toBrightSeconds` / `toDarkSeconds` | s | 0.6 / 2.5 | time constants (dark to bright faster) |
-| `adaptation.deadband` | stops | 0.15 | metered changes inside it move nothing (no pumping) |
+| `adaptation.deadband` | stops | 0.15 | a settled eye ignores changes inside it (no pumping); a larger change moves it until within a fifth of the band |
 | `adaptation.centerWeight` | 0..1 | 0.5 | centre-weighted metering |
 | `adaptation.submergedMinExposure` | stops or null | 0 | under water (`waterOptics.submersion` > 0.5) the eye never stops down past it: daylit shallows stay bright and their sand readable |
 | `adaptation.nightMaxExposure` | stops or null | 0.5 | the most the eye opens under a dark sky (blended to `maxExposure` by the sun's strength 0.15..0.6): night stays night, caves by day still open up |
@@ -186,6 +186,15 @@ its `hdr`/`toneMap` are documented as the hand-built chain's.
    meter's update (a chain without it froze them; any of the effects
    drives now), and the docs' chain snippet threw on an 8-bit frame
    (`effectsWith`).
+
+10. **The dead band's resting point depended on the path** (seen in a
+    consumer game: one pose settled at +0.46 stop from brighter and +0.66
+    from darker, 0.2 stop apart): the eye stopped at the band's edge on the
+    side it came from. A settled eye still ignores changes within the band;
+    a larger change starts it moving and it follows the metered light until
+    within a fifth of the band (`ADAPTATION_SETTLE_SHARE`), never past it
+    (e51e7cbaf; GPU state carries the moving flag, `adaptStep` returns
+    `{ adapted, isMoving }`).
 
 ## Perf
 
@@ -337,14 +346,5 @@ did not exist or assert values the old code got wrong).
 
 ## Follow-ups (known, not done here)
 
-- **The dead band's resting point depends on the path.** Metered changes
-  inside `deadband` move nothing, so after a real change of light the eye
-  stops at the band's edge on the side it came from: the same pose can
-  settle up to `deadband x strength` (about 0.1 stop) either side of the
-  target (seen in a consumer game: one pose at +0.46 settled from brighter,
-  +0.66 settled from darker). A second, tighter threshold once moving
-  (start past the band, stop within a fifth of it) would land within
-  ~0.03 stop and keep the no-pumping behaviour; it touches the reduce
-  kernel and `adaptStep` (CPU twin) and their tests.
 - The example (`examples/client`) builds and type-checks, but was not run
   in a browser here (it needs the example server).
