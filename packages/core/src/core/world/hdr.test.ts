@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { acesFit, acesFitHdr, lightResponse } from "./block-light-transfer";
 import {
   adaptedExposure,
+  ADAPTATION_SETTLE_SHARE,
   adaptStep,
   applyHdrSettings,
   completeColorGrade,
@@ -96,40 +97,64 @@ describe("the eye's adaptation", () => {
 
   it("adapts to brighter light faster than to darker light", () => {
     const delta = 1 / 60;
-    const up = adaptStep(-4, 0, delta, ADAPT) - -4;
-    const down = 0 - adaptStep(0, -4, delta, ADAPT);
+    const settled = (adapted: number) => ({ adapted, isMoving: false });
+    const up = adaptStep(settled(-4), 0, delta, ADAPT).adapted - -4;
+    const down = 0 - adaptStep(settled(0), -4, delta, ADAPT).adapted;
     expect(up).toBeGreaterThan(0);
     expect(down).toBeGreaterThan(0);
     expect(up).toBeGreaterThan(down * 3);
   });
 
-  it("does not pump: a change within the dead band moves nothing, and it never overshoots", () => {
-    expect(adaptStep(-2, -2 + ADAPT.deadband * 0.9, 1, ADAPT)).toBe(-2);
-    expect(adaptStep(-2, -2 - ADAPT.deadband * 0.9, 1, ADAPT)).toBe(-2);
+  it("does not pump: a settled eye ignores changes within the dead band, and it never overshoots", () => {
+    const settled = { adapted: -2, isMoving: false };
+    expect(adaptStep(settled, -2 + ADAPT.deadband * 0.9, 1, ADAPT)).toEqual(settled);
+    expect(adaptStep(settled, -2 - ADAPT.deadband * 0.9, 1, ADAPT)).toEqual(settled);
     // A small wobble of the view around a settled eye leaves it settled.
-    let adapted = -2;
+    let state = settled;
     for (let i = 0; i < 600; i++) {
       const wobble = Math.sin(i * 0.7) * ADAPT.deadband * 0.8;
-      adapted = adaptStep(adapted, -2 + wobble, 1 / 60, ADAPT);
+      state = adaptStep(state, -2 + wobble, 1 / 60, ADAPT);
     }
-    expect(adapted).toBe(-2);
-    // A real change: approached monotonically, never passed.
-    adapted = -6;
-    let previous = adapted;
+    expect(state).toEqual(settled);
+    // A real change: approached monotonically, never passed, and settled.
+    state = { adapted: -6, isMoving: false };
+    let previous = state.adapted;
     for (let i = 0; i < 600; i++) {
-      adapted = adaptStep(adapted, 0, 1 / 60, ADAPT);
-      expect(adapted).toBeGreaterThanOrEqual(previous);
-      expect(adapted).toBeLessThanOrEqual(0);
-      previous = adapted;
+      state = adaptStep(state, 0, 1 / 60, ADAPT);
+      expect(state.adapted).toBeGreaterThanOrEqual(previous);
+      expect(state.adapted).toBeLessThanOrEqual(0);
+      previous = state.adapted;
     }
-    expect(adapted).toBeGreaterThan(-ADAPT.deadband - 1e-6);
+    expect(state.isMoving).toBe(false);
+  });
+
+  it("settles within a fifth of the dead band, whichever side it came from", () => {
+    // The band once left the eye at its edge: the same pose settled 0.15
+    // stop either side of its light depending on where the eye came from.
+    const settle = (from: number) => {
+      let state = { adapted: from, isMoving: false };
+      for (let i = 0; i < 60 * 30; i++) state = adaptStep(state, 0, 1 / 60, ADAPT);
+      return state;
+    };
+    const fromDark = settle(-3);
+    const fromBright = settle(3);
+    const limit = ADAPT.deadband * ADAPTATION_SETTLE_SHARE;
+    expect(Math.abs(fromDark.adapted)).toBeLessThanOrEqual(limit + 1e-9);
+    expect(Math.abs(fromBright.adapted)).toBeLessThanOrEqual(limit + 1e-9);
+    expect(Math.abs(fromDark.adapted - fromBright.adapted)).toBeLessThan(ADAPT.deadband / 2);
+    expect(fromDark.isMoving).toBe(false);
+    expect(fromBright.isMoving).toBe(false);
+    // Once moving it follows changes inside the band too, until settled.
+    const moving = adaptStep({ adapted: -1, isMoving: true }, -0.95, 1, ADAPT);
+    expect(moving.adapted).toBeGreaterThan(-1);
   });
 
   it("moves the same however the time is cut into frames", () => {
-    let fine = -5;
-    for (let i = 0; i < 60; i++) fine = adaptStep(fine, 0, 1 / 60, { ...ADAPT, deadband: 0 });
-    const coarse = adaptStep(-5, 0, 1, { ...ADAPT, deadband: 0 });
-    expect(fine).toBeCloseTo(coarse, 9);
+    const free = { ...ADAPT, deadband: 0 };
+    let fine = { adapted: -5, isMoving: false };
+    for (let i = 0; i < 60; i++) fine = adaptStep(fine, 0, 1 / 60, free);
+    const coarse = adaptStep({ adapted: -5, isMoving: false }, 0, 1, free);
+    expect(fine.adapted).toBeCloseTo(coarse.adapted, 9);
   });
 });
 

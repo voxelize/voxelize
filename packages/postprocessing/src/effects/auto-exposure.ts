@@ -96,10 +96,18 @@ export const DEFAULT_AUTO_EXPOSURE: AutoExposureSettings = {
 };
 
 /**
+ * The share of the dead band the eye settles within once a change of light
+ * has started it moving (the engine's `ADAPTATION_SETTLE_SHARE`).
+ */
+const ADAPTATION_SETTLE_SHARE = 0.2;
+
+/**
  * The eye's adaptation, on the GPU: each frame the frame's light is metered
  * (the log-average luminance of a 64x36 grid of cells, four taps each,
  * weighted toward the centre) and the adapted luminance eases toward it,
- * faster toward brighter light than darker, within a dead band; the
+ * faster toward brighter light than darker: a settled eye ignores changes
+ * within the dead band, a larger change starts it moving until it is within
+ * a fifth of the band of the metered light; the
  * exposure is the part of the way to `target` that `strength` makes up,
  * within the limits, plus the compensation (`adaptedExposure` and
  * `adaptStep` in the engine are the same arithmetic on the CPU). Two
@@ -359,27 +367,42 @@ export class AutoExposureEffect extends Effect {
           const metered = total.x.div(max(total.y, 1e-6)).toVar("metered");
           const adapted = state.element(int(0)).toVar("adapted");
           const isFresh = state.element(int(2)).lessThan(0.5).or(u.reset.greaterThan(0.5));
+          // 1 while the eye follows a change of light (state[3]).
+          const moving = state.element(int(3)).toVar("adaptMoving");
           If(isFresh, () => {
             adapted.assign(metered);
+            moving.assign(0);
           }).Else(() => {
-            // The dead band: only what lies past it is followed.
-            const difference = metered.sub(adapted);
+            // The dead band: a settled eye ignores changes within it (no
+            // pumping); a change past it starts the eye moving, and it
+            // follows the metered light until within a fifth of the band,
+            // wherever it came from (the engine's `adaptStep`).
+            const difference = metered.sub(adapted).toVar("adaptDifference");
             If(abs(difference).greaterThan(u.deadband), () => {
-              const goal = metered.sub(
-                select(difference.greaterThan(0), u.deadband, u.deadband.negate()),
-              );
+              moving.assign(1);
+            });
+            If(moving.greaterThan(0.5), () => {
               const seconds = select(difference.greaterThan(0), u.toBright, u.toDark);
               const rate = select(
                 seconds.greaterThan(0),
                 float(1).sub(exp(u.delta.negate().div(max(seconds, 1e-6)))),
                 float(1),
               );
-              adapted.addAssign(goal.sub(adapted).mul(rate));
+              adapted.addAssign(difference.mul(rate));
+              If(
+                abs(metered.sub(adapted)).lessThanEqual(
+                  u.deadband.mul(ADAPTATION_SETTLE_SHARE),
+                ),
+                () => {
+                  moving.assign(0);
+                },
+              );
             });
           });
           state.element(int(0)).assign(adapted);
           state.element(int(1)).assign(metered);
           state.element(int(2)).assign(u.isAdapting);
+          state.element(int(3)).assign(moving);
           const wanted = u.target.sub(adapted).mul(u.strength);
           const stops = select(
             u.isAdapting.greaterThan(0.5),

@@ -251,9 +251,12 @@ export type HdrAdaptationSettings = {
    */
   toDarkSeconds: number;
   /**
-   * Changes in the metered light smaller than this many stops are left
-   * alone, so a small turn of the head does not pump the exposure. Default
-   * 0.15.
+   * Changes in the metered light smaller than this many stops start
+   * nothing, so a small turn of the head does not pump the exposure. A
+   * change past it starts the eye moving, and it follows until it is within
+   * a fifth of the band (`ADAPTATION_SETTLE_SHARE`) of the metered light,
+   * so where it settles does not depend on which side it came from.
+   * Default 0.15.
    */
   deadband: number;
   /**
@@ -711,32 +714,55 @@ export function exposureLimits(
 }
 
 /**
- * One step of the eye's adaptation: the adapted log2 luminance after
- * `delta` seconds of following `metered`. Brighter light is followed with
- * `toBrightSeconds`, darker with `toDarkSeconds`; a difference within
- * `deadband` stops is left alone (the step stops at its edge), so a small
- * turn of the head does not pump the exposure.
+ * The share of `deadband` the eye settles within once a change of light has
+ * started it moving (a fifth: 0.03 stop at the default band).
+ */
+export const ADAPTATION_SETTLE_SHARE = 0.2;
+
+/** The eye's adaptation between frames: `adaptStep`'s input and output. */
+export type AdaptationState = {
+  /** The adapted luminance, log2. */
+  adapted: number;
+  /**
+   * Whether the eye is following a change of light: set when the metered
+   * light leaves the dead band, cleared once it is within
+   * `ADAPTATION_SETTLE_SHARE` of the band of the metered light.
+   */
+  isMoving: boolean;
+};
+
+/**
+ * One step of the eye's adaptation (the GPU meter's CPU twin): the state
+ * after `delta` seconds of following `metered`. Brighter light is followed
+ * with `toBrightSeconds`, darker with `toDarkSeconds`. A settled eye ignores
+ * differences within `deadband` stops, so a small turn of the head does not
+ * pump the exposure; a larger change starts it moving, and it follows the
+ * metered light itself until within a fifth of the band, never past it.
  */
 export function adaptStep(
-  adapted: number,
+  state: AdaptationState,
   metered: number,
   delta: number,
   adaptation: Pick<
     HdrAdaptationSettings,
     "toBrightSeconds" | "toDarkSeconds" | "deadband"
   >,
-): number {
-  const difference = metered - adapted;
+): AdaptationState {
   const band = Math.max(adaptation.deadband, 0);
-  if (Math.abs(difference) <= band) return adapted;
-  // Only what lies past the band is followed.
-  const goal = metered - Math.sign(difference) * band;
+  let { adapted, isMoving } = state;
+  const difference = metered - adapted;
+  if (!isMoving && Math.abs(difference) > band) isMoving = true;
+  if (!isMoving) return { adapted, isMoving };
   const seconds =
     difference > 0 ? adaptation.toBrightSeconds : adaptation.toDarkSeconds;
-  if (!(seconds > 0)) return goal;
-  return (
-    adapted + (goal - adapted) * (1 - Math.exp(-Math.max(delta, 0) / seconds))
-  );
+  adapted =
+    seconds > 0
+      ? adapted + difference * (1 - Math.exp(-Math.max(delta, 0) / seconds))
+      : metered;
+  if (Math.abs(metered - adapted) <= band * ADAPTATION_SETTLE_SHARE) {
+    isMoving = false;
+  }
+  return { adapted, isMoving };
 }
 
 /**
