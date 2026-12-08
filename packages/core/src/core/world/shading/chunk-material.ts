@@ -1611,8 +1611,13 @@ export class ChunkMaterial extends NodeMaterial {
               1 / W.refractiveIndex,
             );
             const sunDown = max(sunIn.y.negate(), 0.2);
-            const entry = v.worldPosition.xz.sub(
-              sunIn.xz.mul(depth.div(sunDown)),
+            // From the centre of the face's 1/16 texel, as the block art and
+            // the stepped surface above it: the light is per texel, crisp.
+            const texel = floor(v.worldPosition.mul(16).add(normal.mul(0.5)))
+              .add(0.5)
+              .div(16);
+            const entry = texel.xz.sub(
+              sunIn.xz.mul(c.cameraWaterPlaneY.sub(texel.y).div(sunDown)),
             );
             const rings = rippleFieldNode(c, entry as Vec2Node, c.time);
             const gain = causticLightNode({

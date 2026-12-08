@@ -513,7 +513,11 @@ export function waterSurface(deps: WaterSurfaceDeps) {
       // Rings are a near thing (their crests are under a pixel far off).
       const ringSlope = vec2(0).toVar("waterRingSlope");
       If(c.waterRippleCount.greaterThan(0).and(rippleLod.greaterThan(0.001)), () => {
-        const rings = rippleFieldNode(c, wPos.xz, c.time);
+        // Stepped water reads the rings at the texel centre, as the field.
+        const ringXZ = isSmooth
+          ? wPos.xz
+          : floor(wPos.xz.mul(16)).add(0.5).div(16);
+        const rings = rippleFieldNode(c, ringXZ as Vec2Node, c.time);
         rippleLaplacian.assign(rings.laplacian);
         rippleEnvelope.assign(rings.envelope);
         ringSlope.assign(rings.slope.mul(rippleLod));
@@ -655,17 +659,19 @@ export function waterSurface(deps: WaterSurfaceDeps) {
       .mul(spec32)
       .mul(sunBeam)
       .mul(W.specularMediumStrength);
-    const specular = l.sunColor
+    const lobes = spec32
+      .mul(sunBeam)
       .mul(
-        spec32
-          .mul(sunBeam)
-          .mul(
-            topFace
-              .mul(W.specularBroadTopStrength)
-              .add(W.specularBroadBaseStrength),
-          )
-          .add(specMed),
+        topFace
+          .mul(W.specularBroadTopStrength)
+          .add(W.specularBroadBaseStrength),
       )
+      .add(specMed);
+    // Texel-stepped water (the block art's look): the sun's lobes in flat
+    // quarter steps per texel, crisp-edged, so no soft airbrushed blob
+    // spreads over the surface; the faint skirt of a lobe rounds to none.
+    const specular = l.sunColor
+      .mul(isSmooth ? lobes : floor(lobes.mul(4).add(0.5)).div(4))
       .toVar();
     // The reflected sun: a tight disc up close, where the rippled normal
     // shatters it into glitter; wider and dimmer far off.
@@ -1022,10 +1028,12 @@ export function waterSurface(deps: WaterSurfaceDeps) {
             1 / W.refractiveIndex,
           );
           const sunDown = max(sunIn.y.negate(), 0.2);
-          // Up the sun's refracted ray from the bed to the surface.
-          const entry = behindPoint.xz.sub(
-            sunIn.xz.mul(behindDepth.div(sunDown)),
-          );
+          // Up the sun's refracted ray from the bed to the surface (stepped
+          // water: from the bed texel's centre, so the light is per texel).
+          const bedXZ = isSmooth
+            ? behindPoint.xz
+            : floor(behindPoint.xz.mul(16)).add(0.5).div(16);
+          const entry = bedXZ.sub(sunIn.xz.mul(behindDepth.div(sunDown)));
           // The bed's footprint on the screen (it lies about level).
           const footprint = length(behindPoint.sub(cameraPosition))
             .mul(c.waterPixelAngle)
@@ -1212,16 +1220,24 @@ export function waterSurface(deps: WaterSurfaceDeps) {
       const flow = normalize(v.fluidFlow.add(vec2(1e-4, 0)));
       const wallAcross = mix(wPos.z, wPos.x, step(absNormal.x, absNormal.z));
       const isWall = spill.greaterThan(rapids);
-      const across = select(
+      const acrossSmooth = select(
         isWall,
         wallAcross,
         dot(wPos.xz, vec2(flow.y.negate(), flow.x)),
       );
-      const along = select(
+      const across = isSmooth
+        ? acrossSmooth
+        : floor(acrossSmooth.mul(16)).add(0.5).div(16);
+      const alongSmooth = select(
         isWall,
         wPos.y.add(seconds.mul(F.speed)),
         dot(wPos.xz, flow).negate().add(seconds.mul(F.speed * 0.6)),
       );
+      // Stepped water: the streaks in whole texels, running down a texel at
+      // a time, as the block art would draw them.
+      const along = isSmooth
+        ? alongSmooth
+        : floor(alongSmooth.mul(16)).add(0.5).div(16);
       const footprint = distToCamera
         .mul(c.waterPixelAngle)
         .div(max(geoNdotV, 0.25));
