@@ -228,6 +228,12 @@ grade run after it).
 - dc64a74c5 the bare world's water resolves the render effects' partial
   water (declaration build).
 
+- 9c09d3614 the pixel-art restyle: the texel-stepped water draws the sun's
+  lobes in flat quarter steps and reads the rings, the caustics (from above
+  and below) and the falls' streaks at texel centres (root cause of the
+  photoreal look the owner rejected: the consumer drew its Medium and High
+  water with the smooth variant; it now draws the stepped one everywhere).
+
 ## Perf
 
 Measured in the consumer game on a GPU-less host (software WebGPU, 5-10 s
