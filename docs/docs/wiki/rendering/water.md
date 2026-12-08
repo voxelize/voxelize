@@ -78,6 +78,10 @@ world.addWaterRipple({ x: body.position.x, z: body.position.z, strength: 0.06 })
 - **Falling water.** Water running over an edge is one material whatever its tilt: lit as one scattering volume (one face shade, mostly its scattered light with a gentle lean to the sun) and drawn as a moving, aerated sheet (the wave tile laid down the fall and running at its speed, whitewater growing with the height fallen, see-through between the streaks), so the folds and walls of a stepped stream meet without a step.
 - **Caustics** are a gentle, broken brightening in shallow sunlit water: each wave layer focuses only within a few of its own focal lengths (the fine ripples' net is gone a couple of blocks down, deep water shows the swell's larger cells), they fade out by about nine blocks, with the bed's footprint on the screen, in calm patches and with a low sun. Shallow water keeps its light: the absorption acts on `d^2 / (d + 6)` blocks of depth.
 
+## Texel-stepped or smooth
+
+The surface follows the world's `renderEffects.smoothWater` switch (off in every `WORLD_QUALITY_PRESETS` entry). Off, every view reads the wave field at the centre of each 1/16-block texel: the normal, the rings, the caustics from above and below and the falling sheet's streaks change texel by texel, and the sun's lobes, glint and Fresnel come in flat steps, so the water is drawn in the same crisp texels as the blocks around it, with no airbrushed highlight. On, the same field and optics are read continuously (a smooth, more photographic surface). Both are one model with the same settings; the stepped reads are the cheaper of the two (one bilinear tap per wave layer).
+
 ## Runnable example
 
 The engine's example client takes the quality from the page's query and shows the water settings: run it (`examples/client`, `pnpm dev`) and open `?graphics=high`, or `?water=low` for the classic water. `examples/client/src/water.ts` feeds the camera to the water each frame, adds a ring where the head goes in or comes out, and drops one three blocks ahead on `KeyJ`.

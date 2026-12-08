@@ -54,6 +54,10 @@ const lift = world.getWaterSurfaceLift(x, z);
 const surfaceAtEye = world.cameraWaterSurface; // null away from water
 ```
 
+## Texel-stepped by default
+
+With `renderEffects.smoothWater` off (every quality preset), the field is read at each 1/16-block texel's centre and the sun's highlights come in flat steps: the water is drawn in the same crisp texels as the blocks. `smoothWater: true` reads the same model continuously.
+
 ## What each view does (so you can tell a bug from the model)
 
 - Looking down: the bed shifts only as much as the water over it bends a ray (nothing at a shore), caustics brighten shallow sunlit beds gently and fade out by about nine blocks, the sky is mirrored by Fresnel.
