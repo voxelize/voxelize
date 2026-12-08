@@ -278,9 +278,9 @@ bilinear tap per wave layer.
   `agent-skills.test.ts` (the new skill names only exported APIs).
 - The consumer's engine-boundary gate (`check:engine-boundary`, run over
   this tree): clean.
-- `cargo test -p voxelize-mesher`: 154 passed, 0 failed, 4 ignored. No Rust
-  changed (no `.rs`, `Cargo.toml` or `Cargo.lock`): the mesher and the
-  server crates are byte-identical to main; the other crates' suites were
-  not run.
+- `cargo test --lib`: 550 passed, 0 failed, 1 ignored; `cargo test -p
+  voxelize-mesher`: 154 passed, 0 failed, 4 ignored. No Rust changed (no
+  `.rs`, `Cargo.toml` or `Cargo.lock`): the mesher and the server crates are
+  byte-identical to main.
 - After the restyle: the world tests (111 files, 977) pass, core `tsc`
   clean.
