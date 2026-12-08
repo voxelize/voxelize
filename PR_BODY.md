@@ -208,20 +208,21 @@ windows of the page's own frame intervals, world C 300 s: its frames take ~27 s 
 
 | preset | world | base median / p95 ms | branch median / p95 ms | median change | base GPU-process s/frame | branch GPU-process s/frame |
 | --- | --- | --- | --- | --- | --- | --- |
-| high | world B (arrival) | 7533 / 7833 | 6833 / 7550 | -9% | 93.9 | 75.8 |
+| high | world B (arrival) | 7533 / 7833 | 6191 / 6566 | -18% | 93.9 | 78.5 |
 | high | world A (golden hour) | 8291 / 9266 | 9100 / 9824 | +10% | 106.7 | 93.2 |
 | high | world C (arrival) | 24382 / 28732 | 27032 / 28399 | +11% | 340.4 | 372.2 |
-| medium | world B (arrival) | 7850 / 8366 | 8266 / 8516 | +5% | 97.4 | 105.6 |
+| medium | world B (arrival) | 7850 / 8366 | 6641 / 6933 | -15% | 97.4 | 89.9 |
 | medium | world A (golden hour) | 10000 / 10275 | 9025 / 9333 | -10% | 99.1 | 97.5 |
+| medium | world C (arrival) | 20549 / 21066 | 20633 / 21132 | +0% | 295.4 | 300.1 |
 | low | world B (arrival) | 7750 / 8183 | 6933 / 7016 | -11% | 99.0 | 93.2 |
 | low | world A (golden hour) | 9841 / 10475 | 9891 / 10441 | +1% | 111.1 | 113.1 |
+| low | world C (arrival) | 18166 / 19766 | 20999 / 22282 | +16% | 273.8 | 305.9 |
 
-Medians move between -11% and +11% from the base's, p95s less, and the host's load moves as
-much between windows (identical windows on one build differ by up to 10% here). The two largest are
-both at High and ran at a higher host load than the base's windows: world A +10% (load 52 against
-33-38, while the GPU process's CPU per frame fell 13%) and world C +11% on the median, p95 -1% (load
-45 against 35-45). No cost separates from this host's noise; a quiet machine is where a few percent
-would show.
+Medians move between -18% and +16% from the base's with the host's load, which moves as
+much: the same build at the same pose ran 8266 ms a frame at load 45 and 5016 ms at load 20. The
+best-matched pair (both at load 25-29) is world C at Medium, the heaviest: 20549 -> 20633 ms median
+(+0%), p95 21066 -> 21132 (+0%). Low, which runs no meter or tone map, moved -11% to +16%: this
+host's noise. No cost separates from it; a quiet machine is where a few percent would show.
 
 **Each stage on and off in one page (branch, High, same pose; ABBA, 3
 frames a window, medians and p95 over 6 frames each):**
