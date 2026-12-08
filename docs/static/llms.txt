@@ -14,6 +14,7 @@ Notes for agents:
 - [Entity motion](https://github.com/voxelize/voxelize/blob/main/packages/core/skills/voxelize-entity-motion/SKILL.md): stride-paced walks, server following, head look, strikes, hit flash, death, and IK feet on voxel terrain.
 - [Voice chat](https://github.com/voxelize/voxelize/blob/main/packages/core/skills/voxelize-voice-chat/SKILL.md): proximity voice relayed by the server (`voice_range`, `VoiceChat`): push-to-talk or open mic, distance falloff, per-player mute and volume, and what a UI reads to show who is speaking.
 - [Glass and light](https://github.com/voxelize/voxelize/blob/main/packages/core/skills/voxelize-glass-and-light/SKILL.md): glass that refracts and mirrors the sky (`World.setBlockGlass`), stained glass that colours the sun's light, a lens flare, half-float frames with a tone map, and one low/medium/high/ultra setting that costs nothing at `low`.
+- [Water](https://github.com/voxelize/voxelize/blob/main/packages/core/skills/voxelize-water/SKILL.md): one water model read by every view (`World.setWater`, `WATER_QUALITY_PRESETS`): caustics, Snell's window, the waterline split, ripples from `World.addWaterRipple`, foam and falling water, all from one wave field and one set of optics.
 
 ## Tutorials
 
@@ -35,6 +36,7 @@ Notes for agents:
 - [Block registry](https://docs.voxelize.io/wiki/blocks/block-registry)
 - [Block textures](https://docs.voxelize.io/wiki/blocks/block-textures)
 - [Glass, translucent shadows and the lens](https://docs.voxelize.io/wiki/rendering/glass-and-light)
+- [Water](https://docs.voxelize.io/wiki/rendering/water)
 - [Order-independent transparency](https://docs.voxelize.io/wiki/rendering/order-independent-transparency)
 
 ## Optional
