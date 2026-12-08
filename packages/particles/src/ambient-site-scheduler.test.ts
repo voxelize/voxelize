@@ -265,6 +265,45 @@ describe("ambient site beats", () => {
     expect(log).toEqual([]);
   });
 
+  it("finds every site within the sweep time of real time, however slowly frames come", () => {
+    // A host that clamps its step to 0.1 s and draws a frame every 5 s (a
+    // busy or software-rendered client): paced by the step alone, a 100-voxel
+    // ceiling covered this box in minutes of real time.
+    const world = fakeWorld();
+    const sites = populate(world);
+    let wall = 0;
+    const scheduler = makeScheduler(world, [], {
+      maxSweepPerFrame: 100,
+      now: () => wall,
+    });
+    const center = new Vector3(0.5, 62, 0.5);
+    for (let frame = 0; frame < 3; frame += 1) {
+      wall += 5;
+      world.clockValue += 5;
+      scheduler.update(center, 0.1);
+    }
+    for (const [x, y, z] of sites)
+      expect(scheduler.siteAt(x, y, z)).toBeDefined();
+  });
+
+  it("keeps a smooth frame's sweep under its ceiling", () => {
+    const world = fakeWorld();
+    populate(world);
+    let wall = 0;
+    const scheduler = makeScheduler(world, [], {
+      maxSweepPerFrame: 100,
+      now: () => wall,
+    });
+    const center = new Vector3(0.5, 62, 0.5);
+    for (let frame = 0; frame < 30; frame += 1) {
+      wall += 1 / 60;
+      world.clockValue += 1 / 60;
+      const before = scheduler.stats.swept;
+      scheduler.update(center, 1 / 60);
+      expect(scheduler.stats.swept - before).toBeLessThanOrEqual(100);
+    }
+  });
+
   it("finds every site in its box within the sweep time, without random probes", () => {
     const world = fakeWorld();
     const sites = populate(world);

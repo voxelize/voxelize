@@ -4,6 +4,9 @@ import { getAmbientParticleDensity } from "./ambient-density";
 import { hashSeed, type RandomSource, seededRandom, unitOf } from "./random";
 import type { ParticleBlock, ParticleWorld } from "./types";
 
+/** A frame longer than this (under 20 a second) sweeps by its real duration. */
+const SLOW_FRAME_SECONDS = 0.05;
+
 /**
  * Blocks that emit on their own, on a clock every client shares.
  *
@@ -82,7 +85,11 @@ export type AmbientSiteSchedulerOptions<TSource> = {
   maxSites: number;
   /** Seconds the sweep takes to cover the whole box once. */
   sweepSeconds: number;
-  /** Ceiling for one frame's sweep, so a long frame cannot stall on it. */
+  /**
+   * Ceiling for one frame's sweep at a smooth frame rate, so a frame cannot
+   * stall on it. A frame that itself took longer (a busy or slow client)
+   * may sweep the share of the box its own duration is owed.
+   */
   maxSweepPerFrame: number;
   /** Beats a slow frame catches up on at most; older ones are let go. */
   maxCatchUpBeats: number;
@@ -94,6 +101,15 @@ export type AmbientSiteSchedulerOptions<TSource> = {
    * keeps the schedule steady but no longer shared.
    */
   clock?: () => number;
+  /**
+   * Real time in seconds, for pacing the sweep. Omitted,
+   * `performance.now()`. The sweep is paced by real time as well as by the
+   * host's frame step, which hosts clamp (to a tenth of a second, often):
+   * on a client drawing a frame every few seconds a clamped step alone took
+   * minutes of real time to cover the box, and its sites (a waterfall's
+   * foot) were found long after they came into view.
+   */
+  now?: () => number;
 };
 
 /** A site the scheduler tracks. */
@@ -193,6 +209,7 @@ export class AmbientSiteScheduler<TSource> {
   private isPrepared = false;
   private sweepIndex = 0;
   private sweepCarry = 0;
+  private lastSweepAt = Number.NaN;
   private localClock = 0;
   private stopListening: (() => void) | null = null;
   private centerX = 0;
@@ -431,13 +448,31 @@ export class AmbientSiteScheduler<TSource> {
     const width = o.radiusXZ * 2 + 1;
     const height = o.radiusY * 2 + 1;
     const volume = width * width * height;
+    const sweepSeconds = Math.max(o.sweepSeconds, 1e-3);
+    // Paced by real time too: the host's step is clamped, and a frame that
+    // took seconds would otherwise sweep a tenth of a second's share.
+    const now = o.now ? o.now() : performance.now() / 1000;
+    const realStep = Number.isFinite(this.lastSweepAt)
+      ? Math.min(Math.max(now - this.lastSweepAt, 0), sweepSeconds)
+      : 0;
+    this.lastSweepAt = now;
     this.sweepCarry +=
-      (volume / Math.max(o.sweepSeconds, 1e-3)) * Math.max(0, deltaSec);
+      (volume / sweepSeconds) * Math.max(Math.max(0, deltaSec), realStep);
     const wanted = Math.floor(this.sweepCarry);
     this.sweepCarry -= wanted;
     // A sweep, not a work queue: voxels past the frame's ceiling are simply
-    // reached on a later pass.
-    const count = Math.min(wanted, o.maxSweepPerFrame, volume);
+    // reached on a later pass. The ceiling keeps a smooth frame light; a
+    // slow frame (under 20 a second) may take the share its own real
+    // duration is owed, so the box is covered in `sweepSeconds` of real time
+    // at any frame rate.
+    const ceiling =
+      realStep > SLOW_FRAME_SECONDS
+        ? Math.max(
+            o.maxSweepPerFrame,
+            Math.ceil((volume * realStep) / sweepSeconds),
+          )
+        : o.maxSweepPerFrame;
+    const count = Math.min(wanted, ceiling, volume);
     const x0 = Math.floor(this.centerX) - o.radiusXZ;
     const y0 = Math.floor(this.centerY) - o.radiusY;
     const z0 = Math.floor(this.centerZ) - o.radiusXZ;

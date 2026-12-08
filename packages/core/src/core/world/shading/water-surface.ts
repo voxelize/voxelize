@@ -68,6 +68,7 @@ import { type SkyFogShading, underwaterInScatterNode } from "./sky-fog";
 import type { SurfaceWeatherShading } from "./surface-weather";
 import type { FloatNode, Vec2Node, Vec3Node, Vec4Node } from "./types";
 import { marchWaterReflection } from "./water-reflection";
+import { FALLS_ART, fallToneNode } from "./water-falls";
 import { waterlineViewNode, waterRefractionOffsetNode } from "./water-view";
 
 const vec3Of = (c: { red: number; green: number; blue: number }) =>
@@ -1230,6 +1231,11 @@ export function waterSurface(deps: WaterSurfaceDeps) {
       .mul(smoothstep(W.falls.rapidsTilt[0], W.falls.rapidsTilt[1], normal.y))
       .mul(W.falls.rapidsShare);
     const sheetShare = max(spill, rapids).toVar("waterSheetShare");
+    const fallsSheetShare = select(
+      c.waterFalls.x.greaterThan(0.5).and(submersion.lessThan(0.5)),
+      sheetShare,
+      float(0),
+    );
     If(isSheet.and(sheetShare.greaterThan(0.001)), () => {
       const F = W.falls;
       const seconds = c.time.mul(0.001);
@@ -1259,20 +1265,6 @@ export function waterSurface(deps: WaterSurfaceDeps) {
       const footprint = distToCamera
         .mul(c.waterPixelAngle)
         .div(max(geoNdotV, 0.25));
-      const levelFor = (blocks: number) =>
-        log2(max(footprint.mul(W.surfaceNormalTexture.size / blocks), 1));
-      const coarse = c.waterNormalMap
-        .sample(vec2(across.div(F.streakWide), along.div(F.streakLong)))
-        .level(levelFor(F.streakWide)) as unknown as Vec4Node;
-      const fine = c.waterNormalMap
-        .sample(
-          vec2(
-            across.div(F.streakFine).add(0.37),
-            along.mul(1.35).div(F.streakLong * 0.45),
-          ),
-        )
-        .level(levelFor(F.streakFine)) as unknown as Vec4Node;
-      const streak = coarse.b.mul(0.62).add(fine.b.mul(0.38));
       const fallen = clamp(
         v.waterSurfaceY.sub(wPos.y).div(F.aerateBlocks),
         0,
@@ -1293,15 +1285,77 @@ export function waterSurface(deps: WaterSurfaceDeps) {
         0,
         1,
       ).mul(c.waterFalls.y);
-      const white = smoothstep(
-        aeration.oneMinus(),
-        aeration.oneMinus().add(F.whiteSoftness),
-        streak,
-      );
       const whiteLight = totalLight.mul(0.94).add(skyAboveOrEnclosed.mul(0.06));
-      const body = bodyColor.mul(mix(0.82, 1.18, streak));
-      const sheetColor = mix(body, whiteLight, white.mul(0.92));
-      const sheetAlpha = mix(F.clearAlpha, 0.97, white);
+      let sheetColor: Vec3Node;
+      let sheetAlpha: FloatNode;
+      if (isSmooth) {
+        const levelFor = (blocks: number) =>
+          log2(max(footprint.mul(W.surfaceNormalTexture.size / blocks), 1));
+        const coarse = c.waterNormalMap
+          .sample(vec2(across.div(F.streakWide), along.div(F.streakLong)))
+          .level(levelFor(F.streakWide)) as unknown as Vec4Node;
+        const fine = c.waterNormalMap
+          .sample(
+            vec2(
+              across.div(F.streakFine).add(0.37),
+              along.mul(1.35).div(F.streakLong * 0.45),
+            ),
+          )
+          .level(levelFor(F.streakFine)) as unknown as Vec4Node;
+        const streak = coarse.b.mul(0.62).add(fine.b.mul(0.38));
+        const white = smoothstep(
+          aeration.oneMinus(),
+          aeration.oneMinus().add(F.whiteSoftness),
+          streak,
+        );
+        const body = bodyColor.mul(mix(0.82, 1.18, streak));
+        sheetColor = mix(body, whiteLight, white.mul(0.92)) as Vec3Node;
+        sheetAlpha = mix(F.clearAlpha, 0.97, white) as FloatNode;
+      } else {
+        // Stepped water draws the sheet as the block art draws running
+        // water (`water-falls.ts`): each texel column a run of flat-toned
+        // dashes scrolling down a texel at a time, air whitening them toward
+        // the foot. Root cause of the flat pale slab with blue blotches: the
+        // smooth wave tile laid on the sheet at block scale, snapped to
+        // texels, gave a few soft blobs per face and no fall at all.
+        const tone = fallToneNode(acrossSmooth, alongSmooth, aeration);
+        const deep = bodyColor.mul(FALLS_ART.deepShade);
+        const body = bodyColor.mul(FALLS_ART.bodyShade);
+        const light = mix(bodyColor, whiteLight, FALLS_ART.lightMix);
+        const toneColor = select(
+          tone.lessThan(0.5),
+          deep,
+          select(
+            tone.lessThan(1.5),
+            body,
+            select(tone.lessThan(2.5), light, whiteLight),
+          ),
+        );
+        const [a0, a1, a2, a3] = FALLS_ART.alpha;
+        const toneAlpha = select(
+          tone.lessThan(0.5),
+          float(a0),
+          select(
+            tone.lessThan(1.5),
+            float(a1),
+            select(tone.lessThan(2.5), float(a2), float(a3)),
+          ),
+        );
+        // Far off, where a texel is under a pixel, the dashes give way to
+        // their mean tone: no flicker as sub-pixel dashes scroll by.
+        const texelPixels = float(1 / FALLS_ART.texels).div(
+          max(footprint, 1e-5),
+        );
+        const detail = smoothstep(
+          FALLS_ART.detailFrom,
+          FALLS_ART.detailTo,
+          texelPixels,
+        );
+        const meanColor = mix(body, whiteLight, aeration.mul(0.6));
+        const meanAlpha = mix(float(a1), float(a3), aeration.mul(0.7));
+        sheetColor = mix(meanColor, toneColor, detail) as Vec3Node;
+        sheetAlpha = mix(meanAlpha, toneAlpha, detail) as FloatNode;
+      }
       waterColor.assign(mix(waterColor, sheetColor, sheetShare));
       // A falling face is see-through between its streaks; water running to
       // a drop keeps at least the surface's own opacity.
@@ -1323,7 +1377,9 @@ export function waterSurface(deps: WaterSurfaceDeps) {
       mix(
         waterColor,
         reflection,
-        fresnel.mul(mix(1, l.waterLookMirror, turned)),
+        fresnel
+          .mul(mix(1, l.waterLookMirror, turned))
+          .mul(isSmooth ? 1 : mix(1, FALLS_ART.mirror, fallsSheetShare)),
       ).add(specular.mul(mix(1, R.reflectionKeep, turned))),
     );
     // Foam is white and rough: lit like a surface (the light this face
