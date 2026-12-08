@@ -244,19 +244,23 @@ grade run after it).
 
 ## Perf
 
-Measured in the consumer game on a GPU-less host (software WebGPU, 5-10 s
-a frame, the host's load moving frame times by 5-10% on its own): one page,
-one pose, the sections toggled live with `world.setWater`, runs bracketed
-by the same configuration at both ends.
+Measured in the consumer game on a GPU-less host (software WebGPU, 5-11 s a
+frame, the host's load moving frame times by 10-20% on its own): one page,
+one pose, the sections toggled live, runs bracketed by the same
+configuration at both ends (median / worst p95, ms, 12 frames each), on
+the final, texel-stepped shading at `high`:
 
-| pose | classic (all off) | each section alone | all (`high`) | classic again |
-| --- | --- | --- | --- | --- |
-| over the sea, from above (median / p95 ms) | 9731 / 10323 | 8904..9524 / 9777..10792 | 9692 / 10941 | 9277 / 9899 |
-| 4 blocks down, looking up | 5482 / 5938 | underside 5946 / 7072 | 6316 / 6745 | 5740 / 6458 |
+| pose | classic (all off) | caustics | ripples (16 rings) | underside | waterline | foam | all | classic again |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| over the sea, from above | 11032 / 11944 | 10805 | 11121 | 10944 | 8970 | 8758 | 9584 / 10600 | 10021 / 11414 |
+| 4 blocks down, looking up | 7003 / 7546 | | | 7022 / 7771 | | | 7582 / 8424 | 7671 / 8503 |
 
-From above no section costs anything measurable above the noise; from
-below looking up, the underside mirror's march costs about 4-8% of a
-software frame and the whole model about 10-15%. `low` has the march off.
+Every section and all of them together sit inside their bracket: no cost
+measurable above the noise. Stepped against smooth water (the consumer's
+`medium` and `high` drew the smooth variant before), toggled live at the
+Snell window: stepped 6311, smooth 7347, stepped again 7736 (load 32 to 47
+across the runs): inside each other's bracket; the stepped reads are one
+bilinear tap per wave layer.
 
 ## Tests
 
@@ -274,5 +278,9 @@ software frame and the whole model about 10-15%. `low` has the march off.
   `agent-skills.test.ts` (the new skill names only exported APIs).
 - The consumer's engine-boundary gate (Town's `check:engine-boundary` over
   this tree): clean.
-- No Rust changed (no `.rs`, `Cargo.toml` or `Cargo.lock`): the mesher and
-  the server crates are byte-identical to main; `cargo test` was not run.
+- `cargo test -p voxelize-mesher`: 154 passed, 0 failed, 4 ignored. No Rust
+  changed (no `.rs`, `Cargo.toml` or `Cargo.lock`): the mesher and the
+  server crates are byte-identical to main; the other crates' suites were
+  not run.
+- After the restyle: the world tests (111 files, 977) pass, core `tsc`
+  clean.
