@@ -1,0 +1,309 @@
+import { Vector3 } from "three/webgpu";
+import { describe, expect, it } from "vitest";
+
+import { acesFit, acesFitHdr, lightResponse } from "./block-light-transfer";
+import {
+  adaptedExposure,
+  adaptStep,
+  applyHdrSettings,
+  completeColorGrade,
+  createHdrSettings,
+  darknessForDaylight,
+  DEFAULT_HDR_SETTINGS,
+  filmicShoulder,
+  filmicShoulderInverse,
+  filmicToneMap,
+  gradeForTime,
+  HDR_QUALITY_PRESETS,
+  NEUTRAL_COLOR_GRADE,
+  resolveColorGrade,
+} from "./hdr";
+import { RENDER_QUALITIES } from "./render-effects";
+import { WorldRendering } from "./world-rendering";
+
+const ADAPT = DEFAULT_HDR_SETTINGS.adaptation;
+
+describe("the filmic tone map", () => {
+  it("leaves light under the knee exactly as it is", () => {
+    for (const x of [0, 0.01, 0.18, 0.5, 0.69]) {
+      expect(filmicShoulder(x, 0.7)).toBe(x);
+    }
+  });
+
+  it("rolls light past the knee off smoothly: continuous in value and slope, below white at any brightness", () => {
+    const knee = 0.7;
+    const h = 1e-6;
+    // Value and slope match the identity at the knee.
+    expect(filmicShoulder(knee + h, knee)).toBeCloseTo(knee + h, 9);
+    const slope = (filmicShoulder(knee + 2 * h, knee) - filmicShoulder(knee + h, knee)) / h;
+    expect(slope).toBeCloseTo(1, 4);
+    let previous = filmicShoulder(knee, knee);
+    for (let x = knee + 0.05; x < 1e4; x *= 1.3) {
+      const y = filmicShoulder(x, knee);
+      expect(y).toBeGreaterThan(previous); // never flat: detail survives
+      expect(y).toBeLessThan(1); // never clipped
+      previous = y;
+    }
+    expect(filmicShoulder(1e9, knee)).toBeCloseTo(1, 6);
+  });
+
+  it("inverts below white (a shown value names the light that made it)", () => {
+    for (const x of [0.1, 0.7, 0.9, 1.5, 4, 32]) {
+      expect(filmicShoulderInverse(filmicShoulder(x, 0.7), 0.7)).toBeCloseTo(x, 6);
+    }
+    expect(filmicShoulderInverse(1, 0.7)).toBe(Infinity);
+  });
+
+  it("holds a colour's hue through the shoulder: a lava orange stays orange", () => {
+    const lava = [2.4, 0.8, 0.12] as const;
+    const [r, g, b] = filmicToneMap(lava, 0.7, 0);
+    expect(g / r).toBeCloseTo(lava[1] / lava[0], 9);
+    expect(b / r).toBeCloseTo(lava[2] / lava[0], 9);
+    expect(r).toBeLessThan(1);
+    // A per-channel shoulder (the old `highlights`) skews it toward yellow.
+    const perChannel = lava.map((c) => filmicShoulder(c, 0.7));
+    expect(perChannel[1] / perChannel[0]).toBeGreaterThan(g / r);
+  });
+
+  it("runs light far past white toward white only by its desaturation", () => {
+    const sun = [40, 18, 6] as const;
+    const kept = filmicToneMap(sun, 0.7, 0);
+    const whitened = filmicToneMap(sun, 0.7, 0.15);
+    const spread = (c: number[]) => Math.max(...c) - Math.min(...c);
+    expect(spread(whitened)).toBeLessThan(spread(kept));
+    expect(Math.max(...whitened)).toBeCloseTo(Math.max(...kept), 9);
+    // Under the knee nothing whitens.
+    const grass = filmicToneMap([0.2, 0.35, 0.1], 0.7, 0.15);
+    expect(grass).toEqual([0.2, 0.35, 0.1]);
+  });
+});
+
+describe("the eye's adaptation", () => {
+  it("brings a scene at the target to its compensation, and pulls brighter and darker scenes part of the way", () => {
+    const target = Math.log2(ADAPT.target);
+    expect(adaptedExposure(target, ADAPT)).toBeCloseTo(0, 9);
+    expect(adaptedExposure(target, ADAPT, 0.5)).toBeCloseTo(0.5, 9);
+    // One stop darker: lifted by strength (0.7) of a stop.
+    expect(adaptedExposure(target - 1, ADAPT)).toBeCloseTo(ADAPT.strength, 9);
+    expect(adaptedExposure(target + 1, ADAPT)).toBeCloseTo(-ADAPT.strength, 9);
+  });
+
+  it("stays within its limits however dark or bright the scene", () => {
+    expect(adaptedExposure(-40, ADAPT)).toBe(ADAPT.maxExposure);
+    expect(adaptedExposure(40, ADAPT)).toBe(ADAPT.minExposure);
+  });
+
+  it("adapts to brighter light faster than to darker light", () => {
+    const delta = 1 / 60;
+    const up = adaptStep(-4, 0, delta, ADAPT) - -4;
+    const down = 0 - adaptStep(0, -4, delta, ADAPT);
+    expect(up).toBeGreaterThan(0);
+    expect(down).toBeGreaterThan(0);
+    expect(up).toBeGreaterThan(down * 3);
+  });
+
+  it("does not pump: a change within the dead band moves nothing, and it never overshoots", () => {
+    expect(adaptStep(-2, -2 + ADAPT.deadband * 0.9, 1, ADAPT)).toBe(-2);
+    expect(adaptStep(-2, -2 - ADAPT.deadband * 0.9, 1, ADAPT)).toBe(-2);
+    // A small wobble of the view around a settled eye leaves it settled.
+    let adapted = -2;
+    for (let i = 0; i < 600; i++) {
+      const wobble = Math.sin(i * 0.7) * ADAPT.deadband * 0.8;
+      adapted = adaptStep(adapted, -2 + wobble, 1 / 60, ADAPT);
+    }
+    expect(adapted).toBe(-2);
+    // A real change: approached monotonically, never passed.
+    adapted = -6;
+    let previous = adapted;
+    for (let i = 0; i < 600; i++) {
+      adapted = adaptStep(adapted, 0, 1 / 60, ADAPT);
+      expect(adapted).toBeGreaterThanOrEqual(previous);
+      expect(adapted).toBeLessThanOrEqual(0);
+      previous = adapted;
+    }
+    expect(adapted).toBeGreaterThan(-ADAPT.deadband - 1e-6);
+  });
+
+  it("moves the same however the time is cut into frames", () => {
+    let fine = -5;
+    for (let i = 0; i < 60; i++) fine = adaptStep(fine, 0, 1 / 60, { ...ADAPT, deadband: 0 });
+    const coarse = adaptStep(-5, 0, 1, { ...ADAPT, deadband: 0 });
+    expect(fine).toBeCloseTo(coarse, 9);
+  });
+});
+
+describe("the chunk light's response", () => {
+  it("is the ACES fit below 1 in an HDR frame, so a day's light looks as it did", () => {
+    for (const x of [0, 0.05, 0.3, 0.7, 1]) {
+      expect(acesFitHdr(x)).toBeCloseTo(acesFit(x), 12);
+      expect(lightResponse(x, true)).toBe(lightResponse(x, false));
+    }
+  });
+
+  it("keeps growing past 1 in an HDR frame, where the 8-bit response flattens under 1.04", () => {
+    const h = 1e-6;
+    const slopeBelow = (acesFitHdr(1) - acesFitHdr(1 - h)) / h;
+    const slopeAbove = (acesFitHdr(1 + h) - acesFitHdr(1)) / h;
+    expect(slopeAbove).toBeCloseTo(slopeBelow, 4);
+    expect(acesFitHdr(4)).toBeGreaterThan(1.4);
+    expect(acesFit(1e6)).toBeLessThan(1.04);
+    expect(lightResponse(4, false)).toBeLessThan(1.04);
+  });
+});
+
+describe("HDR settings and presets", () => {
+  it("draws a world that sets nothing in HDR with every stage on and a neutral grade", () => {
+    const settings = createHdrSettings();
+    expect(settings.enabled).toBe(true);
+    expect(settings.adaptation.enabled).toBe(true);
+    expect(settings.bloom.enabled).toBe(true);
+    expect(settings.tonemap.operator).toBe("filmic");
+    expect(gradeForTime(settings.grade, 0.4)).toEqual(
+      completeColorGrade({}, NEUTRAL_COLOR_GRADE),
+    );
+  });
+
+  it("gives every quality a preset of the public settings: Low the 8-bit frame, Medium and up HDR", () => {
+    for (const quality of RENDER_QUALITIES) {
+      expect(HDR_QUALITY_PRESETS[quality]).toBeDefined();
+    }
+    expect(HDR_QUALITY_PRESETS.low.enabled).toBe(false);
+    expect(HDR_QUALITY_PRESETS.low.adaptation?.enabled).toBe(false);
+    for (const quality of ["medium", "high", "ultra"] as const) {
+      expect(HDR_QUALITY_PRESETS[quality].enabled).toBe(true);
+      expect(HDR_QUALITY_PRESETS[quality].adaptation?.enabled).toBe(true);
+    }
+    // Medium's bloom chain is the cheaper one.
+    expect(HDR_QUALITY_PRESETS.medium.bloom?.levels).toBeLessThan(
+      HDR_QUALITY_PRESETS.high.bloom?.levels ?? 0,
+    );
+    // A preset only names settings that exist.
+    const keys = new Set(Object.keys(DEFAULT_HDR_SETTINGS));
+    for (const preset of Object.values(HDR_QUALITY_PRESETS)) {
+      for (const key of Object.keys(preset)) expect(keys.has(key)).toBe(true);
+    }
+  });
+
+  it("hands out copies: a world's tuning never reaches the defaults or a preset", () => {
+    const a = createHdrSettings(HDR_QUALITY_PRESETS.high);
+    a.bloom.enabled = false;
+    a.grade.day.saturation = 2;
+    const b = createHdrSettings(HDR_QUALITY_PRESETS.high);
+    expect(b.bloom.enabled).toBe(true);
+    expect(b.grade.day.saturation).toBeUndefined();
+    expect(DEFAULT_HDR_SETTINGS.bloom.enabled).toBe(true);
+  });
+
+  it("applies a patch in place, so a renderer holding the sections sees it", () => {
+    const settings = createHdrSettings();
+    const bloom = settings.bloom;
+    applyHdrSettings(settings, { bloom: { strength: 0.3 }, exposure: { compensation: 1 } });
+    expect(settings.bloom).toBe(bloom);
+    expect(bloom.strength).toBe(0.3);
+    expect(bloom.enabled).toBe(true);
+    expect(settings.exposure.compensation).toBe(1);
+  });
+});
+
+describe("the grade by the hour and the eye", () => {
+  const grade = {
+    day: { saturation: 1.1 },
+    keys: [
+      { at: 0.75, grade: { temperature: 0.3 } },
+      { at: 0.25, grade: { temperature: -0.2 } },
+    ],
+    dark: { saturation: 0.6, contrast: 0.2 },
+  };
+
+  it("is each key's grade at its hour, with the day's fields where the key names none", () => {
+    const dusk = gradeForTime(grade, 0.75);
+    expect(dusk.temperature).toBeCloseTo(0.3, 9);
+    expect(dusk.saturation).toBeCloseTo(1.1, 9);
+    expect(gradeForTime(grade, 0.25).temperature).toBeCloseTo(-0.2, 9);
+  });
+
+  it("blends between keys smoothly and wraps round midnight", () => {
+    const halfway = gradeForTime(grade, 0.5).temperature;
+    expect(halfway).toBeCloseTo(0.05, 9);
+    // Midnight is halfway from the evening key (0.75) to the morning one (0.25).
+    expect(gradeForTime(grade, 0).temperature).toBeCloseTo(0.05, 9);
+    expect(gradeForTime(grade, 0.99).temperature).toBeGreaterThan(0.05);
+    let previous = gradeForTime(grade, 0.25).temperature;
+    for (let t = 0.26; t <= 0.75; t += 0.01) {
+      const value = gradeForTime(grade, t).temperature;
+      expect(value).toBeGreaterThanOrEqual(previous - 1e-12);
+      previous = value;
+    }
+  });
+
+  it("blends the dark grade in by the eye's darkness", () => {
+    expect(resolveColorGrade(grade, 0.5, 0).saturation).toBeCloseTo(1.1, 9);
+    expect(resolveColorGrade(grade, 0.5, 1).saturation).toBeCloseTo(0.6, 9);
+    expect(resolveColorGrade(grade, 0.5, 0.5).saturation).toBeCloseTo(0.85, 9);
+    // The dark grade's missing fields are the hour's.
+    expect(resolveColorGrade(grade, 0.75, 1).temperature).toBeCloseTo(0.3, 9);
+    expect(darknessForDaylight({ darkBelow: 0.12, dayAbove: 0.55 }, 1)).toBe(0);
+    expect(darknessForDaylight({ darkBelow: 0.12, dayAbove: 0.55 }, 0)).toBe(1);
+  });
+});
+
+describe("WorldRendering", () => {
+  const host = () => {
+    const calls: boolean[] = [];
+    let daylight = 1;
+    let hour = 0.5;
+    return {
+      calls,
+      setDaylight: (value: number) => (daylight = value),
+      setHour: (value: number) => (hour = value),
+      host: {
+        dayFraction: () => hour,
+        daylightAt: () => daylight,
+        setHdrLight: (isOn: boolean) => calls.push(isOn),
+      },
+    };
+  };
+  const camera = { getWorldPosition: (v: Vector3) => v.set(0, 64, 0) };
+
+  it("switches the world's light response with hdr.enabled, once per change", () => {
+    const h = host();
+    const rendering = new WorldRendering(h.host, HDR_QUALITY_PRESETS.low);
+    expect(h.calls).toEqual([false]);
+    rendering.hdr.enabled = true;
+    rendering.syncWorld();
+    rendering.syncWorld();
+    expect(h.calls).toEqual([false, true]);
+  });
+
+  it("resolves a frame: the grade for the hour, eased into the dark, and a reset once", () => {
+    const h = host();
+    const rendering = new WorldRendering(h.host, {
+      grade: { day: { saturation: 1.2 }, dark: { saturation: 0.5 }, darkSeconds: 1 },
+    });
+    let frame = rendering.resolveHdrFrame({ camera, delta: 0.016 });
+    expect(frame.grade.saturation).toBeCloseTo(1.2, 9);
+    expect(frame.resetAdaptation).toBe(false);
+    h.setDaylight(0);
+    frame = rendering.resolveHdrFrame({ camera, delta: 0.1 });
+    // Eased: part of the way into the dark after a tenth of a second.
+    expect(frame.grade.saturation).toBeLessThan(1.2);
+    expect(frame.grade.saturation).toBeGreaterThan(1.0);
+    for (let i = 0; i < 100; i++) frame = rendering.resolveHdrFrame({ camera, delta: 0.1 });
+    expect(frame.grade.saturation).toBeCloseTo(0.5, 3);
+    rendering.resetAdaptation();
+    expect(rendering.resolveHdrFrame({ camera, delta: 0.016 }).resetAdaptation).toBe(true);
+    expect(rendering.resolveHdrFrame({ camera, delta: 0.016 }).resetAdaptation).toBe(false);
+  });
+
+  it("reads live edits from the next frame on (one line to turn the bloom off)", () => {
+    const rendering = new WorldRendering(host().host);
+    rendering.hdr.bloom.enabled = false;
+    rendering.hdr.exposure.compensation = -0.5;
+    const frame = rendering.resolveHdrFrame({ camera, delta: 0.016 });
+    expect(frame.bloom.enabled).toBe(false);
+    expect(frame.exposure.compensation).toBe(-0.5);
+    // The frame is a copy: editing it changes nothing in the settings.
+    frame.bloom.enabled = true;
+    expect(rendering.hdr.bloom.enabled).toBe(false);
+  });
+});

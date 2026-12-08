@@ -15,6 +15,7 @@ import {
   globalId,
   If,
   int,
+  max,
   mix,
   screenUV,
   smoothstep,
@@ -22,17 +23,20 @@ import {
   textureStore,
   uvec2,
   vec2,
+  vec3,
   vec4,
 } from "three/tsl";
 
 import { Effect, type EffectInputs } from "../effect";
 import {
   finiteColor,
+  type FloatNode,
   floatUniform,
   luminance,
   textureInput,
   vec2Uniform,
   type Vec2Node,
+  type Vec3Node,
   type Vec4Node,
 } from "../nodes";
 
@@ -58,6 +62,27 @@ export type BloomOptions = {
    * where it would only cost.
    */
   isHdr: boolean;
+  /**
+   * How the glow lands on the frame:
+   *
+   * - `screen` (the default): pmndrs postprocessing's: the frame's bright
+   *   part (luminance past the threshold) blurred and screened over the
+   *   frame by `intensity`.
+   * - `conserve`: the light above the threshold (`luminanceThreshold`, in
+   *   exposed units when `exposureNode` is set, with a soft knee of
+   *   `luminanceSmoothing`) is the part the lens spreads: `intensity` of it
+   *   is taken from each pixel and laid back blurred, so the frame keeps
+   *   its energy and nothing below the threshold glows. For an HDR frame
+   *   (`isHdr`); fixed when the effect is built.
+   */
+  composite: "screen" | "conserve";
+  /**
+   * The frame's exposure as a shader value (`AutoExposureEffect.exposure`):
+   * with `conserve`, the threshold is measured on the exposed light, so
+   * what blooms is what shows brighter than white whatever the eye's
+   * adaptation; the glow itself stays in the frame's own units. Null: none.
+   */
+  exposureNode: FloatNode | null;
 };
 
 const DEFAULT_BLOOM: BloomOptions = {
@@ -67,6 +92,8 @@ const DEFAULT_BLOOM: BloomOptions = {
   radius: 0.85,
   levels: 8,
   isHdr: false,
+  composite: "screen",
+  exposureNode: null,
 };
 
 type BlurLevel = { target: RenderTarget; storage: StorageTexture };
@@ -108,6 +135,13 @@ export class BloomEffect extends Effect {
   readonly intensity: ReturnType<typeof floatUniform>;
   readonly radius: ReturnType<typeof floatUniform>;
   private readonly isHdr: boolean;
+  private readonly composite: BloomOptions["composite"];
+  private readonly exposureNode: FloatNode | null;
+  /**
+   * While false the blur chain is not run (no GPU work) and the glow is
+   * left out: a `conserve` bloom hands the frame on as it is.
+   */
+  isEnabled = true;
 
   private readonly luminanceTarget: RenderTarget;
   private readonly luminanceStorage: StorageTexture;
@@ -131,13 +165,15 @@ export class BloomEffect extends Effect {
   private readonly upPass: QuadMesh;
 
   constructor(options: Partial<BloomOptions> = {}) {
-    super("bloom", "screen");
     const o = { ...DEFAULT_BLOOM, ...options };
+    super("bloom", o.composite === "conserve" ? "src" : "screen");
     this.threshold = floatUniform(o.luminanceThreshold);
     this.smoothing = floatUniform(o.luminanceSmoothing);
     this.intensity = floatUniform(o.intensity);
     this.radius = floatUniform(o.radius);
     this.isHdr = o.isHdr;
+    this.composite = o.composite;
+    this.exposureNode = o.exposureNode;
 
     const target = (name: string) => {
       const t = new RenderTarget(1, 1, {
@@ -196,6 +232,9 @@ export class BloomEffect extends Effect {
   private highPass(read: Read, uv: Vec2Node): Vec4Node {
     const texelRgb = read(uv).rgb;
     const rgb = this.isHdr ? finiteColor(texelRgb, BLOOM_INPUT_LIMIT) : texelRgb;
+    if (this.composite === "conserve") {
+      return vec4(rgb.mul(this.spreadShare(rgb)), 1);
+    }
     const raw = luminance(rgb);
     const l = smoothstep(this.threshold, this.threshold.add(this.smoothing), raw).mul(raw);
     return vec4(rgb.mul(clamp(l, 0, 1)), l);
@@ -284,12 +323,37 @@ export class BloomEffect extends Effect {
     }
   }
 
-  fragment({ uv }: EffectInputs): Vec4Node {
+  /**
+   * The share of a colour's light above the threshold (`conserve`): its
+   * exposed luminance past the threshold over its luminance, eased in over
+   * the soft knee (a quadratic ramp `smoothing` wide on each side), so the
+   * spread light is the light above the threshold and no more.
+   */
+  private spreadShare(rgb: Vec3Node): FloatNode {
+    const exposure = this.exposureNode ?? float(1);
+    const brightness = luminance(rgb).mul(exposure);
+    const knee = max(this.smoothing, 1e-4);
+    const soft = clamp(brightness.sub(this.threshold).add(knee), 0, knee.mul(2));
+    const ramp = soft.mul(soft).div(knee.mul(4));
+    return max(ramp, brightness.sub(this.threshold)).div(
+      max(brightness, 1e-6),
+    ) as unknown as FloatNode;
+  }
+
+  fragment({ color, uv }: EffectInputs): Vec4Node {
     const texel = this.bloom.sample(uv) as unknown as Vec4Node;
+    if (this.composite === "conserve") {
+      // The share of this pixel's light the lens spreads leaves it; what
+      // the blur gathered from round about arrives.
+      const rgb = max(color.rgb, vec3(0)) as unknown as Vec3Node;
+      const kept = rgb.sub(rgb.mul(this.spreadShare(rgb)).mul(this.intensity));
+      return vec4(kept.add(texel.rgb.mul(this.intensity)), color.a);
+    }
     return vec4(texel.rgb.mul(this.intensity), texel.a);
   }
 
   update(renderer: Renderer, input: RenderTarget) {
+    if (!this.isEnabled) return;
     this.luminanceInput.value = input.texture;
     const chain = this.computeLevels(renderer);
     if (chain) {

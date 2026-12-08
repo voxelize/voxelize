@@ -247,6 +247,7 @@ import {
   DEFAULT_WORLD_RENDER_EFFECTS,
   type WorldRenderEffects,
 } from "./render-effects";
+import { WorldRendering } from "./world-rendering";
 import type { TranslucentCasterSource } from "./csm-renderer";
 import { StreamPacer } from "./stream-pacing";
 import {
@@ -402,6 +403,8 @@ export * from "./memory-pressure";
 export * from "./order-independent-transparency";
 export * from "./pipelines";
 export * from "./render-effects";
+export * from "./hdr";
+export * from "./world-rendering";
 export * from "./lone-cube-light";
 export * from "./quad-light";
 export * from "./registry";
@@ -807,6 +810,19 @@ export class World<T = any> extends Scene implements NetIntercept {
    * Chunk rendering state (materials, uniforms).
    */
   public chunkRenderer: ChunkRenderer;
+
+  /**
+   * How this world's frame is brought to the screen: `rendering.hdr`
+   * (exposure, eye adaptation, tone map, bloom, colour grade), read every
+   * frame by the postprocessing package's `HdrEffects`. See `HdrSettings`.
+   *
+   * @example
+   * ```ts
+   * world.rendering.hdr.bloom.enabled = false;
+   * world.rendering.setHdr(VOXELIZE.HDR_QUALITY_PRESETS.low);
+   * ```
+   */
+  public rendering!: WorldRendering;
 
   /**
    * Running cost of applying mesh results on the main thread; see
@@ -1675,6 +1691,8 @@ export class World<T = any> extends Scene implements NetIntercept {
    * panes in view (`WaterDepthPass`) and then the scene.
    */
   renderFrame(renderer: Renderer, camera: Camera, target: RenderTarget | null) {
+    // The chunk light's response follows `rendering.hdr.enabled`.
+    this.rendering.syncWorld();
     // The mean texels smooth surfaces draw, once per texture write.
     if (this.meanTexelGeneration !== this.blockTextureGeneration) {
       this.refreshMeanTexels();
@@ -4819,6 +4837,25 @@ export class World<T = any> extends Scene implements NetIntercept {
     const chunk = this.getChunkByPosition(px, py, pz);
     if (chunk === undefined) return 0;
     return chunk.getSunlight(px, py, pz);
+  }
+
+  /**
+   * The daylight that reaches a point (0..1): its voxel's sunlight over the
+   * maximum, times the sun's strength now. 1 before the world is loaded or
+   * where its chunk is not, so an unknown eye reads as daylight.
+   */
+  daylightAt(position: { x: number; y: number; z: number }): number {
+    if (!this.isInitialized) return 1;
+    const x = Math.floor(position.x);
+    const y = Math.floor(position.y);
+    const z = Math.floor(position.z);
+    const chunk = this.getChunkByPosition(x, y, z);
+    if (chunk === undefined) return 1;
+    const sun = Math.min(
+      Math.max(this.chunkRenderer.uniforms.sunlightIntensity.value, 0),
+      1,
+    );
+    return (chunk.getSunlight(x, y, z) / this.options.maxLightLevel) * sun;
   }
 
   setSunlightAt(px: number, py: number, pz: number, level: number) {
@@ -10318,6 +10355,20 @@ export class World<T = any> extends Scene implements NetIntercept {
     this.setRenderEffects(this.options.renderEffects ?? {});
     // The host's water on top of its preset's (Water 2.0).
     this.setWater(this.options.water ?? {});
+    // How the frame is exposed, tone mapped, bloomed and graded
+    // (`world.rendering.hdr`); its `enabled` switches the chunk light's
+    // response past white.
+    this.rendering = new WorldRendering(
+      {
+        dayFraction: () =>
+          this.time / Math.max(this.options.timePerDay ?? 1, 1e-6),
+        daylightAt: (position) => this.daylightAt(position),
+        setHdrLight: (isOn) => {
+          this.chunkRenderer.uniforms.hdrLight.value = isOn ? 1 : 0;
+        },
+      },
+      this.options.hdr ?? {},
+    );
 
     const chunkUniforms = this.chunkRenderer.uniforms;
     for (const [key, value] of Object.entries(

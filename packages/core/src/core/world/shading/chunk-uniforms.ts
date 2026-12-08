@@ -106,6 +106,13 @@ export function createChunkUniforms() {
     sunlightIntensity: worldUniform(1),
     time: worldUniform(0),
     lightIntensityAdjustment: worldUniform(0.8),
+    /**
+     * 1 while the frame is drawn in HDR (`world.rendering.hdr.enabled`):
+     * the light's response curve runs on past white instead of flattening
+     * at 1, so bright light keeps its value to the frame's one tone map. At
+     * 0, the response as before (capped near 1.03).
+     */
+    hdrLight: worldUniform(0),
     atlasSize: worldUniform(16),
     showGreedyDebug: worldUniform(0),
     /**

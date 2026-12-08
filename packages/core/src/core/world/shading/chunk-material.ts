@@ -75,7 +75,7 @@ import {
 } from "../water-optics";
 
 import {
-  acesFitNode,
+  acesFitHdrNode,
   analyticFilterTintNode,
   blockLightAdaptNode,
   blockLightCurveNode,
@@ -1768,11 +1768,13 @@ export class ChunkMaterial extends NodeMaterial {
     // Block-lit fragments keep their light's hue through the tone map,
     // rescaled to the per-channel fit's luminance and lifted to the lamp's
     // white point; daylight keeps the per-channel fit exactly.
+    // In an HDR frame (`hdrLight`) the response runs on past 1, so bright
+    // light keeps its value to the frame's tone map.
     const toneMapPeak = max(max(totalLight.x, totalLight.y), totalLight.z);
     const toneMapHue = totalLight.mul(
-      acesFitNode(toneMapPeak).div(max(toneMapPeak, 1e-4)),
+      acesFitHdrNode(toneMapPeak, c.hdrLight).div(max(toneMapPeak, 1e-4)),
     );
-    const fitted = acesFitNode(totalLight).toVar();
+    const fitted = acesFitHdrNode(totalLight, c.hdrLight).toVar();
     const hueMatched = toneMapHue.mul(
       luminance709(fitted).div(max(luminance709(toneMapHue), 1e-4)),
     );

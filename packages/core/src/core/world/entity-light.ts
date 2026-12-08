@@ -144,7 +144,15 @@ const curveScratch: [number, number, number] = [0, 0, 0];
  * lights, and the emissive bypass. Zero cluster light is an exact identity
  * through the blend, matching the shader's guarded cluster stage.
  */
-export function composeEntityLight(s: EntityLightSample, out: Color): Color {
+export function composeEntityLight(
+  s: EntityLightSample,
+  out: Color,
+  /**
+   * `isHdr`: the light's response as the chunks' in an HDR frame
+   * (`world.rendering.hdr.enabled`): past 1 it keeps growing.
+   */
+  options: { isHdr?: boolean } = {},
+): Color {
   const sunExposure = clamp01(s.sunExposure);
   const sunVisibility = sunExposure;
   const ambientFloor = Math.max(s.ambientFloor, 0);
@@ -255,7 +263,14 @@ export function composeEntityLight(s: EntityLightSample, out: Color): Color {
   g *= COOL_TINT[1] + (warm[1] - COOL_TINT[1]) * torchDominance;
   b *= COOL_TINT[2] + (warm[2] - COOL_TINT[2]) * torchDominance;
 
-  [r, g, b] = blockLightToneMap(r, g, b, torchDominance, toneScratch);
+  [r, g, b] = blockLightToneMap(
+    r,
+    g,
+    b,
+    torchDominance,
+    toneScratch,
+    options.isHdr === true,
+  );
 
   // `darknessFloor = ambientFloor * mix(vec3(0.8, 0.88, 1.0), vec3(1.0), sunVisibility) * downTransmit`
   const floorR =

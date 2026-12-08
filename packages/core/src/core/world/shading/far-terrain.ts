@@ -52,6 +52,10 @@ import {
   FAR_LAYER_SIZE,
   FAR_TINTED_LAYER,
 } from "../far-terrain-materials";
+import {
+  ACES_FIT_AT_ONE,
+  ACES_FIT_SLOPE_AT_ONE,
+} from "../block-light-transfer";
 import { FAR_FACE_KIND, FAR_NO_WATER } from "../far-terrain-mesh";
 import type { SurfaceWeatherUniforms } from "../surface-weather";
 import { WATER_OPTICS } from "../water-optics";
@@ -84,6 +88,7 @@ export type FarTerrainSharedUniforms = SkyFogInputs &
     | "minLightLevel"
     | "baseAmbient"
     | "faceShades"
+    | "hdrLight"
     | "farCoverMask"
     | "farCover"
     | "farSeam"
@@ -425,9 +430,16 @@ function farCommon(shared: FarTerrainSharedUniforms, u: FarTerrainUniforms) {
       .mul(faceShade)
       .toVar("farLight");
     const { a: ta, b: tb, c: tc, d: td, e: te } = D.toneMap;
-    const mapped = light
+    const fitted = light
       .mul(light.mul(ta).add(tb))
       .div(light.mul(light.mul(tc).add(td)).add(te));
+    // In an HDR frame (`hdrLight`) the response runs on past 1 along the
+    // fit's tangent, as the chunks' does (`acesFitHdrNode`).
+    const mapped = mix(
+      fitted,
+      light.sub(1).mul(ACES_FIT_SLOPE_AT_ONE).add(ACES_FIT_AT_ONE),
+      step(1, light).mul(shared.hdrLight),
+    );
     return max(mapped, vec3(ambientFloor).mul(faceShade));
   };
 
