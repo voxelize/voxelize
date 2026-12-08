@@ -347,10 +347,10 @@ export class AutoExposureEffect extends Effect {
           workgroupBarrier();
         }
         If(i.equal(int(0)), () => {
-          const total = sums.element(0);
+          const total = sums.element(int(0));
           const metered = total.x.div(max(total.y, 1e-6)).toVar("metered");
-          const adapted = state.element(0).toVar("adapted");
-          const isFresh = state.element(2).lessThan(0.5).or(u.reset.greaterThan(0.5));
+          const adapted = state.element(int(0)).toVar("adapted");
+          const isFresh = state.element(int(2)).lessThan(0.5).or(u.reset.greaterThan(0.5));
           If(isFresh, () => {
             adapted.assign(metered);
           }).Else(() => {
@@ -369,9 +369,9 @@ export class AutoExposureEffect extends Effect {
               adapted.addAssign(goal.sub(adapted).mul(rate));
             });
           });
-          state.element(0).assign(adapted);
-          state.element(1).assign(metered);
-          state.element(2).assign(u.isAdapting);
+          state.element(int(0)).assign(adapted);
+          state.element(int(1)).assign(metered);
+          state.element(int(2)).assign(u.isAdapting);
           const wanted = u.target.sub(adapted).mul(u.strength);
           const stops = select(
             u.isAdapting.greaterThan(0.5),
