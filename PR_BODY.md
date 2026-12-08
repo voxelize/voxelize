@@ -273,7 +273,10 @@ the scene stage; nothing here tone maps or encodes before stage 4.
 
 ## Tests
 
-- `packages/core/src/core/world/hdr.test.ts`: 25 pass (the filmic curve's
+Each new test fails without its fix (the review fixes' tests call API that
+did not exist or assert values the old code got wrong).
+
+- `packages/core/src/core/world/hdr.test.ts`: 27 pass (the filmic curve's
   identity below the knee, value and slope continuity at it, never
   reaching white, its inverse, hue held through the shoulder, whitening
   only by `desaturation`; adaptation: target -> 0 stops, strength, limits,
@@ -281,20 +284,31 @@ the scene stage; nothing here tone maps or encodes before stage 4.
   frame-rate independence; the HDR light response equal to the fit below 1
   and growing past it; presets as bundles of the public settings, copies
   never aliasing the defaults, in-place patches; grade keys by the hour
-  wrapping midnight, the dark blend; WorldRendering: the light switch,
-  eased darkness, one-frame reset, live edits; the underwater floor; the
-  night cap).
-- With the neighbouring suites (`entity-light`, `render-effects`,
-  `render-effects-world`, `lighting`, `far-terrain`): 82/82 pass.
-- `packages/postprocessing`: 47/47 pass (new `hdr.test.ts`, 10: the
-  stages' order, the 8-bit chain without a tone map, settings written
-  once a frame, the grade off, the meter's fixed fallback without compute
-  and its fixed step for captures, white balance keeping luminance,
-  clamps, the bloom's chain skipped while off).
-- `tsc --noEmit` for core and postprocessing: clean.
-- The kernels and the merged pass were built and run in the browser
-  (software WebGPU): the reduce kernel's build error (3c88f53ab) was found
-  there; the GPU meter's state read back matches the CPU twin's arithmetic
-  (metered 0.177, adapted 0.161, +0.11 stops at golden hour).
-- Not yet run in this run (next run): `cargo test --lib`, `cargo test -p
-  voxelize-mesher` (no Rust changed), the whole vitest run.
+  wrapping midnight, the dark blend, equal dark/day edges never NaN;
+  WorldRendering: the 8-bit light until an HDR frame is bound, the bound
+  frame followed with one warning when `hdr.enabled` no longer matches it,
+  a disposed chain never unbinding its replacement, eased darkness,
+  one-frame reset, live edits; the underwater floor; the night cap).
+- `packages/core/src/core/world/**` and the LightShined/arm-shadow suites
+  after the review fixes: 112 files, 1013/1013 pass.
+- `packages/postprocessing`: 53/53 pass (`hdr.test.ts` 16: the stages'
+  order, the 8-bit chain without a tone map and its bloom of what reaches
+  white, settings written once a frame from whichever effect updates
+  first, the capture step driving the grade's easing, the world's eye
+  reset with the exposure, binding and unbinding the world's frame,
+  `effectsWith`'s order, the grade's and the bloom's gates; the meter's
+  fixed fallback without compute and its fixed step; white balance keeping
+  luminance; clamps).
+- `tsc --noEmit` for core and postprocessing: clean. The example
+  (`examples/client`): `src/main.ts` clean; the one error is the existing
+  `src/world.ts` import of `@voxelize/aabb` (its package exports).
+- The whole vitest run before the review fixes: 1992 pass, 1 skipped, 4
+  fail, all four in `packages/viewer` `server.test.ts` (`listen(0)` on a
+  random port, refused by this host's loopback port filter; untouched
+  package).
+- Rust (no Rust changed): `cargo test --lib` 550 pass, 1 ignored; `cargo
+  test -p voxelize-mesher` 154 pass, 4 ignored.
+- In the browser (software WebGPU, in a consumer game): the kernels and
+  the merged pass build and run; the GPU meter's state read back matches
+  the CPU twin's arithmetic (metered 0.177, adapted 0.161, +0.11 stops at
+  golden hour).
