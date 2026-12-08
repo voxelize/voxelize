@@ -935,9 +935,11 @@ export function rippleFieldNode(
 ): { slope: Vec2Node; laplacian: FloatNode; envelope: FloatNode } {
   const R = WATER_RIPPLE;
   const k = (2 * Math.PI) / R.wavelength;
-  const slope = vec2(0).toVar("rippleSlope");
-  const laplacian = float(0).toVar("rippleLaplacian");
-  const envelope = float(0).toVar("rippleEnvelope");
+  // Unnamed: a shader reads the rings more than once (the surface's normal,
+  // the caustics' entry point), and a fixed name is renamed with a warning.
+  const slope = vec2(0).toVar();
+  const laplacian = float(0).toVar();
+  const envelope = float(0).toVar();
   const sources = ripples.waterRippleSources as unknown as {
     element(index: unknown): Vec4Node;
   };
