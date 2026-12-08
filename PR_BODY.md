@@ -230,20 +230,36 @@ against main: next run (below).
 
 ## Proof (in a consumer game, software WebGPU, 1200x780, no HUD)
 
-- Golden hour into the sun, base vs this branch at the same camera and
-  hour: the disc a flat white blob with the clouds round it blown out
-  before; a round disc with the cloud bars across it and the sky's peach
-  and lilac kept after. Mean luma 136.2 -> 136.5 (the exposure lands where
-  the base frame was), p95 229.7 -> 214.3, clipped pixels 14.3% -> 11.0%,
-  saturation +6%. Sunset: clipped 13.3% -> 9.8%; the sky gradient's
+Base build vs this branch at the same camera, hour and preset, in the
+consumer's own production client (its PR body and capture README have
+every frame and number):
+
+- **Golden hour into the sun** (High, Medium): the disc a flat white blob
+  with the clouds round it blown out before; a round disc with the cloud
+  bars across it and the sky's peach and lilac kept after. Mean luma
+  136 -> 136 at High (the exposure lands where the base frame was), p95
+  230 -> 214, clipped pixels 14.3% -> 11.0% (Medium 16.5% -> 9.3%).
+  Sunset: clipped 13.3% -> 9.8% (Medium 11.3% -> 5.7%); the sky gradient's
   row-to-row steps of two or more levels 0.01% -> 0.00% (no banding).
-- A dark tunnel walked out of, the eye settled at each step (GPU meter read
-  back): +2.5, +2.5, +1.19, +0.49 stops; stepping straight from the deep
-  tunnel into daylight the exposure settles monotonically (+2.5 -> +1.49 ->
-  +0.56 -> +0.47 -> +0.45), no overshoot or pumping.
-- Daylit shallows under water: the eye opened 1.5 stops, never stopped down.
-- Lava and lamps at night: the cracks keep their orange, the night
-  readable and dark (+0.5, the night cap; +1.9 without it).
+- **A dark tunnel walked out of**, the eye settled at each step (GPU meter
+  read back): +2.5, +2.5, +1.0 to +1.2, +0.49 stops. Stepping straight from
+  the settled deep tunnel into daylight (0.06 s of the eye a drawn frame),
+  the frame is dazzled first and settles monotonically (mean luma 197 ->
+  196 -> 178 -> 162 -> 151 -> 143, settled 126): no flash back, no pumping.
+- **Daylit shallows under water** (four blocks over sand at midday): the
+  sand bright and readable, mean luma 116 -> 119, nothing crushed; the eye
+  opened 0.4 stop and never stopped down (`submergedMinExposure`).
+- **Lava and lamps at night**: the night stays night (the eye at the 0.5
+  stop night cap) and reads better: crushed pixels 7.5% -> 0.9%; the
+  cracks keep their orange.
+- **Two more worlds** (their arrival poses): a hot, hazy grade (mean luma
+  98 -> 115 at High, nothing clipped) and a humid, green one looking into
+  dark foliage (72 -> 104: the eye opens about a stop on a dark view).
+- **Midday** with the default target (0.18): a mostly sunlit-ground view
+  meters 0.12 and opens about half a stop (mean luma 110 -> 126, p95
+  215 -> 235, clipped 0.1% -> 0.3%); views with sky land within 0.1 stop
+  of the base. `adaptation.target` is the one number to move if a game
+  wants its day exactly as before.
 
 ## Shared files touched
 
@@ -256,7 +272,7 @@ response curve call, 2 lines), `shading/chunk-uniforms.ts` (`hdrLight`),
 `shading/block-light.ts` (`acesFitHdrNode`), `shading/far-terrain.ts`
 (the response past 1), `block-light-transfer.ts` (CPU twin),
 `entity-light.ts` (`isHdr` option), `libs/effects/light-shined.ts`
-(the cap on 8-bit frames only), postprocessing `effects/bloom.ts`
+(the cap on 8-bit frames only, by `rendering.isHdrLight`), postprocessing `effects/bloom.ts`
 (`composite`, `exposureNode`, `isEnabled`), `effects/tone-map.ts`
 (`filmic`, `exposureNode`, `desaturation`), `index.ts`, `quality.ts`
 (docs), `examples/client/src/main.ts`. New: `core/world/hdr.ts`,
@@ -266,9 +282,10 @@ response curve call, 2 lines), `shading/chunk-uniforms.ts` (`hdrLight`),
 Overlap with the sibling render branches (`agent/exp-water2`,
 `agent/exp-ao`): both touch `world/index.ts`, `chunk-material.ts`,
 `chunk-uniforms.ts`; water also `world-options.ts`; AO the example.
-`git merge-tree` of this branch with each of them (heads b25ffde3a and
-c1e3df2b1) merges without conflicts; the World wiring was moved off the
-anchors they append to (d7b9a4213). Water and AO output linear HDR into
+`git merge-tree` of this branch with each of them (heads 6414a8779 and
+e27175ad5, 8 Dec 07:16 UTC) merges without a conflict but `PR_BODY.md`
+(each branch's own); the World wiring was moved off the anchors they
+append to (d7b9a4213). Water and AO output linear HDR into
 the scene stage; nothing here tone maps or encodes before stage 4.
 
 ## Tests
