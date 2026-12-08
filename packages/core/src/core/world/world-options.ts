@@ -3,10 +3,10 @@ import { CloudsOptions } from "./clouds";
 import { LocalLightsOptions } from "./local-lights/types";
 import { MemoryPressureOptions } from "./memory-pressure";
 import type { OrderIndependentTransparencyOptions } from "./order-independent-transparency";
-import type { HdrSettingsPatch } from "./hdr";
 import type { WorldRenderEffects } from "./render-effects";
 import type { WaterSettingsInput } from "./water-settings";
 import { SkyOptions } from "./sky";
+import type { HdrSettingsPatch } from "./hdr";
 import type { VolumetricCloudsOptions } from "./volumetric-clouds";
 
 /**
@@ -363,6 +363,16 @@ export type WorldClientOptions = {
   skyOptions: Partial<SkyOptions>;
 
   /**
+   * How the world's frame starts out exposed, tone mapped, bloomed and
+   * graded (`world.rendering.hdr`, see `HdrSettings`): any part of the
+   * settings, over their defaults (`DEFAULT_HDR_SETTINGS`: an HDR frame with
+   * the eye's adaptation, the filmic curve, the bloom and a neutral grade).
+   * A host that draws an 8-bit frame passes `HDR_QUALITY_PRESETS.low` (or
+   * `{ enabled: false }`). Defaults to `{}`.
+   */
+  hdr: HdrSettingsPatch;
+
+  /**
    * The options to create the clouds. Defaults to `{}`.
    */
   cloudsOptions: Partial<CloudsOptions>;
@@ -556,16 +566,6 @@ export type WorldClientOptions = {
    * ```
    */
   water: WaterSettingsInput;
-
-  /**
-   * How the world's frame starts out exposed, tone mapped, bloomed and
-   * graded (`world.rendering.hdr`, see `HdrSettings`): any part of the
-   * settings, over their defaults (`DEFAULT_HDR_SETTINGS`: an HDR frame with
-   * the eye's adaptation, the filmic curve, the bloom and a neutral grade).
-   * A host that draws an 8-bit frame passes `HDR_QUALITY_PRESETS.low` (or
-   * `{ enabled: false }`). Defaults to `{}`.
-   */
-  hdr: HdrSettingsPatch;
 };
 
 /**
@@ -642,6 +642,7 @@ export const defaultWorldClientOptions: WorldClientOptions = {
   unpaintedFallbackColor: "#8f8a84",
   chunkLoadExponent: 8,
   skyOptions: {},
+  hdr: {},
   cloudsOptions: {},
   volumetricCloudsOptions: null,
   farTerrainDistance: 0,
@@ -679,7 +680,6 @@ export const defaultWorldClientOptions: WorldClientOptions = {
   orderIndependentTransparency: null,
   renderEffects: {},
   water: {},
-  hdr: {},
 };
 
 /**

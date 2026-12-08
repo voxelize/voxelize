@@ -247,7 +247,6 @@ import {
   DEFAULT_WORLD_RENDER_EFFECTS,
   type WorldRenderEffects,
 } from "./render-effects";
-import { WorldRendering } from "./world-rendering";
 import type { TranslucentCasterSource } from "./csm-renderer";
 import { StreamPacer } from "./stream-pacing";
 import {
@@ -371,6 +370,7 @@ import {
   isClockDriftBeyond,
 } from "./world-clock";
 import { WorldOptions, defaultWorldClientOptions } from "./world-options";
+import { WorldRendering } from "./world-rendering";
 
 export * from "./biome-tint";
 export * from "./block";
@@ -403,8 +403,6 @@ export * from "./memory-pressure";
 export * from "./order-independent-transparency";
 export * from "./pipelines";
 export * from "./render-effects";
-export * from "./hdr";
-export * from "./world-rendering";
 export * from "./lone-cube-light";
 export * from "./quad-light";
 export * from "./registry";
@@ -427,6 +425,8 @@ export * from "./water-waves";
 export * from "./fluid-waves";
 export * from "./block-light-transfer";
 export * from "./world-clock";
+export * from "./hdr";
+export * from "./world-rendering";
 export * from "./world-options";
 
 const warnedUnknownBlockIds = new Set<number>();
@@ -810,19 +810,6 @@ export class World<T = any> extends Scene implements NetIntercept {
    * Chunk rendering state (materials, uniforms).
    */
   public chunkRenderer: ChunkRenderer;
-
-  /**
-   * How this world's frame is brought to the screen: `rendering.hdr`
-   * (exposure, eye adaptation, tone map, bloom, colour grade), read every
-   * frame by the postprocessing package's `HdrEffects`. See `HdrSettings`.
-   *
-   * @example
-   * ```ts
-   * world.rendering.hdr.bloom.enabled = false;
-   * world.rendering.setHdr(VOXELIZE.HDR_QUALITY_PRESETS.low);
-   * ```
-   */
-  public rendering!: WorldRendering;
 
   /**
    * Running cost of applying mesh results on the main thread; see
@@ -1691,8 +1678,6 @@ export class World<T = any> extends Scene implements NetIntercept {
    * panes in view (`WaterDepthPass`) and then the scene.
    */
   renderFrame(renderer: Renderer, camera: Camera, target: RenderTarget | null) {
-    // The chunk light's response follows `rendering.hdr.enabled`.
-    this.rendering.syncWorld();
     // The mean texels smooth surfaces draw, once per texture write.
     if (this.meanTexelGeneration !== this.blockTextureGeneration) {
       this.refreshMeanTexels();
@@ -1702,6 +1687,8 @@ export class World<T = any> extends Scene implements NetIntercept {
     // pass: the renderer ends it, computes, and opens it again, and a pass
     // the size of the frame was stored and loaded back for nothing.
     this.gpuTerrainCulls.cullFor(renderer, camera);
+    // The chunk light's response follows `rendering.hdr.enabled`.
+    this.rendering.syncWorld();
     if (!this.orderIndependent) {
       this.waterDepth.render(renderer, camera);
       renderer.setRenderTarget(target);
@@ -4838,6 +4825,19 @@ export class World<T = any> extends Scene implements NetIntercept {
     if (chunk === undefined) return 0;
     return chunk.getSunlight(px, py, pz);
   }
+
+  /**
+   * How this world's frame is brought to the screen: `rendering.hdr`
+   * (exposure, eye adaptation, tone map, bloom, colour grade), read every
+   * frame by the postprocessing package's `HdrEffects`. See `HdrSettings`.
+   *
+   * @example
+   * ```ts
+   * world.rendering.hdr.bloom.enabled = false;
+   * world.rendering.setHdr(VOXELIZE.HDR_QUALITY_PRESETS.low);
+   * ```
+   */
+  public rendering!: WorldRendering;
 
   /**
    * The daylight that reaches a point (0..1): its voxel's sunlight over the
@@ -10355,20 +10355,6 @@ export class World<T = any> extends Scene implements NetIntercept {
     this.setRenderEffects(this.options.renderEffects ?? {});
     // The host's water on top of its preset's (Water 2.0).
     this.setWater(this.options.water ?? {});
-    // How the frame is exposed, tone mapped, bloomed and graded
-    // (`world.rendering.hdr`); its `enabled` switches the chunk light's
-    // response past white.
-    this.rendering = new WorldRendering(
-      {
-        dayFraction: () =>
-          this.time / Math.max(this.options.timePerDay ?? 1, 1e-6),
-        daylightAt: (position) => this.daylightAt(position),
-        setHdrLight: (isOn) => {
-          this.chunkRenderer.uniforms.hdrLight.value = isOn ? 1 : 0;
-        },
-      },
-      this.options.hdr ?? {},
-    );
 
     const chunkUniforms = this.chunkRenderer.uniforms;
     for (const [key, value] of Object.entries(
@@ -10387,6 +10373,21 @@ export class World<T = any> extends Scene implements NetIntercept {
     // to each material with `fog` on).
     (this as unknown as { fogNode: unknown }).fogNode = worldFogNode(
       this.skyFogInputsOf(chunkUniforms),
+    );
+
+    // How the frame is exposed, tone mapped, bloomed and graded
+    // (`world.rendering.hdr`); its `enabled` switches the chunk light's
+    // response past white.
+    this.rendering = new WorldRendering(
+      {
+        dayFraction: () =>
+          this.time / Math.max(this.options.timePerDay ?? 1, 1e-6),
+        daylightAt: (position) => this.daylightAt(position),
+        setHdrLight: (isOn) => {
+          this.chunkRenderer.uniforms.hdrLight.value = isOn ? 1 : 0;
+        },
+      },
+      this.options.hdr ?? {},
     );
 
     // One set of glow uniforms for the dome and every fogged surface.
