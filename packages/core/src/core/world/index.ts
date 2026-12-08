@@ -1148,9 +1148,13 @@ export class World<T = any> extends Scene implements NetIntercept {
     });
     return this.waterRipplesState;
   }
-  /** Water 2.0's settings in force (`setWater`). */
+  /**
+   * Water 2.0's settings in force (`setWater`): the default render effects'
+   * water (the classic water, `low`: a world at its defaults turns nothing
+   * new on) until the host picks a quality or tunes a section.
+   */
   private waterSettingsState: WaterSettings = resolveWaterSettings(
-    DEFAULT_WATER_SETTINGS,
+    DEFAULT_WORLD_RENDER_EFFECTS.water ?? DEFAULT_WATER_SETTINGS,
     null,
   );
   /** Each see-through material's translucent-caster fork, made on first cast. */
@@ -2862,8 +2866,9 @@ export class World<T = any> extends Scene implements NetIntercept {
     this.sceneDepthCopy.dispose();
     this.waterDepth.dispose();
     this.refractionCapture.dispose();
-    // The wave tile (`waterNormalMap`) is the page's one shared texture
-    // (`getWaterWaveTexture`): the next world reads it too, so it stays.
+    // This world's copy of the wave tile (`createWaterWaveTexture`; the
+    // bake's bytes stay with the page for the next world).
+    this.chunkRenderer.uniforms.waterNormalMap.value?.dispose();
     this.sky.dispose();
 
     this.stopStatsSync?.();

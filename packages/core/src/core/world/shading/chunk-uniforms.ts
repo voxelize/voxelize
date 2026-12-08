@@ -18,7 +18,7 @@ import {
   type SurfaceWeatherUniforms,
 } from "../surface-weather";
 import { WATER_OPTICS } from "../water-optics";
-import { getWaterWaveTexture } from "../water-waves";
+import { createWaterWaveTexture } from "../water-waves";
 
 import { textureSlot, uniformArray, worldUniform } from "./uniforms";
 import { createWaterModelUniforms } from "./water-model-uniforms";
@@ -202,7 +202,7 @@ export function createChunkUniforms() {
     // The shared wave field's tile (`water-waves.ts`): baked once a page
     // (about 30 ms of CPU, in the load phase), read by the vertex swell, the
     // surface normal and the caustics alike.
-    waterNormalMap: textureSlot("color", getWaterWaveTexture()),
+    waterNormalMap: textureSlot("color", createWaterWaveTexture()),
     cameraSubmersion: worldUniform(0),
     cameraWaterPlaneY: worldUniform(0),
     underwaterAmbient: worldUniform(new Color(0, 0, 0)),

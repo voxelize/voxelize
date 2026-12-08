@@ -17,13 +17,14 @@ It needs no configuration. Every effect is a typed, documented setting you can s
 ```ts title="Zero config, then one line per change"
 import * as VOXELIZE from "@voxelize/core";
 
-// The default water: the whole model, no extra pass.
-const world = new VOXELIZE.World();
+// A world at its defaults turns nothing new on: the classic water.
+const plain = new VOXELIZE.World();
 
-// Or start from a quality preset (the water half of WORLD_QUALITY_PRESETS):
-const fancy = new VOXELIZE.World({
-  renderEffects: VOXELIZE.WORLD_QUALITY_PRESETS.high, // adds foam
+// A quality preset switches the model on (the water half of WORLD_QUALITY_PRESETS):
+const world = new VOXELIZE.World({
+  renderEffects: VOXELIZE.WORLD_QUALITY_PRESETS.medium, // the whole model, no extra pass
 });
+plain.setWater(VOXELIZE.DEFAULT_WATER_SETTINGS); // or the water alone, in one line
 
 // Tune or switch an effect at any time; the rest keeps its value.
 world.setWater({ caustics: { strength: 1.4 } });
@@ -34,7 +35,7 @@ world.setWater(VOXELIZE.WATER_QUALITY_PRESETS.low); // the classic water
 console.log(world.water.waterline.enabled); // read the settings in force
 ```
 
-| Setting | What it does | Default |
+| Setting | What it does | `medium` (`DEFAULT_WATER_SETTINGS`) |
 | --- | --- | --- |
 | `waves.amplitude` (0..3) | Height of every wave layer, and with it every slope the views read and the caustics it focuses. 0 is a mirror. | 1 |
 | `waves.speed` (0..4) | How fast the waves drift. | 1 |
@@ -53,7 +54,7 @@ console.log(world.water.waterline.enabled); // read the settings in force
 | `falls.enabled` | Falling water and water running to a drop as one moving, aerated sheet: streaks of the wave field running down, whitewater growing as it falls, see-through between. | true |
 | `falls.foam` (0..2) | Scales how much of it turns to whitewater. | 1 |
 
-`WATER_QUALITY_PRESETS` (`low`, `medium`, `high`, `ultra`) are also carried by `WORLD_QUALITY_PRESETS`, so one quality setting switches the world's effects and its water together. `low` is the water as the engine drew it before this model, with its refraction fixed and falling water drawn as the moving sheet (`falls` costs two texture reads on falling faces only); `medium` is the default.
+`WATER_QUALITY_PRESETS` (`low`, `medium`, `high`, `ultra`) are also carried by `WORLD_QUALITY_PRESETS`, so one quality setting switches the world's effects and its water together. `low` is the water as the engine drew it before this model, with its refraction fixed and falling water drawn as the moving sheet (`falls` costs two texture reads on falling faces only); a world starts with it, as with every new effect. `medium` (`DEFAULT_WATER_SETTINGS`, the column above) is the whole model at no extra pass; `high` adds foam.
 
 Every switch is a uniform the water shading branches on: changing a setting rebuilds no program and takes effect from the next frame. All of it is client-side looks; the server's water, light and gameplay are unchanged.
 
@@ -67,7 +68,7 @@ world.addWaterRipple({ x: body.position.x, z: body.position.z, strength: 0.06 })
 
 ## Floating things and the camera
 
-`World.getWaterSurfaceLift(x, z)` is how far the drawn surface is lifted off its rest height there right now (the swell and the live rings): a boat, a float or a camera that rides it stays on the surface the player sees. `World.cameraWaterSurface` is the surface's height at the camera, measured each frame by `updateWaterOptics` (pass the camera as its third argument so the waterline's edge is one pixel wide).
+`World.getWaterSurfaceLift(x, z)` is how far the drawn surface is lifted off its rest height there right now (the swell and the live rings): a hull, a float or a camera that rides it stays on the surface the player sees. `World.cameraWaterSurface` is the surface's height at the camera, measured each frame by `updateWaterOptics` (pass the camera as its third argument so the waterline's edge is one pixel wide).
 
 ## How each view reads the model
 

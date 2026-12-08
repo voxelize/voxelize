@@ -116,10 +116,12 @@ caustics) and its height (the camera, the waterline).
   column; streaks turn white by it; between them the water's own body,
   see-through. Water running to a drop (rapids) shares the whitewater.
 
-## The API (engine-friendly, zero config)
+## The API (engine-friendly, zero config, opt-in)
 
 ```ts
-const world = new VOXELIZE.World(); // the default water: the whole model, no extra pass
+const world = new VOXELIZE.World({
+  renderEffects: VOXELIZE.WORLD_QUALITY_PRESETS.medium, // the whole model, no extra pass
+}); // a bare World keeps the classic water: new effects start off
 world.setWater({ caustics: { strength: 1.4 } });
 world.setWater({ foam: { enabled: true } });
 world.setWater(VOXELIZE.WATER_QUALITY_PRESETS.low); // the classic water
@@ -149,7 +151,7 @@ grade run after it).
 
 ## Presets
 
-| setting | low | medium (default) | high / ultra |
+| setting | low (a bare World) | medium (`DEFAULT_WATER_SETTINGS`) | high / ultra |
 | --- | --- | --- | --- |
 | shared wave field (vertex swell, normal) | on | on | on |
 | refraction: physical shift + foreground rejection | on | on | on |

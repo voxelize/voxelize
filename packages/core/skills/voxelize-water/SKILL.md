@@ -23,7 +23,11 @@ Every view of the water reads one wave field (a baked tile laid at three world s
 ```ts
 import * as VOXELIZE from "@voxelize/core";
 
-const world = new VOXELIZE.World(); // the default water: the whole model, no extra pass
+const world = new VOXELIZE.World({
+  renderEffects: VOXELIZE.WORLD_QUALITY_PRESETS.medium, // the whole model, no extra pass
+});
+// A bare `new VOXELIZE.World()` keeps the classic water (new effects start off);
+// world.setWater(VOXELIZE.DEFAULT_WATER_SETTINGS) turns the model on alone.
 
 world.setWater({ caustics: { strength: 1.4 } });
 world.setWater({ foam: { enabled: true } }); // on in the high preset
@@ -45,7 +49,7 @@ world.updateWaterOptics(eye, deltaSeconds, camera);
 // A body fell in: a ring that bends the reflections, caustics and Snell window.
 world.addWaterRipple({ x: body.position.x, z: body.position.z, strength: 0.06 });
 
-// Ride the drawn surface (a float, a boat, a camera bob).
+// Ride the drawn surface (a float, a hull, a camera bob).
 const lift = world.getWaterSurfaceLift(x, z);
 const surfaceAtEye = world.cameraWaterSurface; // null away from water
 ```

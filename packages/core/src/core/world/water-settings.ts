@@ -1,13 +1,17 @@
 /**
  * Water 2.0's settings: one typed object for every water effect, each a
  * view of the same water model (the shared wave field in `water-waves.ts`,
- * the optics in `water-optics.ts`). A world works with none of it set
- * ({@link DEFAULT_WATER_SETTINGS}); a developer switches or tunes one
- * effect in a line:
+ * the optics in `water-optics.ts`). A world works with none of it set: it
+ * starts with its render effects' water, the classic water of the `low`
+ * quality (a world at its defaults turns nothing new on); a quality preset
+ * or one line switches the model on, and one line tunes an effect:
  *
  * @example
  * ```ts
- * const world = new VOXELIZE.World({ water: { foam: { enabled: true } } });
+ * const world = new VOXELIZE.World({
+ *   renderEffects: VOXELIZE.WORLD_QUALITY_PRESETS.medium, // the whole model
+ * });
+ * world.setWater(VOXELIZE.DEFAULT_WATER_SETTINGS); // or the water alone
  * world.setWater({ caustics: { strength: 1.5 } });
  * world.setWater(VOXELIZE.WATER_QUALITY_PRESETS.low); // the classic water
  * world.addWaterRipple({ x: 10.5, z: -3.5, strength: 0.06 });
@@ -142,9 +146,11 @@ export type WaterSettingsInput = {
 };
 
 /**
- * What a world draws with no water settings: the whole model with every
- * effect that costs no extra pass (caustics, ripples, the underside mirror,
- * the waterline); foam is left to the `high` preset.
+ * The water model's own defaults (the `medium` preset): every effect that
+ * costs no extra pass (caustics, ripples, the underside mirror, the
+ * waterline, the falling sheet); foam is left to the `high` preset. A world
+ * starts with the classic water (`low`, like every new effect) until a
+ * quality preset or `setWater` turns these on.
  */
 export const DEFAULT_WATER_SETTINGS: Readonly<WaterSettings> = Object.freeze({
   waves: Object.freeze({ amplitude: 1, speed: 1 }),

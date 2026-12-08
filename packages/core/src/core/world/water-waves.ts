@@ -252,11 +252,11 @@ export function getWaterWaveBake(): WaterWaveBake {
 }
 
 /**
- * The GPU copy of the shared tile, made once a page: every water material,
- * the vertex swell and the caustics read this one texture.
+ * A GPU copy of the shared tile (the bytes are the page's one bake): a
+ * world makes its own for its water materials, the vertex swell and the
+ * caustics, and frees it with itself (`World.dispose`).
  */
-export function getWaterWaveTexture(): DataTexture {
-  if (bakedTexture) return bakedTexture;
+export function createWaterWaveTexture(): DataTexture {
   const bake = getWaterWaveBake();
   const texture = new DataTexture(
     bake.data,
@@ -275,8 +275,17 @@ export function getWaterWaveTexture(): DataTexture {
   texture.anisotropy = WATER_WAVES.texture.anisotropy;
   texture.name = "water-waves";
   texture.needsUpdate = true;
-  bakedTexture = texture;
   return texture;
+}
+
+/**
+ * The page's own copy of the tile, made on first use, for nodes built
+ * without a world's map (`waveHeightNode` and friends called alone). A
+ * world's materials read the world's copy (`createWaterWaveTexture`).
+ */
+export function getWaterWaveTexture(): DataTexture {
+  if (!bakedTexture) bakedTexture = createWaterWaveTexture();
+  return bakedTexture;
 }
 
 /**

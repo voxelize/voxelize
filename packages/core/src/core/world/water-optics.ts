@@ -866,7 +866,7 @@ export function underwaterInScatterScale(dirY: number): number {
  * the abyss is bluer than the water around the eye. It is the colour deep
  * water shows from above (`deepSurfaceScatterScale` through the column)
  * before the surface's transmission (1 - F) / n^2 takes its share, so the
- * fog a diver looks down into and the sea seen from a boat are one colour.
+ * fog a diver looks down into and the sea seen from above are one colour.
  */
 export function underwaterAbyssTint(): WaterChannelCoefficients {
   const W = WATER_OPTICS;
