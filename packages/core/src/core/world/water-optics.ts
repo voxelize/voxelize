@@ -672,8 +672,12 @@ export const WATER_OPTICS = Object.freeze({
    * second, so it reads as streaks of water pouring; air taken in grows with
    * how far the water has fallen below its column's top
    * (`aerationBase + aerationGain * fallen / aerateBlocks`), turning the
-   * streaks to whitewater toward the foot. Between the streaks the sheet is
-   * the water's own tinted body, see-through at `clearAlpha`.
+   * streaks to whitewater toward the foot. Water dropping down a steep fold
+   * (a cascade's step, a chute: the surface tilted between `foldTilt[0]` and
+   * `foldTilt[1]` of up, eased out toward level by `foldTilt[2..3]`) is
+   * churned from the first step, whatever the height of its own short
+   * column: it takes at least `foldAeration`. Between the streaks the sheet
+   * is the water's own tinted body, see-through at `clearAlpha`.
    */
   falls: Object.freeze({
     speed: 3.2,
@@ -683,6 +687,8 @@ export const WATER_OPTICS = Object.freeze({
     aerateBlocks: 6,
     aerationBase: 0.22,
     aerationGain: 0.62,
+    foldAeration: 0.58,
+    foldTilt: [0.05, 0.3, 0.97, 0.75] as const,
     whiteSoftness: 0.5,
     clearAlpha: 0.72,
     /** Rapids: water flowing toward a drop takes this share of the falling sheet's whitewater. */

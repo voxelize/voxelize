@@ -1240,8 +1240,18 @@ export function waterSurface(deps: WaterSurfaceDeps) {
         0,
         1,
       );
+      // A steep fold (a cascade's step) is churned from the first step: its
+      // own column is short, so the height fallen in it says too little
+      // (cascades read as dark clear wedges, the folds layered blue on
+      // blue). A wall (a fall's face) and level water keep the ramp.
+      const fold = smoothstep(F.foldTilt[0], F.foldTilt[1], normal.y).mul(
+        smoothstep(F.foldTilt[2], F.foldTilt[3], normal.y),
+      );
       const aeration = clamp(
-        fallen.mul(F.aerationGain).add(F.aerationBase),
+        max(
+          fallen.mul(F.aerationGain).add(F.aerationBase),
+          fold.mul(F.foldAeration),
+        ),
         0,
         1,
       ).mul(c.waterFalls.y);
