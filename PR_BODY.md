@@ -276,7 +276,7 @@ bilinear tap per wave layer.
   keeps the falls), `water-spill.test.ts` (the falling body's corner shade),
   `water-optics.test.ts` (clear shallows), `render-effects.test.ts`,
   `agent-skills.test.ts` (the new skill names only exported APIs).
-- The consumer's engine-boundary gate (Town's `check:engine-boundary` over
+- The consumer's engine-boundary gate (`check:engine-boundary`, run over
   this tree): clean.
 - `cargo test -p voxelize-mesher`: 154 passed, 0 failed, 4 ignored. No Rust
   changed (no `.rs`, `Cargo.toml` or `Cargo.lock`): the mesher and the
