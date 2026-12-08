@@ -354,4 +354,5 @@ did not exist or assert values the old code got wrong).
 ## Follow-ups (known, not done here)
 
 - The example (`examples/client`) builds and type-checks, but was not run
-  in a browser here (it needs the example server).
+  in a browser here: its server binds port 4000 on every interface, which
+  the agent host forbids (loopback, ports 5100-5999 only).
