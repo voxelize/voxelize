@@ -1154,8 +1154,8 @@ export class World<T = any> extends Scene implements NetIntercept {
    * new on) until the host picks a quality or tunes a section.
    */
   private waterSettingsState: WaterSettings = resolveWaterSettings(
-    DEFAULT_WORLD_RENDER_EFFECTS.water ?? DEFAULT_WATER_SETTINGS,
-    null,
+    DEFAULT_WATER_SETTINGS,
+    DEFAULT_WORLD_RENDER_EFFECTS.water ?? null,
   );
   /** Each see-through material's translucent-caster fork, made on first cast. */
   private readonly transmittanceForks = new WeakMap<Material, Material>();
