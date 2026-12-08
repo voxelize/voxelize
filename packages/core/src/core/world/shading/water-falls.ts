@@ -15,18 +15,22 @@ export const FALLS_ART = Object.freeze({
   /** Texels per block, the block art's own grid. */
   texels: 16,
   /** A column's dashes are `dashMin .. dashMin + dashSpread - 1` texels long. */
-  dashMin: 2,
-  dashSpread: 5,
+  dashMin: 3,
+  dashSpread: 6,
   /** Dashes below this hash are the deep tone: the water's shadowed body. */
-  deepBelow: 0.22,
-  /** How much of the tone range air can whiten (a fully aerated foot). */
-  foamShare: 0.85,
+  deepBelow: 0.3,
+  /**
+   * How much of the tone range air can whiten (a fully aerated foot). The
+   * sheet takes the air squared, so a lip stays blue water with a few white
+   * streaks and white water gathers toward the foot.
+   */
+  foamShare: 0.45,
   /** The light tone sits just under the white: a band of this width. */
-  lightBand: 0.2,
+  lightBand: 0.16,
   /** The tones, as shares of the body colour / of the way to white. */
-  deepShade: 0.74,
-  bodyShade: 1.04,
-  lightMix: 0.45,
+  deepShade: 0.8,
+  bodyShade: 1,
+  lightMix: 0.38,
   /** Opacity of each tone, deep to white. */
   alpha: Object.freeze([0.6, 0.7, 0.88, 0.97] as const),
   /**
@@ -89,7 +93,7 @@ export const fallToneNode = /*@__PURE__*/ Fn(
     const dash = floor(columnHash.mul(A.dashSpread)).add(A.dashMin);
     const row = floor(along.mul(A.texels)).add(floor(columnHash.mul(61)));
     const h = hash21Node(vec2(column, floor(row.div(dash))));
-    const whiteFrom = float(1).sub(aeration.mul(A.foamShare));
+    const whiteFrom = float(1).sub(aeration.mul(aeration).mul(A.foamShare));
     return step(A.deepBelow, h)
       .add(step(whiteFrom.sub(A.lightBand), h))
       .add(step(whiteFrom, h));
@@ -104,7 +108,7 @@ export function fallTone(across: number, along: number, aeration: number): numbe
   const dash = Math.floor(columnHash * A.dashSpread) + A.dashMin;
   const row = Math.floor(along * A.texels) + Math.floor(columnHash * 61);
   const h = hash21(column, Math.floor(row / dash));
-  const whiteFrom = 1 - aeration * A.foamShare;
+  const whiteFrom = 1 - aeration * aeration * A.foamShare;
   return (
     (h >= A.deepBelow ? 1 : 0) +
     (h >= whiteFrom - A.lightBand ? 1 : 0) +
