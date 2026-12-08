@@ -200,17 +200,19 @@ windows of the page's own frame intervals, world C 300 s: its frames take ~27 s 
 | preset | world | base median / p95 ms | branch median / p95 ms | median change | base GPU-process s/frame | branch GPU-process s/frame |
 | --- | --- | --- | --- | --- | --- | --- |
 | high | world B (arrival) | 7533 / 7833 | 6833 / 7550 | -9% | 93.9 | 75.8 |
-| high | world A (golden hour) | 8291 / 9266 | - | - | 106.7 | - |
+| high | world A (golden hour) | 8291 / 9266 | 9100 / 9824 | +10% | 106.7 | 93.2 |
 | high | world C (arrival) | 24382 / 28732 | 27032 / 28399 | +11% | 340.4 | 372.2 |
 | medium | world B (arrival) | 7850 / 8366 | 8266 / 8516 | +5% | 97.4 | 105.6 |
 | medium | world A (golden hour) | 10000 / 10275 | 9025 / 9333 | -10% | 99.1 | 97.5 |
 | low | world B (arrival) | 7750 / 8183 | 6933 / 7016 | -11% | 99.0 | 93.2 |
 | low | world A (golden hour) | 9841 / 10475 | 9891 / 10441 | +1% | 111.1 | 113.1 |
 
-Medians move between -10% and +11% from the base's, p95s far less, and the host's load moves
-as much between windows (identical windows on one build differ by up to 10% here); the largest,
-world C at High +11% on the median (p95 -1%), ran at load 45 against the base's 35-45. No cost
-separates from this host's noise; a quiet machine is where a few percent would show.
+Medians move between -11% and +11% from the base's, p95s less, and the host's load moves as
+much between windows (identical windows on one build differ by up to 10% here). The two largest are
+both at High and ran at a higher host load than the base's windows: world A +10% (load 52 against
+33-38, while the GPU process's CPU per frame fell 13%) and world C +11% on the median, p95 -1% (load
+45 against 35-45). No cost separates from this host's noise; a quiet machine is where a few percent
+would show.
 
 **Each stage on and off in one page (branch, High, same pose; ABBA, 3
 frames a window, medians and p95 over 6 frames each):**
