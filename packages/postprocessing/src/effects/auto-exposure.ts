@@ -425,4 +425,3 @@ export class AutoExposureEffect extends Effect {
     this.kernels?.reduce.dispose();
   }
 }
-

@@ -295,4 +295,3 @@ export class HdrEffects {
     this.source.bindFrame?.(null, this);
   }
 }
-
