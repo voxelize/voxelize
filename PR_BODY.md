@@ -312,3 +312,17 @@ did not exist or assert values the old code got wrong).
   the merged pass build and run; the GPU meter's state read back matches
   the CPU twin's arithmetic (metered 0.177, adapted 0.161, +0.11 stops at
   golden hour).
+
+## Follow-ups (known, not done here)
+
+- **The dead band's resting point depends on the path.** Metered changes
+  inside `deadband` move nothing, so after a real change of light the eye
+  stops at the band's edge on the side it came from: the same pose can
+  settle up to `deadband x strength` (about 0.1 stop) either side of the
+  target (seen in a consumer game: one pose at +0.46 settled from brighter,
+  +0.66 settled from darker). A second, tighter threshold once moving
+  (start past the band, stop within a fifth of it) would land within
+  ~0.03 stop and keep the no-pumping behaviour; it touches the reduce
+  kernel and `adaptStep` (CPU twin) and their tests.
+- The example (`examples/client`) builds and type-checks, but was not run
+  in a browser here (it needs the example server).
