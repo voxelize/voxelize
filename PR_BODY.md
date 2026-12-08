@@ -233,6 +233,14 @@ grade run after it).
   and below) and the falls' streaks at texel centres (root cause of the
   photoreal look the owner rejected: the consumer drew its Medium and High
   water with the smooth variant; it now draws the stepped one everywhere).
+- 8fbf72392 the stepped surface shaded from each texel's centre: the view
+  that sets the Fresnel, the reflected direction (sky and frame), the Snell
+  window and the highlights is the texel's, and the frame's reflection is
+  marched from the texel's centre (root cause of the soft white blobs and
+  stretched bands that 9c09d3614 left at grazing angles: every pixel still
+  looked along its own ray, so reflected clouds and shores stayed smooth
+  inside each texel). The geometry behind the surface keeps each pixel's
+  ray. Docs and skill (294db1272) name the stepped default.
 
 ## Perf
 
