@@ -640,6 +640,13 @@ export const WATER_OPTICS = Object.freeze({
    */
   spillAlpha: 0.9,
   spillBody: 1,
+  /**
+   * The falling body's light (`waterBodyLightNode`): sunlight scattered
+   * through the aerated volume (`scattered`, the same on every face) and a
+   * gentle lean toward the sun (`directional`, times N.L), so its sunlit
+   * side is brighter without any two faces meeting at a step.
+   */
+  spillVolumeLight: Object.freeze({ scattered: 0.5, directional: 0.15 }),
   spillSlope: [0.3, 0.5, 0.95, 0.995] as const,
 
   /**

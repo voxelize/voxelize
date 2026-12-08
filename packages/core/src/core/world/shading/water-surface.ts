@@ -160,6 +160,54 @@ export const waterLightNormalNode = /*@__PURE__*/ Fn(
 );
 
 /**
+ * How the falling body of water takes the light, against the surface model
+ * every face takes: (sun share, sky weight, face shade). Water running over
+ * an edge (`spill`, `waterSpillNode`) is one moving, aerated volume: light
+ * enters it wherever it reaches it and scatters through it, so it is lit as
+ * one mass, not as the block facets the mesher cuts it into. Every one of
+ * its faces takes one face shade (the sides' mean) and the sky as a side,
+ * and its sun is mostly the scattered share (`WATER_OPTICS.spillVolumeLight`),
+ * with only a gentle wrapped lean toward the sun. Lit as facets, a fold of a
+ * stepped stream facing -z beside a wall facing -x took face shade 0.85
+ * against 0.7 and another sun: a lighter triangle on every corner where a
+ * fold faces another axis than the wall beside it, read as a face missing.
+ * A level surface, a window and anything seen from under the water
+ * (`spill` 0) keep the surface model.
+ */
+export const waterBodyLightNode = /*@__PURE__*/ Fn(
+  ([rawNdotL, surfaceNdotL, skyward, surfaceShade, sideShade, spill]: [
+    FloatNode,
+    FloatNode,
+    FloatNode,
+    FloatNode,
+    FloatNode,
+    FloatNode,
+  ]) => {
+    const body = rawNdotL
+      .mul(W.spillVolumeLight.directional)
+      .add(W.spillVolumeLight.scattered);
+    return vec3(
+      mix(surfaceNdotL, body, spill),
+      mix(skyward, 0.5, spill),
+      mix(surfaceShade, sideShade, spill),
+    );
+  },
+  {
+    rawNdotL: "float",
+    surfaceNdotL: "float",
+    skyward: "float",
+    surfaceShade: "float",
+    sideShade: "float",
+    spill: "float",
+    return: "vec3",
+  },
+);
+
+/** How far a face is a side, as the water shading weighs it (`sideFace`). */
+export const waterSideFaceOf = (normal: Vec3Node): FloatNode =>
+  smoothstep(0.45, 0.9, max(abs(normal.x), abs(normal.z))) as FloatNode;
+
+/**
  * How much a water face is water running over an edge, 0..1 (see
  * `WATER_OPTICS.spillAlpha`): a wall in the air (`sideFace`, not a tank
  * window `isPane`) or a surface sloping down to a lower level (normal y

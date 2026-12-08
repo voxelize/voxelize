@@ -3,7 +3,11 @@ import { describe, expect, it } from "vitest";
 
 import { WATER_OPTICS } from "../water-optics";
 
-import { waterLightNormalNode, waterSpillNode } from "./water-surface";
+import {
+  waterBodyLightNode,
+  waterLightNormalNode,
+  waterSpillNode,
+} from "./water-surface";
 
 type V = number[];
 
@@ -268,5 +272,74 @@ describe("the light a fluid face takes", () => {
       weight,
       5,
     );
+  });
+});
+
+describe("the falling body of water is lit as one volume", () => {
+  type BodyInputs = {
+    rawNdotL: number;
+    surfaceNdotL: number;
+    skyward: number;
+    surfaceShade: number;
+    sideShade: number;
+    spill: number;
+  };
+  const bodyOf = generated<BodyInputs>(waterBodyLightNode);
+  // The engine's per-axis face shades (x = +-X, y = +-Z).
+  const SHADE_X = 0.7;
+  const SHADE_Z = 0.85;
+  const sideShade = (SHADE_X + SHADE_Z) / 2;
+  const sun = unit(-0.6, 0.7, -0.2);
+  const faceLight = (normal: [number, number, number], spill: number) => {
+    const raw = normal[0] * sun[0] + normal[1] * sun[1] + normal[2] * sun[2];
+    const [ndotl, , shade] = bodyOf({
+      rawNdotL: raw,
+      surfaceNdotL: Math.max(raw * 0.85 + 0.15, 0),
+      skyward: normal[1] * 0.5 + 0.5,
+      surfaceShade: Math.abs(normal[0]) > Math.abs(normal[2]) ? SHADE_X : SHADE_Z,
+      sideShade,
+      spill,
+    });
+    return { light: ndotl * shade, shade };
+  };
+
+  it("meets itself at a corner without a step: a fold facing -z beside a wall facing -x", () => {
+    // The residual of the falls review: where a fold of a stepped stream
+    // faces another axis than the wall beside it, the two took face shades
+    // 0.85 and 0.7 and their own suns, a lighter triangle on the corner.
+    const fold = [0, 0, -1] as [number, number, number];
+    const wall = [-1, 0, 0] as [number, number, number];
+    const before = Math.abs(
+      faceLight(fold, 0).light / faceLight(wall, 0).light - 1,
+    );
+    const after = Math.abs(
+      faceLight(fold, 1).light / faceLight(wall, 1).light - 1,
+    );
+    // A low sun straight at the wall and 70 degrees off the fold: 42% before,
+    // under 11% after (only the gentle lean toward the sun differs).
+    expect(before).toBeGreaterThan(0.3);
+    expect(after).toBeLessThan(0.11);
+    expect(faceLight(fold, 1).shade).toBeCloseTo(faceLight(wall, 1).shade, 6);
+  });
+
+  it("keeps its sunlit side brighter, and leaves a level surface as it was", () => {
+    const sunward = unit(-1, 0, 0);
+    const away = unit(1, 0, 0);
+    expect(faceLight(sunward, 1).light).toBeGreaterThan(
+      faceLight(away, 1).light,
+    );
+    const level = [0, 1, 0] as [number, number, number];
+    const raw = level[1] * sun[1];
+    const [ndotl, skyward, shade] = bodyOf({
+      rawNdotL: raw,
+      surfaceNdotL: Math.max(raw * 0.85 + 0.15, 0),
+      skyward: 1,
+      surfaceShade: 1,
+      sideShade,
+      spill: 0,
+    });
+    expect(ndotl).toBeCloseTo(Math.max(raw * 0.85 + 0.15, 0), 6);
+    expect(skyward).toBe(1);
+    expect(shade).toBe(1);
   });
 });

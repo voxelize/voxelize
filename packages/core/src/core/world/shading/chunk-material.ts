@@ -133,7 +133,13 @@ import {
   waveCurvatureNode,
   type WaveMapNode,
 } from "../water-waves";
-import { waterLightNormalNode, waterSurface } from "./water-surface";
+import {
+  waterBodyLightNode,
+  waterLightNormalNode,
+  waterSideFaceOf,
+  waterSpillNode,
+  waterSurface,
+} from "./water-surface";
 
 /**
  * How a chunk material draws:
@@ -1393,9 +1399,32 @@ export class ChunkMaterial extends NodeMaterial {
 
     const rawNdotL = dot(normal, l.sunDirection);
     const surfaceNdotL = max(rawNdotL.mul(0.85).add(0.15), 0);
+    // Water running over an edge is lit as one volume, not as the facets
+    // the mesher cuts it into (`waterBodyLightNode`): its share 0..1.
+    const fluidSpill =
+      kind === "fluid"
+        ? waterSpillNode(
+            v.worldNormal.y,
+            waterSideFaceOf(v.worldNormal),
+            v.isFluidPane,
+            c.cameraSubmersion,
+          ).toVar("fluidSpill")
+        : null;
+    const fluidSideShade = c.faceShades.x.add(c.faceShades.y).mul(0.5);
+    const fluidBodyLight = (skyward: FloatNode, surfaceShade: FloatNode) =>
+      waterBodyLightNode(
+        rawNdotL,
+        surfaceNdotL,
+        skyward,
+        surfaceShade,
+        fluidSideShade,
+        fluidSpill ?? float(0),
+      );
     const ndotl = isSolidLit
       ? select(isSolidLit, max(rawNdotL.mul(0.5).add(0.5), 0), surfaceNdotL)
-      : surfaceNdotL;
+      : fluidSpill
+        ? fluidBodyLight(float(0.5), float(1)).x
+        : surfaceNdotL;
     // What see-through casters between the face and the sun let through: a
     // stained pane's hue on the floor below it (1, and nothing read, while
     // the translucent layer is off).
@@ -1626,7 +1655,9 @@ export class ChunkMaterial extends NodeMaterial {
     const ambientOcclusion = mix(0.72, 1, shadow);
     const tunnelDarkening = mix(ambientFloor, 1, sunVisibility);
     // The sky's share by how far a face looks up; a solid's, a side's.
-    const skyward = normal.y.mul(0.5).add(0.5);
+    const skyward = fluidSpill
+      ? fluidBodyLight(normal.y.mul(0.5).add(0.5), float(1)).y
+      : normal.y.mul(0.5).add(0.5);
     const skyAmbient = mix(
       l.ambientColor.mul(0.4),
       l.ambientColor,
@@ -1668,7 +1699,9 @@ export class ChunkMaterial extends NodeMaterial {
     // cube's faces apart, and a solid's faces are one mass.
     const faceShade = isSolidLit
       ? select(isSolidLit, float(1), surfaceShade)
-      : surfaceShade;
+      : fluidSpill
+        ? fluidBodyLight(float(0.5), surfaceShade).z
+        : surfaceShade;
 
     const sunTotal = skyAmbient
       .mul(ambientOcclusion)
