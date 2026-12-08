@@ -211,6 +211,54 @@ grade run after it).
   by the height fallen in a fold's own short column, so the folds drew as
   clear blue body layered blue on blue).
 
+## Commits after the review round (falls, ownership, types)
+
+- df93c0678 short falling walls churn white, a thinner clear sheet (root
+  cause of the dark wedges left on a stepped stream: they are short walls,
+  a column's side over a lower neighbour, whose air was measured only by
+  the height fallen below their column's top from 0.22; they drew as clear
+  body at 0.72 alpha and layered blue on blue).
+- 276a3c76e rapids only where the surface tilts toward a drop (root cause
+  of a blue film on a thin spreading sheet: every flowing surface took the
+  falling sheet's look by its flow alone).
+- 5a23111fc the falling sheet at every quality, `low` included.
+- 83f43665c a world owns its copy of the wave tile and frees it; a bare
+  World keeps the classic water (its render effects' `low`): a world at its
+  defaults turns nothing new on.
+- dc64a74c5 the bare world's water resolves the render effects' partial
+  water (declaration build).
+
+## Perf
+
+Measured in the consumer game on a GPU-less host (software WebGPU, 5-10 s
+a frame, the host's load moving frame times by 5-10% on its own): one page,
+one pose, the sections toggled live with `world.setWater`, runs bracketed
+by the same configuration at both ends.
+
+| pose | classic (all off) | each section alone | all (`high`) | classic again |
+| --- | --- | --- | --- | --- |
+| over the sea, from above (median / p95 ms) | 9731 / 10323 | 8904..9524 / 9777..10792 | 9692 / 10941 | 9277 / 9899 |
+| 4 blocks down, looking up | 5482 / 5938 | underside 5946 / 7072 | 6316 / 6745 | 5740 / 6458 |
+
+From above no section costs anything measurable above the noise; from
+below looking up, the underside mirror's march costs about 4-8% of a
+software frame and the whole model about 10-15%. `low` has the march off.
+
 ## Tests
 
-(filled at the ship head)
+- `packages/core` vitest: 169 files, 1537 tests passed (the first full run
+  caught `world-dispose` and `render-effects-world`; both fixed in
+  83f43665c with their root causes in the commit).
+- `packages/core` build (compile + `tsc` declarations): clean.
+- Water tests (fail-without-fix where practical): `water-model.test.ts`
+  (one-surface gradient, ripple slope/curvature and the adopted uniform
+  array, caustic focus and refraction offset on the CPU and in the WGSL,
+  the rock-shimmer cases, the waterline split and its build outside a
+  shader function), `water-settings.test.ts` (clamping, presets, `low`
+  keeps the falls), `water-spill.test.ts` (the falling body's corner shade),
+  `water-optics.test.ts` (clear shallows), `render-effects.test.ts`,
+  `agent-skills.test.ts` (the new skill names only exported APIs).
+- The consumer's engine-boundary gate (Town's `check:engine-boundary` over
+  this tree): clean.
+- No Rust changed (no `.rs`, `Cargo.toml` or `Cargo.lock`): the mesher and
+  the server crates are byte-identical to main; `cargo test` was not run.
