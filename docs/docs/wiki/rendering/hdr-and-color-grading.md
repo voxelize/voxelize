@@ -170,7 +170,7 @@ world.rendering.hdr.grade = {
 };
 ```
 
-The eye's darkness is the daylight at the camera (its voxel's sunlight times the sun's strength): a cellar at noon grades as night does. `HdrEffects` takes an optional 3D LUT (sRGB in and out) for a look made in a grading tool: `new HdrEffects({ source, camera, lut })`, mixed in by `hdr.grade.lutAmount.value` (0..1) on the effect.
+The eye's darkness is the daylight at the camera (its voxel's sunlight times the sun's strength): a cellar at noon grades as night does. A dark grade's contrast and darkening suit an eye that has opened in the dark; on an 8-bit frame (`enabled: false`, no adaptation) nothing lifts a cave first, so give it a dark grade that only tints (`contrast: 0`), or its darks go to black. `HdrEffects` takes an optional 3D LUT (sRGB in and out) for a look made in a grading tool: `new HdrEffects({ source, camera, lut })`, mixed in by `hdr.grade.lutAmount.value` (0..1) on the effect.
 
 ## Costs
 
