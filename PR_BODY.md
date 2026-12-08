@@ -75,7 +75,7 @@ Every field has JSDoc (meaning, range, default) in
 
 | field | type | default | what it does |
 | --- | --- | --- | --- |
-| `enabled` | boolean | `true` | linear HDR (half-float frame, light past white kept); false: the 8-bit frame. Read when `HdrEffects` is built. |
+| `enabled` | boolean | `true` | linear HDR (half-float frame, light past white kept); false: the 8-bit frame. Read when `HdrEffects` is built; the world's light follows the frame actually bound (`isHdrLight`), so a host without `HdrEffects` sees no change. |
 | `exposure.compensation` | stops | 0 | on top of the adaptation (or alone while it is off) |
 | `adaptation.enabled` | boolean | `true` | meter and adapt on the GPU |
 | `adaptation.target` | scene-linear luminance | 0.18 | the metered log-average shown unchanged |
@@ -90,7 +90,7 @@ Every field has JSDoc (meaning, range, default) in
 | `tonemap.knee` | 0..0.95 | 0.7 | `filmic`/`highlights` shoulder start |
 | `tonemap.desaturation` | 0..1 | 0.15 | `filmic`: light far past white toward white |
 | `bloom.enabled` | boolean | `true` | off: no blur chain at all |
-| `bloom.threshold` / `knee` | exposed linear | 1 / 0.5 | what blooms, and the soft ramp |
+| `bloom.threshold` / `knee` | exposed linear | 1 / 0.5 | what blooms, and the soft ramp (on an 8-bit frame at most 0.9, and the ramp at most what is left up to white) |
 | `bloom.strength` | 0..1 | 0.15 | share of the light above the threshold spread |
 | `bloom.radius` | 0..1 | 0.65 | width |
 | `bloom.levels` | int | 6 | mip levels (read when built) |
@@ -107,9 +107,15 @@ Every field has JSDoc (meaning, range, default) in
 `HdrEffects` (`lut`).
 
 Also: `World` option `hdr` (a patch at construction), `world.rendering.setHdr(...patches)`,
-`world.rendering.resetAdaptation()` (snap for captures and teleports),
-`HdrEffects.meter.stepSeconds` (a fixed adaptation step per frame for
-frame-stepped capture rigs), `world.daylightAt(position)`.
+`world.rendering.resetAdaptation()` and `HdrEffects.resetAdaptation()` (snap
+for captures and teleports), `HdrEffects.meter.stepSeconds` (a fixed step per
+frame for frame-stepped capture rigs: the exposure and the grade's darkness),
+`HdrEffects.effectsWith({ scene, lens, display })` (a chain's own effects
+placed where they belong), `world.rendering.bindFrame(isHdr, owner)` and
+`world.rendering.isHdrLight` (the kind of frame the world is drawn into:
+`HdrEffects` binds itself; a host's own HDR chain calls it; light a host
+computes itself passes `isHdrLight` to `blockLightToneMap` /
+`composeEntityLight`), `world.daylightAt(position)`.
 
 ## Presets (`HDR_QUALITY_PRESETS`, named bundles of the same settings)
 
@@ -152,6 +158,10 @@ its `hdr`/`toneMap` are documented as the hand-built chain's.
    areas grew halos and the frame went milky). `composite: "conserve"`
    takes the spread share from each pixel and lays it back blurred; only
    the light above the threshold (soft knee) spreads.
+5. **Grades lived in each host.** `ColorGradeEffect` and the core's
+   resolver (`gradeForTime`, `resolveColorGrade`, `easeDarkness`) make a
+   world's grade data: a day grade, keys by the hour, a dark grade by the
+   daylight at the eye.
 6. **Night was lifted to a dim afternoon** (found in game: the eye opened
    1.9 stops on a moonlit scene, which meters as dark as a cave):
    `nightMaxExposure` caps the eye under a dark sky (01157fcb6).
@@ -160,10 +170,22 @@ its `hdr`/`toneMap` are documented as the hand-built chain's.
    `submergedMinExposure` (64ebaa921).
 8. **The reduce kernel did not build** in the browser (a plain index into a
    workgroup array has no node type): every index is a node (3c88f53ab).
-5. **Grades lived in each host.** `ColorGradeEffect` and the core's
-   resolver (`gradeForTime`, `resolveColorGrade`, `easeDarkness`) make a
-   world's grade data: a day grade, keys by the hour, a dark grade by the
-   daylight at the eye.
+9. **An independent read of the change found six more** (1a093e48b, each
+   with a test that fails without it): the default `enabled: true`
+   uncapped the light of any host drawing an 8-bit composer without
+   `HdrEffects` (the OIT docs page, say), and `hdr.enabled` changed live
+   flipped the world's light but not the built frame; now the world's
+   light follows the frame bound by `HdrEffects` (`bindFrame`,
+   `isHdrLight`) and a mismatch warns once. The Low preset's threshold of 1
+   bloomed nothing on an 8-bit frame (capped at 0.9 there).
+   `BloomEffect.isEnabled = false` left the last chain's glow on screen,
+   and `grade.enabled = false` kept a LUT (both gated in the fragment now).
+   Stepped captures eased the grade's darkness on wall-clock time (now by
+   `stepSeconds`), and equal dark/day edges made a NaN darkness that the
+   easing carried for good. The settings were applied only from the
+   meter's update (a chain without it froze them; any of the effects
+   drives now), and the docs' chain snippet threw on an 8-bit frame
+   (`effectsWith`).
 
 ## Perf
 
