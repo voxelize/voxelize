@@ -691,8 +691,16 @@ export const WATER_OPTICS = Object.freeze({
     foldTilt: [0.05, 0.3, 0.97, 0.75] as const,
     whiteSoftness: 0.5,
     clearAlpha: 0.72,
-    /** Rapids: water flowing toward a drop takes this share of the falling sheet's whitewater. */
+    /**
+     * Rapids: water flowing toward a drop takes this share of the falling
+     * sheet's whitewater, where its surface tilts past an ordinary spread
+     * (`rapidsTilt`, normal y: none at 0.995 and flatter, all at 0.97 and
+     * steeper). A spread's surface drops a level an eighth of a block a
+     * block (normal y 0.992) and stays clear: a thin film flowing over
+     * stone is a window onto the stone, not a sheet.
+     */
     rapidsShare: 0.55,
+    rapidsTilt: [0.995, 0.97] as const,
   }),
   spillSlope: [0.3, 0.5, 0.95, 0.995] as const,
 

@@ -1196,8 +1196,12 @@ export function waterSurface(deps: WaterSurfaceDeps) {
     const isSheet = c.waterFalls.x
       .greaterThan(0.5)
       .and(submersion.lessThan(0.5));
+    // Only where the surface tilts toward a drop: every spread flows, and a
+    // film of flowing water treated as rapids drew as a tinted sheet over
+    // the stone it runs on (the /dev pool turned blue).
     const rapids = topFace
       .mul(min(length(v.fluidFlow), 1))
+      .mul(smoothstep(W.falls.rapidsTilt[0], W.falls.rapidsTilt[1], normal.y))
       .mul(W.falls.rapidsShare);
     const sheetShare = max(spill, rapids).toVar("waterSheetShare");
     If(isSheet.and(sheetShare.greaterThan(0.001)), () => {
