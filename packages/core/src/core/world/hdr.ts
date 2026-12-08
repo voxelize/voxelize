@@ -261,6 +261,14 @@ export type HdrAdaptationSettings = {
    * (0 an even average). Default 0.5.
    */
   centerWeight: number;
+  /**
+   * The least exposure while the eye is under water, in stops: daylit
+   * shallows stay bright and their sand readable however bright the
+   * surface overhead meters (the eye never stops down below this while
+   * submerged; it still opens up in deep, dark water). Null: `minExposure`
+   * applies under water too. Default 0.
+   */
+  submergedMinExposure: number | null;
 };
 
 /** The lens's bloom (`world.rendering.hdr.bloom`). */
@@ -378,6 +386,7 @@ export const DEFAULT_HDR_SETTINGS: Readonly<HdrSettings> = Object.freeze({
     toDarkSeconds: 2.5,
     deadband: 0.15,
     centerWeight: 0.5,
+    submergedMinExposure: 0,
   }),
   tonemap: Object.freeze({
     operator: "filmic" as HdrToneMapOperator,

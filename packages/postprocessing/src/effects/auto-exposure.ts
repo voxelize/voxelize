@@ -74,6 +74,11 @@ export type AutoExposureSettings = {
   deadband: number;
   /** How much the view's centre outweighs its edges, 0..1. */
   centerWeight: number;
+  /**
+   * The engine's floor for the eye under water: applied by the world when
+   * it resolves a frame (into `minExposure`); not read here.
+   */
+  submergedMinExposure?: number | null;
 };
 
 export const DEFAULT_AUTO_EXPOSURE: AutoExposureSettings = {

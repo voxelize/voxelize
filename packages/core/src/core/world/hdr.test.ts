@@ -307,3 +307,32 @@ describe("WorldRendering", () => {
     expect(rendering.hdr.bloom.enabled).toBe(false);
   });
 });
+
+describe("the eye under water", () => {
+  const camera = { getWorldPosition: (v: Vector3) => v.set(0, 60, 0) };
+  const hostAt = (submersion: number) => ({
+    dayFraction: () => 0.5,
+    daylightAt: () => 1,
+    setHdrLight: () => {},
+    submersion: () => submersion,
+  });
+
+  it("never stops down below the submerged floor in daylit shallows", () => {
+    const dry = new WorldRendering(hostAt(0)).resolveHdrFrame({ camera, delta: 0.016 });
+    expect(dry.adaptation.minExposure).toBe(DEFAULT_HDR_SETTINGS.adaptation.minExposure);
+    const wet = new WorldRendering(hostAt(1)).resolveHdrFrame({ camera, delta: 0.016 });
+    expect(wet.adaptation.minExposure).toBe(0);
+    // A bright surface overhead metering high still leaves the exposure at 0.
+    expect(Math.max(adaptedExposure(4, wet.adaptation), wet.adaptation.minExposure)).toBe(0);
+    // It still opens up in dark water.
+    expect(wet.adaptation.maxExposure).toBe(DEFAULT_HDR_SETTINGS.adaptation.maxExposure);
+  });
+
+  it("leaves the floor alone when a world turns it off", () => {
+    const rendering = new WorldRendering(hostAt(1), {
+      adaptation: { submergedMinExposure: null },
+    });
+    const frame = rendering.resolveHdrFrame({ camera, delta: 0.016 });
+    expect(frame.adaptation.minExposure).toBe(DEFAULT_HDR_SETTINGS.adaptation.minExposure);
+  });
+});

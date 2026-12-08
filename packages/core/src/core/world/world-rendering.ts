@@ -22,6 +22,8 @@ export type WorldRenderingHost = {
   daylightAt(position: Vector3): number;
   /** Whether the world's light keeps its value past white (`hdr.enabled`). */
   setHdrLight(isOn: boolean): void;
+  /** How far the eye is under water now, 0..1 (absent: never). */
+  submersion?(): number;
 };
 
 /** What `resolveHdrFrame` is given each frame. */
@@ -135,10 +137,20 @@ export class WorldRendering {
     );
     const resetAdaptation = this.isResetPending;
     this.isResetPending = false;
+    // Under water the eye never stops down past `submergedMinExposure`:
+    // daylit shallows stay sunlit with the bright surface overhead.
+    const adaptation = { ...hdr.adaptation };
+    const floor = adaptation.submergedMinExposure;
+    if (floor !== null && (this.host.submersion?.() ?? 0) > 0.5) {
+      adaptation.minExposure = Math.min(
+        Math.max(adaptation.minExposure, floor),
+        adaptation.maxExposure,
+      );
+    }
     return {
       enabled: hdr.enabled,
       exposure: { ...hdr.exposure },
-      adaptation: { ...hdr.adaptation },
+      adaptation,
       tonemap: { ...hdr.tonemap },
       bloom: { ...hdr.bloom },
       grade: { ...resolved, enabled: grade.enabled },
