@@ -353,6 +353,7 @@ import {
   getWaterWaveField,
   WATER_WAVE_UNIFORMS,
   type WaterRippleInput,
+  WaterRipples,
 } from "./water-waves";
 import LightWorker from "./workers/light-worker.ts?worker";
 import MeshWorker from "./workers/mesh-worker.ts?worker";
@@ -1133,6 +1134,16 @@ export class World<T = any> extends Scene implements NetIntercept {
   };
   /** The water surface at the camera last measured (`cameraWaterSurface`). */
   private cameraWaterSurfaceY: number | null = null;
+  /** The interactive ripples' ring buffer, writing the chunk uniforms' nodes. */
+  private waterRipplesState: WaterRipples | null = null;
+  private get waterRipples(): WaterRipples {
+    const u = this.chunkRenderer.uniforms;
+    this.waterRipplesState ??= new WaterRipples(16, {
+      sourcesNode: u.waterRippleSources,
+      countNode: u.waterRippleCount,
+    });
+    return this.waterRipplesState;
+  }
   /** Water 2.0's settings in force (`setWater`). */
   private waterSettingsState: WaterSettings = resolveWaterSettings(
     DEFAULT_WATER_SETTINGS,
@@ -1987,7 +1998,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     u.cameraWaterline.value.w = next.waterline.lensDepth;
     u.waterlineState.value.y = next.waterline.meniscus;
     if (!next.waterline.enabled) u.waterlineState.value.x = 0;
-    if (!next.ripples.enabled) u.waterRipples.clear();
+    if (!next.ripples.enabled) this.waterRipples.clear();
   }
 
   /**
@@ -2007,7 +2018,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     const settings = this.waterSettingsState.ripples;
     if (!settings.enabled || !(input.strength > 0)) return;
     const u = this.chunkRenderer.uniforms;
-    u.waterRipples.add(
+    this.waterRipples.add(
       { ...input, strength: input.strength * settings.strength },
       u.time.value,
     );
@@ -2033,7 +2044,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     const u = this.chunkRenderer.uniforms;
     const t = u.time.value;
     return (
-      getWaterWaveField().heightAt(x, z, t) + u.waterRipples.heightAt(x, z, t)
+      getWaterWaveField().heightAt(x, z, t) + this.waterRipples.heightAt(x, z, t)
     );
   }
 
@@ -8930,7 +8941,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     const field = getWaterWaveField();
     const { x, z } = cameraPosition;
     const surface =
-      rest + field.heightAt(x, z, t) + u.waterRipples.heightAt(x, z, t);
+      rest + field.heightAt(x, z, t) + this.waterRipples.heightAt(x, z, t);
     const [slopeX, slopeZ] = field.slopeAt(x, z, t);
     this.cameraWaterSurfaceY = surface;
     // The lens's half height at the widest field of view a game uses.

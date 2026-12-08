@@ -17,7 +17,7 @@ export function createWaterModelUniforms() {
      * their packed sources and how many are live. An empty buffer costs a
      * loop of none.
      */
-    waterRipples: new WaterRipples(16),
+    ...WaterRipples.createNodes(16),
     /**
      * Caustics from the wave field's curvature: x on (0/1), y their
      * strength. Off, submerged faces wear the classic caustic net.

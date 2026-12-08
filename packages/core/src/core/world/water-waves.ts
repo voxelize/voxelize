@@ -673,18 +673,47 @@ export class WaterRipples {
   /** Per ripple: (x, z, start ms, strength). */
   readonly sources: Vector4[];
   readonly sourcesNode: ReturnType<typeof uniformArray>;
+
+  /** A fresh pair of the nodes a `WaterRipples` writes (sources, count). */
+  static createNodes(capacity = 16) {
+    const ripples = new WaterRipples(capacity);
+    return {
+      waterRippleSources: ripples.sourcesNode,
+      waterRippleCount: ripples.countNode,
+    };
+  }
   /** How many slots hold a ripple (0..capacity). */
-  readonly countNode = worldUniform(0);
+  readonly countNode: ReturnType<typeof worldUniform<number>>;
   private next = 0;
   private live = 0;
 
-  constructor(capacity = 16) {
+  /**
+   * `nodes` adopts a pair made earlier (`createWaterRippleNodes`, the chunk
+   * uniforms' `waterRippleSources`/`waterRippleCount`): the shaders read
+   * them, this writes them.
+   */
+  constructor(
+    capacity = 16,
+    nodes?: {
+      sourcesNode: ReturnType<typeof uniformArray>;
+      countNode: ReturnType<typeof worldUniform<number>>;
+    },
+  ) {
+    if (nodes) {
+      this.sourcesNode = nodes.sourcesNode;
+      this.countNode = nodes.countNode;
+      this.sources = (nodes.sourcesNode as unknown as { value: Vector4[] })
+        .value;
+      this.capacity = this.sources.length;
+      return;
+    }
     this.capacity = Math.max(1, Math.floor(capacity));
     this.sources = Array.from(
       { length: this.capacity },
       () => new Vector4(0, 0, -1e9, 0),
     );
     this.sourcesNode = uniformArray(this.sources, "vec4");
+    this.countNode = worldUniform(0);
   }
 
   /** Adds a ring at the shader clock `nowMs`. */
@@ -760,7 +789,10 @@ export function rippleRing(
  * passes here, for foam). Loops over the rings in use only.
  */
 export function rippleFieldNode(
-  ripples: { sourcesNode: WaterRipples["sourcesNode"]; countNode: WaterRipples["countNode"] },
+  ripples: {
+    waterRippleSources: WaterRipples["sourcesNode"];
+    waterRippleCount: WaterRipples["countNode"];
+  },
   xz: Vec2Node,
   timeMs: FloatNode,
 ): { slope: Vec2Node; laplacian: FloatNode; envelope: FloatNode } {
@@ -769,11 +801,15 @@ export function rippleFieldNode(
   const slope = vec2(0).toVar("rippleSlope");
   const laplacian = float(0).toVar("rippleLaplacian");
   const envelope = float(0).toVar("rippleEnvelope");
-  const sources = ripples.sourcesNode as unknown as {
+  const sources = ripples.waterRippleSources as unknown as {
     element(index: unknown): Vec4Node;
   };
   Loop(
-    { start: 0, end: ripples.countNode as unknown as FloatNode, type: "int" },
+    {
+      start: 0,
+      end: ripples.waterRippleCount as unknown as FloatNode,
+      type: "int",
+    },
     ({ i }: { i: unknown }) => {
       const s = sources.element(i);
       const age = timeMs.sub(s.z).mul(0.001);

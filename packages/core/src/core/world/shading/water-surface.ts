@@ -474,7 +474,7 @@ export function waterSurface(deps: WaterSurfaceDeps) {
         isSmooth,
         c.waterNormalMap as unknown as WaveMapNode,
       );
-      const rings = rippleFieldNode(c.waterRipples, wPos.xz, c.time);
+      const rings = rippleFieldNode(c, wPos.xz, c.time);
       rippleLaplacian.assign(rings.laplacian);
       rippleEnvelope.assign(rings.envelope);
       const slopeSum = field.slope.add(rings.slope).negate().toVar();

@@ -1,0 +1,79 @@
+---
+sidebar_position: 4
+---
+
+# Water
+
+Voxelize draws water as one physically consistent model: every view of it (looking down, looking up from under it, the camera crossing the surface, a splash) reads the same few parameters and the same wave field, so they agree with each other.
+
+- **One wave field** (`water-waves.ts`): a baked tile of ridged noise laid at three world scales (a swell, the ripples riding it, the capillary texture riding those). The vertex swell, the surface normal (reflection, refraction, the sun's glint, the Snell window), the caustics, the waterline and anything floating read it, on the GPU and on the CPU (`WaterWaveField`, `World.getWaterSurfaceLift`) alike.
+- **One set of optics** (`WATER_OPTICS`): the index of refraction (1.333: Fresnel, Snell's window, how far a ripple bends light), per-channel absorption per block (the colour of deep water from above, the fog around a diver, the light reaching the bed), in-scatter.
+- **Interactive ripples**: rings you add with `World.addWaterRipple` bend that same field, so reflections, refraction, caustics and the Snell window all react to a splash.
+
+It needs no configuration. Every effect is a typed, documented setting you can switch or tune in a line.
+
+## Settings
+
+```ts title="Zero config, then one line per change"
+import * as VOXELIZE from "@voxelize/core";
+
+// The default water: the whole model, no extra pass.
+const world = new VOXELIZE.World();
+
+// Or start from a quality preset (the water half of WORLD_QUALITY_PRESETS):
+const fancy = new VOXELIZE.World({
+  renderEffects: VOXELIZE.WORLD_QUALITY_PRESETS.high, // adds foam
+});
+
+// Tune or switch an effect at any time; the rest keeps its value.
+world.setWater({ caustics: { strength: 1.4 } });
+world.setWater({ foam: { enabled: true } });
+world.setWater({ waves: { amplitude: 1.8, speed: 1.2 } }); // choppier water
+world.setWater(VOXELIZE.WATER_QUALITY_PRESETS.low); // the classic water
+
+console.log(world.water.waterline.enabled); // read the settings in force
+```
+
+| Setting | What it does | Default |
+| --- | --- | --- |
+| `waves.amplitude` (0..3) | Height of every wave layer, and with it every slope the views read and the caustics it focuses. 0 is a mirror. | 1 |
+| `waves.speed` (0..4) | How fast the waves drift. | 1 |
+| `ripples.enabled` | Rings from `addWaterRipple` bend the surface. | true |
+| `ripples.strength` (0..3) | Scales every ring's height. | 1 |
+| `caustics.enabled` | Light focused by the waves onto the bed, submerged blocks and what stands in the water, the same pattern from above and from below. Off: the classic caustic net. | true |
+| `caustics.strength` (0..2) | 1 is the physical amount. | 1 |
+| `reflections.screenSpace` | The surface mirrors the scene (falls back to the sky). | true |
+| `reflections.underside` | From below, total internal reflection mirrors the underwater scene; the Snell window shows the sky and the shore squeezed in. | true |
+| `waterline.enabled` | Half in, half out: the view splits where the lens meets the water, with a meniscus line. | true |
+| `waterline.lensDepth` (0.02..1) | How far in front of the eye the split is taken, in blocks. | 0.3 |
+| `waterline.meniscus` (0..1) | Strength of the line. | 0.6 |
+| `foam.enabled` | Foam where water meets anything (a shore, a rock, a creature) and where rings churn it (a fall's foot). | false (on in `high`) |
+| `foam.contactWidth` (0..1) | Width of the contact band, blocks of depth. | 0.3 |
+| `foam.strength` (0..1) | Opacity of the densest foam. | 0.85 |
+
+`WATER_QUALITY_PRESETS` (`low`, `medium`, `high`, `ultra`) are also carried by `WORLD_QUALITY_PRESETS`, so one quality setting switches the world's effects and its water together. `low` is the water as the engine drew it before this model; `medium` is the default.
+
+Every switch is a uniform the water shading branches on: changing a setting rebuilds no program and takes effect from the next frame. All of it is client-side looks; the server's water, light and gameplay are unchanged.
+
+## Interactions
+
+```ts title="A body falls in"
+world.addWaterRipple({ x: body.position.x, z: body.position.z, strength: 0.06 });
+```
+
+`strength` is the ring's peak height in blocks at its start (a body falling in about 0.06, a swimmer's stroke about 0.02). Up to sixteen rings live at once; the oldest gives way. A ring runs outward at 1.4 blocks a second and fades over about four seconds (`WATER_RIPPLE`).
+
+## Floating things and the camera
+
+`World.getWaterSurfaceLift(x, z)` is how far the drawn surface is lifted off its rest height there right now (the swell and the live rings): a boat, a float or a camera that rides it stays on the surface the player sees. `World.cameraWaterSurface` is the surface's height at the camera, measured each frame by `updateWaterOptics` (pass the camera as its third argument so the waterline's edge is one pixel wide).
+
+## How each view reads the model
+
+- **Looking down.** The refracted view bends at the rippled surface and lands on whatever lies behind it at its own depth: the shift is zero where the water meets what it lies on and grows with depth, and a read that would land on something in front of the surface keeps the straight view, so nothing opaque ever wobbles. The bed is absorbed per channel over the down-and-back path and lit by caustics: the light the field's curvature focuses where the sun's refracted ray crossed the surface (`causticFocusNode`: one over the area a ray tube spreads to). Deep water tints toward the in-scatter. Reflection follows Fresnel.
+- **Looking up.** Inside the critical angle (48.6 degrees for n = 1.333) the view leaves the water bent away from the vertical and is marched through the frame drawn before the water: the sky, the sun and the shore squeezed into the window. Outside it, total internal reflection marches the mirrored ray down through the same frame: the bed reflected. The underwater fog is the same in-scatter colour the surface shows from above.
+- **At the surface.** Each pixel's view starts at its lens point (`waterline.lensDepth` along its ray); below the surface there it sees the underwater view, above it the air, with a meniscus line between, following the waves at the camera.
+- **Falling water.** Water running over an edge is lit as one scattering volume (one face shade, mostly its scattered light with a gentle lean to the sun), so the folds and walls of a stepped stream meet without a step.
+
+## Runnable example
+
+The engine's example client takes the quality from the page's query and shows the water settings: run it (`examples/client`, `pnpm dev`) and open `?graphics=high`, or `?water=low` for the classic water. `examples/client/src/water.ts` adds a ring where you click the water.

@@ -1620,7 +1620,7 @@ export class ChunkMaterial extends NodeMaterial {
               ),
             );
             const rings = rippleFieldNode(
-              c.waterRipples,
+              c,
               entry as Vec2Node,
               c.time,
             );
