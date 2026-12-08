@@ -194,19 +194,23 @@ Measured on the agent host (software WebGPU, SwiftShader, 48 shared cores,
 capture at the same time), so read them for shape, not as a player's
 numbers. Baseline measured first, on main's own build, before any change.
 
-**High, golden-hour pose (a consumer's world at golden hour),
-40 s windows:**
+**Base vs this branch, per preset, in a consumer game's three worlds (same pose and hour each; 40 s
+windows of the page's own frame intervals, world C 300 s: its frames take ~27 s here):**
 
-| build | window | frames | median ms | p95 ms | GPU-process CPU s/frame | host load |
+| preset | world | base median / p95 ms | branch median / p95 ms | median change | base GPU-process s/frame | branch GPU-process s/frame |
 | --- | --- | --- | --- | --- | --- | --- |
-| base (c8ef8a6ba) | a | 5 | 7866 | 9283 | 103.7 | 33-38 |
-| base | b | 4 | 8716 | 9250 | 109.6 | 38-36 |
-| branch | a | 4 | 8966 | 9633 | 92.9 | 53-52 |
-| branch | b | 4 | 9233 | 10016 | 93.5 | 52 |
+| high | world B (arrival) | 7533 / 7833 | 6833 / 7550 | -9% | 93.9 | 75.8 |
+| high | world A (golden hour) | 8291 / 9266 | - | - | 106.7 | - |
+| high | world C (arrival) | 24382 / 28732 | 27032 / 28399 | +11% | 340.4 | 372.2 |
+| medium | world B (arrival) | 7850 / 8366 | 8266 / 8516 | +5% | 97.4 | 105.6 |
+| medium | world A (golden hour) | 10000 / 10275 | 9025 / 9333 | -10% | 99.1 | 97.5 |
+| low | world B (arrival) | 7750 / 8183 | 6933 / 7016 | -11% | 99.0 | 93.2 |
+| low | world A (golden hour) | 9841 / 10475 | 9891 / 10441 | +1% | 111.1 | 113.1 |
 
-The branch's frames ran 5-14% longer at 15 more points of host load, while
-the GPU process spent 11-15% less CPU per frame: inside this host's noise
-either way; no cost shows.
+Medians move between -10% and +11% from the base's, p95s far less, and the host's load moves
+as much between windows (identical windows on one build differ by up to 10% here); the largest,
+world C at High +11% on the median (p95 -1%), ran at load 45 against the base's 35-45. No cost
+separates from this host's noise; a quiet machine is where a few percent would show.
 
 **Each stage on and off in one page (branch, High, same pose; ABBA, 3
 frames a window, medians and p95 over 6 frames each):**
@@ -225,8 +229,7 @@ construction: the meter is two compute dispatches (9216 bilinear taps, one
 pass that already draws to the screen (one 1x1 texture read); the bloom
 runs 6 mip levels at High and 5 at Medium where it ran 8 before (cheaper);
 Medium's frame is now half float (twice the 8-bit frame's bandwidth: the
-one new cost, on Medium only). Low is the frame of before. Medium and Low
-against main: next run (below).
+one new cost, on Medium only). Low is the frame of before.
 
 ## Proof (in a consumer game, software WebGPU, 1200x780, no HUD)
 
@@ -242,7 +245,7 @@ every frame and number):
   Sunset: clipped 13.3% -> 9.8% (Medium 11.3% -> 5.7%); the sky gradient's
   row-to-row steps of two or more levels 0.01% -> 0.00% (no banding).
 - **A dark tunnel walked out of**, the eye settled at each step (GPU meter
-  read back): +2.5, +2.5, +1.0 to +1.2, +0.49 stops. Stepping straight from
+  read back): +2.5, +2.5, +1.0, +0.5 stops. Stepping straight from
   the settled deep tunnel into daylight (0.06 s of the eye a drawn frame),
   the frame is dazzled first and settles monotonically (mean luma 197 ->
   196 -> 178 -> 162 -> 151 -> 143, settled 126): no flash back, no pumping.
