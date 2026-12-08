@@ -6,6 +6,7 @@ import {
 } from "three/webgpu";
 import { describe, expect, it } from "vitest";
 
+import { Effect, type EffectInputs } from "./effect";
 import { AutoExposureEffect } from "./effects/auto-exposure";
 import { BloomEffect } from "./effects/bloom";
 import {
@@ -109,14 +110,13 @@ describe("HdrEffects", () => {
     expect(s.calls.at(-1)).toBeCloseTo(1 / 60, 9);
     // Bloom off: no blur chain and no glow.
     expect(hdr.bloom.isEnabled).toBe(false);
-    expect(hdr.bloom.intensity.value).toBe(0);
     expect(hdr.toneMap?.operator).toBe("agx");
     expect(hdr.toneMap?.knee.value).toBeCloseTo(0.6, 9);
     expect(hdr.meter.compensation).toBe(1);
     expect(hdr.grade.saturation.value).toBeCloseTo(1.3, 9);
   });
 
-  it("grades nothing while the grade is off", () => {
+  it("grades nothing while the grade is off, a LUT included", () => {
     const hdr = new HdrEffects({
       source: source(() =>
         frame({ grade: { ...NEUTRAL_GRADE_VALUES, saturation: 2, enabled: false } }),
@@ -125,6 +125,115 @@ describe("HdrEffects", () => {
     });
     expect(hdr.grade.saturation.value).toBe(1);
     expect(hdr.grade.contrast.value).toBe(0);
+    // The pass-through gate: a LUT's share (set by hand) is left out too.
+    expect(hdr.grade.isEnabled).toBe(false);
+  });
+
+  it("tells the world what kind of frame it draws, and unbinds only its own", () => {
+    const binds: Array<[boolean | null, object | undefined]> = [];
+    const s = {
+      ...source(() => frame()),
+      bindFrame: (isHdr: boolean | null, owner?: object) => binds.push([isHdr, owner]),
+    };
+    const hdr = new HdrEffects({ source: s, camera });
+    expect(binds).toEqual([[true, hdr]]);
+    hdr.dispose();
+    expect(binds.at(-1)).toEqual([null, hdr]);
+    const ldr = new HdrEffects({ source: { ...s, resolveHdrFrame: () => frame({ enabled: false }) }, camera });
+    expect(binds.at(-1)).toEqual([false, ldr]);
+  });
+
+  it("follows the settings from whichever of its effects updates first, once a frame", () => {
+    let current = frame({ enabled: false });
+    const s = source(() => current);
+    const hdr = new HdrEffects({ source: s, camera });
+    const before = s.calls.length;
+    current = frame({
+      enabled: false,
+      grade: { ...NEUTRAL_GRADE_VALUES, saturation: 1.4, enabled: true },
+    });
+    // A chain without the meter: the grade drives, once for the frame.
+    const context = { depth: null, delta: 0.05 };
+    hdr.grade.update(renderer, hdrFrame, context);
+    hdr.grade.update(renderer, hdrFrame, context);
+    expect(s.calls.length).toBe(before + 1);
+    expect(hdr.grade.saturation.value).toBeCloseTo(1.4, 9);
+    // The next frame (a new context) reads them again.
+    hdr.grade.update(renderer, hdrFrame, { depth: null, delta: 0.05 });
+    expect(s.calls.length).toBe(before + 2);
+  });
+
+  it("steps the grade's easing by a capture's fixed step, as the meter steps", () => {
+    const s = source(() => frame());
+    const hdr = new HdrEffects({ source: s, camera });
+    hdr.meter.stepSeconds = 0.25;
+    hdr.grade.update(renderer, hdrFrame, { depth: null, delta: 5 });
+    expect(s.calls.at(-1)).toBe(0.25);
+  });
+
+  it("snaps the world's eye (the grade's darkness) with the exposure", () => {
+    let resets = 0;
+    const s = {
+      ...source(() => frame()),
+      resetAdaptation: () => {
+        resets++;
+      },
+    };
+    const hdr = new HdrEffects({ source: s, camera });
+    hdr.resetAdaptation();
+    expect(resets).toBe(1);
+  });
+
+  it("blooms what reaches white on an 8-bit frame, whatever the HDR threshold", () => {
+    // The default threshold (1, exposed) blooms nothing where nothing passes white.
+    const hdr = new HdrEffects({
+      source: source(() => frame({ enabled: false })),
+      camera,
+    });
+    expect(hdr.bloom.threshold.value).toBeLessThanOrEqual(0.9);
+    expect(hdr.bloom.threshold.value + hdr.bloom.smoothing.value).toBeLessThanOrEqual(1);
+    expect(hdr.bloom.intensity.value).toBeGreaterThan(0);
+    // A game's own 8-bit bloom under the cap is kept as it is.
+    const own = new HdrEffects({
+      source: source(() =>
+        frame({ enabled: false, bloom: { ...frame().bloom, threshold: 0.85, knee: 0.1 } }),
+      ),
+      camera,
+    });
+    expect(own.bloom.threshold.value).toBeCloseTo(0.85, 9);
+    expect(own.bloom.smoothing.value).toBeCloseTo(0.1, 9);
+    // On an HDR frame the threshold is the exposed one, as set.
+    const hdrBloom = new HdrEffects({ source: source(() => frame()), camera });
+    expect(hdrBloom.bloom.threshold.value).toBe(1);
+  });
+
+  it("places effects of one's own where they belong", () => {
+    class Marker extends Effect {
+      fragment({ color }: EffectInputs) {
+        return color;
+      }
+    }
+    const names = (hdr: HdrEffects) =>
+      hdr
+        .effectsWith({
+          scene: [new Marker("fog")],
+          lens: [new Marker("flare")],
+          display: [new Marker("vignette")],
+        })
+        .map((effect) => effect.name);
+    expect(names(new HdrEffects({ source: source(() => frame()), camera }))).toEqual([
+      "fog",
+      "auto-exposure",
+      "bloom",
+      "flare",
+      "tone-map",
+      "vignette",
+      "color-grade",
+    ]);
+    // An 8-bit frame has no tone map to place.
+    expect(
+      names(new HdrEffects({ source: source(() => frame({ enabled: false })), camera })),
+    ).toEqual(["fog", "auto-exposure", "bloom", "flare", "vignette", "color-grade"]);
   });
 });
 
@@ -181,10 +290,16 @@ describe("the tone map and bloom options", () => {
     expect(toneMap.operator).toBe("aces");
   });
 
-  it("skips its blur chain while off", () => {
+  it("skips its blur chain while off, and lays no glow from an earlier frame", () => {
     const bloom = new BloomEffect({ composite: "conserve", isHdr: true });
     bloom.isEnabled = false;
     // A renderer with no methods at all: any draw or compute would throw.
     expect(() => bloom.update(renderer, hdrFrame)).not.toThrow();
+    // The fragment's gate: the last chain's texture is multiplied out.
+    const gate = (bloom as unknown as { gate: { value: number } }).gate;
+    expect(gate.value).toBe(0);
+    bloom.isEnabled = true;
+    expect(gate.value).toBe(1);
+    expect(bloom.isEnabled).toBe(true);
   });
 });

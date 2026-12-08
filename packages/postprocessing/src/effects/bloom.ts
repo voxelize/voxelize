@@ -137,11 +137,21 @@ export class BloomEffect extends Effect {
   private readonly isHdr: boolean;
   private readonly composite: BloomOptions["composite"];
   private readonly exposureNode: FloatNode | null;
+  /** 1 while enabled, 0 while not: gates the glow in the fragment. */
+  private readonly gate = floatUniform(1);
+
   /**
    * While false the blur chain is not run (no GPU work) and the glow is
-   * left out: a `conserve` bloom hands the frame on as it is.
+   * left out: the frame is handed on as it is (no glow from an earlier
+   * frame, nothing taken from the source).
    */
-  isEnabled = true;
+  get isEnabled() {
+    return this.gate.value === 1;
+  }
+
+  set isEnabled(isEnabled: boolean) {
+    this.gate.value = isEnabled ? 1 : 0;
+  }
 
   private readonly luminanceTarget: RenderTarget;
   private readonly luminanceStorage: StorageTexture;
@@ -342,14 +352,18 @@ export class BloomEffect extends Effect {
 
   fragment({ color, uv }: EffectInputs): Vec4Node {
     const texel = this.bloom.sample(uv) as unknown as Vec4Node;
+    const amount = this.intensity.mul(this.gate);
     if (this.composite === "conserve") {
       // The share of this pixel's light the lens spreads leaves it; what
       // the blur gathered from round about arrives.
       const rgb = max(color.rgb, vec3(0)) as unknown as Vec3Node;
-      const kept = rgb.sub(rgb.mul(this.spreadShare(rgb)).mul(this.intensity));
-      return vec4(kept.add(texel.rgb.mul(this.intensity)), color.a);
+      const kept = rgb.sub(rgb.mul(this.spreadShare(rgb)).mul(amount));
+      return vec4(
+        mix(color.rgb, kept.add(texel.rgb.mul(amount)), this.gate),
+        color.a,
+      );
     }
-    return vec4(texel.rgb.mul(this.intensity), texel.a);
+    return vec4(texel.rgb.mul(amount), texel.a);
   }
 
   update(renderer: Renderer, input: RenderTarget) {

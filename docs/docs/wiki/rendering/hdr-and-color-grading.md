@@ -29,11 +29,13 @@ In order, with each stage's colour space:
 | 5. grade | display (sRGB-encoded while graded) | The world's grade for the hour and for the eye's darkness. |
 | 6. output | sRGB | Encoded once, by the pass that draws to the screen. The interface (DOM) is laid over it, never tone mapped or graded. |
 
-Nothing in the middle clamps or encodes early: the chunk light's response curve (the fitted shape that gives the engine its look) follows the ACES fit up to 1 and continues along its tangent past it, so a day's diffuse light looks as it always did while bright light keeps growing for the one tone map at the end. Entities lit as a whole (`LightShined`) follow the same response and are no longer capped at 1 on an HDR frame.
+Nothing in the middle clamps or encodes early: the chunk light's response curve (the fitted shape that gives the engine its look) follows the ACES fit up to 1 and continues along its tangent past it, so a day's diffuse light looks as it always did while bright light keeps growing for the one tone map at the end. Entities lit as a whole (`LightShined`) follow the same response and are no longer capped at 1 on an HDR frame. Light you compute yourself (instanced creatures, say) follows it by passing `world.rendering.isHdrLight` to `blockLightToneMap` or `composeEntityLight`.
+
+The world's light keeps its value past white only while it is drawn into an HDR frame: `HdrEffects` tells the world so when it is built (`world.rendering.bindFrame`). A client that draws without it keeps the 8-bit light of before, whatever `hdr.enabled` says, so adding the engine's HDR changes nothing until the effects are in the chain. A client with an HDR chain of its own (half-float buffers and a tone map) calls `world.rendering.bindFrame(true)`.
 
 The exposure is applied after the bloom, god rays and the lens flare, so whatever a lens adds is exposed with the scene. Because the bloom's threshold is measured on exposed light, "bloom, then exposure" behaves the same as "exposure, then bloom": what blooms is what shows brighter than white, whatever the eye's adaptation.
 
-With `hdr.enabled: false` the frame is 8-bit: light is capped at white as it is drawn, there is no exposure or tone map, the bloom spreads what reaches near white (screened over the frame), and only the grade applies. That is the cheapest frame and the engine's look before HDR.
+With `hdr.enabled: false` the frame is 8-bit: light is capped at white as it is drawn, there is no exposure or tone map, the bloom spreads what reaches near white (screened over the frame: the threshold is taken as at most 0.9 there, since nothing passes white), and only the grade applies. That is the cheapest frame and the engine's look before HDR.
 
 ## Client setup
 
@@ -67,19 +69,21 @@ composer.addPass(
 composer.addPass(new EffectPass(...hdr.effects));
 ```
 
-Other effects fit between them: lens effects that add light (`LensFlareEffect`, `GodRaysEffect`) after `hdr.bloom` and before `hdr.toneMap`, so they are exposed with the scene; effects on what is shown (`VignetteEffect`) between `hdr.toneMap` and `hdr.grade`. `hdr.meter` goes first: it meters the pass's input before the effects after it read the exposure.
+Other effects fit between them, and `effectsWith` puts each where it belongs: light in the scene before the meter (`scene`: metered, bloomed and exposed), lens effects that add light (`LensFlareEffect`, `GodRaysEffect`) after the bloom and before the tone map (`lens`: exposed with the scene), effects on what is shown (`VignetteEffect`) after the tone map and before the grade (`display`). The meter comes before the bloom and the tone map: it meters the pass's input before they read the exposure.
 
 ```ts
 composer.addPass(
-  new EffectPass(hdr.meter, hdr.bloom, lensFlare, hdr.toneMap!, vignette, hdr.grade),
+  new EffectPass(...hdr.effectsWith({ lens: [lensFlare], display: [vignette] })),
 );
 ```
 
-`hdr.enabled` and `hdr.bloom.levels` shape the frame's buffers and the bloom's mip chain, so they are read when `HdrEffects` is built; change them with a new composer (for example after a reload). Every other field is read every frame.
+On an 8-bit frame there is no tone map (`hdr.toneMap` is null); `effects` and `effectsWith` leave it out. Whichever of the four effects updates first in a frame reads that frame's settings, so a chain needs every one it uses, nothing else.
+
+`hdr.enabled` and `hdr.bloom.levels` shape the frame's buffers and the bloom's mip chain, so they are read when `HdrEffects` is built; change them with a new `HdrEffects` and composer (for example after a reload: the world warns once when `hdr.enabled` no longer matches the built frame). Every other field is read every frame.
 
 ## Presets
 
-`HDR_QUALITY_PRESETS` are named bundles of the same settings, one per render quality (the names of `WORLD_QUALITY_PRESETS`). Apply one with `world.rendering.setHdr(...)` or the world's `hdr` option; whatever a preset leaves out keeps its value.
+`HDR_QUALITY_PRESETS` are named bundles of the same settings, one per render quality (the names of `WORLD_QUALITY_PRESETS`). Apply one with the world's `hdr` option or `world.rendering.setHdr(...)` before `HdrEffects` is built; whatever a preset leaves out keeps its value. Applied later, its per-frame settings show from the next frame and its `enabled` and bloom `levels` when the effects are next built.
 
 | preset | frame | eye adaptation | tone map | bloom |
 | --- | --- | --- | --- | --- |
@@ -113,7 +117,7 @@ Under water (`world.waterOptics.submersion` past a half) the exposure never fall
 
 `strength` under 1 keeps some of the difference: a cave four stops darker than the day outside is lifted by about three, so it still reads as a cave, and night stays night. The dead band is the reason the exposure does not pump while the view moves a little: changes in the metered light smaller than it are left alone. Nothing is read back to the CPU, so the frame never waits on the meter. Without compute (WebGL 2) the exposure is `exposure.compensation` alone.
 
-For before/after captures, pin it: turn `adaptation.enabled` off and set `exposure.compensation`, or keep it on and call `world.rendering.resetAdaptation()` to snap the eye to the scene on the next frame. `hdr.meter.stepSeconds` makes the eye step a fixed time per frame (a capture that steps frames by hand sees the same adaptation at any frame rate).
+For before/after captures, pin it: turn `adaptation.enabled` off and set `exposure.compensation`, or keep it on and call `world.rendering.resetAdaptation()` (or `hdr.resetAdaptation()`) to snap the eye to the scene on the next frame. `hdr.meter.stepSeconds` makes the eye step a fixed time per frame, the exposure and the grade's darkness alike (a capture that steps frames by hand sees the same adaptation at any frame rate).
 
 ## Tone map
 

@@ -111,6 +111,16 @@ export class ColorGradeEffect extends Effect {
   /** The LUT's share, 0..1 (0 when none is set). */
   readonly lutAmount = floatUniform(0);
   private readonly lut: Data3DTexture | null;
+  private readonly gate = floatUniform(1);
+
+  /** While false the frame passes through as it came (the LUT too). */
+  get isEnabled() {
+    return this.gate.value === 1;
+  }
+
+  set isEnabled(isEnabled: boolean) {
+    this.gate.value = isEnabled ? 1 : 0;
+  }
 
   /**
    * `lut`: an optional 3D LUT (any size, sRGB in, sRGB out, linear
@@ -230,6 +240,7 @@ export class ColorGradeEffect extends Effect {
       const looked = texture3D(this.lut, uvw).rgb as unknown as Vec3Node;
       graded.assign(mix(graded, looked, this.lutAmount));
     }
-    return vec4(sRGBTransferEOTF(graded) as unknown as Vec3Node, color.a);
+    const shown = sRGBTransferEOTF(graded) as unknown as Vec3Node;
+    return vec4(mix(color.rgb, shown, this.gate), color.a);
   }
 }

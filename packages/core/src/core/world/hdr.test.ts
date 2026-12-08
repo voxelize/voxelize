@@ -1,5 +1,5 @@
 import { Vector3 } from "three/webgpu";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { acesFit, acesFitHdr, lightResponse } from "./block-light-transfer";
 import {
@@ -246,6 +246,18 @@ describe("the grade by the hour and the eye", () => {
     expect(darknessForDaylight({ darkBelow: 0.12, dayAbove: 0.55 }, 1)).toBe(0);
     expect(darknessForDaylight({ darkBelow: 0.12, dayAbove: 0.55 }, 0)).toBe(1);
   });
+
+  it("switches at once, never to NaN, when the dark and day edges meet", () => {
+    // Equal edges were 0 / 0: a NaN darkness the easing then carried for good.
+    for (const edge of [0, 0.3, 1]) {
+      const edges = { darkBelow: edge, dayAbove: edge };
+      for (const daylight of [0, edge, 1]) {
+        expect(Number.isFinite(darknessForDaylight(edges, daylight))).toBe(true);
+      }
+      expect(darknessForDaylight(edges, edge)).toBe(0);
+    }
+    expect(darknessForDaylight({ darkBelow: 0.3, dayAbove: 0.3 }, 0.1)).toBe(1);
+  });
 });
 
 describe("WorldRendering", () => {
@@ -266,14 +278,41 @@ describe("WorldRendering", () => {
   };
   const camera = { getWorldPosition: (v: Vector3) => v.set(0, 64, 0) };
 
-  it("switches the world's light response with hdr.enabled, once per change", () => {
+  it("keeps the light of before until an HDR frame is bound, whatever hdr.enabled says", () => {
     const h = host();
-    const rendering = new WorldRendering(h.host, HDR_QUALITY_PRESETS.low);
+    // HDR by default, but nothing draws an HDR frame yet: a host without
+    // the effects sees no change.
+    const rendering = new WorldRendering(h.host);
+    expect(rendering.hdr.enabled).toBe(true);
+    expect(rendering.isHdrLight).toBe(false);
     expect(h.calls).toEqual([false]);
-    rendering.hdr.enabled = true;
+    rendering.bindFrame(true);
     rendering.syncWorld();
-    rendering.syncWorld();
+    expect(rendering.isHdrLight).toBe(true);
     expect(h.calls).toEqual([false, true]);
+  });
+
+  it("follows the frame as built, warning once when hdr.enabled no longer matches it", () => {
+    const h = host();
+    const rendering = new WorldRendering(h.host);
+    const chain = {};
+    rendering.bindFrame(true, chain);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    // Low applied live: the frame is still the HDR one built.
+    rendering.setHdr(HDR_QUALITY_PRESETS.low);
+    rendering.syncWorld();
+    expect(rendering.isHdrLight).toBe(true);
+    expect(warn).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
+    // The chain rebuilt for it (8-bit) replaces the HDR one; the old one's
+    // dispose leaves the new binding alone.
+    const rebuilt = {};
+    rendering.bindFrame(false, rebuilt);
+    rendering.bindFrame(null, chain);
+    expect(rendering.isHdrLight).toBe(false);
+    expect(h.calls).toEqual([false, true, false]);
+    rendering.bindFrame(null, rebuilt);
+    expect(rendering.isHdrLight).toBe(false);
   });
 
   it("resolves a frame: the grade for the hour, eased into the dark, and a reset once", () => {

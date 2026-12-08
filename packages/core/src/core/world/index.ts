@@ -1687,7 +1687,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     // pass: the renderer ends it, computes, and opens it again, and a pass
     // the size of the frame was stored and loaded back for nothing.
     this.gpuTerrainCulls.cullFor(renderer, camera);
-    // The chunk light's response follows `rendering.hdr.enabled`.
+    // The chunk light's response follows the frame (`rendering.isHdrLight`).
     this.rendering.syncWorld();
     if (!this.orderIndependent) {
       this.waterDepth.render(renderer, camera);

@@ -149,7 +149,7 @@ export function composeEntityLight(
   out: Color,
   /**
    * `isHdr`: the light's response as the chunks' in an HDR frame
-   * (`world.rendering.hdr.enabled`): past 1 it keeps growing.
+   * (`world.rendering.isHdrLight`): past 1 it keeps growing.
    */
   options: { isHdr?: boolean } = {},
 ): Color {

@@ -123,12 +123,13 @@ export class AutoExposureEffect extends Effect {
   /**
    * A fixed step the adaptation takes each frame, in seconds, instead of
    * the frame's own time (null): for captures that step frames by hand, so
-   * the eye moves the same at any frame rate.
+   * the eye moves the same at any frame rate (`HdrEffects` steps the
+   * grade's darkness by it too).
    */
   stepSeconds: number | null = null;
   /**
    * Called at the start of each frame's update, before the meter runs: a
-   * driver's chance to write this frame's settings (`HdrEffects` does).
+   * driver's chance to write this frame's settings.
    */
   beforeUpdate:
     | ((
@@ -296,7 +297,7 @@ export class AutoExposureEffect extends Effect {
           const off = distance(centre, vec2(0.5, 0.5)).div(0.7071);
           const weight = mix(
             float(1),
-            smoothstep(1, 0.33, off),
+            float(1).sub(smoothstep(0.33, 1, off)),
             u.centerWeight,
           ).add(1e-3);
           textureStore(cells, uvec2(x, y), vec4(logL.mul(weight), weight, 0, 1));

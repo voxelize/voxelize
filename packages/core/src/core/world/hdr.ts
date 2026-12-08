@@ -286,12 +286,15 @@ export type HdrBloomSettings = {
   /**
    * Exposed linear light above which a pixel blooms: 1 is display white, so
    * only what is brighter than white (the sun, emissive cores, glints)
-   * spreads. On an 8-bit frame, a displayed luminance (0..1). Default 1.
+   * spreads. On an 8-bit frame, where nothing passes white, a displayed
+   * luminance (0..1), taken as at most 0.9 so what reaches white still
+   * blooms. Default 1.
    */
   threshold: number;
   /**
    * The soft ramp over the threshold (in the same units), so bloom fades in
-   * instead of switching on. Default 0.5.
+   * instead of switching on. On an 8-bit frame, at most what is left from
+   * the threshold up to white. Default 0.5.
    */
   knee: number;
   /**
@@ -563,7 +566,9 @@ export function mixColorGrades(
   };
 }
 
+/** Hermite smoothstep; equal edges are a step at the edge (never 0 / 0). */
 const smoothstep = (edge0: number, edge1: number, x: number) => {
+  if (edge1 === edge0) return x < edge0 ? 0 : 1;
   const t = Math.min(Math.max((x - edge0) / (edge1 - edge0), 0), 1);
   return t * t * (3 - 2 * t);
 };

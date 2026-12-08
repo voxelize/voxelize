@@ -1916,19 +1916,20 @@ const lensFlare = postQuality.lensFlare ? new LensFlareEffect(camera) : null;
 const godRays = postQuality.godRays ? new GodRaysEffect(camera) : null;
 // In order: the meter and the bloom on the linear HDR frame, the lens's own
 // light, the tone map (none on an 8-bit frame), then the grade on what is
-// shown; the pass encodes sRGB once. FXAA reads its input, so it comes
-// first.
+// shown; the pass encodes sRGB once. `effectsWith` places ours: FXAA reads
+// its input, so it comes first, with the block overlay, in the scene; the
+// lens's light and the arm (exposed with the world it stands in) before the
+// tone map.
 composer.addPass(
   new EffectPass(
-    new FxaaEffect(),
-    new BlockOverlay(overlayEffect),
-    hdr.meter,
-    hdr.bloom,
-    ...(godRays ? [godRays] : []),
-    ...(lensFlare ? [lensFlare] : []),
-    armOverlay,
-    ...(hdr.toneMap ? [hdr.toneMap] : []),
-    hdr.grade,
+    ...hdr.effectsWith({
+      scene: [new FxaaEffect(), new BlockOverlay(overlayEffect)],
+      lens: [
+        ...(godRays ? [godRays] : []),
+        ...(lensFlare ? [lensFlare] : []),
+        armOverlay,
+      ],
+    }),
   ),
 );
 composer.setSize(

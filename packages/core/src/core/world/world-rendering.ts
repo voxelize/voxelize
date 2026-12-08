@@ -21,7 +21,10 @@ export type WorldRenderingHost = {
    * sun's strength now; 1 where it is not known (not loaded yet).
    */
   daylightAt(position: Vector3): number;
-  /** Whether the world's light keeps its value past white (`hdr.enabled`). */
+  /**
+   * Whether the world's light keeps its value past white: on while the
+   * frame it is drawn into is HDR (see {@link WorldRendering.bindFrame}).
+   */
   setHdrLight(isOn: boolean): void;
   /** How far the eye is under water now, 0..1 (absent: never). */
   submersion?(): number;
@@ -45,14 +48,21 @@ const eyeScratch = new Vector3();
  * frame by the postprocessing package's `HdrEffects` (through
  * {@link resolveHdrFrame}), so a field changed here shows from the next
  * frame; `hdr.enabled` and `hdr.bloom.levels` shape the frame's buffers and
- * take a new composer.
+ * apply when the effects are next built (a new `HdrEffects` and composer).
+ *
+ * The world's light keeps its value past white only while the frame is HDR:
+ * `HdrEffects` says so when it is built ({@link bindFrame}). A host that
+ * draws without it keeps the light of before (capped at white), whatever
+ * `hdr.enabled` says, so adding the engine's HDR changes nothing until the
+ * effects are in the chain.
  *
  * @example
  * ```ts
  * // Tune a world in a line or two:
  * world.rendering.hdr.bloom.enabled = false;
  * world.rendering.hdr.grade.day = { saturation: 1.1, temperature: 0.15 };
- * // A preset (named bundles of the same settings):
+ * // A preset (named bundles of the same settings) before the effects are
+ * // built; its per-frame settings also apply live:
  * world.rendering.setHdr(VOXELIZE.HDR_QUALITY_PRESETS.medium);
  * // Pin the exposure for a before/after capture:
  * world.rendering.hdr.adaptation.enabled = false;
@@ -69,6 +79,9 @@ export class WorldRendering {
   private darkness: number | null = null;
   private isResetPending = false;
   private appliedHdrLight: boolean | null = null;
+  private boundFrame: { isHdr: boolean; owner: object | undefined } | null =
+    null;
+  private hasWarnedRebuild = false;
 
   constructor(
     private readonly host: WorldRenderingHost,
@@ -103,14 +116,54 @@ export class WorldRendering {
   }
 
   /**
-   * Keeps the world's light in step with `hdr.enabled` (the chunk light's
+   * Whether the world's light keeps its value past white now (the chunks',
+   * entities' and lit objects' response): true while an HDR frame is bound.
+   * Lighting a host computes itself (instanced creatures, say) follows it.
+   */
+  get isHdrLight(): boolean {
+    return this.boundFrame?.isHdr === true;
+  }
+
+  /**
+   * Says what kind of frame the world is drawn into. `HdrEffects` calls it
+   * when it is built (true for its half-float frame with a tone map, false
+   * for an 8-bit one) and with null when it is disposed; a host with an HDR
+   * chain of its own calls it with true. Null (nothing bound, the start):
+   * the world's light is the 8-bit light of before. `owner` keeps one
+   * chain's dispose from unbinding the chain that replaced it.
+   */
+  bindFrame(isHdr: boolean | null, owner?: object) {
+    if (isHdr === null) {
+      if (!this.boundFrame || this.boundFrame.owner === owner) {
+        this.boundFrame = null;
+      }
+    } else {
+      this.boundFrame = { isHdr, owner };
+      this.hasWarnedRebuild = false;
+    }
+    this.syncWorld();
+  }
+
+  /**
+   * Keeps the world's light in step with the bound frame (the chunk light's
    * response past white). Called by `resolveHdrFrame` and by the world's
    * frame, so a host without the HDR effects still draws consistently.
    */
   syncWorld() {
-    if (this.appliedHdrLight === this.hdr.enabled) return;
-    this.appliedHdrLight = this.hdr.enabled;
-    this.host.setHdrLight(this.hdr.enabled);
+    const isOn = this.isHdrLight;
+    if (
+      this.boundFrame &&
+      this.hdr.enabled !== this.boundFrame.isHdr &&
+      !this.hasWarnedRebuild
+    ) {
+      this.hasWarnedRebuild = true;
+      console.warn(
+        `[WorldRendering] hdr.enabled is ${this.hdr.enabled} but the frame's effects were built ${this.boundFrame.isHdr ? "HDR" : "8-bit"}: it applies when they are built again (a new HdrEffects and composer)`,
+      );
+    }
+    if (this.appliedHdrLight === isOn) return;
+    this.appliedHdrLight = isOn;
+    this.host.setHdrLight(isOn);
   }
 
   /**

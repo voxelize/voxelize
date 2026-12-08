@@ -691,7 +691,7 @@ export class LightShined {
     lightSample.floodRemainder = blockLightFloodRemainder(floodRemainderArgs);
 
     composeEntityLight(lightSample, tempColor, {
-      isHdr: this.world.rendering?.hdr.enabled === true,
+      isHdr: this.world.rendering?.isHdrLight === true,
     });
     const cap = this.brightnessCap;
     return tempColor.setRGB(
@@ -703,11 +703,11 @@ export class LightShined {
 
   /**
    * `maxBrightness` on an 8-bit frame, where a multiplier past it only
-   * whitens a texture; none on an HDR frame (`world.rendering.hdr`), where
-   * light past white is kept for the tone map as the terrain's is.
+   * whitens a texture; none on an HDR frame (`world.rendering.isHdrLight`),
+   * where light past white is kept for the tone map as the terrain's is.
    */
   private get brightnessCap() {
-    return this.world.rendering?.hdr.enabled === true
+    return this.world.rendering?.isHdrLight === true
       ? Infinity
       : this.options.maxBrightness;
   }

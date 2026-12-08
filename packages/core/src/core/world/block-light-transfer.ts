@@ -226,7 +226,7 @@ export const ACES_FIT_AT_ONE = 2.54 / 3.16;
 export const ACES_FIT_SLOPE_AT_ONE = (5.05 * 3.16 - 2.54 * 5.45) / (3.16 * 3.16);
 
 /**
- * The light's response in an HDR frame (`world.rendering.hdr.enabled`):
+ * The light's response in an HDR frame (`world.rendering.isHdrLight`):
  * the ACES fit up to 1, then on along its tangent there (continuous in
  * value and slope), so light past white keeps growing for the frame's one
  * tone map instead of flattening near 1.03. Below 1 it is the fit exactly,
