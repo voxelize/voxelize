@@ -171,7 +171,9 @@ export const WATER_QUALITY_PRESETS = Object.freeze({
     reflections: Object.freeze({ screenSpace: true, underside: false }),
     waterline: Object.freeze({ enabled: false, lensDepth: 0.3, meniscus: 0.6 }),
     foam: Object.freeze({ enabled: false, contactWidth: 0.12, strength: 0.85 }),
-    falls: Object.freeze({ enabled: false, foam: 1 }),
+    // The sheet costs two tile reads on falling faces only, and without it a
+    // fall is the flat tinted slab: on at every quality.
+    falls: Object.freeze({ enabled: true, foam: 1 }),
   }),
   medium: DEFAULT_WATER_SETTINGS,
   high: Object.freeze({

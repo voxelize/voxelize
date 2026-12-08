@@ -25,8 +25,11 @@ frame times).
   react.
 - **Foam** (the `high` preset) where the water meets anything and where
   rings churn it.
-- **Falling water** reads as one solid body from every angle: the folds of
-  a stepped stream meet its walls without a lighter triangle.
+- **Falling water** is a moving, aerated sheet of the same water: streaks
+  pouring down, the water's own colour at the lip, whitewater growing down
+  a tall fall, a cascade churned white from its first step; lit as one body
+  from every angle (no lighter or darker triangle where a fold meets a
+  wall).
 - **Rock under a film of water no longer shimmers.**
 
 ## The shared water model (designed first)
@@ -104,9 +107,14 @@ caustics) and its height (the camera, the waterline).
   `contactWidth` (the frame's depth behind the surface: a shore, a rock, a
   creature) and where the rings' envelope is strong; laced by the tile's
   crests, drifting with the field; lit like a rough surface.
-- *Falling water*. Lit as one volume (`waterBodyLightNode`): one face shade
-  for all its sides, the sky as a side, the sun mostly scattered
-  (0.5 + 0.15 N.L).
+- *Falling water* (`falls`). One material by its spill weight, lit as one
+  volume (`waterBodyLightNode`: one face shade for all its sides, the sky as
+  a side, the sun mostly scattered, 0.5 + 0.15 N.L), drawn as a sheet of the
+  shared wave tile laid down the fall and running at 3.2 blocks/s; the air
+  it takes grows over six blocks of fall below its column's top, and a
+  steep fold (a cascade's step) takes at least 0.58 of it whatever its
+  column; streaks turn white by it; between them the water's own body,
+  see-through. Water running to a drop (rapids) shares the whitewater.
 
 ## The API (engine-friendly, zero config)
 
@@ -122,7 +130,8 @@ world.getWaterSurfaceLift(x, z); // the drawn surface's lift there
 `WaterSettings` (`water-settings.ts`): `waves` (amplitude, speed),
 `ripples` (enabled, strength), `caustics` (enabled, strength),
 `reflections` (screenSpace, underside), `waterline` (enabled, lensDepth,
-meniscus), `foam` (enabled, contactWidth, strength); every field JSDoc'd
+meniscus), `foam` (enabled, contactWidth, strength), `falls` (enabled,
+foam); every field JSDoc'd
 with its meaning, range and default, clamped by `resolveWaterSettings`.
 `WORLD_QUALITY_PRESETS[q].water` is `WATER_QUALITY_PRESETS[q]`, so one
 quality switches both. A `water` world option, `world.water`,
@@ -130,7 +139,8 @@ quality switches both. A `water` world option, `world.water`,
 `World.cameraWaterSurface`; `updateWaterOptics` takes the camera as an
 optional third argument (sizes the waterline's edge to a pixel). Docs:
 `docs/docs/wiki/rendering/water.md`. Example: `examples/client/src/water.ts`
-(`?water=low|medium|high`, KeyJ drops a ring). No world-name checks or
+(`?water=low|medium|high`, KeyJ drops a ring). Consumer skill:
+`packages/core/skills/voxelize-water/SKILL.md`. No world-name checks or
 consumer terms in the engine; switches are uniforms (nothing rebuilds).
 
 Linear HDR: the water writes linear colour into the scene like every
@@ -150,6 +160,7 @@ grade run after it).
 | underside mirror (Snell window, TIR) | off | on | on |
 | waterline split + meniscus | off | on | on |
 | foam | off | off | on |
+| falls as a moving aerated sheet (two tile reads on falling faces) | on | on | on |
 
 ## Commits (root causes in each)
 
@@ -183,6 +194,19 @@ grade run after it).
   fall; a forgiving underside mirror (root cause of cyan holes: a thin hit
   test slipped behind each terrain step, and misses fell back to 1.35x the
   in-scatter); per-pixel costs only where they show.
+- ca409b0ff a clear lip: the air grows over six blocks of fall from 0.22
+  (white from the first block read as a pale slab from a distance); the
+  consumer skill `voxelize-water`, listed in `llms.txt` with the docs page.
+- a10269219 the waterline split builds in its own shader function (root
+  cause: e0c84ab3c branched it with a bare `If`, and the clouds build their
+  fog at material construction, outside any shader function, so the page
+  threw "reading 'If'" while the world was made; test fails without).
+- 9db1f45d3 the ring field's variables go unnamed (a shader reads the rings
+  twice; the fixed names were renamed with eighteen console warnings).
+- 53c27d5c3 a cascade's steep folds churn white from the first step (root
+  cause of the dark wedges down a stepped stream: the air was measured only
+  by the height fallen in a fold's own short column, so the folds drew as
+  clear blue body layered blue on blue).
 
 ## Tests
 

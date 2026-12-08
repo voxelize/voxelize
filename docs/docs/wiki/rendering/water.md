@@ -53,7 +53,7 @@ console.log(world.water.waterline.enabled); // read the settings in force
 | `falls.enabled` | Falling water and water running to a drop as one moving, aerated sheet: streaks of the wave field running down, whitewater growing as it falls, see-through between. | true |
 | `falls.foam` (0..2) | Scales how much of it turns to whitewater. | 1 |
 
-`WATER_QUALITY_PRESETS` (`low`, `medium`, `high`, `ultra`) are also carried by `WORLD_QUALITY_PRESETS`, so one quality setting switches the world's effects and its water together. `low` is the water as the engine drew it before this model; `medium` is the default.
+`WATER_QUALITY_PRESETS` (`low`, `medium`, `high`, `ultra`) are also carried by `WORLD_QUALITY_PRESETS`, so one quality setting switches the world's effects and its water together. `low` is the water as the engine drew it before this model, with its refraction fixed and falling water drawn as the moving sheet (`falls` costs two texture reads on falling faces only); `medium` is the default.
 
 Every switch is a uniform the water shading branches on: changing a setting rebuilds no program and takes effect from the next frame. All of it is client-side looks; the server's water, light and gameplay are unchanged.
 
@@ -79,4 +79,4 @@ world.addWaterRipple({ x: body.position.x, z: body.position.z, strength: 0.06 })
 
 ## Runnable example
 
-The engine's example client takes the quality from the page's query and shows the water settings: run it (`examples/client`, `pnpm dev`) and open `?graphics=high`, or `?water=low` for the classic water. `examples/client/src/water.ts` adds a ring where you click the water.
+The engine's example client takes the quality from the page's query and shows the water settings: run it (`examples/client`, `pnpm dev`) and open `?graphics=high`, or `?water=low` for the classic water. `examples/client/src/water.ts` feeds the camera to the water each frame, adds a ring where the head goes in or comes out, and drops one three blocks ahead on `KeyJ`.

@@ -53,6 +53,8 @@ describe("water settings (Water 2.0)", () => {
     expect(low.reflections.underside).toBe(false);
     expect(low.waterline.enabled).toBe(false);
     expect(low.reflections.screenSpace).toBe(true);
+    // Falling water is a sheet at every quality: off, a fall is a flat slab.
+    expect(low.falls.enabled).toBe(true);
     expect(WATER_QUALITY_PRESETS.medium).toEqual(DEFAULT_WATER_SETTINGS);
     expect(WATER_QUALITY_PRESETS.high.foam.enabled).toBe(true);
     expect(WATER_QUALITY_PRESETS.ultra.foam.enabled).toBe(true);
