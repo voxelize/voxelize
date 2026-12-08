@@ -1,6 +1,7 @@
 import {
   abs,
   cameraPosition,
+  cameraViewMatrix,
   dot,
   Fn,
   max,
@@ -8,6 +9,7 @@ import {
   refract,
   select,
   smoothstep,
+  vec3,
 } from "three/tsl";
 
 import type { FloatNode, Vec3Node, Vec4Node } from "./types";
@@ -47,7 +49,20 @@ export function waterlineViewNode(
   const line = u.cameraWaterline;
   const isLive = u.waterlineState.x;
   const ray = normalize(worldPosition.sub(cameraPosition));
-  const lens = cameraPosition.add(ray.mul(line.w));
+  // The lens is a plane `lensDepth` in front of the eye, square to the view
+  // (as a port in front of a camera is): its points' heights run straight
+  // across the frame, so the waterline is a straight line.
+  const view = cameraViewMatrix as unknown as {
+    element(i: number): Vec4Node;
+  };
+  const forward = vec3(
+    view.element(0).z,
+    view.element(1).z,
+    view.element(2).z,
+  ).negate();
+  const lens = cameraPosition.add(
+    ray.mul(line.w.div(max(dot(ray, forward), 0.05))),
+  );
   const surface = line.x.add(
     dot(line.yz, lens.xz.sub(cameraPosition.xz)),
   );

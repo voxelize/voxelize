@@ -48,6 +48,8 @@ import {
 import {
   causticFocusNode,
   prepareWaveLayers,
+  WATER_CAUSTICS,
+  WATER_FOAM,
   refractedTiltPerSlope,
   rippleFieldNode,
   WATER_WAVES,
@@ -62,7 +64,7 @@ import type { ChunkVaryings } from "./chunk-vertex";
 import { ndcToTargetUv, perspectiveDepthToViewZ } from "./conventions";
 import type { LocalLightShading } from "./local-lights";
 import { simplexNoise3Node } from "./noise";
-import type { SkyFogShading } from "./sky-fog";
+import { type SkyFogShading, underwaterInScatterNode } from "./sky-fog";
 import type { SurfaceWeatherShading } from "./surface-weather";
 import type { FloatNode, Vec2Node, Vec3Node, Vec4Node } from "./types";
 import { marchWaterReflection } from "./water-reflection";
@@ -298,13 +300,29 @@ export function waterSurface(deps: WaterSurfaceDeps) {
     const wPos = v.worldPosition;
     const normal = v.worldNormal;
     const absNormal = abs(normal);
-    const topFace = smoothstep(0.45, 0.9, normal.y);
     const sideFace = smoothstep(0.45, 0.9, max(absNormal.x, absNormal.z));
     // Which side of the water this pixel's view starts on: the eye's own
     // submersion, or, while the camera is at the surface, each pixel's own
     // (`waterlineViewNode`): half the view under, half over.
     const view = waterlineViewNode(c, wPos);
     const submersion = view.submersion;
+    // Water running over an edge (a terrace's front, a fall, a slope down
+    // to the next level) is the falling body, whatever its tilt
+    // (`waterSpillNode`). A fold of a stepped stream tilts up as much as
+    // 0.6 to 0.9, and was shaded as level water by its tilt alone (the
+    // ripples' normal, the top's sky mirror and crests, the bed refracted
+    // through it) while the wall beside it was shaded as falling water: two
+    // materials meeting along the fold's edge, a lighter triangle on every
+    // corner. The body is one material: what is falling is no top.
+    const spill = waterSpillNode(
+      normal.y,
+      sideFace,
+      v.isFluidPane,
+      submersion,
+    ).toVar("waterSpill");
+    const topFace = smoothstep(0.45, 0.9, normal.y)
+      .mul(spill.oneMinus())
+      .toVar("waterTopFace");
 
     // The regional look of the water here (a muddy pool, a swamp): how far
     // it has turned from the world's plain water, and the colour it takes.
@@ -325,6 +343,18 @@ export function waterSurface(deps: WaterSurfaceDeps) {
     If(submersion.lessThan(0.5).and(frontFacing.not()), () => {
       Discard();
     });
+    // While the view is split both sides draw (`setFluidMaterialSides`):
+    // a pixel under the line sees the water from below, its back faces
+    // only, as the whole view does with the eye under the surface.
+    If(
+      view.isLive
+        .greaterThan(0.5)
+        .and(submersion.greaterThanEqual(0.5))
+        .and(frontFacing),
+      () => {
+        Discard();
+      },
+    );
     // While the view is split, each pixel looks from its lens point: water
     // between the eye and the lens is behind the view.
     If(
@@ -440,7 +470,7 @@ export function waterSurface(deps: WaterSurfaceDeps) {
     const rippleLaplacian = float(0).toVar("waterRippleLaplacian");
     const foam = float(0).toVar("waterFoam");
     const rippleEnvelope = float(0).toVar("waterRippleEnvelope");
-    If(normal.y.greaterThanEqual(0.5), () => {
+    If(topFace.greaterThan(0.001).and(normal.y.greaterThanEqual(0.5)), () => {
       // Flow: the rest height's contours are the crests of a flow running
       // downstream, continuous across the sheet; the wobble bends them so
       // they read as water, not as a survey map.
@@ -544,7 +574,11 @@ export function waterSurface(deps: WaterSurfaceDeps) {
     // Head-on tank walls keep none of the lake-surface gloss.
     const airSideWeight = airSideFace.mul(ndotv);
     const airSideGloss = mix(1, W.airSideFaceGlossScale, airSideWeight);
-    const fresnel = (isSmooth ? fresnelRaw : fresnelStep).mul(airSideGloss);
+    // Falling water is churned and aerated: it mirrors little
+    // (`WATER_OPTICS.spillMirror`); a calm surface mirrors by Fresnel.
+    const fresnel = (isSmooth ? fresnelRaw : fresnelStep)
+      .mul(airSideGloss)
+      .mul(mix(1, W.spillMirror, spill));
 
     const reflectDir = reflect(viewDir.negate(), waterNormal);
     // The dome the sky draws, along the reflected ray, with its own light.
@@ -996,7 +1030,9 @@ export function waterSurface(deps: WaterSurfaceDeps) {
             laplacian,
             behindDepth,
             float(REFRACTED_TILT).div(sunDown),
-            behindDepth.mul(0.03).add(0.12),
+            behindDepth
+              .mul(WATER_CAUSTICS.blurPerBlock)
+              .add(WATER_CAUSTICS.blurBase),
           );
           const sunlit = clamp(shadow.mul(sunExposure).mul(sunBeam), 0, 1);
           causticGain.assign(
@@ -1006,12 +1042,12 @@ export function waterSurface(deps: WaterSurfaceDeps) {
                 focus,
                 c.waterCaustics.y
                   .mul(sunlit)
-                  .mul(0.75)
+                  .mul(WATER_CAUSTICS.share)
                   .mul(rippleLod)
                   .mul(mix(1, R.causticKeep, turned)),
               ),
-              0.35,
-              3.5,
+              WATER_CAUSTICS.floor,
+              WATER_CAUSTICS.ceiling,
             ),
           );
         });
@@ -1108,8 +1144,15 @@ export function waterSurface(deps: WaterSurfaceDeps) {
           0,
           columnDepth,
         );
-        const churn = clamp(rippleEnvelope.mul(18), 0, 1);
-        const amount = max(contact, churn).mul(rippleLod);
+        const churn = clamp(rippleEnvelope.mul(14), 0, 1);
+        // Foam is a near thing: past a few dozen blocks its lace is under a
+        // pixel and would only sparkle, so it fades out (never a speckle).
+        const near = smoothstep(
+          WATER_FOAM.fadeStartBlocks,
+          WATER_FOAM.fadeEndBlocks,
+          distToCamera,
+        ).oneMinus();
+        const amount = max(contact, churn).mul(near);
         const lace = c.waterNormalMap
           .sample(
             wPos.xz
@@ -1126,13 +1169,12 @@ export function waterSurface(deps: WaterSurfaceDeps) {
               ),
             ),
           ).b;
+        // Dense at the contact, breaking into the lace's crests away from
+        // it; a soft threshold, so the lace's edge never steps.
+        const threshold = amount.oneMinus().mul(0.85);
         foam.assign(
-          smoothstep(
-            amount.oneMinus().mul(0.9),
-            amount.oneMinus().mul(0.9).add(0.12),
-            lace.mul(0.7).add(crestFine.mul(0.3)),
-          )
-            .mul(amount.mul(1.4).min(1))
+          smoothstep(threshold, threshold.add(0.3), lace)
+            .mul(sqrt(amount))
             .mul(c.waterFoam.x),
         );
       });
@@ -1141,12 +1183,6 @@ export function waterSurface(deps: WaterSurfaceDeps) {
     // Water running over an edge (a terrace's front, a fall, a slope down
     // to the next level) is moving water: its own body, not a window onto
     // the bed (`WATER_OPTICS.spillAlpha`).
-    const spill = waterSpillNode(
-      normal.y,
-      sideFace,
-      v.isFluidPane,
-      submersion,
-    ).toVar("waterSpill");
     If(spill.greaterThan(0.001), () => {
       waterColor.assign(mix(waterColor, bodyColor, spill.mul(W.spillBody)));
       alpha.assign(max(alpha, spill.mul(W.spillAlpha)));
@@ -1236,9 +1272,11 @@ export function waterSurface(deps: WaterSurfaceDeps) {
       const ripple = isSmooth ? rippleFacing : floor(rippleFacing.add(0.5));
       const rippleShade = ripple.mul(W.undersideReflectionRipple).add(1);
       const mirror = mix(
-        c.underwaterAmbient
-          .mul(down.y.mul(W.underwaterInScatterTilt).add(1))
-          .mul(W.undersideReflectionScale),
+        underwaterInScatterNode(
+          c.underwaterAmbient,
+          down.y,
+          c.underwaterAbyssTint,
+        ).mul(W.undersideReflectionScale),
         c.underwaterAmbient.mul(vec3(1.18, 1.12, 0.98)),
         shallow,
       ).mul(rippleShade);

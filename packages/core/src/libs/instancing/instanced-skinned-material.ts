@@ -3,6 +3,8 @@ import type { Node } from "three/webgpu";
 import {
   abs,
   attribute,
+  cameraPosition,
+  clamp,
   diffuseColor,
   dot,
   float,
@@ -10,6 +12,8 @@ import {
   If,
   int,
   ivec2,
+  length,
+  log2,
   mat3,
   mat4,
   max,
@@ -23,6 +27,7 @@ import {
   positionGeometry,
   positionLocal,
   referenceAttribute,
+  refract,
   select,
   smoothstep,
   transformNormal,
@@ -48,7 +53,17 @@ import {
   shadowBoundsToWorld,
 } from "../../core/world/shading/entity-shadow";
 import { lightConeShading } from "../../core/world/shading/light-cones";
+import type { ChunkUniforms } from "../../core/world/shading/chunk-uniforms";
 import { skyFog, type SkyFogInputs } from "../../core/world/shading/sky-fog";
+import { WATER_OPTICS } from "../../core/world/water-optics";
+import {
+  causticFocusNode,
+  WATER_CAUSTICS,
+  refractedTiltPerSlope,
+  WATER_WAVES,
+  waveCurvatureNode,
+  type WaveMapNode,
+} from "../../core/world/water-waves";
 import {
   type FloatNode,
   type Mat4Node,
@@ -143,7 +158,12 @@ export const ENTITY_SHADOW_SELF_BOUNDS_MARGIN = 0.15;
  */
 export type EntityFogUniforms = SkyFogInputs & {
   lightCones: LightConeUniforms;
-};
+} & Partial<
+    Pick<
+      ChunkUniforms,
+      "waterCaustics" | "time" | "waterNormalMap" | "waterPixelAngle"
+    >
+  >;
 
 let sharedEntityFogUniforms: EntityFogUniforms | null = null;
 
@@ -620,6 +640,7 @@ export class InstancedSkinnedMaterial extends THREE.NodeMaterial {
       );
     });
     color.addAssign(albedo.mul(lightConeShading(this.atmosphere.lightCones).surface(position, normal)));
+    this.lightUnderwaterCaustics(color, position, normal);
 
     if (o.emissiveFace) {
       // An emissive face (a lit headlight lens): full albedo boosted past
@@ -636,6 +657,68 @@ export class InstancedSkinnedMaterial extends THREE.NodeMaterial {
       );
     }
     return mix(color, materialValue("hitColor", "color"), vInstance.x);
+  }
+
+  /**
+   * Water 2.0: a body under the water the camera is in takes the light the
+   * shared wave field focuses onto it (`causticFocusNode`), as the bed and
+   * the blocks around it do, on the side facing the sun. Seen from above the
+   * water, the water's own shading lights it through its refraction. Only
+   * for the world's bodies (a studio portrait has no water inputs).
+   */
+  private lightUnderwaterCaustics(
+    color: Vec3Node,
+    position: Vec3Node,
+    normal: Vec3Node,
+  ) {
+    const a = this.atmosphere;
+    if (!a.waterCaustics || !a.time || !a.waterNormalMap || !a.waterPixelAngle) {
+      return;
+    }
+    const caustics = a.waterCaustics;
+    const time = a.time;
+    const map = a.waterNormalMap as unknown as WaveMapNode;
+    const pixelAngle = a.waterPixelAngle;
+    const depth = a.cameraWaterPlaneY.sub(position.y);
+    If(
+      a.cameraSubmersion
+        .greaterThan(0.5)
+        .and(depth.greaterThan(0))
+        .and(caustics.x.greaterThan(0.5)),
+      () => {
+        const sun = a.skyGlowSunDirection;
+        const sunIn = refract(
+          sun.negate(),
+          vec3(0, 1, 0),
+          1 / WATER_OPTICS.refractiveIndex,
+        );
+        const sunDown = max(sunIn.y.negate(), 0.2);
+        const entry = position.xz.sub(sunIn.xz.mul(depth.div(sunDown)));
+        const fine = WATER_WAVES.layers[WATER_WAVES.layers.length - 1];
+        const lod = log2(
+          max(
+            length(position.sub(cameraPosition))
+              .mul(pixelAngle)
+              .mul((fine.stretch[1] / fine.tileBlocks) * WATER_WAVES.texture.size),
+            1,
+          ),
+        );
+        const focus = causticFocusNode(
+          waveCurvatureNode(entry as Vec2Node, time, lod, map),
+          depth,
+          float(refractedTiltPerSlope(WATER_OPTICS.refractiveIndex)).div(sunDown),
+          depth.mul(WATER_CAUSTICS.blurPerBlock).add(WATER_CAUSTICS.blurBase),
+        );
+        const facing = clamp(dot(normalize(normal), sun).mul(0.5).add(0.5), 0, 1);
+        color.mulAssign(
+          mix(
+            1,
+            clamp(focus, WATER_CAUSTICS.floor, WATER_CAUSTICS.ceiling),
+            caustics.y.mul(0.6).mul(facing).mul(a.directSunlight),
+          ),
+        );
+      },
+    );
   }
 
   override setupOutput(builder: THREE.NodeBuilder, outputNode: Vec4Node) {

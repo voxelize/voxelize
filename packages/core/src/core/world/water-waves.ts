@@ -504,6 +504,33 @@ export function waveCurvatureNode(
   return sum;
 }
 
+/**
+ * How the caustics' focus reaches the image (`causticFocusNode`), shared by
+ * the bed seen from above (the water shading), from below (the chunk
+ * shading) and the bodies in the water (the entity shading).
+ */
+export const WATER_CAUSTICS = Object.freeze({
+  /**
+   * The sun is a disc, not a point: no line of light is sharper than this
+   * share of the area a ray tube spreads to, softer as the light goes
+   * deeper (`blurBase + blurPerBlock * depth`).
+   */
+  blurBase: 0.15,
+  blurPerBlock: 0.05,
+  /** The darkest a cell between lines goes, and the brightest a line. */
+  floor: 0.5,
+  ceiling: 4,
+  /** The share of a face's light the focus moves (the direct sun's, about). */
+  share: 0.75,
+});
+
+/** How foam is drawn (`WaterSettings.foam` sets its strength and width). */
+export const WATER_FOAM = Object.freeze({
+  /** Foam fades out between these distances (blocks): its lace is subpixel past them. */
+  fadeStartBlocks: 22,
+  fadeEndBlocks: 40,
+});
+
 /** The fraction (1 - 1/n) a unit of surface slope tilts a refracted ray by. */
 export function refractedTiltPerSlope(refractiveIndex: number): number {
   return 1 - 1 / refractiveIndex;

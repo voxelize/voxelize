@@ -40,7 +40,8 @@ import { markNeverCaster } from "./shadow-casters";
 import { skyGlow, type SkyGlowInputs } from "./shading/sky-fog";
 import type { FloatNode, Vec3Node, Vec4Node } from "./shading/types";
 import { ownUniform } from "./shading/uniforms";
-import { WATER_OPTICS } from "./water-optics";
+import { CLASSIC_ABYSS_TINT, WATER_OPTICS } from "./water-optics";
+import { underwaterInScatterNode } from "./shading/sky-fog";
 import { waterlineViewNode } from "./shading/water-view";
 
 export type SkyShadingCycleData = {
@@ -285,6 +286,10 @@ export class Sky extends CanvasBox {
   public uWaterline = ownUniform(new Vector4(0, 0, 0, 0.3));
   public uWaterlineState = ownUniform(new Vector3(0, 0.6, 0));
   public uWaterPixelAngle = ownUniform(0.0016);
+  /** The abyss's tint looking down (`underwaterAbyssTint`, Water 2.0). */
+  public uUnderwaterAbyssTint = ownUniform(
+    new Color(CLASSIC_ABYSS_TINT, CLASSIC_ABYSS_TINT, CLASSIC_ABYSS_TINT),
+  );
 
   /** The celestial disc's direction, colour and light, for the refracted
    * disc the dome draws inside the Snell window. */
@@ -613,8 +618,10 @@ export class Sky extends CanvasBox {
         cameraPosition.add(viewDir) as unknown as Vec3Node,
       );
       If(split.submersion.greaterThan(0.5), () => {
-        const inScatter = this.uUnderwaterAmbient.mul(
-          viewDir.y.mul(WATER_OPTICS.underwaterInScatterTilt).add(1),
+        const inScatter = underwaterInScatterNode(
+          this.uUnderwaterAmbient as unknown as Vec3Node,
+          viewDir.y,
+          this.uUnderwaterAbyssTint as unknown as Vec3Node,
         );
         const underColor = inScatter.toVar("skyUnderColor");
         If(viewDir.y.greaterThan(0).and(dot(airDir, airDir).greaterThan(0.5)), () => {

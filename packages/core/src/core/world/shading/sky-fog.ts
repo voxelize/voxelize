@@ -68,7 +68,13 @@ export type SkyFogInputs = Pick<
   // The view split at the waterline (Water 2.0): where a caller has it,
   // each pixel takes the side of the water its own view starts on.
   Partial<
-    Pick<ChunkUniforms, "cameraWaterline" | "waterlineState" | "waterPixelAngle">
+    Pick<
+      ChunkUniforms,
+      | "cameraWaterline"
+      | "waterlineState"
+      | "waterPixelAngle"
+      | "underwaterAbyssTint"
+    >
   >;
 
 const WATER_VIEW_EXTINCTION_VEC = vec3(
@@ -418,7 +424,29 @@ export type UnderwaterFogInputs = {
   cameraWaterPlaneY: FloatNode;
   underwaterAmbient: Vec3Node;
   underwaterViewScale: FloatNode;
+  /** The abyss's tint (`underwaterAbyssTint`); the classic grey tilt without it. */
+  underwaterAbyssTint?: Vec3Node;
 };
+
+/**
+ * The water's in-scatter along a ray of unit direction `y` up, against the
+ * ambient: brighter toward the surface the light comes from, and toward the
+ * abyss's own colour looking down (`abyss`; the classic tilt without one).
+ * One function for the fog, the sky dome and the underside's mirror.
+ */
+export function underwaterInScatterNode(
+  ambient: Vec3Node,
+  y: FloatNode,
+  abyss?: Vec3Node,
+): Vec3Node {
+  const up = ambient.mul(y.mul(WATER_OPTICS.underwaterInScatterTilt).add(1));
+  if (!abyss) return up as Vec3Node;
+  return select(
+    y.greaterThanEqual(0),
+    up,
+    ambient.mul(mix(vec3(1), abyss, clamp(y.negate(), 0, 1))),
+  ) as unknown as Vec3Node;
+}
 
 /**
  * Per-channel (Beer-Lambert) fog along the camera's underwater view path,
@@ -447,8 +475,10 @@ export function underwaterFog(u: UnderwaterFogInputs) {
     const transmit = exp(
       WATER_VIEW_EXTINCTION_VEC.negate().mul(path).mul(u.underwaterViewScale),
     );
-    const inScatter = u.underwaterAmbient.mul(
-      ray.y.div(dist).mul(WATER_OPTICS.underwaterInScatterTilt).add(1),
+    const inScatter = underwaterInScatterNode(
+      u.underwaterAmbient,
+      ray.y.div(dist),
+      u.underwaterAbyssTint,
     );
     const fogged = isEmission
       ? color.mul(transmit)

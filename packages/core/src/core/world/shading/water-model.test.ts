@@ -1,7 +1,11 @@
 import { WGSLNodeBuilder } from "three/webgpu";
 import { describe, expect, it } from "vitest";
 
-import { WATER_OPTICS } from "../water-optics";
+import {
+  CLASSIC_ABYSS_TINT,
+  underwaterAbyssTint,
+  WATER_OPTICS,
+} from "../water-optics";
 import {
   bakeWaterWaves,
   causticFocus,
@@ -370,5 +374,31 @@ describe("the waterline", () => {
     // Two pixels either side is all one side or the other: no band, no pop.
     expect(splitOf({ below: pixel * 2, pixel })[0]).toBe(1);
     expect(splitOf({ below: -pixel * 2, pixel })[0]).toBe(0);
+  });
+});
+
+describe("one colour of deep water, from above and from below", () => {
+  it("is the abyss a diver looks down into, seen through the surface", () => {
+    const abyss = underwaterAbyssTint();
+    const W = WATER_OPTICS;
+    const n = W.refractiveIndex;
+    // What leaves the water through a calm surface: (1 - F) / n^2 of it.
+    const leave = (1 - 0.02) / (n * n);
+    const depth = 16 * W.aboveSurfaceScatterDepthScale;
+    // The deep sea's colour from above (the surface shading's deep scatter
+    // over a full column) is the abyss's, through the surface.
+    expect(abyss.red * leave).toBeCloseTo(
+      W.deepSurfaceScatterScale.red * Math.exp(-W.downwellingExtinction.red * depth),
+      6,
+    );
+    expect(abyss.blue * leave).toBeCloseTo(
+      W.deepSurfaceScatterScale.blue * Math.exp(-W.downwellingExtinction.blue * depth),
+      6,
+    );
+    // And it is bluer than the water around the eye (red is taken first),
+    // where the classic fog looked down into a grey dimming of it.
+    expect(abyss.blue).toBeGreaterThan(abyss.green);
+    expect(abyss.green).toBeGreaterThan(abyss.red);
+    expect(CLASSIC_ABYSS_TINT).toBeCloseTo(1 - W.underwaterInScatterTilt, 9);
   });
 });

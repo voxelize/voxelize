@@ -48,7 +48,7 @@ console.log(world.water.waterline.enabled); // read the settings in force
 | `waterline.lensDepth` (0.02..1) | How far in front of the eye the split is taken, in blocks. | 0.3 |
 | `waterline.meniscus` (0..1) | Strength of the line. | 0.6 |
 | `foam.enabled` | Foam where water meets anything (a shore, a rock, a creature) and where rings churn it (a fall's foot). | false (on in `high`) |
-| `foam.contactWidth` (0..1) | Width of the contact band, blocks of depth. | 0.3 |
+| `foam.contactWidth` (0..1) | Width of the contact band, blocks of depth. | 0.12 |
 | `foam.strength` (0..1) | Opacity of the densest foam. | 0.85 |
 
 `WATER_QUALITY_PRESETS` (`low`, `medium`, `high`, `ultra`) are also carried by `WORLD_QUALITY_PRESETS`, so one quality setting switches the world's effects and its water together. `low` is the water as the engine drew it before this model; `medium` is the default.

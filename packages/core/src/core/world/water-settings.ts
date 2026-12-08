@@ -105,7 +105,7 @@ export type WaterFoamSettings = {
    * surface. Default false (on in the `high` preset).
    */
   enabled: boolean;
-  /** Width of the contact band, blocks of water depth. Range 0..1, default 0.3. */
+  /** Width of the contact band, blocks of water depth. Range 0..1, default 0.12. */
   contactWidth: number;
   /** Opacity of the foam at its densest. Range 0..1, default 0.85. */
   strength: number;
@@ -137,7 +137,7 @@ export const DEFAULT_WATER_SETTINGS: Readonly<WaterSettings> = Object.freeze({
   caustics: Object.freeze({ enabled: true, strength: 1 }),
   reflections: Object.freeze({ screenSpace: true, underside: true }),
   waterline: Object.freeze({ enabled: true, lensDepth: 0.3, meniscus: 0.6 }),
-  foam: Object.freeze({ enabled: false, contactWidth: 0.3, strength: 0.85 }),
+  foam: Object.freeze({ enabled: false, contactWidth: 0.12, strength: 0.85 }),
 });
 
 /**
@@ -154,7 +154,7 @@ export const WATER_QUALITY_PRESETS = Object.freeze({
     caustics: Object.freeze({ enabled: false, strength: 1 }),
     reflections: Object.freeze({ screenSpace: true, underside: false }),
     waterline: Object.freeze({ enabled: false, lensDepth: 0.3, meniscus: 0.6 }),
-    foam: Object.freeze({ enabled: false, contactWidth: 0.3, strength: 0.85 }),
+    foam: Object.freeze({ enabled: false, contactWidth: 0.12, strength: 0.85 }),
   }),
   medium: DEFAULT_WATER_SETTINGS,
   high: Object.freeze({

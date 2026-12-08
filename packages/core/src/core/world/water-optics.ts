@@ -647,6 +647,12 @@ export const WATER_OPTICS = Object.freeze({
    * side is brighter without any two faces meeting at a step.
    */
   spillVolumeLight: Object.freeze({ scattered: 0.5, directional: 0.15 }),
+  /**
+   * The share of its Fresnel mirror falling water keeps: churned and full
+   * of air, a fall's face scatters rather than mirrors (a calm sheet of the
+   * same water would read as polished glass).
+   */
+  spillMirror: 0.35,
   spillSlope: [0.3, 0.5, 0.95, 0.995] as const,
 
   /**
@@ -803,6 +809,32 @@ export function underwaterInScatterScale(dirY: number): number {
   const y = Math.min(1, Math.max(-1, dirY));
   return 1 + WATER_OPTICS.underwaterInScatterTilt * y;
 }
+
+/**
+ * The in-scatter seen looking straight down from just under the surface,
+ * against the scatter colour, per channel (Water 2.0): the light coming up
+ * from below was scattered deeper, where the water has taken more red, so
+ * the abyss is bluer than the water around the eye. It is the colour deep
+ * water shows from above (`deepSurfaceScatterScale` through the column)
+ * before the surface's transmission (1 - F) / n^2 takes its share, so the
+ * fog a diver looks down into and the sea seen from a boat are one colour.
+ */
+export function underwaterAbyssTint(): WaterChannelCoefficients {
+  const W = WATER_OPTICS;
+  const n = W.refractiveIndex;
+  const leave = (1 - 0.02) / (n * n);
+  const depth = 16 * W.aboveSurfaceScatterDepthScale;
+  const of = (scale: number, extinction: number) =>
+    (scale * Math.exp(-extinction * depth)) / leave;
+  return {
+    red: of(W.deepSurfaceScatterScale.red, W.downwellingExtinction.red),
+    green: of(W.deepSurfaceScatterScale.green, W.downwellingExtinction.green),
+    blue: of(W.deepSurfaceScatterScale.blue, W.downwellingExtinction.blue),
+  };
+}
+
+/** The classic abyss: the in-scatter tilt's own floor, the same in every channel. */
+export const CLASSIC_ABYSS_TINT = 1 - WATER_OPTICS.underwaterInScatterTilt;
 
 /**
  * The share of light the surface passes from above to a ray meeting it

@@ -1,4 +1,6 @@
-import { Vector2, Vector3, Vector4 } from "three/webgpu";
+import { Color, Vector2, Vector3, Vector4 } from "three/webgpu";
+
+import { CLASSIC_ABYSS_TINT } from "../water-optics";
 
 import { WaterRipples } from "../water-waves";
 
@@ -42,6 +44,15 @@ export function createWaterModelUniforms() {
      * submersion the split falls back to.
      */
     waterlineState: worldUniform(new Vector3(0, 0.6, 0)),
+    /**
+     * The in-scatter looking straight down from under the surface, against
+     * the ambient (`underwaterAbyssTint`): the abyss is the colour deep water
+     * shows from above. Classic (grey, 1 - tilt) while the underside mirror
+     * is off.
+     */
+    underwaterAbyssTint: worldUniform(
+      new Color(CLASSIC_ABYSS_TINT, CLASSIC_ABYSS_TINT, CLASSIC_ABYSS_TINT),
+    ),
     /** Vertical field of view (radians) over the frame's height in pixels: one pixel's angle. */
     waterPixelAngle: worldUniform(0.0016),
   };

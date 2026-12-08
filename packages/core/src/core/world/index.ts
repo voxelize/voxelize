@@ -338,6 +338,8 @@ import { lightsHoldPaneFaces, WaterDepthPass } from "./water-depth";
 import {
   WATER_OPTICS,
   WaterOptics,
+  CLASSIC_ABYSS_TINT,
+  underwaterAbyssTint,
   type WaterLook,
   findWaterBodySurface,
   measureWaterColumn,
@@ -990,6 +992,8 @@ export class World<T = any> extends Scene implements NetIntercept {
     chunk: Chunk | undefined;
   } = { cx: NaN, cz: NaN, generation: -1, chunk: undefined };
   private fluidMaterialsRenderBackSide = false;
+  /** The fluid materials' sides as last set: 0 front, 1 back, 2 both (split view). */
+  private fluidMaterialSidesKey = 0;
 
   /**
    * The last open surface found over a roofed camera column (see
@@ -1991,6 +1995,18 @@ export class World<T = any> extends Scene implements NetIntercept {
     );
     u.waterScreenReflections.value = next.reflections.screenSpace ? 1 : 0;
     u.waterUndersideMirror.value = next.reflections.underside ? 1 : 0;
+    // The abyss a diver looks down into is the colour deep water shows from
+    // above while the underside is the model's; the classic tilt otherwise.
+    if (next.reflections.underside) {
+      const abyss = underwaterAbyssTint();
+      u.underwaterAbyssTint.value.setRGB(abyss.red, abyss.green, abyss.blue);
+    } else {
+      u.underwaterAbyssTint.value.setRGB(
+        CLASSIC_ABYSS_TINT,
+        CLASSIC_ABYSS_TINT,
+        CLASSIC_ABYSS_TINT,
+      );
+    }
     u.waterFoam.value.set(
       next.foam.enabled ? next.foam.strength : 0,
       next.foam.contactWidth,
@@ -8872,9 +8888,12 @@ export class World<T = any> extends Scene implements NetIntercept {
     uniforms.underwaterViewScale.value = this.waterOptics.viewExtinctionScale;
 
     const isSplit = this.updateWaterline(cameraPosition, camera);
-    // A split view sees the surface from both sides at once.
-    const renderFluidBackSides = this.waterOptics.submersion >= 0.5 || isSplit;
-    if (renderFluidBackSides !== this.fluidMaterialsRenderBackSide) {
+    // A split view sees the surface from both sides at once (both draw, the
+    // shading keeps each pixel's own); otherwise one side, by the eye's.
+    const renderFluidBackSides = this.waterOptics.submersion >= 0.5;
+    const sidesKey = isSplit ? 2 : renderFluidBackSides ? 1 : 0;
+    if (sidesKey !== this.fluidMaterialSidesKey) {
+      this.fluidMaterialSidesKey = sidesKey;
       this.fluidMaterialsRenderBackSide = renderFluidBackSides;
       setFluidMaterialSides(
         this.chunkRenderer.materials.values(),
@@ -8887,6 +8906,7 @@ export class World<T = any> extends Scene implements NetIntercept {
             this.waterOpticsFluidFilter(block)
           );
         },
+        isSplit,
       );
     }
 
@@ -8897,6 +8917,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     this.sky.uWaterline.value.copy(uniforms.cameraWaterline.value);
     this.sky.uWaterlineState.value.copy(uniforms.waterlineState.value);
     this.sky.uWaterPixelAngle.value = uniforms.waterPixelAngle.value;
+    this.sky.uUnderwaterAbyssTint.value.copy(uniforms.underwaterAbyssTint.value);
     const lighting = this.chunkRenderer.shaderLightingUniforms;
     this.sky.uCelestialDirection.value.copy(lighting.celestialDirection.value);
     this.sky.uSunColor.value.copy(lighting.sunColor.value);

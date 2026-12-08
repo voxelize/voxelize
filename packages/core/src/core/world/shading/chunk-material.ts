@@ -127,6 +127,7 @@ import { materialTexture, perDrawInputs, placeholderTexture } from "./uniforms";
 import { waterCausticWeb } from "./water-caustics";
 import {
   causticFocusNode,
+  WATER_CAUSTICS,
   refractedTiltPerSlope,
   rippleFieldNode,
   WATER_WAVES,
@@ -1634,12 +1635,12 @@ export class ChunkMaterial extends NodeMaterial {
               laplacian,
               depth,
               float(refractedTiltPerSlope(W.refractiveIndex)).div(sunDown),
-              depth.mul(0.03).add(0.12),
+              depth.mul(WATER_CAUSTICS.blurPerBlock).add(WATER_CAUSTICS.blurBase),
             );
             underwaterCaustic.assign(
-              clamp(focus, 0.35, 3.5)
+              clamp(focus, WATER_CAUSTICS.floor, WATER_CAUSTICS.ceiling)
                 .sub(1)
-                .mul(c.waterCaustics.y.mul(0.75 / W.bedCausticStrength))
+                .mul(c.waterCaustics.y.mul(WATER_CAUSTICS.share / W.bedCausticStrength))
                 .mul(shade)
                 .mul(v.isFluid.oneMinus()),
             );
