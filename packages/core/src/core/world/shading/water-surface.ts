@@ -6,6 +6,7 @@ import {
   cameraProjectionMatrix,
   cameraViewMatrix,
   clamp,
+  cross,
   cos,
   Discard,
   dFdx,
@@ -1318,7 +1319,23 @@ export function waterSurface(deps: WaterSurfaceDeps) {
         // the foot. Root cause of the flat pale slab with blue blotches: the
         // smooth wave tile laid on the sheet at block scale, snapped to
         // texels, gave a few soft blobs per face and no fall at all.
-        const tone = fallToneNode(acrossSmooth, alongSmooth, aeration);
+        // On a wall the streaks run straight down; on a fold of a cascade
+        // they run down the fold's own steepest slope (by world height they
+        // ran slantwise across it, like scratches).
+        const downhill = normalize(
+          vec3(0, -1, 0).add(normal.mul(normal.y)).add(vec3(0, -1e-4, 0)),
+        );
+        const sheetAcross = select(
+          isWall,
+          dot(wPos, normalize(cross(normal, downhill))),
+          acrossSmooth,
+        );
+        const sheetAlong = select(
+          isWall,
+          dot(wPos, downhill).negate().add(seconds.mul(F.speed)),
+          alongSmooth,
+        );
+        const tone = fallToneNode(sheetAcross, sheetAlong, aeration);
         const deep = bodyColor.mul(FALLS_ART.deepShade);
         const body = bodyColor.mul(FALLS_ART.bodyShade);
         const light = mix(bodyColor, whiteLight, FALLS_ART.lightMix);
