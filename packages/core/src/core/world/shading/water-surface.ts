@@ -401,6 +401,24 @@ export function waterSurface(deps: WaterSurfaceDeps) {
     ).mul(submersion.oneMinus());
     const toCamera = cameraPosition.sub(wPos);
     const viewDir = normalize(toCamera);
+    // Stepped water shades a top face texel by texel, from each 1/16-block
+    // texel's centre: the view that sets its Fresnel, its reflection (sky
+    // and frame), its Snell window and its highlights is the texel's, so a
+    // reflected cloud or shore reads as crisp texels like the block art, not
+    // an airbrushed smear. The geometry behind the surface (refraction,
+    // depth) keeps each pixel's own ray.
+    const shadePos = isSmooth
+      ? wPos
+      : mix(
+          wPos,
+          vec3(
+            floor(wPos.x.mul(16)).add(0.5).div(16),
+            wPos.y,
+            floor(wPos.z.mul(16)).add(0.5).div(16),
+          ),
+          step(0.5, normal.y),
+        );
+    const shadeDir = isSmooth ? viewDir : normalize(cameraPosition.sub(shadePos));
     const geoNdotV = max(dot(normal, viewDir), 0);
     const distToCamera = length(toCamera);
     const paneZ = v.viewDepth;
@@ -558,7 +576,7 @@ export function waterSurface(deps: WaterSurfaceDeps) {
       const bent = normalize(vec3(slope.x, 1, slope.y));
       // A facet steep enough to reflect the view back into the water eases
       // toward flat, so the reflection never samples the sky from below.
-      const foldProbe = reflect(viewDir.negate(), bent);
+      const foldProbe = reflect(shadeDir.negate(), bent);
       const foldback = pow(
         max(dot(normal, foldProbe), 0).oneMinus(),
         W.reflectionFoldbackExponent,
@@ -569,7 +587,7 @@ export function waterSurface(deps: WaterSurfaceDeps) {
       );
     });
 
-    const ndotv = max(dot(waterNormal, viewDir), 0);
+    const ndotv = max(dot(waterNormal, shadeDir), 0);
     const fresnelBase = mix(0.01, 0.04, topFace);
     const fresnelMax = mix(0.22, 0.56, topFace);
     const fresnelRaw = clamp(
@@ -595,7 +613,7 @@ export function waterSurface(deps: WaterSurfaceDeps) {
       .mul(airSideGloss)
       .mul(mix(1, W.spillMirror, spill));
 
-    const reflectDir = reflect(viewDir.negate(), waterNormal);
+    const reflectDir = reflect(shadeDir.negate(), waterNormal);
     // The dome the sky draws, along the reflected ray, with its own light.
     const skyH = normalize(
       reflectDir.mul(c.skyFogDimension).add(c.skyFogOffset),
@@ -618,7 +636,7 @@ export function waterSurface(deps: WaterSurfaceDeps) {
     const snellWindow = smoothstep(
       0.55,
       0.78,
-      abs(dot(waterNormal, viewDir)),
+      abs(dot(waterNormal, shadeDir)),
     ).mul(topFace);
     const skyReflection = mix(
       skyAboveOrEnclosed,
@@ -640,7 +658,7 @@ export function waterSurface(deps: WaterSurfaceDeps) {
       () => {
         const mirrored = marchWaterReflection(
           c,
-          wPos.add(normal.mul(0.05)),
+          shadePos.add(normal.mul(0.05)),
           reflectDir,
           distToCamera,
         );
@@ -651,7 +669,7 @@ export function waterSurface(deps: WaterSurfaceDeps) {
     // Lobes, glint and caustics all mirror the drawn disc and are the
     // sun's beam: a sky that scatters it leaves none to mirror.
     const sunBeam = c.sunlightIntensity.mul(l.directSunlight).mul(skyOpen);
-    const halfVec = normalize(l.celestialDirection.add(viewDir));
+    const halfVec = normalize(l.celestialDirection.add(shadeDir));
     let spec32: FloatNode = max(dot(waterNormal, halfVec), 0);
     for (let k = 0; k < 5; k++) spec32 = spec32.mul(spec32);
     const specMed = spec32
@@ -705,7 +723,7 @@ export function waterSurface(deps: WaterSurfaceDeps) {
     // a lamp's glare across the glass).
     specular.addAssign(
       local
-        .specular(wPos, waterNormal, viewDir, voxelLight.xyz)
+        .specular(shadePos, waterNormal, shadeDir, voxelLight.xyz)
         .mul(airSideFace.oneMinus()),
     );
 
