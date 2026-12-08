@@ -10,10 +10,11 @@ import {
   normalize,
   refract,
   smoothstep,
+  vec2,
   vec3,
 } from "three/tsl";
 
-import type { FloatNode, Vec3Node, Vec4Node } from "./types";
+import type { FloatNode, Vec2Node, Vec3Node, Vec4Node } from "./types";
 
 /**
  * How the camera's view meets the water: the split at the waterline (half
@@ -47,20 +48,25 @@ export function waterlineViewNode(
   u: WaterlineInputs,
   worldPosition: Vec3Node,
 ): { submersion: FloatNode; meniscus: FloatNode; isLive: FloatNode } {
-  const line = u.cameraWaterline;
   const isLive = u.waterlineState.x;
   // Worked out only while the split is live (a uniform branch): every
   // surface's fog reads this, and away from the surface it is the eye's.
-  const submersion = float(u.cameraSubmersion).toVar("viewSubmersion");
-  const meniscus = float(0).toVar("viewMeniscus");
-  If(isLive.greaterThan(0.5), () => {
-    const split = waterlineSplitOf(u, worldPosition);
-    submersion.assign(split.submersion);
-    meniscus.assign(split.meniscus);
-  });
+  // Its own function, so the branch has a stack to live in wherever the
+  // caller builds it: materials that fog at construction (the clouds) call
+  // this outside any shader function, where a bare `If` has none.
+  const view = Fn(() => {
+    const submersion = float(u.cameraSubmersion).toVar();
+    const meniscus = float(0).toVar();
+    If(isLive.greaterThan(0.5), () => {
+      const split = waterlineSplitOf(u, worldPosition);
+      submersion.assign(split.submersion);
+      meniscus.assign(split.meniscus);
+    });
+    return vec2(submersion, meniscus);
+  })() as unknown as Vec2Node;
   return {
-    submersion: submersion as unknown as FloatNode,
-    meniscus: meniscus as unknown as FloatNode,
+    submersion: view.x as unknown as FloatNode,
+    meniscus: view.y as unknown as FloatNode,
     isLive: isLive as unknown as FloatNode,
   };
 }

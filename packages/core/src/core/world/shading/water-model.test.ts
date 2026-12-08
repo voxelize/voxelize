@@ -1,4 +1,5 @@
-import { WGSLNodeBuilder } from "three/webgpu";
+import { positionWorld, uniform } from "three/tsl";
+import { Vector3, Vector4, WGSLNodeBuilder } from "three/webgpu";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -17,8 +18,10 @@ import {
   WaterWaveField,
 } from "../water-waves";
 
+import type { FloatNode, Vec3Node, Vec4Node } from "./types";
 import {
   waterlineSplitNode,
+  waterlineViewNode,
   waterRefractionOffset,
   waterRefractionOffsetNode,
 } from "./water-view";
@@ -374,6 +377,29 @@ describe("the waterline", () => {
     // Two pixels either side is all one side or the other: no band, no pop.
     expect(splitOf({ below: pixel * 2, pixel })[0]).toBe(1);
     expect(splitOf({ below: -pixel * 2, pixel })[0]).toBe(0);
+  });
+
+  it("builds where no shader function is running (a material that fogs as it is made, like the clouds)", () => {
+    // The fog every material takes reads the split; the clouds build theirs
+    // at construction, outside any shader function, where a bare branch has
+    // no stack to join (the page threw "reading 'If'" on every load).
+    const view = () =>
+      waterlineViewNode(
+        {
+          cameraSubmersion: uniform(0) as unknown as FloatNode,
+          cameraWaterline: uniform(
+            new Vector4(86.875, 0, 0, 0.3),
+          ) as unknown as Vec4Node,
+          waterlineState: uniform(new Vector3(1, 0.6, 0.5)) as unknown as Vec3Node,
+          waterPixelAngle: uniform(0.0016) as unknown as FloatNode,
+        },
+        positionWorld as unknown as Vec3Node,
+      );
+    expect(view).not.toThrow();
+    const { submersion, meniscus, isLive } = view();
+    expect(submersion).toBeTruthy();
+    expect(meniscus).toBeTruthy();
+    expect(isLive).toBeTruthy();
   });
 });
 
