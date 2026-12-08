@@ -146,7 +146,7 @@ A grade is a set of display-space adjustments (`ColorGrade`): `lift`, `gamma`, `
 
 `hdr.grade` holds a day grade, keys by the time of day, and a grade for the dark:
 
-```ts title="A desert world's grade"
+```ts title="A hot, hazy world's grade"
 world.rendering.hdr.grade = {
   enabled: true,
   day: { temperature: 0.1, contrast: 0.16, lift: [0.012, 0.008, 0.004] },
