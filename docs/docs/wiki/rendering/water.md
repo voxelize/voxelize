@@ -80,7 +80,7 @@ world.addWaterRipple({ x: body.position.x, z: body.position.z, strength: 0.06 })
 
 ## Texel-stepped or smooth
 
-The surface follows the world's `renderEffects.smoothWater` switch (off in every `WORLD_QUALITY_PRESETS` entry). Off, every view reads the wave field at the centre of each 1/16-block texel: the normal, the rings, the caustics from above and below and the falling sheet's streaks change texel by texel, and the sun's lobes, glint and Fresnel come in flat steps, so the water is drawn in the same crisp texels as the blocks around it, with no airbrushed highlight. On, the same field and optics are read continuously (a smooth, more photographic surface). Both are one model with the same settings; the stepped reads are the cheaper of the two (one bilinear tap per wave layer).
+The surface follows the world's `renderEffects.smoothWater` switch (off in every `WORLD_QUALITY_PRESETS` entry). Off, every view reads the wave field at the centre of each 1/16-block texel: the normal, the rings, the caustics from above and below and the falling sheet's streaks change texel by texel, and the sun's lobes, glint and Fresnel come in flat steps, so the water is drawn in the same crisp texels as the blocks around it, with no airbrushed highlight. The sun's lobes and glint, and the glitter seen through the surface from below, are the sun's own light: they reach only water the sun reaches (the shadow map, read at the texel's centre, and the voxel's sunlight), so a wall's shadow on the water holds no glints. On, the same field and optics are read continuously (a smooth, more photographic surface). Both are one model with the same settings; the stepped reads are the cheaper of the two (one bilinear tap per wave layer).
 
 ## Runnable example
 

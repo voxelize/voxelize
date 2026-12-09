@@ -68,6 +68,7 @@ import { simplexNoise3Node } from "./noise";
 import { type SkyFogShading, underwaterInScatterNode } from "./sky-fog";
 import type { SurfaceWeatherShading } from "./surface-weather";
 import type { FloatNode, Vec2Node, Vec3Node, Vec4Node } from "./types";
+import { sunShadow } from "./shadows";
 import { marchWaterReflection } from "./water-reflection";
 import { FALLS_ART, fallToneNode } from "./water-falls";
 import { waterlineViewNode, waterRefractionOffsetNode } from "./water-view";
@@ -719,6 +720,42 @@ export function waterSurface(deps: WaterSurfaceDeps) {
       .mul(topFace)
       .mul(submersion.oneMinus());
     specular.addAssign(l.sunColor.mul(glint.mul(sunBeam)));
+    // The lobes and the glint are the sun's own light mirrored, so they
+    // reach only water the sun reaches: the shadow map and the voxel's
+    // sunlight, as the sun's diffuse light and the caustics take them.
+    // Root cause of glints sparkling at a wall's foot in its shadow: they
+    // were scaled by the sky's beam alone (`sunBeam`), never by the
+    // shadow. Stepped water reads the shadow at the texel's centre, so a
+    // shadow's edge falls on the texel grid like the block art's, each
+    // texel lit or shaded whole; the read is only made where the sun's
+    // mirror shows at all.
+    const sunVisible = clamp(shadow.mul(sunExposure), 0, 1).toVar(
+      "waterSunVisible",
+    );
+    if (!isSmooth) {
+      If(
+        topFace
+          .greaterThan(0.5)
+          .and(dot(specular, vec3(1 / 3)).greaterThan(0.002)),
+        () => {
+          sunVisible.assign(
+            clamp(
+              sunShadow(l)({
+                worldPosition: shadePos,
+                normal,
+                viewDepth: v.viewDepth,
+                sunExposure,
+                ndotl: dot(normal, l.sunDirection),
+                options: { isFast: true },
+              }).mul(sunExposure),
+              0,
+              1,
+            ),
+          );
+        },
+      );
+    }
+    specular.mulAssign(sunVisible);
     specular.mulAssign(airSideGloss);
     // Torch sparkle: the clustered lights are the only local sources with a
     // position to reflect. A tank window takes none (a flat mirror smeared
@@ -1499,7 +1536,8 @@ export function waterSurface(deps: WaterSurfaceDeps) {
             dot(out, l.celestialDirection).div(max(length(out), 1e-4)),
           ),
         )
-        .mul(sunBeam);
+        .mul(sunBeam)
+        .mul(sunVisible);
 
       const snellAlpha = float(1).toVar();
       If(
