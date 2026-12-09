@@ -6,6 +6,7 @@ use specs::{Entities, LazyUpdate, ReadExpect, System, WorldExt, WriteExpect, Wri
 
 use crate::{
     beer_lambert_transmit, expand_coupled_updates, perf_toggle, record_profile,
+    refuse_blocked_wide_updates,
     sample_random_ticks, BlockUtils, ChunkInterests, ChunkUtils, Chunks, ClientFilter,
     CurrentChunkComp, ETypeComp, EntityFlag, IDComp, JsonComp, LightColor, LightNode, Lights,
     Mesher, Message, MessageQueues, MessageType, MetadataComp, PerfToggle, RandomTickCatchUp,
@@ -819,6 +820,8 @@ fn commit_batch(
     // outside the lane budgets — bounded by a unit's part count — because
     // half a unit is not a state the world may be left in between ticks.
     let popped = expand_coupled_updates(&*chunks, registry, max_height, popped);
+    // A wide block goes only where its whole box is free.
+    let popped = refuse_blocked_wide_updates(&*chunks, registry, popped);
 
     let mut updates_by_chunk: HashMap<Vec2<i32>, Vec<(Vec3<i32>, u32, UpdateLane)>> =
         HashMap::new();
@@ -1501,6 +1504,8 @@ impl<'a> System<'a> for ChunkUpdatingSystem {
         let max_active_updates_per_tick = config.max_active_updates_per_tick;
 
         chunks.clear_cache();
+        // Before anything moves this tick: last tick's writes are in.
+        chunks.refresh_wide_blocks(&registry);
 
         // Plan, then commit. Every due updater reads the committed world and
         // proposes into one plan; the plan is queued on the simulation lane

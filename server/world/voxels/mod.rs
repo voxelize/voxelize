@@ -6,6 +6,7 @@ mod chunks;
 mod fluids;
 mod space;
 mod watch;
+mod wide;
 mod waterlogging;
 
 pub use access::VoxelAccess;
@@ -16,4 +17,8 @@ pub use chunks::{ChunkVoxels, Chunks, ParkedUpdate, PendingUpdateHeadEntry, Upda
 pub use fluids::*;
 pub use space::*;
 pub use watch::*;
+pub use wide::{
+    covered_voxels, far_voxels, refuse_blocked_wide_updates, spans_other_voxels,
+    wide_block_blocker, wide_block_in_the_way, WideBlock, WideBlocks, SWEEP_REACH,
+};
 pub use waterlogging::WaterloggingRules;

@@ -93,6 +93,10 @@ pub struct Registry {
     /// have none.
     has_coupled_blocks: bool,
 
+    /// The ids of the blocks whose boxes take up a voxel or more beyond
+    /// their own ([`Block::is_wide`]), in ascending order.
+    wide_block_ids: Vec<u32>,
+
     /// The registry as the mesher reads it (`mesher_registry`), made on
     /// first use and shared by every clone. Anything that changes a block
     /// takes a fresh cell (`forget_mesher_registry`), so two registries that
@@ -509,6 +513,13 @@ impl Registry {
         })
     }
 
+    /// The ids of the wide blocks ([`Block::is_wide`]), ascending. Empty
+    /// for most registries, and then nothing about wide blocks costs
+    /// anything.
+    pub fn wide_block_ids(&self) -> &[u32] {
+        &self.wide_block_ids
+    }
+
     /// Whether any registered block is part of a coupled unit.
     pub fn has_coupled_blocks(&self) -> bool {
         self.has_coupled_blocks
@@ -603,6 +614,12 @@ impl Registry {
 
         if !block.coupled_parts.is_empty() {
             self.has_coupled_blocks = true;
+        }
+
+        self.wide_block_ids.retain(|wide| wide != id);
+        if block.is_wide() {
+            self.wide_block_ids.push(*id);
+            self.wide_block_ids.sort_unstable();
         }
 
         for (idx, side) in faces.iter().enumerate() {

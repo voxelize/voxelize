@@ -25,6 +25,7 @@ use super::{
     chunk::{Chunk, ChunkRenewal},
     space::{SpaceBuilder, SpaceOptions},
     watch::VoxelWatch,
+    wide::{WideBlock, WideBlocks},
 };
 
 #[derive(Eq, PartialEq, Clone)]
@@ -285,6 +286,10 @@ pub struct Chunks {
     /// Counted by `pending_updates_count` and named by
     /// `pending_update_head_report`, so a park that never empties is visible.
     pub(crate) parked_updates: HashMap<Vec2<i32>, Vec<ParkedUpdate>>,
+
+    /// Where the wide blocks these chunks hold reach, for the sweep
+    /// (`wide.rs`). Derived from the chunks by [`Self::refresh_wide_blocks`].
+    wide: WideBlocks,
 
     /// A list of chunks that are done meshing and ready to be sent.
     pub(crate) to_send: VecDeque<(Vec2<i32>, MessageType)>,
@@ -805,6 +810,7 @@ impl Chunks {
     /// next request for these coords reads the save or generates again.
     pub(crate) fn evict(&mut self, coords: &Vec2<i32>) -> Option<Chunk> {
         let chunk = self.map.remove(coords)?;
+        self.wide.forget(coords);
         self.freshly_created.remove(coords);
         self.persisted_epochs.remove(coords);
         self.cache.remove(coords);
@@ -878,8 +884,15 @@ impl Chunks {
         }
 
         chunk.waterlogging_rules = self.waterlogging_rules.clone();
+        self.wide.forget(&chunk.coords);
         self.map.remove(&chunk.coords);
         self.map.insert(chunk.coords.to_owned(), chunk);
+    }
+
+    /// Bring the wide-block index up to the chunks as they stand now; once
+    /// a tick is enough. Returns how many chunks it had to scan.
+    pub fn refresh_wide_blocks(&mut self, registry: &Registry) -> usize {
+        self.wide.refresh(&self.map, registry)
     }
 
     /// Add a new chunk, synonym for `chunks.renew`
@@ -1752,6 +1765,18 @@ impl Chunks {
 }
 
 impl VoxelAccess for Chunks {
+    fn has_wide_blocks(&self) -> bool {
+        !self.wide.is_empty()
+    }
+
+    fn wide_blocks_reaching(&self, vx: i32, vy: i32, vz: i32) -> &[WideBlock] {
+        self.wide.reaching(vx, vy, vz)
+    }
+
+    fn wide_blocks_covering(&self, vx: i32, vy: i32, vz: i32) -> &[WideBlock] {
+        self.wide.covering(vx, vy, vz)
+    }
+
     fn waterlogging_rules(&self) -> Option<&WaterloggingRules> {
         self.waterlogging_rules.as_deref()
     }

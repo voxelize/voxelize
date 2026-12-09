@@ -299,6 +299,7 @@ import {
   type UnpaintedSurface,
 } from "./texture-census";
 import { AtlasTexture } from "./textures";
+import { refuseBlockedWideUpdates, WideBlocks } from "./wide-blocks";
 import { UV } from "./uv";
 import {
   BYTE_VECTOR_STRIDE,
@@ -1046,6 +1047,12 @@ export class World<T = any> extends Scene implements NetIntercept {
    * owns scanning, selection, culling, and GPU representation.
    */
   public localLights: LocalLights;
+
+  /**
+   * Blocks whose boxes reach further from their voxel than a body's sweep
+   * looks, kept solid for the bodies this client simulates.
+   */
+  private wideBlocks: WideBlocks;
 
   /**
    * How animated blocks (`Block.isAnimated`: doors, and whatever else moves
@@ -2711,6 +2718,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     this.volumetricClouds?.dispose();
     this.csmRenderer?.dispose();
     this.localLights.dispose();
+    this.wideBlocks.dispose();
     // The passes and targets this world made for itself. Each one's
     // textures and buffers stay on the GPU until disposed, whatever the
     // renderer does later: three's renderer.dispose frees no texture.
@@ -5818,9 +5826,14 @@ export class World<T = any> extends Scene implements NetIntercept {
    * occupied expands to nothing); the result is idempotent, so it can be
    * handed straight back to {@link World.updateVoxels}. See
    * {@link expandCoupledUpdates}.
+   *
+   * The intake's other rule runs here too: a wide block (one whose boxes
+   * take up a voxel or more beyond its own) never shares space with another
+   * solid block ({@link refuseBlockedWideUpdates}), so a screen hung into a
+   * wall, or a block set into a standing screen, also comes back as nothing.
    */
   expandCoupledUpdates = (updates: BlockUpdate[]): BlockUpdate[] => {
-    return expandCoupledBatch(
+    const expanded = expandCoupledBatch(
       {
         maxHeight: this.options.maxHeight,
         getBlockById: (id) => this.getBlockByIdSafe(id) ?? undefined,
@@ -5829,6 +5842,19 @@ export class World<T = any> extends Scene implements NetIntercept {
         getVoxelStageAt: (vx, vy, vz) => this.getVoxelStageAt(vx, vy, vz),
       },
       updates,
+    );
+    return refuseBlockedWideUpdates(
+      {
+        getBlockById: (id) => this.getBlockByIdSafe(id) ?? undefined,
+        getVoxelAt: (vx, vy, vz) => this.getVoxelAt(vx, vy, vz),
+        getVoxelRotationAt: (vx, vy, vz) => this.getVoxelRotationAt(vx, vy, vz),
+        getCollisionAABBsAt: (vx, vy, vz) =>
+          this.getCollisionAABBsAt(vx, vy, vz),
+        getWideBlocks: () => this.wideBlocks.blocks(),
+        getWideBlocksCovering: (vx, vy, vz) =>
+          this.wideBlocks.covering(vx, vy, vz),
+      },
+      expanded,
     );
   };
 
@@ -7874,6 +7900,7 @@ export class World<T = any> extends Scene implements NetIntercept {
       arrived.push([x, z]);
       this.sectionVisibility?.addChunk(x, z);
       this.localLights.handleChunkLoaded(x, z, chunk);
+      this.wideBlocks.handleChunkLoaded(x, z, chunk);
 
       this.emitChunkEvent("chunk-data-loaded", {
         chunk,
@@ -8079,6 +8106,7 @@ export class World<T = any> extends Scene implements NetIntercept {
         for (const arenas of this.arenaSets.values()) arenas.clearChunk(x, z);
         this.sectionVisibility?.removeChunk(x, z);
         this.localLights.handleChunkUnloaded(x, z);
+        this.wideBlocks.handleChunkUnloaded(x, z);
         for (const level of chunk.meshes.keys()) {
           this.sectionReveals.delete(`${x},${z},${level}`);
         }
@@ -8175,6 +8203,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     // rotation bits) must re-anchor the block's light and refresh cached
     // shadow maps.
     this.localLights.handleBlockUpdate({ voxel, oldValue, newValue, chunk });
+    this.wideBlocks.handleBlockUpdate(vx, vy, vz, oldValue, newValue);
     if (this.blockUpdateListeners.size === 0) return;
     const event = { voxel, oldValue, newValue, source };
     for (const listener of this.blockUpdateListeners) listener(event);
@@ -9922,6 +9951,12 @@ export class World<T = any> extends Scene implements NetIntercept {
     );
     this.localLights.getLoadedChunk = (cx, cz) =>
       this.getChunkByCoords(cx, cz) ?? null;
+
+    this.wideBlocks = new WideBlocks({
+      getBlocksById: () => this.registry.blocksById,
+      getPhysics: () => this.physics,
+      getChunkSize: () => this.options.chunkSize,
+    });
 
     this.blockAnimations = new BlockAnimations({
       getBlockByIdSafe: (id) => this.getBlockByIdSafe(id),

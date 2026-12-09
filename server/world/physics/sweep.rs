@@ -1,4 +1,4 @@
-use crate::{between, BlockUtils, Registry, Vec3, VoxelAccess};
+use crate::{between, BlockUtils, Registry, Vec3, VoxelAccess, SWEEP_REACH};
 
 use super::aabb::AABB;
 
@@ -226,6 +226,45 @@ pub fn sweep(
                         closest_top = block_aabb.max_y;
                     }
                 })
+            }
+        }
+    }
+
+    // Blocks solid further from their voxel than the padding above reaches:
+    // the loop never read their voxels, so they are found through the far
+    // voxels their boxes enter. The body is inside one of those whenever it
+    // touches such a box, so only the voxels it sweeps through are asked.
+    if space.has_wide_blocks() {
+        let pad = SWEEP_REACH as f32;
+        let mut tested: Vec<Vec3<i32>> = Vec::new();
+        for vx in ((min_x + pad) as i32)..=((max_x - pad) as i32) {
+            for vz in ((min_z + pad) as i32)..=((max_z - pad) as i32) {
+                for vy in ((min_y + pad) as i32)..=((max_y - pad) as i32) {
+                    for (owner, _) in space.wide_blocks_reaching(vx, vy, vz) {
+                        if tested.contains(owner) {
+                            continue;
+                        }
+                        tested.push(owner.to_owned());
+                        // The voxel as it stands now: the index is a tick
+                        // behind a block that was just broken or turned.
+                        let raw = space.get_raw_voxel(owner.0, owner.1, owner.2);
+                        let block = registry.get_block_by_id(BlockUtils::extract_id(raw));
+                        if block.is_fluid || block.is_empty || block.is_passable {
+                            continue;
+                        }
+                        let rotation = block.rotation_of(raw);
+                        for aabb in block.get_aabbs(owner, space, registry) {
+                            let mut block_aabb = rotation.rotate_aabb(&aabb, true, true);
+                            block_aabb.translate(owner.0 as f32, owner.1 as f32, owner.2 as f32);
+                            let result = sweep_aabb(target, &block_aabb, &velocity);
+
+                            if result.h < closest.h {
+                                closest = result;
+                                closest_top = block_aabb.max_y;
+                            }
+                        }
+                    }
+                }
             }
         }
     }

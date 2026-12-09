@@ -382,6 +382,30 @@ impl Block {
         aabbs
     }
 
+    /// The block's own boxes as a simulated body meets them wherever it
+    /// stands, before any neighbour has a say: its static boxes, raised to
+    /// [`Block::barrier_height`]. None for a block bodies pass through.
+    pub fn solid_aabbs(&self) -> Vec<AABB> {
+        if self.is_passable || self.is_fluid || self.is_empty {
+            return Vec::new();
+        }
+        let mut aabbs = self.aabbs.clone();
+        if let Some(height) = self.barrier_height {
+            for aabb in &mut aabbs {
+                aabb.max_y = aabb.max_y.max(height);
+            }
+        }
+        aabbs
+    }
+
+    /// Whether the block's solid boxes take up a voxel or more beyond its
+    /// own. The world keeps such a block solid wherever it reaches
+    /// ([`WideBlocks`](crate::WideBlocks)) and lets it be placed only where
+    /// its boxes fit ([`refuse_blocked_wide_updates`](crate::refuse_blocked_wide_updates)).
+    pub fn is_wide(&self) -> bool {
+        crate::spans_other_voxels(&self.solid_aabbs())
+    }
+
     /// The boxes the block declares for the voxel at `pos` (its branch
     /// layout, its matched dynamic parts or its static boxes), before
     /// [`Block::barrier_height`] raises them: what a client's own body

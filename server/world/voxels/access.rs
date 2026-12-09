@@ -5,6 +5,26 @@ use super::waterlogging::WaterloggingRules;
 
 #[allow(unused)]
 pub trait VoxelAccess {
+    /// Whether any wide block ([`Block::is_wide`](crate::Block::is_wide))
+    /// reaches anywhere in this space. False for a space that keeps no
+    /// index of them, which then holds bodies only by what a sweep reads.
+    fn has_wide_blocks(&self) -> bool {
+        false
+    }
+
+    /// The wide blocks standing in other voxels whose boxes enter the
+    /// voxel: what a block placed there has to fit beside. Empty for a
+    /// space that keeps no index of them.
+    fn wide_blocks_covering(&self, _vx: i32, _vy: i32, _vz: i32) -> &[crate::WideBlock] {
+        &[]
+    }
+
+    /// The wide blocks whose boxes enter the voxel from further away than a
+    /// sweep looks, each as its own voxel and raw word.
+    fn wide_blocks_reaching(&self, _vx: i32, _vy: i32, _vz: i32) -> &[crate::WideBlock] {
+        &[]
+    }
+
     fn get_raw_voxel(&self, vx: i32, vy: i32, vz: i32) -> u32 {
         todo!("Voxel access `get_raw_voxel` is not implemented.");
     }

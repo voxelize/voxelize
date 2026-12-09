@@ -201,6 +201,39 @@ let fence = Block::new("Fence Post")
 - **Client**: the player's own body collides with the declared boxes, and picking, the highlight and particles follow them too. The physics engine reads the barrier (`World.getBarrierTopAt`) only so that auto-jump, auto-step and swim exits never carry the body over it. Crossing takes a jump the player chooses to make.
 - Heights are in the block's own frame, so a barrier suits blocks that stand upright (`y_rotatable` at most). The builder refuses one on a `rotatable` block.
 
+### Wide blocks: boxes that take up other voxels
+
+A block lives in one voxel, but its boxes can be larger than it: a wall screen three and a half voxels wide hangs on a single voxel. A block whose solid boxes reach a whole voxel or more past its own is a wide block (`Block::is_wide`, `Registry::wide_block_ids`), and the engine does two things for it with nothing to set up:
+
+```rust title="A screen 3.6 wide and 2.1 tall on one voxel"
+let screen = Block::new("Screen")
+    .id(43)
+    .aabbs(&[
+        AABB::new()
+            .scale_x(3.6).offset_x(-1.3)
+            .scale_y(2.1)
+            .scale_z(0.18)
+            .build()
+    ])
+    .y_rotatable(true)
+    .is_transparent(true)
+    .build();
+```
+
+**It is solid everywhere it reaches.** A body's sweep reads the voxels it passes through and one more on every side, so a box within one voxel of its own is found by the sweep alone. Past that:
+
+- **Server**: `Chunks` indexes the far voxels each wide block's boxes enter (`WideBlocks`), brought up to date once a tick, and the sweep asks it for the voxels a body moves through. A registry with no wide block pays nothing; otherwise a tick pays a stamp comparison per loaded chunk and a rescan of the chunks that changed, and a sweep near a wide block pays a hash lookup for each voxel the body passes through.
+- **Client**: the world gives every such block in a loaded chunk a collider in the physics engine, added when the chunk's data lands or the block is placed and dropped when the chunk leaves or the block is broken or turned.
+- The index follows a write at the next tick, so a body can pass the far end of a wide block during the tick it is placed.
+
+**It shares its space with nothing.** A write that places or turns a wide block is dropped when its boxes would overlap a solid box of a block already standing, another wide block included, and a write that places any other solid block is dropped when it would overlap a standing wide block's boxes. Touching is fine: a screen hangs flush on the wall behind it and stands on the floor. Blocks bodies pass through (`is_passable`) are never in the way and never refused.
+
+- **Server**: `refuse_blocked_wide_updates` runs at the update intake, after coupled units are expanded, and logs what it dropped. A batch is judged as it will stand: a write that clears the block in the way lets the wide block fit, a write that takes a wide block down frees its space, and of two wide blocks that would overlap, the earlier one stays. `WideBlocks` also names every voxel a wide block's boxes enter, so a plain write costs one hash lookup while any wide block is loaded and nothing otherwise.
+- **Client**: `World.expandCoupledUpdates` (and so `updateVoxels`) applies the same rule in both directions, so a refused placement never shows; call it first to learn that nothing fits.
+- Chunk generation writes voxels directly and is not judged, and a wide block already standing in something stays until it is moved.
+
+Light, culling, picking and pathfinding still see one voxel: give the block a mesh that fits its boxes, and expect a walker to bump into its far end rather than route around it.
+
 ## Face Texture Types
 
 Voxelize supports three texture allocation strategies per face:
