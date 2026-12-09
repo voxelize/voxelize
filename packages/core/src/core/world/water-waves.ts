@@ -557,7 +557,7 @@ export const WATER_CAUSTICS = Object.freeze({
   blurBase: 0.35,
   blurPerBlock: 0.04,
   /** How much of the physical focus reaches the image: the classic web's range on sand. */
-  contrast: 1.8,
+  contrast: 2,
   floor: 0.85,
   ceiling: 2.4,
   /** Calm patches between gusts (the swell's troughs) keep this share. */
