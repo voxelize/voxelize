@@ -1,4 +1,4 @@
-import type { Camera, Object3D, Renderer } from "three/webgpu";
+import type { Camera, Object3D, Renderer, RenderTarget } from "three/webgpu";
 
 /** Which attachments a {@link renderClearing} pass clears as it starts. */
 export type PassClears = {
@@ -39,4 +39,32 @@ export function renderClearing(
     renderer.autoClearDepth = autoClearDepth;
     renderer.autoClearStencil = autoClearStencil;
   }
+}
+
+const depthKept = new WeakSet<RenderTarget>();
+
+/**
+ * Call before every render into a target whose depth texture is another
+ * target's (`borrower.depthTexture = scene.depthTexture`), so the first one
+ * leaves that depth as it is.
+ *
+ * three clears a render target's depth the first time it renders into it
+ * with the depth auto-clear off, so a new target starts from far depth. A
+ * borrowed depth is not new: the scene has drawn into it, and that clear
+ * wiped it, so for one frame everything drawn after (the blended layers:
+ * water, glass) covered whatever stood in front of it. A layer sized to the
+ * canvas is made anew at every size, so that was every frame of a window
+ * being dragged. A manual clear counts as the first time whatever it
+ * clears, so a new borrower gets one here, of its colour alone.
+ */
+export function keepBorrowedDepth(renderer: Renderer, borrower: RenderTarget) {
+  if (depthKept.has(borrower)) return;
+  depthKept.add(borrower);
+  // A resize or a dispose frees the target on the GPU, and three forgets
+  // it was ever drawn into.
+  borrower.addEventListener("dispose", () => depthKept.delete(borrower));
+  const bound = renderer.getRenderTarget();
+  renderer.setRenderTarget(borrower);
+  renderer.clear(true, false, false);
+  renderer.setRenderTarget(bound);
 }

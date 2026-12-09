@@ -49,7 +49,11 @@ import {
   Vector4,
 } from "three/webgpu";
 
-import { type PassClears, renderClearing } from "./clearing-render";
+import {
+  keepBorrowedDepth,
+  type PassClears,
+  renderClearing,
+} from "./clearing-render";
 import { exemptFromLightCones } from "./light-cones";
 import {
   OIT_COVERING_ALPHA,
@@ -962,6 +966,9 @@ export class OrderIndependentTransparency {
       return;
     }
     const layer = this.transmittanceFor(target);
+    // The scene has drawn: a new layer's first render must not clear the
+    // depth it borrows.
+    keepBorrowedDepth(renderer, layer);
     renderer.setRenderTarget(layer);
     const clearColor = renderer.getClearColor(scratchColor);
     const clearAlpha = renderer.getClearAlpha();

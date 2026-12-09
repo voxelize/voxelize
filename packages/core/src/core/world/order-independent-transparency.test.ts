@@ -575,6 +575,52 @@ describe("OrderIndependentTransparency glass layer", () => {
     expect(layers).toEqual([layer.texture]);
   });
 
+  it("keeps the scene's depth through a new layer's first render, at every size", () => {
+    // The layer's depth is the scene's, and the scene has drawn by the time
+    // the layer does: three's first-render depth clear there wiped it, and
+    // glass and water covered the ground in front of them for a frame at
+    // every new size.
+    const { oit, scene, fake } = glassScene();
+    const camera = new PerspectiveCamera(70, 2, 0.5, 400);
+    const target = sceneTarget();
+    const clears: {
+      target: RenderTarget | null;
+      clears: unknown[];
+      drawnInto: number;
+    }[] = [];
+    const isLayer = (candidate: RenderTarget | null) =>
+      candidate?.texture?.name === "glass-transmittance";
+    fake.renderer.clear = ((...args: unknown[]) => {
+      const bound = fake.renderer.getRenderTarget();
+      clears.push({
+        target: bound,
+        clears: args,
+        drawnInto: fake.draws.filter((draw) => draw.target === bound).length,
+      });
+    }) as typeof fake.renderer.clear;
+
+    oit.render(fake.renderer, scene, camera, target);
+    expect(clears).toHaveLength(1);
+    // Colour alone, on the layer, before anything drew into it.
+    expect(isLayer(clears[0].target)).toBe(true);
+    expect(clears[0].clears).toEqual([true, false, false]);
+    expect(clears[0].drawnInto).toBe(0);
+    expect(fake.renderer.getRenderTarget()).toBe(target);
+
+    // The same layer again: nothing more.
+    oit.render(fake.renderer, scene, camera, target);
+    expect(clears).toHaveLength(1);
+
+    // A new size is a new layer, and its first render again.
+    target.setSize(128, 64);
+    oit.render(fake.renderer, scene, camera, target);
+    expect(clears).toHaveLength(2);
+    expect(isLayer(clears[1].target)).toBe(true);
+    expect(clears[1].target).not.toBe(clears[0].target);
+    expect(clears[1].clears).toEqual([true, false, false]);
+    expect(clears[1].drawnInto).toBe(0);
+  });
+
   it("draws no layer, and says so, in a frame without panes", () => {
     const { oit, scene, fake, layers, paneA, paneB } = glassScene();
     paneA.visible = false;
