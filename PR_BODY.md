@@ -258,6 +258,23 @@ grade run after it).
 - f26914a72 the sheet blue with white streaks, white gathering at the foot
   (air squared, at most 45% white; the first look was a pale sheet with
   blue specks).
+- ac73fa6a9, 454479360 streams side by side (longer dashes, each column its
+  own lean), and a cascade fold's streaks run down its own steepest slope
+  (by world height they ran slantwise across it, like scratches).
+- cc0fe8050 falling water as a see-through sheet with sparse light streaks.
+  Root cause of the owner's "it looks way too solid": every texel of the
+  sheet was one of four tones at 0.6-0.97 alpha, a dark tone on 17-30% of
+  them and white on up to half at the foot, an opaque curtain of streaks
+  however it was tuned. The body is now the water's own colour at partial
+  alpha with light dashes on 5-9% of texels and a few white ones at a
+  churned foot; no dark tone; the smooth sky mirror kept at 15% on the sheet.
+  The owner approved this look (b17: "ok yea these are much better").
+- c650e1c54 (particles) a slow frame emits the share of due beats its step
+  covers (`planSiteBeats` share): a capture drawing a frame every few
+  seconds showed about three times the splashes play shows, because every
+  due beat was caught up while the particles only aged by the clamped step.
+- 01512be4e the sheet's body at 0.4 (from 0.5): the owner's follow-up, the
+  stone behind a fall should read as stone through it; streaks unchanged.
 
 ## Perf
 
