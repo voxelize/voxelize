@@ -41,10 +41,11 @@ export const FALLS_ART = Object.freeze({
   whiteMix: 0.8,
   /**
    * Opacity of each tone, deep to white: falling water is a see-through
-   * blue sheet (the rock behind it shows), its light and white dashes
-   * a little more solid.
+   * sheet, the rock behind it plain through the body (at 0.5 its cobbles
+   * read as the sheet's own grey), its light and white dashes a little
+   * more solid.
    */
-  alpha: Object.freeze([0.5, 0.5, 0.7, 0.85] as const),
+  alpha: Object.freeze([0.4, 0.4, 0.7, 0.85] as const),
   /**
    * The share of its Fresnel mirror the stepped sheet keeps: churned water
    * scatters, and a smooth sky gradient laid over the dashes washed them

@@ -45,9 +45,9 @@ describe("the falling sheet's pixel art", () => {
   });
 
   it("is a see-through blue sheet with sparse light streaks down it, not a painted slab", () => {
-    // The body is the sheet's plain see-through blue; the rock behind a fall
-    // shows through it.
-    expect(FALLS_ART.alpha[1]).toBeLessThanOrEqual(0.55);
+    // The body is the sheet's plain see-through water; the rock behind a
+    // fall shows through it, more of it than of the sheet.
+    expect(FALLS_ART.alpha[1]).toBeLessThan(0.5);
     expect(FALLS_ART.alpha[3]).toBeLessThan(1);
     // Light and white dashes are a few streaks, and each runs down its
     // column for whole dashes.
