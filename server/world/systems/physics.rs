@@ -77,15 +77,28 @@ impl<'a> System<'a> for PhysicsSystem {
         // when there are enough to pay for the handoff.
         let mut active = BitSet::new();
         let mut active_count = 0usize;
-        for (entity, curr_chunk, body, _, _) in (
+        for (entity, curr_chunk, body, position, _) in (
             &entities,
             &curr_chunks,
             &mut bodies,
-            &positions,
+            &mut positions,
             !&client_flag,
         )
             .join()
         {
+            // A body past the edge of a bounded world stands in a chunk that
+            // will never be ready, so nothing below would ever move it again
+            // (a save from before the edge held bodies in, a spawn or a
+            // teleport out there). Bring it back in; it is integrated from
+            // the next tick, once its chunk is known.
+            if !chunks.is_within_world(&curr_chunk.coords) {
+                if Physics::keep_within_world(&mut body.0, &config) {
+                    let Vec3(px, py, pz) = body.0.get_position();
+                    position.0.set(px, py, pz);
+                }
+                continue;
+            }
+
             if !chunks.is_chunk_ready(&curr_chunk.coords) {
                 continue;
             }
@@ -136,6 +149,9 @@ impl<'a> System<'a> for PhysicsSystem {
             }
 
             Physics::iterate_body(&mut body.0, stats.delta, chunks.deref(), &registry, &config);
+            // Outside a bounded world there is nothing to stand on and no
+            // chunk that will ever be ready: the edge is a wall.
+            Physics::keep_within_world(&mut body.0, &config);
 
             let body_pos = body.0.get_position();
             let Vec3(px, py, pz) = body_pos;

@@ -1247,7 +1247,26 @@ export function buildLightJobs(
     floods: LightNode[];
   };
 
-  colorData.forEach(({ color, removals, floods }) => {
+  // The world's own extent. Light is stored in chunks, so a seed outside
+  // them has nowhere to be written and is never made into work: an update
+  // for a voxel past the world's edge (a bounded world, an edit sent out of
+  // range) used to leave a job whose clamped box had negative size, which
+  // threw in the grouping below on every later batch.
+  const worldMinX = minChunk[0] * chunkSize;
+  const worldMinZ = minChunk[1] * chunkSize;
+  const worldMaxX = (maxChunk[0] + 1) * chunkSize - 1;
+  const worldMaxZ = (maxChunk[1] + 1) * chunkSize - 1;
+  const isInWorld = (voxel: Coords3) =>
+    voxel[0] >= worldMinX &&
+    voxel[0] <= worldMaxX &&
+    voxel[2] >= worldMinZ &&
+    voxel[2] <= worldMaxZ &&
+    voxel[1] >= 0 &&
+    voxel[1] < maxHeight;
+
+  colorData.forEach(({ color, removals: allRemovals, floods: allFloods }) => {
+    const removals = allRemovals.filter(isInWorld);
+    const floods = allFloods.filter((node) => isInWorld(node.voxel));
     if (removals.length === 0 && floods.length === 0) return;
 
     const clusters: LightCluster[] = [];
@@ -1332,10 +1351,10 @@ export function buildLightJobs(
       let maxY = cluster.maxY + maxLightLevel;
       let maxZ = cluster.maxZ + maxLightLevel;
 
-      minX = Math.max(minX, minChunk[0] * chunkSize);
-      minZ = Math.max(minZ, minChunk[1] * chunkSize);
-      maxX = Math.min(maxX, (maxChunk[0] + 1) * chunkSize - 1);
-      maxZ = Math.min(maxZ, (maxChunk[1] + 1) * chunkSize - 1);
+      minX = Math.max(minX, worldMinX);
+      minZ = Math.max(minZ, worldMinZ);
+      maxX = Math.min(maxX, worldMaxX);
+      maxZ = Math.min(maxZ, worldMaxZ);
       minY = Math.max(minY, 0);
       maxY = Math.min(maxY, maxHeight - 1);
 
@@ -1361,6 +1380,13 @@ export function buildLightJobs(
 
 function lightJobChunkRect(job: LightJob, chunkSize: number) {
   const { min, shape } = job.boundingBox;
+  // buildLightJobs never makes one; said by name here, because the array
+  // sized from this rectangle would otherwise fail as "Invalid array length".
+  if (!(shape[0] > 0 && shape[2] > 0)) {
+    throw new Error(
+      `light job ${job.jobId} has an empty box (min ${min.join(",")}, shape ${shape.join(",")})`,
+    );
+  }
   return {
     minX: Math.floor(min[0] / chunkSize),
     minZ: Math.floor(min[2] / chunkSize),

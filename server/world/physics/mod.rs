@@ -252,6 +252,49 @@ impl Physics {
         }
     }
 
+    /// Keep a body inside a bounded world's horizontal extent
+    /// (`min_chunk`..=`max_chunk`), as if the edge were a wall. Beyond the
+    /// edge there is no terrain and no chunk that will ever be ready, so a
+    /// body that crosses it is never integrated again: it hangs where it
+    /// stopped for the life of the world. Returns whether the body was moved.
+    pub fn keep_within_world(body: &mut RigidBody, config: &WorldConfig) -> bool {
+        let chunk_size = config.chunk_size as f32;
+        let min_x = config.min_chunk[0] as f32 * chunk_size;
+        let min_z = config.min_chunk[1] as f32 * chunk_size;
+        let max_x = (config.max_chunk[0] as f32 + 1.0) * chunk_size;
+        let max_z = (config.max_chunk[1] as f32 + 1.0) * chunk_size;
+
+        // How far one axis has to shift to sit inside `min..max`; a body
+        // wider than the world is left alone.
+        let shift = |lo: f32, hi: f32, min: f32, max: f32| {
+            if hi - lo > max - min {
+                0.0
+            } else if lo < min {
+                min - lo
+            } else if hi > max {
+                max - hi
+            } else {
+                0.0
+            }
+        };
+        let dx = shift(body.aabb.min_x, body.aabb.max_x, min_x, max_x);
+        let dz = shift(body.aabb.min_z, body.aabb.max_z, min_z, max_z);
+        if dx == 0.0 && dz == 0.0 {
+            return false;
+        }
+
+        body.aabb.translate(dx, 0.0, dz);
+        // Motion into the wall ends at it; motion along it carries on.
+        if dx * body.velocity.0 < 0.0 {
+            body.velocity.0 = 0.0;
+        }
+        if dz * body.velocity.2 < 0.0 {
+            body.velocity.2 = 0.0;
+        }
+        body.mark_active();
+        true
+    }
+
     pub fn iterate_body(
         body: &mut RigidBody,
         dt: f32,
@@ -1013,6 +1056,69 @@ fn hold_ledge_hop_toggle() -> std::sync::MutexGuard<'static, ()> {
     LEDGE_HOP_TOGGLE
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+#[cfg(test)]
+mod world_edge_tests {
+    use super::*;
+
+    /// A world of chunks -2..=2, 16 blocks each: x and z run -32..48.
+    fn bounded() -> WorldConfig {
+        WorldConfig::new()
+            .min_chunk([-2, -2])
+            .max_chunk([2, 2])
+            .build()
+    }
+
+    fn body_at(x: f32, z: f32) -> RigidBody {
+        let aabb = AABB::new().scale_x(2.0).scale_y(1.0).scale_z(2.0).build();
+        let mut body = RigidBody::new(&aabb).build();
+        body.set_position(x, 5.0, z);
+        body
+    }
+
+    #[test]
+    fn a_body_inside_the_world_is_left_alone() {
+        let config = bounded();
+        let mut body = body_at(-30.0, 46.0);
+        body.velocity.set(-3.0, 0.0, 3.0);
+        let before = body.get_position();
+
+        assert!(!Physics::keep_within_world(&mut body, &config));
+        assert_eq!(body.get_position(), before);
+        assert_eq!(body.velocity, Vec3(-3.0, 0.0, 3.0));
+    }
+
+    #[test]
+    fn a_body_past_the_edge_is_stood_whole_inside_it() {
+        let config = bounded();
+        let mut body = body_at(-35.0, 60.0);
+        let y = body.get_position().1;
+
+        assert!(Physics::keep_within_world(&mut body, &config));
+        assert_eq!(body.aabb.min_x, -32.0);
+        assert_eq!(body.aabb.max_z, 48.0);
+        assert_eq!(body.get_position().1, y, "the edge never lifts or drops a body");
+        assert!(!Physics::keep_within_world(&mut body, &config), "once is enough");
+    }
+
+    #[test]
+    fn motion_into_the_edge_stops_and_motion_along_it_carries_on() {
+        let config = bounded();
+        let mut body = body_at(-32.5, 0.0);
+        body.velocity.set(-4.0, 1.0, 2.0);
+
+        assert!(Physics::keep_within_world(&mut body, &config));
+        assert_eq!(body.velocity, Vec3(0.0, 1.0, 2.0));
+    }
+
+    #[test]
+    fn a_world_with_no_edge_holds_nothing_back() {
+        let config = WorldConfig::new().build();
+        let mut body = body_at(-4.0e6, 9.0e6);
+
+        assert!(!Physics::keep_within_world(&mut body, &config));
+    }
 }
 
 #[cfg(test)]

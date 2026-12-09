@@ -312,6 +312,67 @@ describe("groupLightJobs", () => {
     };
     expect(groupLightJobs([followUp], options)[0].reachableCount).toBe(9);
   });
+
+  // The world here ends at x and z 143 (chunk 8). An update for a voxel
+  // past the edge used to become a job whose clamped box had negative
+  // size, and grouping it threw "Invalid array length" on every batch.
+  it("makes no work from a seed outside the world", () => {
+    expect(jobsFor(seedAt(-425, 380))).toEqual([]);
+    expect(jobsFor(seedAt(144, 8))).toEqual([]);
+    const tooHigh = seedAt(8, 8);
+    tooHigh.removals.red = [[8, 400, 8]];
+    tooHigh.removals.sunlight = [];
+    tooHigh.removals.green = [];
+    tooHigh.removals.blue = [];
+    tooHigh.floods.red = [];
+    tooHigh.floods.green = [];
+    tooHigh.floods.blue = [];
+    expect(jobsFor(tooHigh)).toEqual([]);
+  });
+
+  it("keeps the seeds inside the world when others in the batch are outside", () => {
+    const inside = seedAt(140, 8);
+    const outside = seedAt(-425, 380);
+    const jobs = jobsFor({
+      removals: {
+        sunlight: [...inside.removals.sunlight, ...outside.removals.sunlight],
+        red: [...outside.removals.red, ...inside.removals.red],
+        green: [...inside.removals.green, ...outside.removals.green],
+        blue: [...outside.removals.blue, ...inside.removals.blue],
+      },
+      floods: {
+        sunlight: [],
+        red: [...outside.floods.red, ...inside.floods.red],
+        green: [...inside.floods.green, ...outside.floods.green],
+        blue: [...outside.floods.blue, ...inside.floods.blue],
+      },
+      hasOperations: true,
+    });
+
+    expect(jobs).toHaveLength(4);
+    for (const job of jobs) {
+      expect(job.lightOps.removals).toEqual([[140, 40, 8]]);
+      expect(job.lightOps.floods.every((node) => node.voxel[0] === 140)).toBe(
+        true,
+      );
+      expect(job.boundingBox.shape.every((side) => side > 0)).toBe(true);
+    }
+    const groups = groupLightJobs(jobs, options);
+    expect(groups).toHaveLength(1);
+    // Up against the world's edge: the box stops at chunk 8.
+    expect(groups[0].maxChunk).toEqual([8, 1]);
+  });
+
+  it("names a job with an empty box instead of sizing an array from it", () => {
+    const [job] = jobsFor(seedAt(8, 8));
+    const boxless: LightJob = {
+      ...job,
+      boundingBox: { min: [-128, 25, 143], shape: [-270, 31, -221] },
+    };
+    expect(() => groupLightJobs([boxless], options)).toThrow(
+      /light job SUNLIGHT-0 has an empty box/,
+    );
+  });
 });
 
 describe("opening a cell whose lit neighbour has not been re-lit yet", () => {

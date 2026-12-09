@@ -10798,9 +10798,12 @@ export class World<T = any> extends Scene implements NetIntercept {
       return;
     }
 
-    this.scheduleLightJobs(this.accumulatedLightOps);
-
+    // Taken before they are scheduled: if scheduling throws, the ops that
+    // made it throw must not be waiting here to throw again on every later
+    // edit.
+    const lightOps = this.accumulatedLightOps;
     this.accumulatedLightOps = null;
+    this.scheduleLightJobs(lightOps);
   }
 
   private scheduleLightJobs(lightOps: LightOperations) {
