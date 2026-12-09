@@ -518,32 +518,50 @@ export function waveCurvatureNode(
 /**
  * How the caustics reach the image (`causticLightNode`), shared by the bed
  * seen from above (the water shading), from below (the chunk shading) and
- * the bodies in the water (the entity shading). Real caustics are a gentle,
- * broken brightening in shallow sunlit water that fades with depth: each
- * ripple focuses light only within a few of its own focal lengths, so the
- * fine ripples' tight net is gone a couple of blocks down and deeper water
- * shows only the swell's larger, softer cells; the sun's disc blurs every
- * line; patches of calm water between gusts carry little.
+ * the bodies in the water (the entity shading). The light the waves gather
+ * lies on the bed in soft rippling cells, bright and readable in sunlit
+ * shallows and fading with depth: the lens is read over a few of the
+ * tile's texels (`lensLevels`), so the light gathers under each ripple's
+ * whole crest, not on its hairline fold; the sun's disc bounds every
+ * line; patches of calm water between gusts carry less.
+ *
+ * Tuned against the classic caustic web the engine drew before Water 2.0
+ * (`waterCausticWeb`, still the glass programs' and `caustics.enabled`
+ * off): the same brightness range on sand and the same slow fade with
+ * depth, from the waves themselves. The first Water 2.0 caustics read the
+ * raw curvature (a net of hairline filaments) and faded out by 9 blocks:
+ * on the bed they were all but gone.
  */
 export const WATER_CAUSTICS = Object.freeze({
   /**
    * Depth (blocks) over which each wave layer's focusing fades
    * (`exp(-depth / reach)`), per layer of `WATER_WAVES.layers` (swell,
-   * ripples, capillary texture): deeper water takes larger cells.
+   * ripples, capillary texture): the capillary glitter is a shallows'
+   * thing, the ripples' cells reach the bed of a deep pool.
    */
-  layerReach: [20, 5, 1.6] as const,
-  /** Caustics show in shallow water and are gone between these depths (blocks). */
-  fadeStartBlocks: 2.5,
-  fadeEndBlocks: 9,
+  layerReach: [30, 20, 1.6] as const,
+  /**
+   * Mip levels above the bed's own footprint the lens's curvature is read
+   * at: averaged over about eight of the tile's texels, so the light
+   * gathers in soft cells under each ripple, not in hairline filaments.
+   */
+  lensLevels: 3,
+  /**
+   * The share of the focused light's contrast the water takes per block of
+   * depth (`exp(-depth * depthFalloff)`), as the classic web faded.
+   */
+  depthFalloff: 0.08,
+  /** Past this depth (blocks) the caustics are under a tenth and not drawn. */
+  cutoffBlocks: 28,
   /** The sun's disc: no line sharper than this share of the area a ray tube spreads to, softer deeper. */
   blurBase: 0.35,
-  blurPerBlock: 0.09,
-  /** How much of the physical focus reaches the image: a gentle brightening, not white lines. */
-  contrast: 0.45,
-  floor: 0.86,
-  ceiling: 1.55,
+  blurPerBlock: 0.04,
+  /** How much of the physical focus reaches the image: the classic web's range on sand. */
+  contrast: 1.8,
+  floor: 0.85,
+  ceiling: 2.4,
   /** Calm patches between gusts (the swell's troughs) keep this share. */
-  patchFloor: 0.2,
+  patchFloor: 0.6,
   /** Blocks of bed one pixel covers between which the net fades (it would only sparkle past them). */
   footprintFade: [0.035, 0.11] as const,
   /** The sun's height (its direction's y) between which caustics come on: none at dusk and night. */
@@ -583,7 +601,8 @@ export function causticLightNode(input: {
   let lap: FloatNode = float(0);
   let swell: FloatNode = float(0.5);
   WATER_WAVES.layers.forEach((layer, index) => {
-    // The layer's texels across the bed's footprint: its own mip level.
+    // The layer's texels across the bed's footprint: its own mip level,
+    // and the lens read a few levels softer (`lensLevels`).
     const level = max(
       log2(
         max(
@@ -595,7 +614,7 @@ export function causticLightNode(input: {
         ),
       ),
       0,
-    );
+    ).add(C.lensLevels);
     const texel = input.map
       .sample(waveLayerUvNode(layer, input.entryXZ, seconds))
       .level(level) as unknown as Vec4Node;
@@ -627,8 +646,7 @@ export function causticLightNode(input: {
     C.floor,
     C.ceiling,
   );
-  const shown = smoothstep(C.fadeStartBlocks, C.fadeEndBlocks, input.depth)
-    .oneMinus()
+  const shown = exp(input.depth.mul(-C.depthFalloff))
     .mul(
       smoothstep(
         C.footprintFade[0],

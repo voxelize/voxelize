@@ -57,9 +57,10 @@ export type WaterCausticSettings = {
    */
   enabled: boolean;
   /**
-   * How much of the focusing reaches the image: 0 none, 1 the physical
-   * amount (bright lines where ripples focus the sun, dimmer cells between).
-   * Range 0..2, default 1.
+   * How much of the focusing reaches the image: 0 none, 1 soft rippling
+   * cells of gathered sunlight on a shallow sunlit bed, in the brightness
+   * range the classic caustic net had, fading slowly with depth. Range
+   * 0..2, default 1.
    */
   strength: number;
 };

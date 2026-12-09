@@ -273,8 +273,8 @@ const projectToUv = (p: Vec3Node): Vec2Node => {
 /** The tilt a unit of surface slope gives a ray refracted into the water. */
 const REFRACTED_TILT = refractedTiltPerSlope(W.refractiveIndex);
 
-/** Past this depth (blocks) the caustics are gone (`WATER_CAUSTICS.fadeEndBlocks`). */
-const WATER_CAUSTICS_FADE_END = WATER_CAUSTICS.fadeEndBlocks;
+/** Past this depth (blocks) the caustics are not drawn (`WATER_CAUSTICS.cutoffBlocks`). */
+const WATER_CAUSTICS_FADE_END = WATER_CAUSTICS.cutoffBlocks;
 
 /** The share of the bed's light, seen through the water, that is the direct sun the caustics move. */
 const WATER_CAUSTICS_SUN_SHARE = 0.8;

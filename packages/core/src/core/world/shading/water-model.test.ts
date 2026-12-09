@@ -16,6 +16,7 @@ import {
   WATER_RIPPLE,
   WaterRipples,
   WaterWaveField,
+  WATER_CAUSTICS,
 } from "../water-waves";
 
 import type { FloatNode, Vec3Node, Vec4Node } from "./types";
@@ -300,6 +301,22 @@ describe("caustics: the light the waves focus", () => {
         expect(causticFocus(lap, depth, tilt, 0.01) * area).toBeCloseTo(1, 9);
       }
     }
+  });
+
+  it("lies on the bed as the classic web did: soft cells, the web's slow fade with depth, never a harsher net", () => {
+    const C = WATER_CAUSTICS;
+    // The same fade with depth as the classic web (Ian, 9 Dec: "i like the
+    // previous Seabed and caustics"): readable on a bed six blocks down,
+    // where the first field caustics had faded to under half.
+    expect(C.depthFalloff).toBe(WATER_OPTICS.bedCausticDepthFalloff);
+    expect(Math.exp(-6 * C.depthFalloff)).toBeGreaterThan(0.6);
+    expect(C.cutoffBlocks * C.depthFalloff).toBeGreaterThan(2);
+    // The lens is read soft, so light gathers in cells, not hairlines.
+    expect(C.lensLevels).toBeGreaterThanOrEqual(2);
+    // Never brighter than the web at its brightest (1 + its 2.4 gain), nor
+    // darker in its cells than a gentle shade.
+    expect(C.ceiling).toBeLessThanOrEqual(1 + WATER_OPTICS.bedCausticStrength);
+    expect(C.floor).toBeGreaterThanOrEqual(0.8);
   });
 
   it("is the same in the shader as on the CPU", () => {
