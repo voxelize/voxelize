@@ -18,7 +18,10 @@ const scratchClear = new Color();
  * own (a first-person arm and held item, drawn after every other effect so
  * none of them touches it). It renders into its own target each frame,
  * cleared to nothing, and lands on the frame by its coverage
- * (premultiplied, as normal blending leaves it over a clear target).
+ * (premultiplied, as normal blending leaves it over a clear target). The
+ * frame's alpha is covered the same way, so the overlay stays opaque over
+ * a frame an effect before it left open (alpha below 1) for what the page
+ * shows behind the canvas.
  */
 export class SceneOverlayEffect extends Effect {
   /** Skips the draw (and the overlay) while false. */
@@ -53,7 +56,11 @@ export class SceneOverlayEffect extends Effect {
 
   fragment({ color, uv }: EffectInputs): Vec4Node {
     const over = this.overlay.sample(uv) as unknown as Vec4Node;
-    return vec4(color.rgb.mul(over.a.oneMinus()).add(over.rgb), color.a);
+    const uncovered = over.a.oneMinus();
+    return vec4(
+      color.rgb.mul(uncovered).add(over.rgb),
+      color.a.mul(uncovered).add(over.a),
+    );
   }
 
   update(renderer: Renderer) {
