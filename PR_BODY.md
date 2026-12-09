@@ -275,6 +275,13 @@ grade run after it).
   due beat was caught up while the particles only aged by the clamped step.
 - 01512be4e the sheet's body at 0.4 (from 0.5): the owner's follow-up, the
   stone behind a fall should read as stone through it; streaks unchanged.
+- 741a4ee96 (particles) an ambient site comes into reach in its steady state
+  (`prefillSeconds`, `AmbientBeatContext.isPrefill`, `SpawnMotion.ageSeconds`,
+  `advanceDrift`): the beats of that many seconds before now play at once,
+  each as old as it is. Root cause of a fall's bare foot right after a jump
+  in every capture: a new site started on its next beat, so its particles
+  filled in over their lifetime, minutes of real time on a client that
+  clamps its step and draws a frame every few seconds. Opt-in.
 
 ## Perf
 
