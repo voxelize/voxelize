@@ -13,6 +13,7 @@ import {
 } from "three/tsl";
 
 import {
+  ANALYTIC_FILTER_TINT_FLOOR,
   BLOCK_LIGHT_LOG2_RATIO,
   BLOCK_LIGHT_TAIL,
   BLOCK_LIGHT_TRANSFER,
@@ -85,13 +86,19 @@ export const analyticFilterTintNode = (
   const huePeak = max(max(hue.x, hue.y), hue.z);
   const tint = clamp(
     flood
-      .div(max(floodPeak, 1e-6))
-      .div(max(hue.div(max(huePeak, 1e-6)), vec3(1e-3))),
+      .div(max(floodPeak, ANALYTIC_FILTER_TINT_FLOOR))
+      .div(
+        max(hue.div(max(huePeak, ANALYTIC_FILTER_TINT_FLOOR)), vec3(1e-3)),
+      ),
     vec3(0),
     vec3(1),
   );
+  // Gated at the divisions' own floor: a flood of rounding residue (level
+  // 0 through f32 `exp2`) is no flood (`ANALYTIC_FILTER_TINT_FLOOR`).
   return select(
-    floodPeak.greaterThan(0).and(huePeak.greaterThan(0)),
+    floodPeak
+      .greaterThan(ANALYTIC_FILTER_TINT_FLOOR)
+      .and(huePeak.greaterThan(ANALYTIC_FILTER_TINT_FLOOR)),
     tint,
     vec3(1),
   ) as unknown as Vec3Node;

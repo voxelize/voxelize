@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  ANALYTIC_FILTER_TINT_FLOOR,
   analyticColorFromLevels,
   BLOCK_LIGHT_TRANSFER,
   blockLightCurve,
@@ -143,6 +144,26 @@ describe("a lamp's analytic light through stained glass (analyticFilterTint)", (
       const tint = tintAt(15 - d, 12 - d, 9 - d);
       for (const c of tint) expect(c).toBeCloseTo(1, 5);
     }
+  });
+
+  it("leaves a lamp out where no flood reaches as it is, rounding residue and all", () => {
+    // Level 0 through a GPU's f32 exp2 leaves the flood a hair over zero
+    // (1e-9 on SwiftShader): that is no flood, and the light stays whole.
+    // Gated at 0 against a 1e-6 division floor it made a tint of 0.001.
+    const glow: [number, number, number] = [0.8, 1, 0.3];
+    for (const residue of [0, 1e-12, 1e-9, ANALYTIC_FILTER_TINT_FLOOR]) {
+      const flood: [number, number, number] = [
+        residue * 0.8,
+        residue,
+        residue * 0.3,
+      ];
+      const tint = analyticFilterTint(flood, glow, [0, 0, 0]);
+      for (const c of tint) expect(c).toBeCloseTo(1, 6);
+    }
+    // A real flood, even its last level, is far over the floor.
+    const last: [number, number, number] = [0, 0, 0];
+    blockLightCurveRGB(1 / 15, 1 / 15, 1 / 15, last);
+    expect(Math.max(...last)).toBeGreaterThan(ANALYTIC_FILTER_TINT_FLOOR * 1000);
   });
 
   it("takes what a ruby cage took from the flood: in front of it the lamp's light is red", () => {

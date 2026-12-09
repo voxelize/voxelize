@@ -171,6 +171,17 @@ export function blockLightCurveRGB(
 }
 
 /**
+ * A flood or hue peak under this is no light at all, only rounding: the
+ * tint's gate and its divisions share it. At level 0 the flood curve is
+ * `exp2(15 log2 ratio) - ratio^15`, which a GPU's f32 `exp2` leaves a hair
+ * over zero (1e-9 on SwiftShader). Gated at 0 with the shader's 1e-6
+ * division floor, that residue made a tint of residue / 1e-6, about 0.001:
+ * every analytic light where no flood reaches (a dynamic light out in the
+ * open) lit a thousandth of what it should.
+ */
+export const ANALYTIC_FILTER_TINT_FLOOR = 1e-6;
+
+/**
  * What the stained glass between a lamp and a point takes from the lamp's
  * analytic light there, per channel: the flood's hue at the point (`flood`,
  * the curve's colour, `blockLightCurveRGB`) over the analytic lights' hue
@@ -194,7 +205,8 @@ export function analyticFilterTint(
   const huePeak = Math.max(hue[0], hue[1], hue[2]);
   for (let c = 0; c < 3; c++) {
     out[c] =
-      floodPeak > 0 && huePeak > 0
+      floodPeak > ANALYTIC_FILTER_TINT_FLOOR &&
+      huePeak > ANALYTIC_FILTER_TINT_FLOOR
         ? clamp01(
             flood[c] / floodPeak / Math.max(hue[c] / huePeak, 1e-3),
           )
