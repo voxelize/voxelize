@@ -78,6 +78,12 @@ export type AmbientBlockEmitterOptions<TSource> = {
   sweepSeconds?: number;
   /** The clock beats are counted on; the world's shared clock by default. */
   clock?: () => number;
+  /**
+   * Seconds of a block's beats played at once, each at its age, when it is
+   * found or comes back into reach. See
+   * {@link AmbientSiteSchedulerOptions.prefillSeconds}.
+   */
+  prefillSeconds?: number;
 };
 
 /** What the world's ambient effects look like to a join flow and a loop. */
@@ -146,6 +152,7 @@ export class AmbientBlockEmitter<TSource> implements AmbientEmitter {
       ),
       maxCatchUpBeats: 2,
       clock: options.clock,
+      prefillSeconds: options.prefillSeconds,
     };
     this.scheduler = new AmbientSiteScheduler(world, schedulerOptions);
   }

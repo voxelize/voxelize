@@ -271,6 +271,17 @@ export class ParticleSystem {
     layer.isSettled[i] = 0;
     layer.forgetMedium(i);
 
+    // Spawned already aged: as far through its life and its drift as it
+    // would be had it been thrown `ageSeconds` ago, or not at all.
+    const age = motion.ageSeconds ?? 0;
+    if (age > 0 && !layer.bodies && !config.isSettlingOnGround) {
+      if (age >= layer.life[i]) {
+        layer.alive -= 1;
+        return;
+      }
+      advanceDrift(layer, i, age);
+    }
+
     if (layer.bodies) {
       relaunchBody(
         layer.bodies[i],
@@ -616,4 +627,58 @@ function sample(
   random: () => number,
 ): number {
   return range.min + random() * (range.max - range.min);
+}
+
+/** The longest step an aged spawn's drift is advanced in. */
+const DRIFT_STEP_SECONDS = 1 / 20;
+
+/**
+ * Moves particle `i` along its drift for `seconds` and sets its age, as
+ * `stepLayer` would have frame by frame (rise, drag, sway; turbulence is
+ * per-frame wander and averages out).
+ */
+export function advanceDrift(
+  layer: Pick<
+    ParticleLayer,
+    | "posX"
+    | "posY"
+    | "posZ"
+    | "velX"
+    | "velY"
+    | "velZ"
+    | "riseAccel"
+    | "dragPerSec"
+    | "swayFreq"
+    | "swayVelX"
+    | "swayVelZ"
+    | "spinPhase"
+    | "age"
+  >,
+  i: number,
+  seconds: number,
+): void {
+  const steps = Math.min(
+    120,
+    Math.max(1, Math.ceil(seconds / DRIFT_STEP_SECONDS)),
+  );
+  const dt = seconds / steps;
+  let age = layer.age[i];
+  for (let s = 0; s < steps; s += 1) {
+    age += dt;
+    layer.velY[i] += layer.riseAccel[i] * dt;
+    const drag = Math.max(0, 1 - layer.dragPerSec[i] * dt);
+    layer.velX[i] *= drag;
+    layer.velY[i] *= drag;
+    layer.velZ[i] *= drag;
+    layer.posX[i] += layer.velX[i] * dt;
+    layer.posY[i] += layer.velY[i] * dt;
+    layer.posZ[i] += layer.velZ[i] * dt;
+    const swayFreq = layer.swayFreq[i];
+    if (swayFreq > 0) {
+      const phase = Math.sin(age * swayFreq * TAU + layer.spinPhase[i]);
+      layer.posX[i] += layer.swayVelX[i] * phase * dt;
+      layer.posZ[i] += layer.swayVelZ[i] * phase * dt;
+    }
+  }
+  layer.age[i] = age;
 }

@@ -312,6 +312,69 @@ describe("ambient site beats", () => {
     expect(perSiteFrame).toBeLessThan(0.35);
   });
 
+  it("plays a site's last seconds of beats when it comes into reach, each as old as it is, the ones a client there all along played", () => {
+    const worldA = fakeWorld();
+    const worldB = fakeWorld();
+    populate(worldA);
+    populate(worldB);
+    const logA: Emission[] = [];
+    const a = makeScheduler(worldA, logA);
+    type Played = Emission & { isPrefill: boolean; age: number };
+    const logB: Played[] = [];
+    const b = makeScheduler(worldB, [], {
+      prefillSeconds: 2,
+      emit: (context) => {
+        logB.push({
+          key: `${context.vx},${context.vy},${context.vz}#${context.beat}`,
+          clock: worldB.clockValue - context.ageSeconds,
+          draws: [context.random(), context.random(), context.random()],
+          isPrefill: context.isPrefill,
+          age: context.ageSeconds,
+        });
+      },
+    });
+    const center = new Vector3(0.5, 62, 0.5);
+    run(a, worldA, center, 1000, 1040, () => 1 / 60);
+    // B arrives at 1030 and finds every site within its first second.
+    run(b, worldB, center, 1030, 1032, () => 1 / 60);
+    const prefill = logB.filter((e) => e.isPrefill);
+    const sites = new Set(prefill.map((e) => e.key.split("#")[0]));
+    expect(sites.size).toBeGreaterThan(5);
+    // Each one is a beat A played, with the same scatter, and as old as
+    // the beat: none older than the prefill.
+    const played = new Map(logA.map((e) => [e.key, e.draws]));
+    for (const e of prefill) {
+      expect(played.get(e.key)).toEqual(e.draws);
+      expect(e.age).toBeGreaterThanOrEqual(0);
+      expect(e.age).toBeLessThanOrEqual(2 + 0.5);
+    }
+    // After that, B plays each beat once, as A did.
+    const later = logB.filter((e) => !e.isPrefill);
+    expect(later.length).toBeGreaterThan(0);
+    for (const e of later) expect(played.get(e.key)).toEqual(e.draws);
+    const keys = logB.map((e) => e.key);
+    expect(new Set(keys).size).toBe(keys.length);
+  });
+
+  it("starts a found site on its next beat without a prefill", () => {
+    const world = fakeWorld();
+    populate(world);
+    const log: (Emission & { isPrefill: boolean })[] = [];
+    const scheduler = makeScheduler(world, [], {
+      emit: (context) =>
+        log.push({
+          key: `${context.vx},${context.vy},${context.vz}#${context.beat}`,
+          clock: world.clockValue - context.ageSeconds,
+          draws: [],
+          isPrefill: context.isPrefill,
+        }),
+    });
+    run(scheduler, world, new Vector3(0.5, 62, 0.5), 1030, 1032, () => 1 / 60);
+    expect(log.length).toBeGreaterThan(0);
+    expect(log.every((e) => !e.isPrefill)).toBe(true);
+    expect(log.every((e) => e.clock > 1030 - 1e-9)).toBe(true);
+  });
+
   it("keeps a smooth frame's sweep under its ceiling", () => {
     const world = fakeWorld();
     populate(world);

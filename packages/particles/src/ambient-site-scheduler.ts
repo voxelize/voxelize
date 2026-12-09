@@ -49,6 +49,12 @@ export type AmbientBeatContext<TSource> = AmbientSiteContext<TSource> & {
    * frame; larger on a beat a slow frame caught up on.
    */
   ageSeconds: number;
+  /**
+   * A beat from before the site came into reach, played when it did
+   * (`prefillSeconds`): its emission should appear `ageSeconds` old
+   * (`SpawnMotion.ageSeconds`), as it would be had it been seen all along.
+   */
+  isPrefill: boolean;
 };
 
 export type AmbientSiteSchedulerOptions<TSource> = {
@@ -93,6 +99,15 @@ export type AmbientSiteSchedulerOptions<TSource> = {
   maxSweepPerFrame: number;
   /** Beats a slow frame catches up on at most; older ones are let go. */
   maxCatchUpBeats: number;
+  /**
+   * Seconds of beats a site plays at once when it is found or comes back
+   * into reach, each as old as it is (`AmbientBeatContext.isPrefill`), so
+   * an emitter whose particles live a while comes into view in its steady
+   * state instead of filling over their lifetime: a waterfall's foot is
+   * churning before anyone looks at it. Set it to the emission's longest
+   * particle life. Omitted, a new site starts on its next beat.
+   */
+  prefillSeconds?: number;
   /** Mixed into every site's seed, so two schedulers on one block differ. */
   salt?: number;
   /**
@@ -151,6 +166,9 @@ const SHARE_SALT = 0x51a7;
 
 /** Beats a slow frame looks back over before its share picks among them. */
 const MAX_SHARED_CATCH_UP = 512;
+
+/** Most beats a site plays at once when it comes into reach. */
+const MAX_PREFILL_BEATS = 64;
 
 /**
  * The beats `site` emits on between its last beat and `clock`, appended to
@@ -362,6 +380,9 @@ export class AmbientSiteScheduler<TSource> {
       if (clock < site.nextBeatAt && clock >= site.nextBeatAt - o.beatSeconds) {
         continue;
       }
+      if (o.prefillSeconds && !Number.isFinite(site.lastBeat)) {
+        this.prefillSite(site, clock, chance);
+      }
       this.beats.length = 0;
       planSiteBeats(
         site,
@@ -444,10 +465,35 @@ export class AmbientSiteScheduler<TSource> {
       : this.localClock;
   }
 
+  /**
+   * Plays the beats of the `prefillSeconds` before now on a site that just
+   * came into reach, each at its age, and marks the current one played.
+   * Every client plays the same beats with the same scatter: the ones it
+   * would have played had it been here all along.
+   */
+  private prefillSite(
+    site: AmbientSite<TSource>,
+    clock: number,
+    chance: number,
+  ): void {
+    const o = this.options;
+    const now = Math.floor((clock + site.phase) / o.beatSeconds);
+    const span = Math.min(
+      MAX_PREFILL_BEATS,
+      Math.ceil((o.prefillSeconds ?? 0) / o.beatSeconds),
+    );
+    for (let beat = now - span + 1; beat <= now; beat += 1) {
+      if (unitOf(hashSeed(site.seed, beat)) >= chance) continue;
+      this.emitBeat(site, beat, clock, true);
+    }
+    site.lastBeat = now;
+  }
+
   private emitBeat(
     site: AmbientSite<TSource>,
     beat: number,
     clock: number,
+    isPrefill = false,
   ): void {
     const context = this.scratchContext;
     context.source = site.source;
@@ -464,6 +510,7 @@ export class AmbientSiteScheduler<TSource> {
       beat,
       random: ambientBeatRandom(site.seed, beat),
       ageSeconds: Math.max(0, clock - beatTime),
+      isPrefill,
     });
     this.stats.emitted += 1;
   }
