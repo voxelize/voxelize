@@ -21,7 +21,9 @@ const scratchClear = new Color();
  * (premultiplied, as normal blending leaves it over a clear target). The
  * frame's alpha is covered the same way, so the overlay stays opaque over
  * a frame an effect before it left open (alpha below 1) for what the page
- * shows behind the canvas.
+ * shows behind the canvas. On an HDR frame it goes before the tone map (in
+ * `HdrEffects.effectsWith`'s `lens` group): its scene is lit in the world's
+ * linear light, so it is exposed and graded with the world it stands in.
  */
 export class SceneOverlayEffect extends Effect {
   /** Skips the draw (and the overlay) while false. */
@@ -49,6 +51,8 @@ export class SceneOverlayEffect extends Effect {
   /**
    * Where the overlay's scene draws, for a warmup that builds its pipelines
    * before the first frame shows it (they are keyed by the target's formats).
+   * Its texture is what the overlay drew (premultiplied, alpha its
+   * coverage), for an effect after it that must keep what it covers shut.
    */
   get compileTarget(): RenderTarget {
     return this.target;

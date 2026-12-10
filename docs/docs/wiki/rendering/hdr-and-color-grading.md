@@ -79,6 +79,8 @@ composer.addPass(
 
 On an 8-bit frame there is no tone map (`hdr.toneMap` is null); `effects` and `effectsWith` leave it out. Whichever of the four effects updates first in a frame reads that frame's settings, so a chain needs every one it uses, nothing else.
 
+A scene drawn over the frame with a depth of its own (`SceneOverlayEffect`: a first-person arm and held item) is lit in the same linear light as the world, so on an HDR frame it goes in `lens`, before the tone map: exposed, tone mapped and graded with the world it stands in (after the tone map its colours would be shown unexposed). An effect after the grade that opens the frame's alpha for what the page shows behind the canvas then keeps what the overlay covers shut (the alpha of `overlay.compileTarget.texture`), or the opening shows through it.
+
 `hdr.enabled` and `hdr.bloom.levels` shape the frame's buffers and the bloom's mip chain, so they are read when `HdrEffects` is built; change them with a new `HdrEffects` and composer (for example after a reload: the world warns once when `hdr.enabled` no longer matches the built frame). Every other field is read every frame.
 
 ## Presets
