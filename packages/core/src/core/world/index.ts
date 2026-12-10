@@ -248,9 +248,11 @@ import {
   type WorldRenderEffects,
 } from "./render-effects";
 import type { TranslucentCasterSource } from "./csm-renderer";
+import { StreamPacer } from "./stream-pacing";
 import {
   ChunkPipeline,
   MeshPipeline,
+  type MeshView,
   describeChunkRequestHistory,
 } from "./pipelines";
 import { computeQuadLightTwist } from "./quad-light";
@@ -500,8 +502,6 @@ type PendingMeshResult = {
 };
 /** A mesh dispatch window (`maxMeshesPerUpdate` sections), about a frame. */
 const MESH_DISPATCH_WINDOW_MS = 16;
-/** Past this frame time a finished mesh job leaves its refill to the next frame. */
-const MESH_REFILL_FRAME_MS = 25;
 /**
  * How long a player's own edit holds its remesh for the light it just
  * changed (see `World.processDirtyChunks`). The light of one edit is back in
@@ -936,6 +936,12 @@ export class World<T = any> extends Scene implements NetIntercept {
 
   /** How long the last frame took, from one {@link update} to the next. */
   private lastFrameMs = 0;
+
+  /** How much of a long frame the streaming may take while terrain is missing (`stream-pacing.ts`). */
+  private streamPacer = new StreamPacer();
+
+  /** Which way the camera faced at the last {@link update}: its sections mesh first. */
+  private meshView: MeshView = { x: 0, z: 0 };
 
   /**
    * The voxel physics engine using `@voxelize/physics-engine`.
@@ -7076,6 +7082,9 @@ export class World<T = any> extends Scene implements NetIntercept {
     this.timer.update(frameNow());
     const delta = frameStep(this.timer.getDelta());
     this.lastFrameMs = delta * 1000;
+    this.streamPacer.startFrame(this.lastFrameMs);
+    this.meshView.x = direction.x;
+    this.meshView.z = direction.z;
 
     const center = ChunkUtils.mapVoxelToChunk(
       position.toArray() as Coords3,
@@ -7876,15 +7885,20 @@ export class World<T = any> extends Scene implements NetIntercept {
 
     candidates.sort(compareChunkRequestPriority);
 
+    // After a long frame, as many as a 60 fps client would have asked for
+    // meanwhile (`stream-pacing.ts`).
+    const requestLimit = this.streamPacer.requestLimit(
+      maxChunkRequestsPerUpdate,
+    );
     const toRequest = candidates
-      .slice(0, maxChunkRequestsPerUpdate)
+      .slice(0, requestLimit)
       .map(({ cx, cz }) => [cx, cz]);
 
     // Drain rejoin refreshes with the same per-update budget. These chunks
     // keep their local data; the request only re-registers server-side
     // interest and pulls fresh data for them.
     const refreshBatch: number[][] = [];
-    let refreshBudget = maxChunkRequestsPerUpdate - toRequest.length;
+    let refreshBudget = requestLimit - toRequest.length;
     for (const name of this.chunkRefreshQueue) {
       if (refreshBudget <= 0) break;
       this.chunkRefreshQueue.delete(name);
@@ -8024,9 +8038,7 @@ export class World<T = any> extends Scene implements NetIntercept {
       heldUpdates.push(...this.heldServerUpdates.take(chunk.name));
     };
 
-    const toProcess = toProcessArray.slice(0, maxProcessesPerUpdate);
-
-    toProcess.forEach((item) => {
+    const processItem = (item: (typeof toProcessArray)[number]) => {
       const { x, z, id } = item.data;
 
       let chunk = this.getChunkByCoords(x, z);
@@ -8076,7 +8088,24 @@ export class World<T = any> extends Scene implements NetIntercept {
           disposer();
         });
       }
-    });
+    };
+
+    // `maxProcessesPerUpdate` a frame; after a long frame new chunks go on
+    // for its share while they are holes in the terrain (`stream-pacing.ts`).
+    const processStart = performance.now();
+    const toProcess: typeof toProcessArray = [];
+    for (const item of toProcessArray) {
+      if (toProcess.length >= maxProcessesPerUpdate) {
+        if (!processingSet.has(item.name)) continue;
+        if (
+          !this.streamPacer.canProcessMore(performance.now() - processStart)
+        ) {
+          break;
+        }
+      }
+      toProcess.push(item);
+      processItem(item);
+    }
 
     // After the whole batch, so an update on a chunk edge finds whichever
     // neighbours landed alongside it; ingest compares against the voxel it
@@ -10811,6 +10840,8 @@ export class World<T = any> extends Scene implements NetIntercept {
         this.centerChunk,
         MESH_CANDIDATES,
         this.isSectionMeshable,
+        now,
+        this.meshView,
       );
       this.meshCandidatesAt = now;
     }
@@ -10826,6 +10857,8 @@ export class World<T = any> extends Scene implements NetIntercept {
           this.centerChunk,
           MESH_CANDIDATES,
           this.isSectionMeshable,
+          now,
+          this.meshView,
         );
         this.meshCandidatesAt = now;
         candidates = this.meshCandidates;
@@ -10980,14 +11013,17 @@ export class World<T = any> extends Scene implements NetIntercept {
     if (this.meshPipeline.needsRemesh(key)) {
       this.scheduleDirtyChunkProcessing();
     }
-    // A long last frame means the main thread has no room to spare: the
-    // next frame's pass fills the free workers instead, so a machine short
-    // of cores meshes at the frame's pace rather than at its expense.
-    if (this.lastFrameMs > MESH_REFILL_FRAME_MS) {
+    // A long last frame may have no room to spare on the main thread: the
+    // next frame's pass fills the free workers instead, unless sections
+    // with nothing on screen are waiting and a refill still fits in the
+    // frame's share (`stream-pacing.ts`).
+    if (!this.streamPacer.canRefill(this.meshPipeline.hasFreshCandidates)) {
       this.scheduleDirtyChunkProcessing();
       return;
     }
+    const refillStart = performance.now();
     this.processDirtyChunks();
+    this.streamPacer.spendRefill(performance.now() - refillStart);
   }
 
   /** The next frame's dispatch pass, once however often it is asked for. */
@@ -11026,7 +11062,10 @@ export class World<T = any> extends Scene implements NetIntercept {
     const rebuilt = this.pendingMeshResults;
     if (fresh.length === 0 && rebuilt.length === 0) return;
 
-    const budgetMs = this.options.meshApplyBudgetMs;
+    const budgetMs = this.streamPacer.applyBudgetMs(
+      this.options.meshApplyBudgetMs,
+      fresh.length > 0,
+    );
     const start = performance.now();
 
     while (fresh.length > 0 || rebuilt.length > 0) {

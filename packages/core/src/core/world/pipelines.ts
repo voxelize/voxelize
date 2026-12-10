@@ -518,13 +518,61 @@ const CHAR_COMMA = 44;
 const CHAR_COLON = 58;
 
 /**
+ * Which way the camera faces on the ground plane (any length; zero for no
+ * way in particular). The remesh order draws what is ahead of it first.
+ */
+export type MeshView = { x: number; z: number };
+
+/** Columns this near the centre mesh by distance alone, whichever way the camera faces. */
+export const MESH_VIEW_NEAR_COLUMNS = 2;
+
+/** The cosine of the half-angle of the cone ahead of the camera that meshes by distance alone (60°). */
+export const MESH_VIEW_CONE_COS = 0.5;
+
+/**
+ * How much farther a column outside that cone counts, in squared distance:
+ * four, so one beside or behind the camera waits for the columns ahead out
+ * to twice its distance.
+ */
+export const MESH_OUT_OF_VIEW_WEIGHT = 4;
+
+/**
+ * The weight on a column's squared distance from the centre, `dx`/`dz`
+ * chunks away, for a camera facing `view`: 1 ahead of it or near the
+ * centre, `MESH_OUT_OF_VIEW_WEIGHT` anywhere else.
+ */
+export function meshViewWeight(
+  dx: number,
+  dz: number,
+  view: MeshView | undefined,
+): number {
+  if (!view) return 1;
+  const distanceSq = dx * dx + dz * dz;
+  if (distanceSq <= MESH_VIEW_NEAR_COLUMNS * MESH_VIEW_NEAR_COLUMNS) return 1;
+  const length = Math.hypot(view.x, view.z);
+  if (!(length > 0)) return 1;
+  // Ahead when cos(angle) = along / distance is at least the cone's.
+  const along = (dx * view.x + dz * view.z) / length;
+  if (along > 0 && along * along >= MESH_VIEW_CONE_COS ** 2 * distanceSq) {
+    return 1;
+  }
+  return MESH_OUT_OF_VIEW_WEIGHT;
+}
+
+/**
  * The squared chunk distance from a `cx,cz:level` mesh key's column to a
- * center, read off the key's characters. The remesh order sorts every dirty
+ * center, read off the key's characters, weighted for a camera facing
+ * `view` ({@link meshViewWeight}). The remesh order sorts every dirty
  * key by it, a thousand and more right after the render radius grows, and
  * parsing a key into strings, an array and an object on every comparison
  * made that sort the frame's largest allocation.
  */
-function keyColumnDistanceSq(key: string, centerX: number, centerZ: number) {
+function keyColumnDistanceSq(
+  key: string,
+  centerX: number,
+  centerZ: number,
+  view?: MeshView,
+) {
   let i = 0;
   let sign = 1;
   if (key.charCodeAt(i) === CHAR_MINUS) {
@@ -553,7 +601,7 @@ function keyColumnDistanceSq(key: string, centerX: number, centerZ: number) {
   cz *= sign;
   const dx = cx - centerX;
   const dz = cz - centerZ;
-  return dx * dx + dz * dz;
+  return (dx * dx + dz * dz) * meshViewWeight(dx, dz, view);
 }
 
 /**
@@ -578,6 +626,7 @@ export const REBUILD_COOLDOWN_MS = 200;
 
 export class MeshPipeline {
   private coolingRebuilds = 0;
+  private freshCandidates = 0;
   private states = new Map<string, MeshState>();
   private dirty = new Set<string>();
   /** Urgent keys, each with when it went urgent. */
@@ -813,13 +862,16 @@ export class MeshPipeline {
    * every dispatch cost more than the dispatches did. A regular key
    * `isReady` turns down is left out (and stays dirty) for this pass, and so
    * is a rebuild started under `REBUILD_COOLDOWN_MS` ago
-   * (`hasCoolingRebuilds` then says a later pass has work).
+   * (`hasCoolingRebuilds` then says a later pass has work). With a `view`,
+   * "nearest" weighs columns outside the camera's cone as farther
+   * ({@link meshViewWeight}): what the camera faces is drawn first.
    */
   nearestDirtyKeys(
     center: Coords2,
     limit: number,
     isReady?: (cx: number, cz: number) => boolean,
     nowMs: number = performance.now(),
+    view?: MeshView,
   ): string[] {
     const urgentKeys = this.urgentDirtyKeys();
     const [centerX, centerZ] = center;
@@ -844,7 +896,7 @@ export class MeshPipeline {
       }
       const keys = isFresh ? fresh : rebuilt;
       const distances = isFresh ? freshDistances : rebuiltDistances;
-      const distance = keyColumnDistanceSq(key, centerX, centerZ);
+      const distance = keyColumnDistanceSq(key, centerX, centerZ, view);
       if (keys.length >= limit && distance >= distances[limit - 1]) continue;
       if (!this.shouldStartJob(key)) continue;
       if (isReady) {
@@ -869,6 +921,7 @@ export class MeshPipeline {
         distances.pop();
       }
     }
+    this.freshCandidates = fresh.length;
     // Fresh sections first: terrain nobody can see yet beats a better
     // version of terrain already drawn. A rebuild goes first only when it
     // is nearer, and at most REBUILD_QUOTA in a row, so a stream of them
@@ -900,6 +953,14 @@ export class MeshPipeline {
    */
   get hasCoolingRebuilds(): boolean {
     return this.coolingRebuilds > 0;
+  }
+
+  /**
+   * Whether the last `nearestDirtyKeys` pass found sections with nothing on
+   * screen yet that could start: holes in the terrain a refill would fill.
+   */
+  get hasFreshCandidates(): boolean {
+    return this.freshCandidates > 0;
   }
 
   hasDirtyChunks(): boolean {
