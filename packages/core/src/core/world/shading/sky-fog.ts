@@ -365,6 +365,26 @@ export function skyFog(u: SkyFogInputs) {
   const underwater = underwaterFog(u);
 
   /**
+   * The sky fog's share of the view at `worldPosition`, 0 (none) to 1 (all
+   * of it): {@link fogFactor} out of the water, under the terrain fade-in
+   * (`reveal` 0 is all fog). What {@link apply} hazes a surface by, and what
+   * a glass pane takes after its optics. "Out of the water" is the side of
+   * the surface this pixel's view starts on: the eye's, or at the waterline
+   * each pixel's own (`submersion`, as {@link apply} reads it).
+   */
+  const air = (
+    worldPosition: Vec3Node,
+    reveal: FloatNode,
+    flatDistance?: FloatNode,
+    submersion: FloatNode = submersionOf(worldPosition),
+  ): FloatNode =>
+    mix(
+      1,
+      fogFactor(worldPosition, flatDistance).mul(submersion.oneMinus()),
+      reveal,
+    );
+
+  /**
    * The finished fog on `color` at `worldPosition`: the sky fog (into the
    * sky's own colour, glow and discs), then the water the camera looks
    * through. `reveal` 0 draws the surface as pure fog tint (the terrain
@@ -385,11 +405,7 @@ export function skyFog(u: SkyFogInputs) {
     // the waterline each pixel's own, with the meniscus between.
     const split = waterlineOf(worldPosition);
     const submersion = split?.submersion ?? u.cameraSubmersion;
-    const factor = mix(
-      1,
-      fogFactor(worldPosition, flatDistance).mul(submersion.oneMinus()),
-      reveal,
-    );
+    const factor = air(worldPosition, reveal, flatDistance, submersion);
     const fogged = isEmission
       ? color.mul(factor.oneMinus())
       : haze(color, ray, factor, isSolid);
@@ -413,7 +429,34 @@ export function skyFog(u: SkyFogInputs) {
         )
       : null;
 
-  return { glow, discs, dome, fogFactor, fogTint, haze, underwater, apply };
+  /** The side of the water a pixel's view of `worldPosition` starts on (see {@link apply}). */
+  function submersionOf(worldPosition: Vec3Node): FloatNode {
+    return waterlineOf(worldPosition)?.submersion ?? u.cameraSubmersion;
+  }
+
+  /**
+   * {@link underwaterFog} on the side of the water each pixel's view starts
+   * on, as {@link apply} takes it: what a glass pane is fogged with before
+   * its optics, the waterline's split included.
+   */
+  const underwaterAt = (
+    color: Vec3Node,
+    worldPosition: Vec3Node,
+    isEmission = false,
+    submersion: FloatNode = submersionOf(worldPosition),
+  ): Vec3Node => underwater(color, worldPosition, isEmission, submersion);
+
+  return {
+    glow,
+    discs,
+    dome,
+    fogFactor,
+    fogTint,
+    haze,
+    underwater: underwaterAt,
+    air,
+    apply,
+  };
 }
 
 export type SkyFogShading = ReturnType<typeof skyFog>;

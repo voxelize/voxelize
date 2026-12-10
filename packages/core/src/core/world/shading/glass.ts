@@ -162,6 +162,12 @@ export const GLASS = Object.freeze({
   solidAlpha: 0.99,
   /** The weight a clear pane takes among the layers in its pixel. */
   clearWeight: 0.1,
+  /**
+   * The haze over which the air in front of a pane turns from the fog's
+   * own colour to the view behind the pane, so in total haze the pane is
+   * that view.
+   */
+  hazeGoneFrom: 0.6,
   /** The voxel sunlight over which a face counts as open to the sky. */
   skyOpenFrom: 0.35,
   skyOpenTo: 0.95,
@@ -391,8 +397,16 @@ export type GlassPaneInputs = {
   /** The texel's colour (linear, tinted) and alpha. */
   albedo: Vec3Node;
   alpha: FloatNode;
-  /** The texel as the surface shading lit (and fogged) it. */
+  /**
+   * The texel as the surface shading lit it, before the sky fog (`haze`
+   * takes that).
+   */
   lit: Vec3Node;
+  /**
+   * The sky fog's share of the view at the face, 0..1 (`SkyFogShading.air`):
+   * the air between the eye and the pane.
+   */
+  haze: FloatNode;
   /** The sun reaching the face (cascades), 0..1. */
   shadow: FloatNode;
   /** The voxel's sunlight, 0..1: how open the face is to the sky. */
@@ -822,13 +836,32 @@ export function glassPane(i: GlassPaneInputs): {
       ),
     ),
   );
+  // The air between the eye and the pane. What lies behind was drawn hazed
+  // already, that air included, and the pane tinted its light with the
+  // rest: a stained pane in total haze still drew the haze in its own
+  // colour, and stood out of it from any distance. The air dims only what
+  // the pane itself sends (its frost, sheen, mirror and the sun's image)
+  // and adds its light untinted: the share of it the pane filtered out of
+  // the view behind is handed back. Toward total haze that light is the
+  // view behind itself (a cloud deck hazes out far later than the ground),
+  // so the pane is gone where the ground beside it is.
+  const through = transmitTint
+    .mul(others)
+    .mul(fresnel.oneMinus())
+    .mul(frost.oneMinus());
+  const air = mix(
+    i.sky.fogTint(viewDir.negate(), true),
+    behind,
+    smoothstep(GLASS.hazeGoneFrom, 1, i.haze),
+  );
+  const hazed = mix(shaded, mix(air, behind, through), i.haze);
   const color = select(
     isVolume.and(mode.greaterThan(8.5)).and(mode.lessThan(9.5)),
     volumeDebug,
     select(
       mode.greaterThan(10.5).and(mode.lessThan(15.5)),
       paneDebug,
-      shaded,
+      hazed,
     ),
   );
   // A volume weighs in its pixel as much as it hides: by its opacity's odds
