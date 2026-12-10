@@ -289,9 +289,10 @@ grade run after it).
   contrast was cut to 0.45 under a 1.55 ceiling, and their lens was the raw
   curvature (hairline filaments). Still the one wave field: the lens read
   three mip levels soft (soft cells), the classic web's depth fade
-  (exp(-0.08 d)), the ripples' focusing reaching 20 blocks, contrast 2
-  between 0.85 and 2.4. Picked against the web offline on the engine's own
-  bake, then on the seabed cameras.
+  (exp(-0.08 d)), the ripples' focusing reaching 20 blocks, contrast 2.4
+  between 0.85 and 2.6 (fadc783bf: the before frame's brightness on sand,
+  95th/99.5th percentiles 182/199 against main's 183/201). Picked against
+  the web offline on the engine's own bake, then on the seabed cameras.
 - 741a4ee96 (particles) an ambient site comes into reach in its steady state
   (`prefillSeconds`, `AmbientBeatContext.isPrefill`, `SpawnMotion.ageSeconds`,
   `advanceDrift`): the beats of that many seconds before now play at once,
