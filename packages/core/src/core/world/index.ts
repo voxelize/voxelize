@@ -2851,6 +2851,10 @@ export class World<T = any> extends Scene implements NetIntercept {
   dispose = () => {
     if (this.isDisposed) return;
     this.isDisposed = true;
+    if (this.dispatchWindowTimer !== null) {
+      clearTimeout(this.dispatchWindowTimer);
+      this.dispatchWindowTimer = null;
+    }
 
     // First, before the workers and chunks go: a callback may want to read
     // the world it is letting go of.
@@ -10873,7 +10877,7 @@ export class World<T = any> extends Scene implements NetIntercept {
         }
       }
       if (this.meshDispatchesInWindow >= this.options.maxMeshesPerUpdate) {
-        this.scheduleDirtyChunkProcessing();
+        this.scheduleNextDispatchWindow();
         return;
       }
       // Dispatch reserves a worker synchronously only when it needs one;
@@ -11013,10 +11017,17 @@ export class World<T = any> extends Scene implements NetIntercept {
     if (this.meshPipeline.needsRemesh(key)) {
       this.scheduleDirtyChunkProcessing();
     }
-    // A long last frame may have no room to spare on the main thread: the
-    // next frame's pass fills the free workers instead, unless sections
-    // with nothing on screen are waiting and a refill still fits in the
-    // frame's share (`stream-pacing.ts`).
+    this.refillMeshWorkers();
+  }
+
+  /**
+   * Fills the free mesh workers now, between frames. A long last frame may
+   * have no room to spare on the main thread: the next frame's pass fills
+   * them instead, unless sections with nothing on screen are waiting and a
+   * refill still fits in the frame's share (`stream-pacing.ts`).
+   */
+  private refillMeshWorkers = () => {
+    if (this.isDisposed) return;
     if (!this.streamPacer.canRefill(this.meshPipeline.hasFreshCandidates)) {
       this.scheduleDirtyChunkProcessing();
       return;
@@ -11024,6 +11035,36 @@ export class World<T = any> extends Scene implements NetIntercept {
     const refillStart = performance.now();
     this.processDirtyChunks();
     this.streamPacer.spendRefill(performance.now() - refillStart);
+  };
+
+  /** The timer that starts the next dispatch window between long frames. */
+  private dispatchWindowTimer: ReturnType<typeof setTimeout> | null = null;
+
+  /**
+   * A dispatch window started its `maxMeshesPerUpdate` sections: the next
+   * window opens with the next frame's pass, which at 60 fps is about a
+   * window away. After a long frame that was seconds, and a burst of air
+   * sections (done in a moment, no worker) used up the window and left the
+   * workers idle for the rest of the frame: while sections with nothing on
+   * screen wait, the next window opens when this one ends instead.
+   */
+  private scheduleNextDispatchWindow() {
+    if (
+      !this.streamPacer.isLongFrame ||
+      !this.meshPipeline.hasFreshCandidates
+    ) {
+      this.scheduleDirtyChunkProcessing();
+      return;
+    }
+    if (this.dispatchWindowTimer !== null) return;
+    const waitMs = Math.max(
+      0,
+      MESH_DISPATCH_WINDOW_MS - (performance.now() - this.meshDispatchWindowAt),
+    );
+    this.dispatchWindowTimer = setTimeout(() => {
+      this.dispatchWindowTimer = null;
+      this.refillMeshWorkers();
+    }, waitMs);
   }
 
   /** The next frame's dispatch pass, once however often it is asked for. */
