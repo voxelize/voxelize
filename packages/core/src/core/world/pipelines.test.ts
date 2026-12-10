@@ -7,8 +7,10 @@ import { ChunkUtils } from "../../utils";
 import { Chunk } from "./chunk";
 import {
   ChunkPipeline,
+  MESH_OUT_OF_VIEW_WEIGHT,
   MeshPipeline,
   describeChunkRequestHistory,
+  meshViewWeight,
   REBUILD_COOLDOWN_MS,
 } from "./pipelines";
 
@@ -607,6 +609,63 @@ describe("MeshPipeline voxel-change remesh", () => {
       "2,0:0",
       "1,0:0",
     ]);
+  });
+
+  it("meshes what the camera faces first, past the ring round it", () => {
+    const pipeline = new MeshPipeline();
+    // Facing +z from the centre column: a far wall straight ahead (0,6), a
+    // column beside the camera (4,0) and one behind it (0,-4), and the ring
+    // round the centre (1,-1) and (0,2).
+    for (const [cx, cz] of [
+      [0, 6],
+      [4, 0],
+      [0, -4],
+      [1, -1],
+      [0, 2],
+    ] as [number, number][]) {
+      pipeline.onVoxelChange(cx, cz, 0);
+    }
+    const view = { x: 0, z: 1 };
+    expect(pipeline.nearestDirtyKeys([0, 0], 10, undefined, 0, view)).toEqual([
+      // The ring meshes by distance alone, behind the camera or not.
+      "1,-1:0",
+      "0,2:0",
+      // The wall ahead (36) before the columns beside and behind it
+      // (16 x 4 = 64 each), though they are nearer.
+      "0,6:0",
+      "4,0:0",
+      "0,-4:0",
+    ]);
+    // Without a view, nearest first as before.
+    expect(pipeline.nearestDirtyKeys([0, 0], 10, undefined, 0)).toEqual([
+      "1,-1:0",
+      "0,2:0",
+      "4,0:0",
+      "0,-4:0",
+      "0,6:0",
+    ]);
+    // A camera with no facing (straight up or down) changes nothing.
+    expect(
+      pipeline.nearestDirtyKeys([0, 0], 10, undefined, 0, { x: 0, z: 0 }),
+    ).toEqual(pipeline.nearestDirtyKeys([0, 0], 10, undefined, 0));
+  });
+
+  it("weighs a column by the camera's cone: ahead within 60 degrees, the rest as twice as far", () => {
+    const ahead = { x: 1, z: 0 };
+    expect(meshViewWeight(5, 0, ahead)).toBe(1);
+    // 45 degrees off: inside the cone.
+    expect(meshViewWeight(4, 4, ahead)).toBe(1);
+    // Just past 60 degrees, beside, behind: outside it.
+    expect(meshViewWeight(2, 4, ahead)).toBe(MESH_OUT_OF_VIEW_WEIGHT);
+    expect(meshViewWeight(0, 5, ahead)).toBe(MESH_OUT_OF_VIEW_WEIGHT);
+    expect(meshViewWeight(-5, 0, ahead)).toBe(MESH_OUT_OF_VIEW_WEIGHT);
+    // The ring round the centre is never weighed.
+    expect(meshViewWeight(-2, 0, ahead)).toBe(1);
+    expect(meshViewWeight(-1, -1, ahead)).toBe(1);
+    // The facing's length does not matter; no facing weighs nothing.
+    expect(meshViewWeight(-5, 0, { x: 0.01, z: 0 })).toBe(MESH_OUT_OF_VIEW_WEIGHT);
+    expect(meshViewWeight(-5, 0, { x: 0, z: 0 })).toBe(1);
+    expect(meshViewWeight(-5, 0, undefined)).toBe(1);
   });
 
   it("starts a quiet section's rebuild at once and holds the next one for the cooldown", () => {
