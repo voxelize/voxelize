@@ -8095,28 +8095,38 @@ export class World<T = any> extends Scene implements NetIntercept {
     };
 
     // `maxProcessesPerUpdate` a frame; after a long frame new chunks go on
-    // for its share while they are holes in the terrain (`stream-pacing.ts`).
-    const processStart = performance.now();
+    // while they are holes in the terrain and the frame's streaming share
+    // lasts (`stream-pacing.ts`).
     const toProcess: typeof toProcessArray = [];
+    let pastCap = 0;
     for (const item of toProcessArray) {
-      if (toProcess.length >= maxProcessesPerUpdate) {
+      const isPastCap = toProcess.length >= maxProcessesPerUpdate;
+      if (isPastCap) {
         if (!processingSet.has(item.name)) continue;
-        if (
-          !this.streamPacer.canProcessMore(performance.now() - processStart)
-        ) {
-          break;
-        }
+        if (!this.streamPacer.canGoPastCap()) break;
       }
+      const itemStart = performance.now();
       toProcess.push(item);
       processItem(item);
+      if (isPastCap) {
+        pastCap += 1;
+        this.streamPacer.spendPastCap(performance.now() - itemStart);
+      }
     }
 
     // After the whole batch, so an update on a chunk edge finds whichever
     // neighbours landed alongside it; ingest compares against the voxel it
     // finds, so one the snapshot already carries changes nothing.
+    const tailStart = performance.now();
     if (heldUpdates.length > 0) this.ingestServerUpdates(heldUpdates);
 
     this.relightDisplayBlocks(arrived);
+    // The chunks past the cap take their part of the batch's tail.
+    if (pastCap > 0) {
+      this.streamPacer.spendPastCap(
+        ((performance.now() - tailStart) * pastCap) / toProcess.length,
+      );
+    }
   }
 
   /**
@@ -11103,8 +11113,9 @@ export class World<T = any> extends Scene implements NetIntercept {
     const rebuilt = this.pendingMeshResults;
     if (fresh.length === 0 && rebuilt.length === 0) return;
 
+    const configuredMs = this.options.meshApplyBudgetMs;
     const budgetMs = this.streamPacer.applyBudgetMs(
-      this.options.meshApplyBudgetMs,
+      configuredMs,
       fresh.length > 0,
     );
     const start = performance.now();
@@ -11129,6 +11140,8 @@ export class World<T = any> extends Scene implements NetIntercept {
       );
       if (performance.now() - start >= budgetMs) break;
     }
+    // Uploads past the configured budget come out of the frame's share.
+    this.streamPacer.spendPastCap(performance.now() - start - configuredMs);
 
     if (fresh.length > 0 || rebuilt.length > 0) {
       this.scheduleMeshResultDrain();

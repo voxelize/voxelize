@@ -16,21 +16,21 @@
  * After a frame longer than `STREAM_SHORT_FRAME_MS`, missing chunks are
  * asked for at the rate a 60 fps client asks (`requestLimit`). While the
  * terrain has holes (arrived chunks not yet processed, sections with nothing
- * on screen), each later stage gets a share of the frame instead of its
- * count: processing goes on past the cap while it has taken under
- * `STREAM_LONG_FRAME_SHARE` of the last frame, finished jobs refill their
- * workers between frames while one more refill still fits in that share,
- * and uploads may take as much. A frame that is long because of the main
- * thread grows by at most that share per stage while the holes last; one
- * long for any other reason (the GPU) pays nothing. Rebuilds of terrain
- * already on screen keep the frame's pace, and short frames are paced
- * exactly as before.
+ * on screen), the later stages share `STREAM_LONG_FRAME_SHARE` of the last
+ * frame on top of their counts: processing goes on past its cap, finished
+ * jobs refill their workers between frames while one more refill still
+ * fits, and uploads go on past their budget, until the work past the old
+ * caps has taken that share. A frame that is long because of the main
+ * thread grows by at most that share while the holes last; one long for
+ * any other reason (the GPU) pays nothing. Rebuilds of terrain already on
+ * screen keep the frame's pace, and short frames are paced exactly as
+ * before.
  */
 
 /** Frames up to this long refill the mesh workers as jobs finish, and keep every per-frame cap. */
 export const STREAM_SHORT_FRAME_MS = 25;
 
-/** The share of a longer frame each streaming stage may take while terrain is missing. */
+/** The share of a longer frame the streaming past its per-frame caps may take while terrain is missing. */
 export const STREAM_LONG_FRAME_SHARE = 0.125;
 
 /** The frame length the per-frame caps were sized for (60 fps). */
@@ -41,7 +41,8 @@ const REFILL_COST_WEIGHT = 0.25;
 
 export class StreamPacer {
   private frameMs = 0;
-  private refillSpentMs = 0;
+  /** Main-thread time past the per-frame caps since this frame began. */
+  private extraSpentMs = 0;
   /** What a refill has taken lately (a running mean), to tell whether the next one fits. */
   private refillCostMs = 0;
   private hasRefillCost = false;
@@ -49,7 +50,7 @@ export class StreamPacer {
   /** A frame begins; `lastFrameMs` is how long the one before it took. */
   startFrame(lastFrameMs: number) {
     this.frameMs = Number.isFinite(lastFrameMs) ? Math.max(lastFrameMs, 0) : 0;
-    this.refillSpentMs = 0;
+    this.extraSpentMs = 0;
   }
 
   /** Whether the last frame was long enough for the shares to apply. */
@@ -57,7 +58,7 @@ export class StreamPacer {
     return this.frameMs > STREAM_SHORT_FRAME_MS;
   }
 
-  /** A stage's share of the last frame, in ms: 0 after a short frame. */
+  /** The share of the last frame the streaming may take past its caps, in ms: 0 after a short frame. */
   get shareMs(): number {
     return this.isLongFrame ? this.frameMs * STREAM_LONG_FRAME_SHARE : 0;
   }
@@ -71,13 +72,13 @@ export class StreamPacer {
   canRefill(isFillingHoles: boolean): boolean {
     if (!this.isLongFrame) return true;
     if (!isFillingHoles) return false;
-    return this.refillSpentMs + this.refillCostMs <= this.shareMs;
+    return this.extraSpentMs + this.refillCostMs <= this.shareMs;
   }
 
-  /** Main-thread time a refill took. */
+  /** Main-thread time a refill took (past the caps after a long frame). */
   spendRefill(ms: number) {
     if (!(ms >= 0) || !Number.isFinite(ms)) return;
-    this.refillSpentMs += ms;
+    if (this.isLongFrame) this.extraSpentMs += ms;
     this.refillCostMs = this.hasRefillCost
       ? this.refillCostMs + (ms - this.refillCostMs) * REFILL_COST_WEIGHT
       : ms;
@@ -95,20 +96,23 @@ export class StreamPacer {
     return Math.ceil(cap * (this.frameMs / STREAM_REFERENCE_FRAME_MS));
   }
 
-  /**
-   * Whether chunk processing may go on past its per-frame cap, `elapsedMs`
-   * into this frame's processing: only after a long frame, within its share.
-   */
-  canProcessMore(elapsedMs: number): boolean {
-    return elapsedMs < this.shareMs;
+  /** Whether the streaming may go on past a per-frame cap: after a long frame, while its share lasts. */
+  canGoPastCap(): boolean {
+    return this.extraSpentMs < this.shareMs;
+  }
+
+  /** Main-thread time a stage took past its per-frame cap. */
+  spendPastCap(ms: number) {
+    if (ms > 0 && Number.isFinite(ms)) this.extraSpentMs += ms;
   }
 
   /**
-   * The time this frame's mesh uploads may take: `configuredMs`, or a long
-   * frame's share while sections with nothing on screen wait to upload.
+   * The time this frame's mesh uploads may take: `configuredMs`, and while
+   * sections with nothing on screen wait to upload after a long frame, what
+   * is left of the share on top (spend it with {@link spendPastCap}).
    */
   applyBudgetMs(configuredMs: number, isFillingHoles: boolean): number {
     if (!isFillingHoles) return configuredMs;
-    return Math.max(configuredMs, this.shareMs);
+    return configuredMs + Math.max(this.shareMs - this.extraSpentMs, 0);
   }
 }

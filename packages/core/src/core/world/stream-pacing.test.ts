@@ -20,7 +20,7 @@ describe("StreamPacer", () => {
         pacer.spendRefill(5);
       }
       // Processing stops at its count, uploads at their budget.
-      expect(pacer.canProcessMore(0)).toBe(false);
+      expect(pacer.canGoPastCap()).toBe(false);
       expect(pacer.applyBudgetMs(3, true)).toBe(3);
     }
   });
@@ -33,10 +33,37 @@ describe("StreamPacer", () => {
     // Rebuilds of terrain already drawn wait for the next frame, as before.
     expect(pacer.canRefill(false)).toBe(false);
     expect(pacer.applyBudgetMs(3, false)).toBe(3);
-    // Holes: processing and uploads get the share.
-    expect(pacer.canProcessMore(share - 1)).toBe(true);
-    expect(pacer.canProcessMore(share)).toBe(false);
-    expect(pacer.applyBudgetMs(3, true)).toBe(share);
+    // Holes: uploads may take the whole share on top of their budget.
+    expect(pacer.applyBudgetMs(3, true)).toBe(3 + share);
+  });
+
+  it("shares one budget between the stages past their caps", () => {
+    const pacer = new StreamPacer();
+    pacer.startFrame(400);
+    const share = 400 * STREAM_LONG_FRAME_SHARE;
+    // Chunks processed past the cap spend some of it...
+    expect(pacer.canGoPastCap()).toBe(true);
+    pacer.spendPastCap(share - 10);
+    expect(pacer.canGoPastCap()).toBe(true);
+    // ...uploads get what is left on top of their budget...
+    expect(pacer.applyBudgetMs(3, true)).toBe(3 + 10);
+    // ...and a refill that would not fit waits for the next frame.
+    pacer.spendRefill(8);
+    expect(pacer.canRefill(true)).toBe(false);
+    pacer.spendPastCap(2);
+    expect(pacer.canGoPastCap()).toBe(false);
+    expect(pacer.applyBudgetMs(3, true)).toBe(3);
+    // A new frame, a new share.
+    pacer.startFrame(400);
+    expect(pacer.canGoPastCap()).toBe(true);
+  });
+
+  it("counts nothing past the caps after a short frame", () => {
+    const pacer = new StreamPacer();
+    pacer.startFrame(16);
+    pacer.spendRefill(100);
+    pacer.startFrame(400);
+    expect(pacer.applyBudgetMs(3, true)).toBe(3 + 400 * STREAM_LONG_FRAME_SHARE);
   });
 
   it("refills between long frames only while the next refill fits in the share", () => {
