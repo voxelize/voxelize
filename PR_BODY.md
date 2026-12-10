@@ -1,345 +1,490 @@
-# Water 2.0: one physically consistent water model
+# Lighting engine upgrade: coloured light through glass, leaves and water; smooth light on see-through blocks; tinted torchlight
 
-Draft PR body (held for the owner's end-to-end review; do not merge).
-Branch `agent/exp-water2` on voxelize main c8ef8a6ba. A consumer game pins
-this branch in its own PR and shows the proof (same-camera before/after
-stills at each of its graphics presets, a same-spot sequence, 200% crops,
-frame times).
+Draft PR body (held for Ian's end-to-end review; do not merge). Branch
+of this PR, on top of the render-upgrade merge (glass optics,
+translucent sun shadows, lens flare, god rays, tone map). A consumer game shows it in a
+staff-only showcase world (its own PR pins this branch).
 
-## What players see
+## What the upgrade does
 
-- **Looking down** at clear water: the bed through it, bent by the ripples
-  only as much as the water over it bends a ray (nothing at the shore,
-  more over deep water), lit by caustics that move with the ripples, the
-  water's colour deepening with depth, the sky and the shore mirrored more
-  toward grazing.
-- **Looking up** from under it: Snell's window, a circle about 97 degrees
-  across holding the whole sky, the sun and the shore squeezed in, its rim
-  broken by the same ripples; outside it the surface is a mirror of the
-  bed and whatever swims there (total internal reflection), not a teal
-  sheet or the dry world leaking through.
-- **At the surface**: half in, half out, with a meniscus line that follows
-  the waves; no flash or pop as the eye crosses.
-- **Splashes, wakes, a fall's foot, rain**: rings that bend the surface, so
-  the reflections, the refraction, the caustics and the Snell window all
-  react.
-- **Foam** (the `high` preset) where the water meets anything and where
-  rings churn it.
-- **Falling water** is a moving, aerated sheet of the same water: streaks
-  pouring down, blue water between white ones at the lip, whitewater
-  growing down a tall fall, a cascade churned white from its first step;
-  lit as one body from every angle (no lighter or darker triangle where a
-  fold meets a wall); a thin film spreading over stone stays clear.
-- **Rock under a film of water no longer shimmers.**
+- **Coloured light through glass, leaves and water.** The sun's light
+  through a see-through block is filtered by it (the translucent sun
+  layer): a stained window lays its colour on the floor, stacked filters
+  multiply (yellow then blue lands green, in either order), leaves dapple,
+  ice and water tint what lies under them. A pane's own pattern is cast as
+  drawn, as sharp as its texture and still: a stained pane lays its lead
+  lattice on the floor (run 8, 0dc75450b). The layer holds each face's mean
+  light (no pattern finer than a face, nothing to alias), and a lattice
+  half names, per texel, the face nearest the sun; a receiver crosses its
+  own sun ray with that face's plane and reads the texel the face draws
+  there from the block atlas, so the lattice lies where the face's texels
+  cast it whatever the layer's grid (see Run 8). A glass bucket
+  always draws split, so smooth panes cast too (27394aedd). Below the
+  horizon a pane mirrors the ground (the light reaching it), not the sky's
+  colour, so a stained roof's underside reads backlit in its own colour,
+  not pale blue (9ee65d50a). A body (creature, character, the arm)
+  standing in a pool takes its colour where the sun lights it, its shadow
+  inside the pool (f2b1a68cd: the layer was read by the chunk shading only;
+  a body's sun was a grey scalar).
+- **Smooth light on see-through blocks.** `Block::smooth_light` (or a world's
+  `BlockOverride::smooth_light`): a lake, a sheet of ice or a canopy is lit
+  continuously at its corners instead of block by block.
+- **Tinted torchlight.** `light_filter: [r, g, b]`: stained glass takes levels
+  off each channel of the block light passing it, on the server and in the
+  client's light workers alike.
+- **Display overrides** (run 9). `World.setDisplayBlockOverrides(list)`: a
+  look the client draws and lights over the server's blocks while the
+  server keeps its own, and with them the light gameplay reads (the
+  consumer's crops, spawning, freezing and creatures). The client's
+  registry takes the list after the world's overrides; a chunk arrives lit
+  the server's way, so its changed blocks are relit on arrival as if each
+  had just turned from the server's block into the drawn one (see Run 9).
+- **Glass with depth** (`renderEffects.glassDepth`, experimental, in no
+  preset): Beer-Lambert tint by the view's path through the block and a
+  Fresnel rim of sky, so a glass cube's faces read apart.
+- **Continuous water** (`renderEffects.smoothWater`, experimental, in no
+  preset): no per-texel steps, no block lattice; its ripple reads are now
+  isotropic (4d0d5f91e), the cost it carried on this host.
+- **Solid ice** (`GlassOptics.volume`, `milk`, `veins`, `bubbles`, `glow`;
+  with `glass`, all default 0 but `milk` 1): a glass block can be a solid,
+  not a pane. It draws only its front faces; before the blended layers its
+  faces add their signed view depths into the glass layer's alpha (now half
+  float), so each pixel reads the view's path through the whole solid
+  (8ca282d44, e7df2f5ff). `milk` is the share of what the path takes that
+  scatters: 1 milky ice, 0 clear ice whose path only deepens its tint, with
+  a faint frosted skin, fine cracks (`veins`) and sparse trapped bubbles
+  (`bubbles`), all world-space noise (73ad7ba32; Ian, 5:12 PM PT: ice is
+  clear, or packed and super solid, which is an opaque block). It is lit
+  as a solid (lamps by distance alone, no face shade, a side's sky share:
+  54d73b56d, 19b2f2077), and an opaque one outweighs the panes behind it in
+  the order-independent mix (73ad7ba32). A see-through block that dims the
+  light draws as glass when declared glass. Root causes of the ice reviews,
+  one per commit: a flat, bright cave (undimmed ice skylights washed out
+  the lanterns); a hollow glass box (a pane's opacity was its texel alpha,
+  and glass drew both sides); the slab's per-block checker (where ice meets
+  a wall its face is culled and a per-block path took over: 4cffec250); a
+  ridge down a pillar (72125fe60); the "inner corner" down a 2x2 pillar (no
+  face between ice voxels is drawn; the pillar's own near corner, seen
+  along its diagonal and lit as two surfaces: 54d73b56d); the ceiling
+  recess's separate cubes (19b2f2077); the sawtooth along the ice-water lip
+  (not the mesh, which a mesher test pins sealed: the water's refraction
+  read the frame before the ice above its surface was drawn, 998c4a57a, and
+  the ice's face at the waterline sat inside the pass's 0.02-block margin
+  and drew after the water, f5f08a263). Since run 10 clear ice reads white
+  and frosty (a white skin stronger at grazing, crisp white bubbles and
+  streaks frozen in layers, a faint cyan only where thick), it keeps its
+  face against a pane or leaves (seen from above under a glass roof), and
+  it reads its own path at every quality (see Run 10).
+- **Glass lets through what lies behind it again** (dfb087d2a): since
+  e7df2f5ff the camera's glass layer cleared to white at alpha 0, and a
+  renderer with an alpha canvas premultiplies the clear colour by its
+  alpha, so the layer cleared black and every pane over a pixel no other
+  pane covered let nothing through (clear glass dark, clear ice navy). It
+  clears to opaque white; the volumes' thickness sums ride above that base.
+  Clear ice's skin strengthens toward grazing and takes the light's
+  brightness, not its hue (7c423b42f, 6ff594d33), and its cracks are a
+  world-space Voronoi's cell borders, straight fracture planes in sparse
+  patches (0882365bd), not a wavy web that read as the pool's caustics.
+- **Fixture shadows: shipped disabled, not effective yet**
+  (`renderEffects.fixtureShadows` + a light profile's `fixtureShadow`,
+  experimental, in no preset): a fixture light's cube faces start 0.2 block
+  out instead of 0.5, with eight more shadow taps. On a lamp whose roof and
+  base sit flush on its glowing core, the frame with the flag on matches the
+  frame with it off. Root causes: a light's anchor is the centroid of its
+  block's emissive faces, and a dynamic-pattern block's faces join every
+  variant's (the lamp's light sits on its ground variant's roof, past
+  everything the near plane keeps); and flush caps cut ~57 degree cones from
+  one point, so a point light's shadow of them would black out what the
+  core's glowing sides still light (an area-light penumbra is needed). The
+  docs page says so; no preset or game should turn it on.
+- **Block-light banding, root cause** (docs page, "Why Block Light Bands"):
+  the flood fill drops a level per block along open paths, faces
+  interpolate it between corners, and each level is a fixed brightness
+  step: a band per block, in diamonds round the source. Selected local
+  lights replace it per pixel where they reach (the flood yields); it shows
+  past their range and caps, in proxies, in daylight's washed share and on
+  fluids.
+- **A world's own blocks** (`World::set_block_overrides`): one server, one
+  registry; a world changes blocks for itself (see-through ice, a glass
+  wall that draws its clear inside, filters) and its clients apply the same
+  list, so local remeshes match.
+- **Correct transparency between kinds**: the face matrix of every pair of
+  transparent kinds, inside a chunk and across a border, the same on the
+  server and in the wasm mesher (tests on both sides); a see-through solid
+  (one that dims the light) keeps its face against a pane or a cutout mass,
+  so a volume always has its front (run 10).
 
-## The shared water model (designed first)
+Off by default: every new effect is behind a flag in no preset;
+`translucentShadows` (from the render upgrade) is in `high` and `ultra`.
 
-Every view reads one set of optics and one wave field. Nothing below is a
-separate effect with its own pattern or its own colour.
+## Run 7: three blockers from a consumer's local run
 
-**Optics** (`WATER_OPTICS`, unchanged where they already were the source):
-index of refraction n = 1.333 (Fresnel F0 = 0.02, the critical angle
-48.6 degrees, the tilt a unit of surface slope gives a refracted ray,
-1 - 1/n = 0.25); per-channel Beer-Lambert extinction per block
-(0.14, 0.055, 0.038), used for the bed seen from above (down and back),
-the light reaching the bed (caustics are scaled by it through the bed's own
-lighting), the fog around a diver and a tank window's run; the in-scatter
-colour the fog fades toward and deep water shows from above.
+A consumer ran the branch locally in one of its worlds, at its
+default settings and at the high quality. Each fix states its root cause
+and evidence in its commit; all three were pre-existing or high-quality
+only, and the consumer's main draws the first two exactly as the branch
+did.
 
-**The wave field** (`water-waves.ts`): one baked tile (256 x 256 ridged
-noise; red/green its slope, blue its height, alpha its stretched Laplacian)
-laid over the water at three world scales, each with a height amplitude in
-blocks, a heading, a stretch and a drift (`WATER_WAVES.layers`: a 40-block
-swell, 10-block ripples, 2.8-block capillary texture). From the one tile:
+- **A giant tree's trunk drew dark from where it steps out wider**
+  (a77bb1c64, mesher). A face's corner chose the cells it takes occlusion
+  and light from by its position against the block's bounds on every axis,
+  its own normal included. A wide trunk level's bark lies inside its shell
+  cells; turned to the low side (west, north), its corners read the cells
+  behind it, the opaque inner shell: AO 0 of 3. Evidence: the chunk
+  shader's AO view read 0.59 on the lower level against 1.0 above, with
+  equal voxel sunlight and sun shadow. Along the normal the side is now the
+  face's direction; across it, the corner's side of the bounds as before
+  (a cube's, a slab's or a stair tread's faces read the same cells).
+  `a_face_inside_its_cell_takes_occlusion_from_the_side_it_faces` fails
+  before (AO [0,0,0,0]) and passes after; the server-meshed branch fixture
+  is regenerated (5205769bb).
+- **A stream stepping down sand read as steps with the water's faces
+  missing** (0487a13f5, water). The stream's voxels are all source blocks:
+  level slabs with fronts in the air and sloping corners. A front drew at
+  the bare alpha floor (0.58) in its own faint colour, and a slope (normal
+  y 0.7 to 0.8) as half a level surface refracting the bed behind it
+  through a shallow column's tint. `waterSpillNode` weighs water running
+  over an edge (a front that is not a tank window, a slope between steep
+  and all but level, never from under the water); it draws at
+  `WATER_OPTICS.spillAlpha` (0.9) at least and `spillBody` (0.85) of the
+  way to its lit body colour. `water-spill.test.ts` runs the node's
+  compiled WGSL.
+- **"Waving dithering" beside a stained column at the high quality**
+  (97d99e142, the coloured sun layer). A stained pane's lattice (a
+  sixteenth of a block) was cast texel by texel into the translucent
+  layer, half the depth map's resolution and redrawn as the sun moves: a
+  blurred, mottled patch on the ground beside or behind the column whose
+  mottling crawled while the camera stood still. Toggling
+  `translucentShadows` off removed it and nothing else in the frame
+  changed with it. The sun's caster now casts each face's mean
+  transmittance (`castsMean`, `meanGlassTransmittance`); the camera's
+  glass layer keeps its texels. Tests: `glass-caster.test.ts` and
+  `render-effects-world.test.ts`. (A trade-off that broke the rule that an
+  authored pattern casts as drawn: run 8 brings the lattice back, still.)
 
-| view | reads | where |
+The consumer's proof (its PR): same-camera before (its main, this engine's
+main) and after stills at the reported poses, 200% crops, and two frames
+of a still camera beside stained glass at the high quality with their
+diff (identical but for clouds, the god rays they shape and swaying
+leaves).
+
+## Run 8: the lattice back in the coloured light, still; water folds; joined glass
+
+- **A stained pane's lattice is cast again, crisp and with no crawl**
+  (0dc75450b, 9db0829ec). Root cause of the crawl 97d99e142 traded the
+  lattice away for: the translucent layer is half the depth map's
+  resolution (near cascade: 1024 texels over ~41 blocks, 0.04 block a
+  texel; the second cascade 0.17), and a stained pane's lattice is drawn in
+  sixteenths of a block (its diagonal lead lines ~0.044 block across, less
+  on a face oblique to the sun), so cast texel by texel it was point-sampled
+  at about one layer texel per line (under half a texel in the second
+  cascade): aliased. Each redraw then sampled it on a new grid: a sun step
+  (every 0.01 rad) rotates the light's basis, and a camera step refitted the
+  cascade by whole depth texels, half a layer texel. The alias pattern
+  re-rasterised into a new mottle at every redraw. Fix: the layer gains a
+  lattice half (one more region per near cascade in the same half-float
+  texture; no new binding): the see-through faces are drawn again, opaque on
+  the layer's depth so the face nearest the sun holds each texel, writing
+  its plane (from a whole-block origin, exact in half floats), its atlas
+  cell and its mean's luminance. A receiver in a coloured pool crosses its
+  sun ray with that face's plane (among the half's 2x2 texels round it, the
+  one whose block holds the crossing, so each side of a seam between two
+  colours reads its own) and reads the texel the face draws there from the
+  atlas (`greedyFaceUv`): the light is the face's mean scaled by the texel's
+  luminance over the mean's. The light half keeps the mean over the whole
+  face (holes as clear), so nothing in it can alias; it is the fallback past
+  the near cascades and where a face's texels shrink below two screen
+  pixels (the lattice fades into it between 0.5 and 1 texel a pixel). The
+  near cascades snap their fit to the layer's texel while it is drawn, so a
+  walk moves the layer's grid by whole texels of its own. Measured by the
+  consumer at the high quality (its PR): consecutive frames with the clock
+  held and the layer redrawn between them differ by at most 23 levels on 2
+  pixels of 21000 in the coloured patch (0 at or above 16 in a second
+  scene); a camera path out and back returns the same frame (max 9 levels);
+  with the sun moving, the cast drifts rigidly with it (the same whole-pixel
+  shift each frame). Medium and Low draw nothing new.
+- **Joined glass keeps its cast outline whole** (7f4b7e53c). A connected
+  block draws its faces as its frame alone, in quads a texel wide: cast
+  with a whole-face mean (holes as clear) its outline all but vanished, and
+  looked up in the lattice half (which samples such a strip only where it
+  covers a texel centre) it came out in dashes. A framed block casts as
+  before 0dc75450b (its mean over its frame, holes discarded) and stays out
+  of the lattice lookup (`meanTransmittance.w` 0).
+- **Water sloping to one corner folds through that corner** (4d46f0339,
+  mesher) and **a bent quad's shared corners take the sum of its triangles'
+  normals** (6013e4ad7, mesher and `chunk-normals.ts`, twins to the bit).
+  A water voxel dropping (or rising) to one corner is a quad bent along a
+  diagonal; the light's diagonal rule could leave its odd corner alone in
+  one triangle, the other level, and a vertex shared by both took the last
+  triangle's normal. The water shading weighs a face by its normal (level
+  surface vs water running over an edge), so one half drew as clear water
+  over the bed. Both are fixed and tested. The consumer's lighter triangles
+  on a stepped stream's sloped corners were not these (next item). The
+  server-meshed branch fixture is regenerated (028072cb0: one scene with
+  water, indices only).
+- **A cascade's sloped corners are lit as its walls** (4db050f60,
+  4b5de4bc8; run 9). Root cause of the lighter triangles the consumer
+  reported on a stepped stream (read as faces missing): the surface folds
+  where a corner drops to the next level (normal y ~0.79) were lit by the
+  chunk lighting as their own facets, turned to the sun and the sky the
+  walls beside them turn from (debug N.L 0.87 against 0.31, sky share 0.9
+  against 0.5 at the consumer's camera); the reflection and the water's
+  depth absorption changed nothing measurable (A/Bs with each off). Fix:
+  `waterLightNormalNode` gives a fluid face the normal it takes its light
+  by: a slope, by its spill weight, is laid level, so it takes the sun,
+  sky, face shade and shadow gate of the wall it runs into; a level
+  surface, a wall and every face seen from under the water keep their own,
+  and the water's reflection, refraction and glint keep the face's normal.
+  Water running over an edge also shows none of the bed it refracts now
+  (`spillBody` 1): a slope refracts the bed and a free wall does not, so
+  its 15% share kept slopes lighter wherever the refraction capture is live
+  (Low and High on this host). Measured at the consumer's camera, the step
+  in luminance across each edge a slope shares with a wall: median 12.5,
+  max 20.8 before, 3.7, max 9.4 after at the high quality; 15.5, max 18.1
+  before, 3.3, max 9.9 after at the low quality. What is left is corners
+  where a fold faces another axis than the wall beside it: the face shade
+  any two walls meeting at a corner have. Level water is untouched (a
+  stream losing an eighth of a block a block turns its light under a
+  degree).
+- **Display overrides: a look over the server's blocks, lit on the client**
+  (18f4afd9a, 12d958a88; run 9). Why: the consumer's review put gameplay
+  light back to the server's own blocks in every world, and its clear ice
+  and stained glass that tints torchlight can no longer be world overrides
+  there. A client registry differing in light fields alone breaks
+  client/server light parity: chunks arrive lit the server's way and only
+  the client's later relights of edits would light the drawn blocks, in
+  patches. `setDisplayBlockOverrides` (before the registry loads; the
+  `BlockOverride` fields): the client's registry takes the list after the
+  world's own (`display-blocks.ts` keeps each replaced block as the server
+  has it), so materials and the mesh and light workers draw and light the
+  changed blocks. Each chunk that arrives has its changed blocks, and those
+  of loaded chunks round it within the light's reach, relit through the
+  client's own light analysis and workers as if each had just turned from
+  the server's block into the drawn one: sunlight floods into ice drawn
+  see-through, a stained pane's filter comes off the torchlight the server
+  let through. Where the drawn block lets less torchlight through than the
+  server's, a chunk arriving next to one already relit brings the server's
+  brighter light, which a removal from the block cannot reach (a removal
+  only takes light dimmer than where it starts): the arrived chunk's rim
+  within reach is cleared first (`displayRimRemovals`). Edits keep the
+  light: the client relights every edit, its own and the server's, with
+  its registry. A world drawn from the server's meshes keeps the server's
+  blocks (warned). Measured by the consumer in its world at the high
+  quality, after a reload: under an ice roof (enclosed) sunlight 11 in the
+  ice and 10, 9, 8 below it (the server's 0); past an amber window
+  (12, 9, 1) and an emerald one (6, 11, 3), where the low quality (the
+  server's blocks) reads (12, 11, 9). The arrival scan is 0.22 ms a chunk
+  on this host (131 072 voxels); only a chunk holding a changed block pays
+  for a relight.
+
+## Run 10: a volume seen from above, two root causes; clear ice retuned white
+
+A consumer's review of its clear ice seen from above (a stone basin roofed
+with its ice under a layer of its glass): only the glass's frame lines
+along the rim, the dark basin straight through, no tint, no frost.
+
+- **A slot loaded with another slot's size** (98db2ee69). The glass layer
+  held the view's path through the ice (read back after the volume pass:
+  1.0 through a one-block sheet), but the ice read none (debug view 9: a
+  path of 0.1, the clamp's floor, on every pixel) at the medium quality,
+  and at the high one wherever its program built early. The accumulation
+  pass's WGSL loaded the layer as
+  `textureLoad(glassLayer, floor(uv * textureDimensions(translucentShadowAtlas)))`:
+  three's WGSL builder caches a texture's size per texture object
+  (`WGSLNodeBuilder.generateTextureDimension`), and every texture slot of a
+  kind started from, and went back to, one shared placeholder, so a program
+  built while two slots held it loaded the second with the first's size
+  for good; the translucent shadow atlas (1x1 while the coloured sun layer
+  is off) came first. Every pixel loaded texel (0, 0). Shown in the page:
+  the layer cleared to 1.5 read 0.5 (the clear, not the sums), a ramp
+  written into the layer read its texel (0, 0), and the WGSL above. Fix:
+  each slot holds its own 1x1 stand-in (`slotStandIn`), and every place
+  that empties a slot points it back at its own. Test:
+  `texture-slots.test.ts` builds the WGSL three emits for the chunk
+  uniforms' atlas read and then the glass layer read and checks every
+  `textureLoad` scales by its own texture's size (fails with the shared
+  placeholder).
+- **A volume's front given to a pane** (c73b10168). Roofed with the
+  consumer's glass, its ice drew nothing seen from above: the face matrix
+  kept the lower id's face where two different double-sided see-through
+  blocks meet (the glass's), and a volume is drawn from its front faces
+  alone. A see-through solid (drawn double-sided, dimming the light through
+  it) now keeps its face against a pane or a cutout mass, and a pane's face
+  there gives way to it; its face writes no depth, so nothing fights it.
+  The mesher's `Block` takes `light_attenuation` from the server's block
+  and, through the worker, from the client's registry, so a display
+  override's attenuation reaches the wasm mesher. Tests: the face matrix
+  (ice-like solid against panes and leaves, inside a chunk and across a
+  border, server and client halves), a solid roofed with a pane, ruby glass
+  or leaves keeps its top face.
+- **Clear ice white and frosty** (88a3e17ea, 3e06b210a; the consumer's
+  review with photographs of real ice: "feels too blue", "quite white").
+  A clear volume keeps a third of its art's hue and absorbs it at 0.5 a
+  block (a block tints by a few percent, three a faint cyan, which also
+  glows from a fill past its first block); its frosted skin is a cool white
+  times the light's brightness, 0.26 face-on so what lies behind still
+  shows, toward 0.8 at grazing; white specks, 2x2 flattened bubbles and
+  straight streaks lie in three layers under each face (0.15, 0.42 and
+  0.75 deep, read where the view's ray crosses each, so they shift with the
+  view), on the block texture's grid in world space (crisp, different in
+  every block, one streak direction per 1.5-block patch, fading to their
+  mean past 16-32 blocks); no stained sheen on a volume. Milky volumes
+  draw as before.
+
+The consumer's proof (its PR): the basin straight down and at three
+quarters at each quality, against its main, the two root causes' debug
+views, the look before and after, and its showcase's ice.
+
+## Proof
+
+The consumer PR's proof stills (README, 1200x780 pairs, 200% crops):
+chapel pools, the Checker Window (ruby/azure checker cast square for square
+beside a plain pane's smooth light), the lantern court's tinted torchlight,
+the ice cave, the pond tunnel, the glasshouse, filter-through with and
+without the depth pass.
+
+## Cost
+
+See `PERF-PLAN.md`: what each effect adds per frame, memory (the coloured
+light's layer: 24 MiB at the default shadow map size, only while on, plus
+16 MiB for its lattice half since run 8: two more half-float regions; the
+lattice half is drawn with the light half, when a near cascade redraws, and
+a receiver in a coloured pool pays four texel loads and one atlas read), the
+mesher cost of smooth light, and the one-URL GPU bench the consumer ships
+(its showcase world's page with `?glass=1&foliage=1&graphics=high&glassbench=1`) to price each
+effect on a machine with a GPU. With every new flag off, frame time is
+indistinguishable from the base it is built on (ABBA sessions, this host).
+
+## Stress run and effects-off parity (this host, software WebGPU)
+
+`PERF-PLAN.md` section 7 has the series. Ten minutes over the consumer's
+Stress Yard with every effect on (fixture shadows included) while its stress
+run lit or darkened a lantern 6 times a second among 4-6 wanderers:
+
+- 0 GPU, shader or WGSL errors; no lost device, no crash.
+- JS heap flat (715-852 MiB, no trend); resident textures flat (1047-1048).
+- Resident geometries rise in some sessions and not others, and on main as
+  well (effects-off A/B: branch 45 and 0 a minute, main 78 and 0); a trace
+  of every geometry made and not disposed in a still scene named chunk
+  uploads, cloud cells and GPU-terrain index views, nothing from this
+  branch's paths. Not this branch's; left for its own investigation.
+- Under constant light edits this host's chunk loading starves (90 of 113
+  columns meshed after 8 minutes, the rest within 48 s of the run
+  stopping); first meshes already apply ahead of rebuilds, so the hold-up is
+  upstream (the light and mesh workers); not traced further.
+
+Every effect off against both repos' current main (the `test` world,
+`?graphics=low`, sessions branch, main, main, branch): frame time 1121 ms
+(branch) against 1099 and 1267 ms (main) at similar host load; one branch
+session under a heavier load read 2049 ms. The CPU-accounted GPU-process
+time per frame reads ~11% higher on the branch's sessions, which ran at the
+higher loads, with runs spreading 6.4-18.2 s: not resolvable here; a machine
+with a GPU decides it.
+
+## Tests (merged with main at eac490d5c, run locally)
+
+At eac490d5c, the merge of origin/main ffca076a0 (greedy-mesh T-junctions
+closed at chunk edges, the mesh-reveal fade reset moved to `mesh-reveal.ts`;
+far terrain's real water top, #159) into the run 10 head 6da9c64da. The
+mesher and world/index.ts merged cleanly; the two parity fixtures conflicted
+and were regenerated with the server's writers (`UPDATE_CONNECTED_PARITY=1
+UPDATE_STAGE_FACES_PARITY=1 cargo test --lib -- ..._parity_fixture_is_what_the_server_meshes`):
+this branch's `blocks` registry plus main's geometry, the only geometry
+change being main's T-junction splits in one scene each ("panes in a stone
+wall", "a wall with its middle painted, on stone"). The rust-ci.yml jobs,
+mirrored:
+
+- engine boundary: `node --test scripts/engine-boundary/check.test.mjs` 18
+  passed; `node scripts/engine-boundary/check.mjs` clean (run with the
+  untracked scratch `tmp/` excluded; the gate lists untracked files).
+- `cargo test --lib`: 550 passed, 1 ignored.
+- `cargo test -p voxelize-gen --release`: 97 passed. With
+  `--features unstable-landscape,kit,gen-counters`: 152 passed, 2 ignored.
+  `cargo bench -p voxelize-gen --features unstable-landscape --no-run`
+  builds; the `walk_bench --quick --workers 1` smoke runs.
+- `cargo test -p voxelize-mesher`: 154 passed, 4 ignored (the branch's 150
+  plus main's 4 `watertight_tests`, which pass alongside the glass and
+  transparency rules).
+- `pnpm test` (vitest, every package, against a wasm mesher rebuilt from
+  the merged tree; then the boundary gate's tests): 1956 passed, 1 skipped,
+  5 failed, all environmental and the same five as at the run 10 head: the
+  four `packages/viewer/src/node/server.test.ts` cases that serve on a free
+  OS port (ECONNREFUSED on 127.0.0.1:37223; this sandbox reaches only
+  5100-5999), and `border-swap-hold.test.ts`'s server-bound timing case
+  under the parallel run's load (its file alone: 6 passed). The parity
+  files (connected 9, stage-faces 7, transparency 5, branch 23, tufts 4,
+  mesh-packing 3) pass on the regenerated fixtures; main's
+  `mesh-reveal.test.ts` (4) and `neighbour-arrival-remesh.test.ts` (1) pass.
+- `tsc --noEmit` core: clean. eslint (no CI job): main's merged files are clean; `world/index.ts` has 25 `import/order` errors that were already there at the run 10 head, none from the merge.
+- Test files the branch added, by run (as listed at the run 10 head). New in run 10: `texture-slots.test.ts` (the WGSL three emits
+  for the atlas read then the glass layer read: every `textureLoad` scaled
+  by its own texture's size; two slots never share a texture; a material
+  texture falls back to its slot's own stand-in; fails with the shared
+  placeholder), `transparency-parity.test.ts` (the matrix's solid rows on
+  the client, a display override's attenuation reaching the mesher, a block
+  a display override makes a see-through solid keeps its face against
+  glass), `local-lights/shadows.test.ts` (a disposed atlas leaves the slot
+  on its own depth stand-in). Since run 9: `light-seams.test.ts` through
+  the real light worker module (a roof of ice the server keeps opaque,
+  relit on arrival, equals the drawn ice lit from scratch; an amber pane
+  likewise; the rim removals), `display-blocks.test.ts`;
+  `water-spill.test.ts` runs the generated WGSL of `waterLightNormalNode`
+  (folds facing -z, +x and a diagonal take their wall's normal and its
+  N.L; level surfaces, walls, undersides and the view from under water
+  keep theirs; an eighth-a-block stream turns under a degree; the turn
+  follows the spill weight) and pins `spillBody` at 1. Since run 7:
+  `translucent-lattice.test.ts`, `chunk-normals.test.ts`, the lattice half,
+  the layer-texel snap and an identical redraw in `csm-renderer.test.ts`,
+  the lattice fork in `render-effects-world.test.ts`, holes in the face mean
+  in `glass-caster.test.ts`; `branch-parity.test.ts` (23) and
+  `mesh-packing-parity.test.ts` pass.
+
+## Edge-case checklist
+
+Proof shot (the consumer PR's proof stills, 1200x780 pairs + 200% crops) or
+automated test per item; a gap is listed plainly.
+
+| case | proof | status |
 | --- | --- | --- |
-| vertex swell (the mesh's corners) | height of the layers long enough to move a block's corners | `waveHeightNode`, `fluidWaveNode` |
-| surface normal (reflection, refraction, glint, Snell window, TIR) | the gradient of every layer, turned back by its heading and stretch, plus the rings' and the flow's | `waveSlopeNode`, `rippleFieldNode` |
-| caustics | the field's curvature where the sun's refracted ray to a point crossed the surface | `waveCurvatureNode`, `causticFocusNode` |
-| floating things, the camera's bob, the waterline | height and slope on the CPU, from the same bytes, bilinear like the GPU's level-0 read | `WaterWaveField`, `World.getWaterSurfaceLift`, `World.cameraWaterSurface` |
+| glass next to glass of another colour | face matrix tests (`crates/mesher/src/mesher/transparency_tests.rs`, wasm `transparency-parity.test.ts`: one face kept, the lower id's, inside a chunk and across a border); the filter cubes, the prism wall | pass |
+| glass against water, ice and leaves (sorting, culling) | the same matrix (water keeps its window face against glass, loses it to ice; leaves keep theirs); the walkway, the pond tunnel, the frozen pond | pass |
+| camera inside water | the pond under the walkway (Snell window, smooth) | pass |
+| camera inside glass or leaves | no proof shot | gap |
+| several layers of transparency | the filter cubes (two cubes, four faces), the pond tunnel (glass, then water) | pass |
+| checker window casts a checker | the checker window + `crops-200/checker-floor-200.png` | pass |
+| lights inside glass | the lantern court (lanterns in stained cubes: tinted light at each foot) | pass |
+| lights under water | no proof shot | gap |
+| lanterns on the floor | the ice cave (floor lanterns) | pass (no fixture shadows yet) |
+| lanterns hanging, in alcoves; fixture-shadowed lanterns | the consumer's lamp grotto (a floor lamp and a hanging lamp in a dark room): both light it; with `fixtureShadows` on the frame matches the frame with it off (root causes above) | gap (fixture shadows not effective) |
+| lights placed and broken rapidly | light-filter flood and removal tests (`server/world/generators/lights_tests.rs`, `light-seams.test.ts`); the consumer's 10-minute stress run (6 lantern edits a second, every effect on): 0 errors, heap and textures flat; chunk loading starves on this host while it runs (see Stress run) | pass (with the loading caveat) |
+| chunk borders and load/unload with lights near edges | face matrix and parity across chunk borders (tests); no live load/unload proof | partial |
+| night, day, dawn | the lantern court (midnight), golden hour and noon pairs; no dawn shot | partial |
+| pool shelf under ice | the consumer's stress-yard pair + `crops-200/stress-pool-shelf-200.png`: the per-block tile a review saw is main's opaque Ice texture, on the before side only; after (smooth water, see-through frosted ice) the shelf is continuous | pass |
+| flowing water: waterfall into a pool | the waterfall + `crops-200/waterfall-junction-200.png` (no seam where the falling sheet meets the pool) | pass |
+| flowing water at chunk borders, on slopes, next to glass | no proof shot | gap |
+| entities and players in coloured light | no proof shot | gap |
+| low-end settings with everything off | `render-effects-world.test.ts` (every new effect off builds and draws nothing new); off vs the base: pooled frame medians 1059 vs 1068 ms | pass |
+| toggling each effect live, no reload | every perf run toggles each effect live (`setRenderEffects`), no console errors; the GPU bench does the same | pass |
+| stress scene, memory flat, no WGSL errors over minutes | not built | gap |
 
-Before this, the swell was simplex noise, the normal an unrelated slope map
-(added without its layers' heading or stretch), the caustics a third
-pattern (a Hoskins web, a different one from above and from below), so no
-two views agreed. A test holds the one-surface claim: the central
-difference of the CPU height is the slope every view reads
-(`water-model.test.ts`).
+## The ten edge cases (Ian, 2:09 PM PT): status after run 6
 
-**Interactive ripples** (`WaterRipples`, `World.addWaterRipple`): a ring
-buffer of sixteen rings in a uniform array; each a damped, widening wave
-packet (`WATER_RIPPLE`: 1.4 blocks/s, 0.55-block crests, gone in 4 s) whose
-slope, Laplacian and envelope are analytic, on the GPU and the CPU. They
-add to the field's slope (every view of the normal), its curvature (the
-caustics) and its height (the camera, the waterline).
+Proof frames (single 1200x780 stills, no HUD) are the consumer PR's
+proof folder (its README lists them); 200% crops support them.
 
-**How each view reads it**
-
-- *Refraction* (all presets: a bug fix). The view ray bends at the rippled
-  surface (Snell) and runs on to the depth of what the frame drew behind
-  the pixel; the image there shifts by where the bent ray ends against
-  where a flat surface's would (`waterRefractionOffsetNode`), projected.
-  Nothing at a contact, growing with depth. A read that lands on something
-  in front of the surface keeps the straight view. The flat surface's own
-  bend (apparent depth) is left out: the captured frame cannot show it
-  without tearing at every step of the bed.
-- *Caustics* (`caustics`). The light reaching a point d blocks under the
-  surface is the plain light divided by the area its ray tube spreads to:
-  1 / |1 + d k lap| (k the refracted tilt per unit slope over the sun's
-  steepness, lap the field's Laplacian where the ray crossed the surface),
-  bounded by the sun's disc. Seen from above, the water shading lights the
-  bed it refracts by it; from below, the bed, submerged blocks and anything
-  in the water take it in their own lighting. Same function, same point,
-  same pattern.
-- *Snell window and TIR* (`reflections.underside`). From below, inside the
-  critical angle the view leaves the water bent (`refract` from n to 1) and
-  is marched through the frame drawn before the water (the sky along the
-  bent ray where it meets nothing), weighted by the Fresnel transmission;
-  outside it the mirrored ray is marched down through the same frame (the
-  bed reflected), the in-scatter along it where it finds nothing.
-- *The waterline* (`waterline`). Each pixel's view starts at its lens point
-  (`lensDepth` along its ray); the surface there is the field at the
-  camera (height and slope, from the CPU twin). Under it, the underwater
-  look; over it, the air; the edge a pixel wide and a meniscus line. The
-  fog every surface takes, the water's own faces and the sky dome split at
-  the same line.
-- *Foam* (`foam`). Where the water a pixel looks through is shallower than
-  `contactWidth` (the frame's depth behind the surface: a shore, a rock, a
-  creature) and where the rings' envelope is strong; laced by the tile's
-  crests, drifting with the field; lit like a rough surface.
-- *Falling water* (`falls`). One material by its spill weight, lit as one
-  volume (`waterBodyLightNode`: one face shade for all its sides, the sky as
-  a side, the sun mostly scattered, 0.5 + 0.15 N.L), drawn as a sheet of the
-  shared wave tile laid down the fall and running at 3.2 blocks/s; the air
-  it takes starts at 0.4 and grows over five blocks of fall below its
-  column's top, and a steep fold (a cascade's step) takes at least 0.58 of
-  it whatever its column; streaks turn white by it; between them the
-  water's own body, see-through (0.62). Water running to a drop (rapids,
-  where the surface tilts past an ordinary spread) shares the whitewater.
-
-## The API (engine-friendly, zero config, opt-in)
-
-```ts
-const world = new VOXELIZE.World({
-  renderEffects: VOXELIZE.WORLD_QUALITY_PRESETS.medium, // the whole model, no extra pass
-}); // a bare World keeps the classic water: new effects start off
-world.setWater({ caustics: { strength: 1.4 } });
-world.setWater({ foam: { enabled: true } });
-world.setWater(VOXELIZE.WATER_QUALITY_PRESETS.low); // the classic water
-world.addWaterRipple({ x, z, strength: 0.06 });
-world.getWaterSurfaceLift(x, z); // the drawn surface's lift there
-```
-
-`WaterSettings` (`water-settings.ts`): `waves` (amplitude, speed),
-`ripples` (enabled, strength), `caustics` (enabled, strength),
-`reflections` (screenSpace, underside), `waterline` (enabled, lensDepth,
-meniscus), `foam` (enabled, contactWidth, strength), `falls` (enabled,
-foam); every field JSDoc'd
-with its meaning, range and default, clamped by `resolveWaterSettings`.
-`WORLD_QUALITY_PRESETS[q].water` is `WATER_QUALITY_PRESETS[q]`, so one
-quality switches both. A `water` world option, `world.water`,
-`World.setWater`, `World.addWaterRipple`, `World.getWaterSurfaceLift`,
-`World.cameraWaterSurface`; `updateWaterOptics` takes the camera as an
-optional third argument (sizes the waterline's edge to a pixel). Docs:
-`docs/docs/wiki/rendering/water.md`. Example: `examples/client/src/water.ts`
-(`?water=low|medium|high`, KeyJ drops a ring). Consumer skill:
-`packages/core/skills/voxelize-water/SKILL.md`. No world-name checks or
-consumer terms in the engine; switches are uniforms (nothing rebuilds).
-
-Linear HDR: the water writes linear colour into the scene like every
-other surface; it does not tonemap or encode (the frame's tone map and
-grade run after it).
-
-## Presets
-
-| setting | low (a bare World) | medium (`DEFAULT_WATER_SETTINGS`) | high / ultra |
+| # | case | proof / test | status |
 | --- | --- | --- | --- |
-| shared wave field (vertex swell, normal) | on | on | on |
-| refraction: physical shift + foreground rejection | on | on | on |
-| falling water lit as one volume | on | on | on |
-| ripples | off | on | on |
-| caustics from the field | off (classic net) | on | on |
-| screen-space reflections | on | on | on |
-| underside mirror (Snell window, TIR) | off | on | on |
-| waterline split + meniscus | off | on | on |
-| foam | off | off | on |
-| falls as a moving aerated sheet (two tile reads on falling faces) | on | on | on |
+| 1 | an entity in a stained sun pool | `edge-ruby-pool-entity-after.png` + `crops-200/ruby-pool-entity-200.png`: sheep standing in the ruby pool, their wool pink where the filtered sun lights it (f2b1a68cd; `entity-shadow-uniforms.test.ts`) | pass for animals; a player-like bot is placed but does not draw in the capture client (its look comes from a backend this sandbox does not run), so no player frame |
+| 2 | stacked panes multiply; clear over stained | `edge-stacked-pool-after.png` + `crops-200/stacked-pool-200.png`: ruby over azure lays their dim product, neither colour alone; clear glass over amber an amber pool; the layer's multiply blending (`transmittance-blending.test.ts`) | pass |
+| 3 | a blocker cuts the pool | `edge-ruby-pool-after.png` + `crops-200/ruby-post-shadow-200.png`: the post's shadow cuts the pink pool (it had stood where its shadow and the pool's edge leave from one line, never in the pool) | pass |
+| 4 | torchlight through stained glass onto an entity at night | `lantern-court-sheep-after.png` + `crops-200/lantern-sheep-ruby-200.png`: sheep and the floor in front of the ruby lantern cage take its pink light. Fixed on the way (32baeeec3): a lamp's analytic light ignored the glass (only the flood is filtered) and owns the light near the lamp, so the lamp's warm white won; it now takes the flood's filter (`analyticFilterTint`, `block-light-transfer.test.ts`), on chunks and entities | pass |
+| 5 | panes and partial blocks cast shaped shadows | `edge-shapes-pool-after.png` + `crops-200/shapes-pool-200.png`: a slab on a ruby roof cuts a square of shade in the pool; the only panes the consumer has are clear, and they cast their frame lines | pass (clear panes only) |
+| 6 | leaves over stained glass; stained glass over water | `edge-leaves-pool-after.png`, `edge-water-pool-after.png` + crops: the leaves dapple the green pool; the azure roof colours the water and its bed | pass |
+| 7 | camera inside glass, ice and leaves | `inside-glass-after.png`, `inside-ice-after.png`, `inside-leaves-after.png`: inside a solid's faces are not drawn from within (front faces only), and inside clear ice that leaves the view clear, as through the ice | pass |
+| 8 | lights under water | `edge-pool-night-after.png` + `crops-200/pool-glow-night-200.png` | pass |
+| 9 | flowing water and glass across a chunk border | `edge-channel-after.png` + `crops-200/channel-step-200.png`: the step and the glass wall run across z -16 with no seam; face matrix and parity tests across borders | pass |
+| 10 | the pool tracks a moving sun | `csm-renderer.test.ts` (3bd7b6457: the layer redraws in the same frames as its cascades, never more than 0.01 rad behind); `edge-sun-1..4-after.png` at four times | pass |
 
-## Commits (root causes in each)
-
-- b58ed2a19 the one water model: the shared wave field (`water-waves.ts`),
-  `WaterSettings`, the refraction that only moves what lies behind the
-  surface (root cause of a consumer's rock "shimmer": the shift was a fixed
-  share of the screen per unit of slope, up to ~45 px, whatever depth of
-  water lay behind, and no foreground rejection, so stone under a film of
-  water tore into a moving mosaic), caustics from the field, the underside
-  mirror, foam, the waterline split.
-- dfb12fd97 the falling body lit as one volume (the per-axis face shade and
-  N.L of each facet left a step where a fold met a wall).
-- 415a6306b ripples as plain uniform nodes (the viewer's cast of the chunk
-  uniforms failed with a non-uniform member), the docs page, the example.
-- b25ffde3a the ring buffer reads its uniform array's `array` (a uniform
-  array node's `value` is null: page errors every frame).
-- 74b081f97 the falling body is one material by its spill weight (a fold
-  was shaded as level water by its tilt beside walls shaded as falling
-  water); falling water mirrors little; the split view draws both sides
-  (the fluid materials went BackSide and no water drew from above); a
-  straight (planar) waterline; foam near and narrow (it spread over whole
-  shallow flats far off as a speckle); one abyss colour from above and
-  below; caustics on bodies.
-- 7f8bb5268 falling water as a moving aerated sheet (root cause of the flat
-  opaque slab: its plain tint at 0.9 alpha whatever its height or motion);
-  natural caustics (root cause of the overlay look: full strength at every
-  depth, the finest layer's even net, a hard 0.5..4 range, no footprint
-  fade); clear shallows (root cause of the gloom: the extinction acted on
-  the full depth, sand three blocks down kept 66% of its red).
-- e0c84ab3c a broader, whiter falling sheet whose whitewater grows down the
-  fall; a forgiving underside mirror (root cause of cyan holes: a thin hit
-  test slipped behind each terrain step, and misses fell back to 1.35x the
-  in-scatter); per-pixel costs only where they show.
-- ca409b0ff a clear lip: the air grows over six blocks of fall from 0.22
-  (white from the first block read as a pale slab from a distance); the
-  consumer skill `voxelize-water`, listed in `llms.txt` with the docs page.
-- a10269219 the waterline split builds in its own shader function (root
-  cause: e0c84ab3c branched it with a bare `If`, and the clouds build their
-  fog at material construction, outside any shader function, so the page
-  threw "reading 'If'" while the world was made; test fails without).
-- 9db1f45d3 the ring field's variables go unnamed (a shader reads the rings
-  twice; the fixed names were renamed with eighteen console warnings).
-- 53c27d5c3 a cascade's steep folds churn white from the first step (root
-  cause of the dark wedges down a stepped stream: the air was measured only
-  by the height fallen in a fold's own short column, so the folds drew as
-  clear blue body layered blue on blue).
-
-## Commits after the review round (falls, ownership, types)
-
-- df93c0678 short falling walls churn white, a thinner clear sheet (root
-  cause of the dark wedges left on a stepped stream: they are short walls,
-  a column's side over a lower neighbour, whose air was measured only by
-  the height fallen below their column's top from 0.22; they drew as clear
-  body at 0.72 alpha and layered blue on blue).
-- 276a3c76e rapids only where the surface tilts toward a drop (root cause
-  of a blue film on a thin spreading sheet: every flowing surface took the
-  falling sheet's look by its flow alone).
-- 5a23111fc the falling sheet at every quality, `low` included.
-- 83f43665c a world owns its copy of the wave tile and frees it; a bare
-  World keeps the classic water (its render effects' `low`): a world at its
-  defaults turns nothing new on.
-- dc64a74c5 the bare world's water resolves the render effects' partial
-  water (declaration build).
-
-- 9c09d3614 the pixel-art restyle: the texel-stepped water draws the sun's
-  lobes in flat quarter steps and reads the rings, the caustics (from above
-  and below) and the falls' streaks at texel centres (root cause of the
-  photoreal look the owner rejected: the consumer drew its Medium and High
-  water with the smooth variant; it now draws the stepped one everywhere).
-- 8fbf72392 the stepped surface shaded from each texel's centre: the view
-  that sets the Fresnel, the reflected direction (sky and frame), the Snell
-  window and the highlights is the texel's, and the frame's reflection is
-  marched from the texel's centre (root cause of the soft white blobs and
-  stretched bands that 9c09d3614 left at grazing angles: every pixel still
-  looked along its own ray, so reflected clouds and shores stayed smooth
-  inside each texel). The geometry behind the surface keeps each pixel's
-  ray. Docs and skill (294db1272) name the stepped default.
-
-- 4614aa117 falling water in the block art's dashes (stepped water): each
-  1/16-block column of a falling sheet a run of flat-toned dashes scrolling
-  down a texel at a time, air whitening them toward the foot, the mean tone
-  far off (`water-falls.ts`, `FALLS_ART`). Root cause of the owner's "this
-  water is so ugly" (a flat pale sheet with blue blotches): the stepped
-  water laid the smooth wave tile on a fall at block scale and snapped it to
-  texels, a few soft blobs per face and no fall in them.
-- 4614aa117 (particles) ambient sweeps paced by real time: a frame slower
-  than 1/20 s sweeps the share of its box its real duration is owed. Root
-  cause of a fall's bare foot on any slow client (and every capture): the
-  sweep ran on the host's clamped frame step under a per-frame ceiling, so a
-  client drawing a frame every few seconds found a fall's foot minutes after
-  it came into view.
-- f26914a72 the sheet blue with white streaks, white gathering at the foot
-  (air squared, at most 45% white; the first look was a pale sheet with
-  blue specks).
-- ac73fa6a9, 454479360 streams side by side (longer dashes, each column its
-  own lean), and a cascade fold's streaks run down its own steepest slope
-  (by world height they ran slantwise across it, like scratches).
-- cc0fe8050 falling water as a see-through sheet with sparse light streaks.
-  Root cause of the owner's "it looks way too solid": every texel of the
-  sheet was one of four tones at 0.6-0.97 alpha, a dark tone on 17-30% of
-  them and white on up to half at the foot, an opaque curtain of streaks
-  however it was tuned. The body is now the water's own colour at partial
-  alpha with light dashes on 5-9% of texels and a few white ones at a
-  churned foot; no dark tone; the smooth sky mirror kept at 15% on the sheet.
-  The owner approved this look (b17: "ok yea these are much better").
-- c650e1c54 (particles) a slow frame emits the share of due beats its step
-  covers (`planSiteBeats` share): a capture drawing a frame every few
-  seconds showed about three times the splashes play shows, because every
-  due beat was caught up while the particles only aged by the clamped step.
-- 01512be4e the sheet's body at 0.4 (from 0.5): the owner's follow-up, the
-  stone behind a fall should read as stone through it; streaks unchanged.
-- c3bd193ef the sun's lobes, glint and the glitter seen from below only
-  where the sun reaches. Root cause of glints sparkling in a wall's shadow
-  (the owner: "the sunlight rays are still shining through the stone
-  wall"): they were scaled by the sky's beam alone (`sunBeam`), never by the
-  shadow map or the voxel's sunlight, which the sun's diffuse light and the
-  caustics already took. Stepped water reads the shadow at the texel's
-  centre (a shadow's edge on the texel grid, each texel lit or shaded whole),
-  only where the sun's mirror shows.
-- 3a3ca19bc, ad63223db the bed's caustics in the classic web's range. Root
-  cause of the flat sand (the owner: "i like the previous Seabed and
-  caustics"): the field caustics faded out between 2.5 and 9 blocks, their
-  contrast was cut to 0.45 under a 1.55 ceiling, and their lens was the raw
-  curvature (hairline filaments). Still the one wave field: the lens read
-  three mip levels soft (soft cells), the classic web's depth fade
-  (exp(-0.08 d)), the ripples' focusing reaching 20 blocks, contrast 2.4
-  between 0.85 and 2.6 (fadc783bf: the before frame's brightness on sand,
-  95th/99.5th percentiles 182/199 against main's 183/201). Picked against
-  the web offline on the engine's own bake, then on the seabed cameras.
-- 741a4ee96 (particles) an ambient site comes into reach in its steady state
-  (`prefillSeconds`, `AmbientBeatContext.isPrefill`, `SpawnMotion.ageSeconds`,
-  `advanceDrift`): the beats of that many seconds before now play at once,
-  each as old as it is. Root cause of a fall's bare foot right after a jump
-  in every capture: a new site started on its next beat, so its particles
-  filled in over their lifetime, minutes of real time on a client that
-  clamps its step and draws a frame every few seconds. Opt-in.
-
-## Perf
-
-Measured in the consumer game on a GPU-less host (software WebGPU, 5-11 s a
-frame, the host's load moving frame times by 10-20% on its own): one page,
-one pose, the sections toggled live, runs bracketed by the same
-configuration at both ends (median / worst p95, ms, 12 frames each), on
-the final, texel-stepped shading at `high`:
-
-| pose | classic (all off) | caustics | ripples (16 rings) | underside | waterline | foam | all | classic again |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| over the sea, from above | 11032 / 11944 | 10805 | 11121 | 10944 | 8970 | 8758 | 9584 / 10600 | 10021 / 11414 |
-| 4 blocks down, looking up | 7003 / 7546 | | | 7022 / 7771 | | | 7582 / 8424 | 7671 / 8503 |
-
-Every section and all of them together sit inside their bracket: no cost
-measurable above the noise. Stepped against smooth water (the consumer's
-`medium` and `high` drew the smooth variant before), toggled live at the
-Snell window: stepped 6311, smooth 7347, stepped again 7736 (load 32 to 47
-across the runs): inside each other's bracket; the stepped reads are one
-bilinear tap per wave layer.
-
-## Tests
-
-- `packages/core` vitest: 169 files, 1537 tests passed (the first full run
-  caught `world-dispose` and `render-effects-world`; both fixed in
-  83f43665c with their root causes in the commit).
-- `packages/core` build (compile + `tsc` declarations): clean.
-- Water tests (fail-without-fix where practical): `water-model.test.ts`
-  (one-surface gradient, ripple slope/curvature and the adopted uniform
-  array, caustic focus and refraction offset on the CPU and in the WGSL,
-  the rock-shimmer cases, the waterline split and its build outside a
-  shader function), `water-settings.test.ts` (clamping, presets, `low`
-  keeps the falls), `water-spill.test.ts` (the falling body's corner shade),
-  `water-optics.test.ts` (clear shallows), `render-effects.test.ts`,
-  `agent-skills.test.ts` (the new skill names only exported APIs).
-- The consumer's engine-boundary gate (`check:engine-boundary`, run over
-  this tree): clean.
-- `cargo test --lib`: 550 passed, 0 failed, 1 ignored; `cargo test -p
-  voxelize-mesher`: 154 passed, 0 failed, 4 ignored. No Rust changed (no
-  `.rs`, `Cargo.toml` or `Cargo.lock`): the mesher and the server crates are
-  byte-identical to main.
-- After the restyle: the world tests (111 files, 977) pass, core `tsc`
-  clean.
+The stained roof's sky-blue underside (5:29 PM review) is fixed in
+9ee65d50a; `glass-mirror.test.ts` runs the mirror's compiled WGSL (a face
+turned down mirrors only the ground).
