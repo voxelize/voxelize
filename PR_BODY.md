@@ -275,6 +275,23 @@ grade run after it).
   due beat was caught up while the particles only aged by the clamped step.
 - 01512be4e the sheet's body at 0.4 (from 0.5): the owner's follow-up, the
   stone behind a fall should read as stone through it; streaks unchanged.
+- c3bd193ef the sun's lobes, glint and the glitter seen from below only
+  where the sun reaches. Root cause of glints sparkling in a wall's shadow
+  (the owner: "the sunlight rays are still shining through the stone
+  wall"): they were scaled by the sky's beam alone (`sunBeam`), never by the
+  shadow map or the voxel's sunlight, which the sun's diffuse light and the
+  caustics already took. Stepped water reads the shadow at the texel's
+  centre (a shadow's edge on the texel grid, each texel lit or shaded whole),
+  only where the sun's mirror shows.
+- 3a3ca19bc, ad63223db the bed's caustics in the classic web's range. Root
+  cause of the flat sand (the owner: "i like the previous Seabed and
+  caustics"): the field caustics faded out between 2.5 and 9 blocks, their
+  contrast was cut to 0.45 under a 1.55 ceiling, and their lens was the raw
+  curvature (hairline filaments). Still the one wave field: the lens read
+  three mip levels soft (soft cells), the classic web's depth fade
+  (exp(-0.08 d)), the ripples' focusing reaching 20 blocks, contrast 2
+  between 0.85 and 2.4. Picked against the web offline on the engine's own
+  bake, then on the seabed cameras.
 - 741a4ee96 (particles) an ambient site comes into reach in its steady state
   (`prefillSeconds`, `AmbientBeatContext.isPrefill`, `SpawnMotion.ageSeconds`,
   `advanceDrift`): the beats of that many seconds before now play at once,
