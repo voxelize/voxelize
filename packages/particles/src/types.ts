@@ -251,6 +251,15 @@ export interface SpawnMotion {
    * for shared effects set it to 0.
    */
   random?: () => number;
+  /**
+   * Seconds the particle has already lived when it appears: it starts that
+   * far through its life and along its drift (rise, drag, sway), and one
+   * that would have died by then is not spawned. For an emitter that comes
+   * into view mid-flow (`AmbientSiteSchedulerOptions.prefillSeconds`), so it
+   * shows what it threw before anyone looked. Colliding and settling
+   * particles start fresh.
+   */
+  ageSeconds?: number;
 }
 
 export interface BurstOptions extends SpawnMotion {

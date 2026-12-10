@@ -4,6 +4,11 @@
  * offer as one setting. Each costs nothing while it is off: a uniform
  * branch in the chunk shading and no extra pass.
  */
+import {
+  WATER_QUALITY_PRESETS,
+  type WaterSettingsInput,
+} from "./water-settings";
+
 export type WorldRenderEffects = {
   /**
    * Experimental, and on in no preset: a host opts in with
@@ -63,6 +68,14 @@ export type WorldRenderEffects = {
    * their lookups take eight more taps.
    */
   fixtureShadows?: boolean;
+  /**
+   * Water 2.0 (`WaterSettings`): the shared wave field, its interactive
+   * ripples, caustics, reflections, the waterline and foam, laid over the
+   * world's water section by section (`World.setWater`). Each quality
+   * carries its `WATER_QUALITY_PRESETS` entry; leave it out to keep the
+   * water as it is.
+   */
+  water?: WaterSettingsInput;
 };
 
 export type RenderQuality = "low" | "medium" | "high" | "ultra";
@@ -76,7 +89,8 @@ export const RENDER_QUALITIES: readonly RenderQuality[] = [
 
 /**
  * What each quality turns on in the world. `low` is the world as it drew
- * before these effects existed; the experimental glass panes are in none
+ * before these effects existed (its water the classic water:
+ * `WATER_QUALITY_PRESETS.low`); the experimental glass panes are in none
  * of them. The postprocessing package's `POST_QUALITY_PRESETS` is the
  * frame's half of the same setting.
  *
@@ -99,6 +113,7 @@ export const WORLD_QUALITY_PRESETS: Readonly<
     smoothWater: false,
     glassDepth: false,
     fixtureShadows: false,
+    water: WATER_QUALITY_PRESETS.low,
   }),
   medium: Object.freeze({
     glass: false,
@@ -107,6 +122,7 @@ export const WORLD_QUALITY_PRESETS: Readonly<
     smoothWater: false,
     glassDepth: false,
     fixtureShadows: false,
+    water: WATER_QUALITY_PRESETS.medium,
   }),
   high: Object.freeze({
     glass: false,
@@ -115,6 +131,7 @@ export const WORLD_QUALITY_PRESETS: Readonly<
     smoothWater: false,
     glassDepth: false,
     fixtureShadows: false,
+    water: WATER_QUALITY_PRESETS.high,
   }),
   ultra: Object.freeze({
     glass: false,
@@ -123,6 +140,7 @@ export const WORLD_QUALITY_PRESETS: Readonly<
     smoothWater: false,
     glassDepth: false,
     fixtureShadows: false,
+    water: WATER_QUALITY_PRESETS.ultra,
   }),
 });
 

@@ -339,11 +339,25 @@ import { lightsHoldPaneFaces, WaterDepthPass } from "./water-depth";
 import {
   WATER_OPTICS,
   WaterOptics,
+  CLASSIC_ABYSS_TINT,
+  underwaterAbyssTint,
   type WaterLook,
   findWaterBodySurface,
   measureWaterColumn,
   type WaterColumnSample,
 } from "./water-optics";
+import {
+  DEFAULT_WATER_SETTINGS,
+  resolveWaterSettings,
+  type WaterSettings,
+  type WaterSettingsInput,
+} from "./water-settings";
+import {
+  getWaterWaveField,
+  WATER_WAVE_UNIFORMS,
+  type WaterRippleInput,
+  WaterRipples,
+} from "./water-waves";
 import LightWorker from "./workers/light-worker.ts?worker";
 import MeshWorker from "./workers/mesh-worker.ts?worker";
 import { WORKER_READY_MESSAGE_TYPE } from "./workers/worker-ready";
@@ -403,6 +417,8 @@ export * from "./vertex-quantization";
 export * from "./voxel-box";
 export * from "./voxel-native-shading";
 export * from "./water-optics";
+export * from "./water-settings";
+export * from "./water-waves";
 export * from "./fluid-waves";
 export * from "./block-light-transfer";
 export * from "./world-clock";
@@ -977,6 +993,8 @@ export class World<T = any> extends Scene implements NetIntercept {
     chunk: Chunk | undefined;
   } = { cx: NaN, cz: NaN, generation: -1, chunk: undefined };
   private fluidMaterialsRenderBackSide = false;
+  /** The fluid materials' sides as last set: 0 front, 1 back, 2 both (split view). */
+  private fluidMaterialSidesKey = 0;
 
   /**
    * The last open surface found over a roofed camera column (see
@@ -1125,6 +1143,27 @@ export class World<T = any> extends Scene implements NetIntercept {
   private renderEffectsState: WorldRenderEffects = {
     ...DEFAULT_WORLD_RENDER_EFFECTS,
   };
+  /** The water surface at the camera last measured (`cameraWaterSurface`). */
+  private cameraWaterSurfaceY: number | null = null;
+  /** The interactive ripples' ring buffer, writing the chunk uniforms' nodes. */
+  private waterRipplesState: WaterRipples | null = null;
+  private get waterRipples(): WaterRipples {
+    const u = this.chunkRenderer.uniforms;
+    this.waterRipplesState ??= new WaterRipples(16, {
+      sourcesNode: u.waterRippleSources,
+      countNode: u.waterRippleCount,
+    });
+    return this.waterRipplesState;
+  }
+  /**
+   * Water 2.0's settings in force (`setWater`): the default render effects'
+   * water (the classic water, `low`: a world at its defaults turns nothing
+   * new on) until the host picks a quality or tunes a section.
+   */
+  private waterSettingsState: WaterSettings = resolveWaterSettings(
+    DEFAULT_WATER_SETTINGS,
+    DEFAULT_WORLD_RENDER_EFFECTS.water ?? null,
+  );
   /** Each see-through material's translucent-caster fork, made on first cast. */
   private readonly transmittanceForks = new WeakMap<Material, Material>();
   /** Each see-through material's lattice caster (`latticeForkOf`). */
@@ -1889,6 +1928,8 @@ export class World<T = any> extends Scene implements NetIntercept {
   setRenderEffects(effects: Partial<WorldRenderEffects>) {
     const wasGlass = this.renderEffectsState.glass;
     this.renderEffectsState = { ...this.renderEffectsState, ...effects };
+    // A preset's water half (`WATER_QUALITY_PRESETS`), laid over the water.
+    if (effects.water) this.setWater(effects.water);
     const { glass, translucentShadows } = this.renderEffectsState;
     // Smooth water is a program of its own on the fluid materials, built
     // when first switched on, never while off.
@@ -1926,6 +1967,112 @@ export class World<T = any> extends Scene implements NetIntercept {
       translucentShadows && this.csmRenderer ? 1 : 0;
     this.csmRenderer?.setTranslucentCasters(
       translucentShadows ? this.translucentCasters : null,
+    );
+  }
+
+  /**
+   * Water 2.0's settings in force: one water model whose effects (the shared
+   * wave field, interactive ripples, caustics, reflections, the waterline,
+   * foam) are each a view of the same surface. See {@link setWater}.
+   */
+  get water(): Readonly<WaterSettings> {
+    return this.waterSettingsState;
+  }
+
+  /**
+   * Switches or tunes the water's effects, section by section: what is
+   * left out keeps its value, numbers are clamped to their documented
+   * ranges (`water-settings.ts`). Every switch is a uniform the water
+   * shading branches on, so nothing is rebuilt; it takes effect from the
+   * next frame. Looks only: the server's water and gameplay never change.
+   *
+   * @example
+   * ```ts
+   * world.setWater({ foam: { enabled: true } });
+   * world.setWater({ waves: { amplitude: 1.6 }, caustics: { strength: 1.4 } });
+   * world.setWater(VOXELIZE.WATER_QUALITY_PRESETS.low); // the classic water
+   * ```
+   */
+  setWater(input: WaterSettingsInput) {
+    const next = resolveWaterSettings(this.waterSettingsState, input);
+    this.waterSettingsState = next;
+    this.renderEffectsState = { ...this.renderEffectsState, water: next };
+    const u = this.chunkRenderer.uniforms;
+    WATER_WAVE_UNIFORMS.amplitude.value = next.waves.amplitude;
+    WATER_WAVE_UNIFORMS.speed.value = next.waves.speed;
+    u.waterCaustics.value.set(
+      next.caustics.enabled ? 1 : 0,
+      next.caustics.strength,
+    );
+    u.waterScreenReflections.value = next.reflections.screenSpace ? 1 : 0;
+    u.waterUndersideMirror.value = next.reflections.underside ? 1 : 0;
+    // The abyss a diver looks down into is the colour deep water shows from
+    // above while the underside is the model's; the classic tilt otherwise.
+    if (next.reflections.underside) {
+      const abyss = underwaterAbyssTint();
+      u.underwaterAbyssTint.value.setRGB(abyss.red, abyss.green, abyss.blue);
+    } else {
+      u.underwaterAbyssTint.value.setRGB(
+        CLASSIC_ABYSS_TINT,
+        CLASSIC_ABYSS_TINT,
+        CLASSIC_ABYSS_TINT,
+      );
+    }
+    u.waterFoam.value.set(
+      next.foam.enabled ? next.foam.strength : 0,
+      next.foam.contactWidth,
+    );
+    u.waterFalls.value.set(next.falls.enabled ? 1 : 0, next.falls.foam);
+    u.cameraWaterline.value.w = next.waterline.lensDepth;
+    u.waterlineState.value.y = next.waterline.meniscus;
+    if (!next.waterline.enabled) u.waterlineState.value.x = 0;
+    if (!next.ripples.enabled) this.waterRipples.clear();
+  }
+
+  /**
+   * Adds a ring of waves to the shared wave field where something met the
+   * water (a body falling in, a swimmer's stroke, a waterfall's foot, a
+   * dropped block): the surface's reflections, refraction, caustics and
+   * Snell window all bend with it. A fixed number of rings live at once
+   * (the oldest gives way). Client-side looks only; ignored while
+   * `water.ripples.enabled` is off.
+   *
+   * @example
+   * ```ts
+   * world.addWaterRipple({ x: body.x, z: body.z, strength: 0.06 });
+   * ```
+   */
+  addWaterRipple(input: WaterRippleInput) {
+    const settings = this.waterSettingsState.ripples;
+    if (!settings.enabled || !(input.strength > 0)) return;
+    const u = this.chunkRenderer.uniforms;
+    this.waterRipples.add(
+      { ...input, strength: input.strength * settings.strength },
+      u.time.value,
+    );
+  }
+
+  /**
+   * The height of the water surface at the camera as drawn (its rest height
+   * lifted by the swell and the ripples), measured in `updateWaterOptics`
+   * while the eye is within a block or two of a surface; null otherwise.
+   * What a camera floating at the surface follows.
+   */
+  get cameraWaterSurface(): number | null {
+    return this.cameraWaterSurfaceY;
+  }
+
+  /**
+   * How far (blocks) the water surface at world `x`/`z` is lifted off its
+   * rest height right now by the shared wave field's swell and the live
+   * ripples: what a floating thing, a camera bobbing at the surface or a
+   * waterline should follow to agree with the drawn water.
+   */
+  getWaterSurfaceLift(x: number, z: number): number {
+    const u = this.chunkRenderer.uniforms;
+    const t = u.time.value;
+    return (
+      getWaterWaveField().heightAt(x, z, t) + this.waterRipples.heightAt(x, z, t)
     );
   }
 
@@ -2727,6 +2874,8 @@ export class World<T = any> extends Scene implements NetIntercept {
     this.sceneDepthCopy.dispose();
     this.waterDepth.dispose();
     this.refractionCapture.dispose();
+    // This world's copy of the wave tile (`createWaterWaveTexture`; the
+    // bake's bytes stay with the page for the next world).
     this.chunkRenderer.uniforms.waterNormalMap.value?.dispose();
     this.sky.dispose();
 
@@ -8742,7 +8891,12 @@ export class World<T = any> extends Scene implements NetIntercept {
     return waterLookInChunk(chunk.waterTints, x / size - cx, z / size - cz);
   }
 
-  updateWaterOptics(cameraPosition: Vector3, deltaSeconds: number) {
+  updateWaterOptics(
+    cameraPosition: Vector3,
+    deltaSeconds: number,
+    /** The drawing camera: its lens sizes the waterline's edge to a pixel. */
+    camera?: Camera,
+  ) {
     if (!this.isInitialized) return;
 
     let column = this.measureCameraWaterColumn(cameraPosition);
@@ -8768,8 +8922,13 @@ export class World<T = any> extends Scene implements NetIntercept {
     uniforms.underwaterAmbient.value.copy(this.waterOptics.ambientColor);
     uniforms.underwaterViewScale.value = this.waterOptics.viewExtinctionScale;
 
+    const isSplit = this.updateWaterline(cameraPosition, camera);
+    // A split view sees the surface from both sides at once (both draw, the
+    // shading keeps each pixel's own); otherwise one side, by the eye's.
     const renderFluidBackSides = this.waterOptics.submersion >= 0.5;
-    if (renderFluidBackSides !== this.fluidMaterialsRenderBackSide) {
+    const sidesKey = isSplit ? 2 : renderFluidBackSides ? 1 : 0;
+    if (sidesKey !== this.fluidMaterialSidesKey) {
+      this.fluidMaterialSidesKey = sidesKey;
       this.fluidMaterialsRenderBackSide = renderFluidBackSides;
       setFluidMaterialSides(
         this.chunkRenderer.materials.values(),
@@ -8782,6 +8941,7 @@ export class World<T = any> extends Scene implements NetIntercept {
             this.waterOpticsFluidFilter(block)
           );
         },
+        isSplit,
       );
     }
 
@@ -8789,6 +8949,10 @@ export class World<T = any> extends Scene implements NetIntercept {
     this.sky.uUnderwaterFade.value = this.waterOptics.skyFade;
     this.sky.uUnderwaterSubmerged.value =
       this.waterOptics.submersion >= 0.5 ? 1 : 0;
+    this.sky.uWaterline.value.copy(uniforms.cameraWaterline.value);
+    this.sky.uWaterlineState.value.copy(uniforms.waterlineState.value);
+    this.sky.uWaterPixelAngle.value = uniforms.waterPixelAngle.value;
+    this.sky.uUnderwaterAbyssTint.value.copy(uniforms.underwaterAbyssTint.value);
     const lighting = this.chunkRenderer.shaderLightingUniforms;
     this.sky.uCelestialDirection.value.copy(lighting.celestialDirection.value);
     this.sky.uSunColor.value.copy(lighting.sunColor.value);
@@ -8802,6 +8966,75 @@ export class World<T = any> extends Scene implements NetIntercept {
       this.clouds.visible = this.isClassicCloudsEnabled && !hideClouds;
       this.volumetricClouds?.setHidden(hideClouds);
     }
+  }
+
+  /**
+   * The water surface at the camera, for the view split at the waterline
+   * (`water.waterline`): the rest height of the water the eye is in or just
+   * over, lifted by the shared wave field and the live ripples there, and
+   * the field's slope. Returns whether the split is live (the eye within the
+   * lens's reach of that surface).
+   */
+  private updateWaterline(cameraPosition: Vector3, camera?: Camera): boolean {
+    const u = this.chunkRenderer.uniforms;
+    const settings = this.waterSettingsState.waterline;
+    const perspective = camera as PerspectiveCamera | undefined;
+    if (perspective?.isPerspectiveCamera) {
+      const height = Math.max(u.sceneTextureSize.value.y, 1);
+      u.waterPixelAngle.value =
+        ThreeMathUtils.degToRad(perspective.fov) / (height > 1 ? height : 780);
+    }
+    u.waterlineState.value.z = this.waterOptics.submersion;
+    // Measured whatever the setting: a camera floating at the surface
+    // follows it at every quality (`cameraWaterSurface`).
+    const rest = this.measureWaterlineRest(cameraPosition);
+    if (rest === null) {
+      u.waterlineState.value.x = 0;
+      this.cameraWaterSurfaceY = null;
+      return false;
+    }
+    const t = u.time.value;
+    const field = getWaterWaveField();
+    const { x, z } = cameraPosition;
+    const surface =
+      rest + field.heightAt(x, z, t) + this.waterRipples.heightAt(x, z, t);
+    const [slopeX, slopeZ] = field.slopeAt(x, z, t);
+    this.cameraWaterSurfaceY = surface;
+    // The lens's half height at the widest field of view a game uses.
+    const reach = settings.lensDepth * 1.25 + 0.02;
+    const isLive =
+      settings.enabled && Math.abs(cameraPosition.y - surface) < reach;
+    u.cameraWaterline.value.set(surface, slopeX, slopeZ, settings.lensDepth);
+    u.waterlineState.value.x = isLive ? 1 : 0;
+    return isLive;
+  }
+
+  /**
+   * The resting height of the water surface in the eye's column within a
+   * block or two of the eye (the top of the fluid there, lowered by its
+   * flow stage as the mesher lowers it), or null where there is none.
+   */
+  private measureWaterlineRest(position: Vector3): number | null {
+    const vx = Math.floor(position.x);
+    const vz = Math.floor(position.z);
+    const vy0 = Math.floor(position.y);
+    for (let vy = vy0 + 1; vy >= vy0 - 2; vy -= 1) {
+      if (
+        this.isFluidOrWaterloggedAt(vx, vy, vz) &&
+        !this.isFluidOrWaterloggedAt(vx, vy + 1, vz)
+      ) {
+        const stage = this.getVoxelStageAt(vx, vy, vz) ?? 0;
+        return (
+          vy +
+          Math.max(
+            WATER_OPTICS.fluidSurfaceHeight -
+              stage * WATER_OPTICS.fluidStageDropoff,
+            0.1,
+          )
+        );
+      }
+    }
+    return null;
   }
 
   /**
@@ -10040,14 +10273,16 @@ export class World<T = any> extends Scene implements NetIntercept {
     // The optional effects the host asked for (glass panes, translucent
     // shadows), once the cascades they ride exist.
     this.setRenderEffects(this.options.renderEffects ?? {});
+    // The host's water on top of its preset's (Water 2.0).
+    this.setWater(this.options.water ?? {});
 
     const chunkUniforms = this.chunkRenderer.uniforms;
     for (const [key, value] of Object.entries(
       this.options.chunkUniformValues,
     )) {
-      const uniform = (chunkUniforms as Record<string, { value: unknown }>)[
-        key
-      ];
+      const uniform = (
+        chunkUniforms as unknown as Record<string, { value: unknown }>
+      )[key];
       if (uniform && typeof uniform.value === "number" && value !== undefined) {
         uniform.value = value;
       }

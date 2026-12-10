@@ -28,6 +28,7 @@ import {
 import type { NodeBuilder, Vector4 } from "three/webgpu";
 
 import { fluidWaveNode } from "../fluid-waves";
+import type { WaveMapNode } from "../water-waves";
 import { QUAD_LIGHT_CORNER_FLAG, QUAD_LIGHT_TWIST_BIAS } from "../quad-light";
 import {
   SWAY_ANCHOR,
@@ -176,7 +177,11 @@ export function chunkVertex(
   u: Pick<
     ChunkUniforms,
     "ao" | "stageTints" | "pigmentTints" | "time" | "windOffset" | "windSpeed"
-  > & { emissiveLevels: Vec4Node },
+  > & {
+    emissiveLevels: Vec4Node;
+    /** The shared wave tile's slot, where the caller has one (Water 2.0). */
+    waterNormalMap?: ChunkUniforms["waterNormalMap"];
+  },
   builder: NodeBuilder,
   options: {
     /** Shared cutouts sway by the per-vertex profile table. */
@@ -383,8 +388,10 @@ export function chunkVertex(
   };
 
   /**
-   * The fluid swell at a world position: three octaves of simplex noise on
-   * the shared clock (fluid-waves.ts sums the same on the CPU). A spill
+   * The fluid swell at a world position: the shared wave field's displacing
+   * layers on the shared clock (water-waves.ts; fluid-waves.ts reads the
+   * same tile on the CPU), so the surface the vertices ride is the one the
+   * normal, the caustics and the waterline read. A spill
    * corner (raised to the full block where fluid pours onto a lower sheet)
    * stays still, welded to the wall below it.
    */
@@ -398,6 +405,7 @@ export function chunkVertex(
       world.x,
       world.z,
       scale ? u.time.mul(scale.speed) : u.time,
+      u.waterNormalMap as unknown as WaveMapNode,
     );
     if (scale) sum = sum.mul(scale.amplitude);
     return select(restHeight.lessThan(FLUID_SPILL_CORNER_MIN_HEIGHT), sum, 0);

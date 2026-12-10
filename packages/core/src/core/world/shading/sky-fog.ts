@@ -29,7 +29,8 @@ import {
 import { WATER_OPTICS, WATER_VIEW_EXTINCTION } from "../water-optics";
 
 import type { ChunkUniforms, ShaderLightingUniforms } from "./chunk-uniforms";
-import type { FloatNode, Vec2Node, Vec3Node } from "./types";
+import type { FloatNode, Vec2Node, Vec3Node, Vec4Node } from "./types";
+import { waterlineViewNode } from "./water-view";
 
 /** The inputs every fogged surface reads: the chunk set and the beam. */
 export type SkyFogInputs = Pick<
@@ -63,7 +64,18 @@ export type SkyFogInputs = Pick<
   | "underwaterAmbient"
   | "underwaterViewScale"
 > &
-  Pick<ShaderLightingUniforms, "directSunlight">;
+  Pick<ShaderLightingUniforms, "directSunlight"> &
+  // The view split at the waterline (Water 2.0): where a caller has it,
+  // each pixel takes the side of the water its own view starts on.
+  Partial<
+    Pick<
+      ChunkUniforms,
+      | "cameraWaterline"
+      | "waterlineState"
+      | "waterPixelAngle"
+      | "underwaterAbyssTint"
+    >
+  >;
 
 const WATER_VIEW_EXTINCTION_VEC = vec3(
   WATER_VIEW_EXTINCTION.red,
@@ -355,16 +367,20 @@ export function skyFog(u: SkyFogInputs) {
   /**
    * The sky fog's share of the view at `worldPosition`, 0 (none) to 1 (all
    * of it): {@link fogFactor} out of the water, under the terrain fade-in
-   * (`reveal` 0 is all fog). What {@link apply} hazes a surface by.
+   * (`reveal` 0 is all fog). What {@link apply} hazes a surface by, and what
+   * a glass pane takes after its optics. "Out of the water" is the side of
+   * the surface this pixel's view starts on: the eye's, or at the waterline
+   * each pixel's own (`submersion`, as {@link apply} reads it).
    */
   const air = (
     worldPosition: Vec3Node,
     reveal: FloatNode,
     flatDistance?: FloatNode,
+    submersion: FloatNode = submersionOf(worldPosition),
   ): FloatNode =>
     mix(
       1,
-      fogFactor(worldPosition, flatDistance).mul(u.cameraSubmersion.oneMinus()),
+      fogFactor(worldPosition, flatDistance).mul(submersion.oneMinus()),
       reveal,
     );
 
@@ -385,12 +401,50 @@ export function skyFog(u: SkyFogInputs) {
     isSolid = true,
   ): Vec3Node => {
     const ray = normalize(worldPosition.sub(cameraPosition));
-    const factor = air(worldPosition, reveal, flatDistance);
+    // The side of the water this pixel's view starts on: the eye's, or at
+    // the waterline each pixel's own, with the meniscus between.
+    const split = waterlineOf(worldPosition);
+    const submersion = split?.submersion ?? u.cameraSubmersion;
+    const factor = air(worldPosition, reveal, flatDistance, submersion);
     const fogged = isEmission
       ? color.mul(factor.oneMinus())
       : haze(color, ray, factor, isSolid);
-    return underwater(fogged, worldPosition, isEmission);
+    const seen = underwater(fogged, worldPosition, isEmission, submersion);
+    // The meniscus: the waterline seen edge-on, a thin dark line.
+    return split
+      ? (seen.mul(split.meniscus.mul(-0.65).add(1)) as Vec3Node)
+      : seen;
   };
+
+  const waterlineOf = (worldPosition: Vec3Node) =>
+    u.cameraWaterline && u.waterlineState && u.waterPixelAngle
+      ? waterlineViewNode(
+          {
+            cameraSubmersion: u.cameraSubmersion,
+            cameraWaterline: u.cameraWaterline as unknown as Vec4Node,
+            waterlineState: u.waterlineState as unknown as Vec3Node,
+            waterPixelAngle: u.waterPixelAngle,
+          },
+          worldPosition,
+        )
+      : null;
+
+  /** The side of the water a pixel's view of `worldPosition` starts on (see {@link apply}). */
+  function submersionOf(worldPosition: Vec3Node): FloatNode {
+    return waterlineOf(worldPosition)?.submersion ?? u.cameraSubmersion;
+  }
+
+  /**
+   * {@link underwaterFog} on the side of the water each pixel's view starts
+   * on, as {@link apply} takes it: what a glass pane is fogged with before
+   * its optics, the waterline's split included.
+   */
+  const underwaterAt = (
+    color: Vec3Node,
+    worldPosition: Vec3Node,
+    isEmission = false,
+    submersion: FloatNode = submersionOf(worldPosition),
+  ): Vec3Node => underwater(color, worldPosition, isEmission, submersion);
 
   return {
     glow,
@@ -399,7 +453,7 @@ export function skyFog(u: SkyFogInputs) {
     fogFactor,
     fogTint,
     haze,
-    underwater,
+    underwater: underwaterAt,
     air,
     apply,
   };
@@ -413,7 +467,29 @@ export type UnderwaterFogInputs = {
   cameraWaterPlaneY: FloatNode;
   underwaterAmbient: Vec3Node;
   underwaterViewScale: FloatNode;
+  /** The abyss's tint (`underwaterAbyssTint`); the classic grey tilt without it. */
+  underwaterAbyssTint?: Vec3Node;
 };
+
+/**
+ * The water's in-scatter along a ray of unit direction `y` up, against the
+ * ambient: brighter toward the surface the light comes from, and toward the
+ * abyss's own colour looking down (`abyss`; the classic tilt without one).
+ * One function for the fog, the sky dome and the underside's mirror.
+ */
+export function underwaterInScatterNode(
+  ambient: Vec3Node,
+  y: FloatNode,
+  abyss?: Vec3Node,
+): Vec3Node {
+  const up = ambient.mul(y.mul(WATER_OPTICS.underwaterInScatterTilt).add(1));
+  if (!abyss) return up as Vec3Node;
+  return select(
+    y.greaterThanEqual(0),
+    up,
+    ambient.mul(mix(vec3(1), abyss, clamp(y.negate(), 0, 1))),
+  ) as unknown as Vec3Node;
+}
 
 /**
  * Per-channel (Beer-Lambert) fog along the camera's underwater view path,
@@ -427,6 +503,8 @@ export function underwaterFog(u: UnderwaterFogInputs) {
     color: Vec3Node,
     worldPosition: Vec3Node,
     isEmission = false,
+    /** This pixel's side of the water (the waterline split); the eye's otherwise. */
+    submersion: FloatNode = u.cameraSubmersion,
   ): Vec3Node => {
     const ray = worldPosition.sub(cameraPosition);
     const dist = max(length(ray), 1e-4);
@@ -440,15 +518,17 @@ export function underwaterFog(u: UnderwaterFogInputs) {
     const transmit = exp(
       WATER_VIEW_EXTINCTION_VEC.negate().mul(path).mul(u.underwaterViewScale),
     );
-    const inScatter = u.underwaterAmbient.mul(
-      ray.y.div(dist).mul(WATER_OPTICS.underwaterInScatterTilt).add(1),
+    const inScatter = underwaterInScatterNode(
+      u.underwaterAmbient,
+      ray.y.div(dist),
+      u.underwaterAbyssTint,
     );
     const fogged = isEmission
       ? color.mul(transmit)
       : color.mul(transmit).add(inScatter.mul(transmit.oneMinus()));
-    return u.cameraSubmersion
+    return submersion
       .greaterThan(0.001)
-      .select(mix(color, fogged, u.cameraSubmersion), color);
+      .select(mix(color, fogged, submersion), color);
   };
 }
 

@@ -1,16 +1,25 @@
-import { float, vec3 } from "three/tsl";
+import { float, vec2, vec3 } from "three/tsl";
 
 import { simplexNoise3Node } from "./shading/noise";
-import type { FloatNode } from "./shading/types";
+import type { FloatNode, Vec2Node } from "./shading/types";
+import {
+  getWaterWaveField,
+  waveHeightNode,
+  type WaveMapNode,
+} from "./water-waves";
 
 /**
- * The swell a resting fluid surface rides: three octaves of the chunk
- * shader's simplex noise over world x/z and the shader clock. The vertex
- * stage sums this table ({@link fluidWaveNode}), and
- * {@link fluidWaveOffset} sums the same octaves on the CPU, so something
- * floating on the water can ride the surface the player sees instead of
+ * The swell a resting fluid surface rides: the displacing layers of the
+ * shared wave field (`water-waves.ts`, Water 2.0), so the surface the
+ * vertices ride is the one the normal, the caustics and the camera's
+ * waterline read. The vertex stage sums it ({@link fluidWaveNode}), and
+ * {@link fluidWaveOffset} reads the same bytes on the CPU, so something
+ * floating on the water rides the surface the player sees instead of
  * sinking into its crests. The shader clock follows the world's shared
  * clock, so every client draws, and floats on, the same swell.
+ *
+ * The three simplex octaves the swell was before Water 2.0 are kept below
+ * (`FLUID_WAVE`, `simplexNoise3`) for hosts that drew with them.
  */
 export const FLUID_WAVE = {
   /** Shader clock (ms) to wave time. */
@@ -25,9 +34,21 @@ export const FLUID_WAVE = {
 /**
  * The swell (blocks) at world `x`/`z` and shader clock `timeMs`, as a TSL
  * node: what the chunk vertex stage adds to a resting fluid surface, and
- * what anything drawn on the water (shore foam) rides to stay on it.
+ * what anything drawn on the water (shore foam) rides to stay on it. Reads
+ * the shared tile at level 0, so it runs in a vertex stage. `map` is the
+ * chunk uniforms' slot holding the tile, where the caller has one.
  */
 export function fluidWaveNode(
+  x: FloatNode,
+  z: FloatNode,
+  timeMs: FloatNode,
+  map?: WaveMapNode,
+): FloatNode {
+  return waveHeightNode(vec2(x, z) as unknown as Vec2Node, timeMs, { map });
+}
+
+/** The simplex swell the surface rode before Water 2.0 (`FLUID_WAVE`), as a TSL node. */
+export function classicFluidWaveNode(
   x: FloatNode,
   z: FloatNode,
   timeMs: FloatNode,
@@ -132,9 +153,19 @@ export function simplexNoise3(vx: number, vy: number, vz: number): number {
 /**
  * How far (blocks) the swell lifts a resting fluid surface at world `x`/`z`
  * at shader clock `timeMs` (`chunkRenderer.uniforms.time`): what the vertex
- * stage adds to the surface's rest height.
+ * stage adds to the surface's rest height (`fluidWaveNode`), read from the
+ * same baked tile on the CPU.
  */
 export function fluidWaveOffset(x: number, z: number, timeMs: number): number {
+  return getWaterWaveField().heightAt(x, z, timeMs);
+}
+
+/** The simplex swell before Water 2.0, on the CPU (`classicFluidWaveNode`). */
+export function classicFluidWaveOffset(
+  x: number,
+  z: number,
+  timeMs: number,
+): number {
   const waveTime = timeMs * FLUID_WAVE.timeScale;
   let offset = 0;
   for (const {

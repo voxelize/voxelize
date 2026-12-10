@@ -31,6 +31,7 @@ import {
 import { critters } from "./critters";
 import { Map } from "./map";
 import { setupVoice } from "./voice";
+import { setupWater } from "./water";
 import { setupWorld } from "./world";
 
 VOXELIZE.configurePerfLogging(
@@ -445,6 +446,10 @@ inputs.bind(
 inputs.bind("KeyP", () => {
   voxelInteract.toggle();
 });
+
+// Water 2.0 (`water.ts`): `?water=low|medium|high`, KeyJ drops a ripple.
+const water = setupWater(world, camera);
+inputs.bind("KeyJ", () => water.splashAhead(), "in-game");
 
 inputs.bind("KeyV", () => {
   method.call("time", {
@@ -1813,6 +1818,7 @@ const update = () => {
     controls.object.position,
     camera.getWorldDirection(new THREE.Vector3()),
   );
+  water.update();
 
   entities.update();
   roster.update(1 / 60, renderer);

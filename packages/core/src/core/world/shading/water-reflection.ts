@@ -65,7 +65,19 @@ export function marchWaterReflection(
   origin: Vec3Node,
   dir: Vec3Node,
   surfaceDistance: FloatNode,
+  /** Prefix of the march's variables, so two marches in one program differ. */
+  name = "reflection",
+  /**
+   * How forgiving the hit test is (a multiple of `thickness` and
+   * `thicknessPerStep`) and how wide the frame-edge fade is (uv). The
+   * underside's mirror marches down through steps of terrain, where a thin
+   * test lets the ray slip behind each step and leaves holes.
+   */
+  tuning: { thicknessScale?: number; edgeFade?: number } = {},
 ): { color: Vec3Node; weight: FloatNode } {
+  const thickness = R.thickness * (tuning.thicknessScale ?? 1);
+  const thicknessPerStep = R.thicknessPerStep * (tuning.thicknessScale ?? 1);
+  const edgeFade = tuning.edgeFade ?? R.edgeFade;
   const project = (p: Vec3Node) => {
     const view = cameraViewMatrix.mul(vec4(p, 1)) as unknown as Vec4Node;
     const clip = cameraProjectionMatrix.mul(view) as unknown as Vec4Node;
@@ -79,8 +91,8 @@ export function marchWaterReflection(
       c.waterDepthClip.y,
     );
 
-  const color = vec3(0).toVar("reflectionColor");
-  const weight = float(0).toVar("reflectionWeight");
+  const color = vec3(0).toVar(`${name}Color`);
+  const weight = float(0).toVar(`${name}Weight`);
   const surfaceKeep = smoothstep(
     R.surfaceFadeStart,
     R.surfaceFadeEnd,
@@ -88,10 +100,10 @@ export function marchWaterReflection(
   ).oneMinus();
 
   If(surfaceKeep.greaterThan(0.001), () => {
-    const near = float(0).toVar("reflectionNear");
-    const far = float(-1).toVar("reflectionFar");
-    const t = float(R.firstStep).toVar("reflectionT");
-    const step = float(R.firstStep).toVar("reflectionStep");
+    const near = float(0).toVar(`${name}Near`);
+    const far = float(-1).toVar(`${name}Far`);
+    const t = float(R.firstStep).toVar(`${name}T`);
+    const step = float(R.firstStep).toVar(`${name}Step`);
     Loop(R.steps, () => {
       const at = project(origin.add(dir.mul(t)));
       const uv = at.uv;
@@ -110,7 +122,7 @@ export function marchWaterReflection(
       If(
         behind
           .greaterThan(0)
-          .and(behind.lessThan(step.mul(R.thicknessPerStep).add(R.thickness))),
+          .and(behind.lessThan(step.mul(thicknessPerStep).add(thickness))),
         () => {
           far.assign(t);
           Break();
@@ -139,7 +151,7 @@ export function marchWaterReflection(
         (c.sceneColor.sample(uv).level(float(0)) as unknown as Vec4Node).rgb,
       );
       weight.assign(
-        smoothstep(0, R.edgeFade, edge)
+        smoothstep(0, edgeFade, edge)
           .mul(smoothstep(R.rayFadeStart, R.rayFadeEnd, far).oneMinus())
           .mul(surfaceKeep),
       );

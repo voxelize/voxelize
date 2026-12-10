@@ -363,14 +363,23 @@ export function setFluidMaterialSides(
   materials: Iterable<Material>,
   isCameraUnderwater: boolean,
   isWater: (blockId: number) => boolean,
+  /**
+   * The view is split at the waterline (Water 2.0): both sides draw, and
+   * the water shading keeps each pixel's own side (its back faces under the
+   * line, its front faces over it).
+   */
+  isSplit = false,
 ) {
   for (const material of materials) {
     if (!material.userData.isFluid) continue;
     const blockId: number | undefined = material.userData.fluidBlockId;
+    const isThisWater = blockId === undefined || isWater(blockId);
     const side =
-      isCameraUnderwater && (blockId === undefined || isWater(blockId))
-        ? BackSide
-        : FrontSide;
+      isSplit && isThisWater
+        ? DoubleSide
+        : isCameraUnderwater && isThisWater
+          ? BackSide
+          : FrontSide;
     if (material.side === side) continue;
     material.side = side;
     material.needsUpdate = true;

@@ -17,9 +17,11 @@ import {
   float,
   floor,
   Fn,
+  fwidth,
   If,
   instancedMesh,
   length,
+  log2,
   mat3,
   materialAlphaTest,
   max,
@@ -28,6 +30,7 @@ import {
   normalize,
   positionGeometry,
   positionLocal,
+  refract,
   screenCoordinate,
   screenUV,
   select,
@@ -123,7 +126,19 @@ import {
 } from "./types";
 import { materialTexture, perDrawInputs, placeholderTexture } from "./uniforms";
 import { waterCausticWeb } from "./water-caustics";
-import { waterLightNormalNode, waterSurface } from "./water-surface";
+import {
+  causticLightNode,
+  refractedTiltPerSlope,
+  rippleFieldNode,
+  type WaveMapNode,
+} from "../water-waves";
+import {
+  waterBodyLightNode,
+  waterLightNormalNode,
+  waterSideFaceOf,
+  waterSpillNode,
+  waterSurface,
+} from "./water-surface";
 
 /**
  * How a chunk material draws:
@@ -1383,9 +1398,32 @@ export class ChunkMaterial extends NodeMaterial {
 
     const rawNdotL = dot(normal, l.sunDirection);
     const surfaceNdotL = max(rawNdotL.mul(0.85).add(0.15), 0);
+    // Water running over an edge is lit as one volume, not as the facets
+    // the mesher cuts it into (`waterBodyLightNode`): its share 0..1.
+    const fluidSpill =
+      kind === "fluid"
+        ? waterSpillNode(
+            v.worldNormal.y,
+            waterSideFaceOf(v.worldNormal),
+            v.isFluidPane,
+            c.cameraSubmersion,
+          ).toVar("fluidSpill")
+        : null;
+    const fluidSideShade = c.faceShades.x.add(c.faceShades.y).mul(0.5);
+    const fluidBodyLight = (skyward: FloatNode, surfaceShade: FloatNode) =>
+      waterBodyLightNode(
+        rawNdotL,
+        surfaceNdotL,
+        skyward,
+        surfaceShade,
+        fluidSideShade,
+        fluidSpill ?? float(0),
+      );
     const ndotl = isSolidLit
       ? select(isSolidLit, max(rawNdotL.mul(0.5).add(0.5), 0), surfaceNdotL)
-      : surfaceNdotL;
+      : fluidSpill
+        ? fluidBodyLight(float(0.5), float(1)).x
+        : surfaceNdotL;
     // What see-through casters between the face and the sun let through: a
     // stained pane's hue on the floor below it (1, and nothing read, while
     // the translucent layer is off).
@@ -1507,6 +1545,9 @@ export class ChunkMaterial extends NodeMaterial {
     const downTransmit = vec3(1).toVar();
     const underwaterFill = vec3(0).toVar();
     const underwaterCaustic = float(0).toVar();
+    // Blocks of world one pixel covers here (in uniform control flow): what
+    // the caustics fade by before their net is under a few pixels.
+    const bedFootprint = length(fwidth(v.worldPosition)).toVar("bedFootprint");
     // Seen from under water, terrain is lit by what the column above it lets
     // down, measured from the surface of the water the camera is in. Only a
     // face that touches water is under it.
@@ -1517,8 +1558,13 @@ export class ChunkMaterial extends NodeMaterial {
       () => {
         const depth = c.cameraWaterPlaneY.sub(v.worldPosition.y);
         const shade = c.cameraSubmersion.mul(max(v.isWaterExposed, v.isFluid));
+        // The light reaching the face, absorbed over the depth that absorbs
+        // (`absorbingDepth`): bright and its own colour in the shallows.
+        const absorbing = depth
+          .mul(depth)
+          .div(depth.add(W.shallowClearDepth));
         downTransmit.assign(
-          mix(vec3(1), exp(DOWNWELLING.negate().mul(depth)), shade),
+          mix(vec3(1), exp(DOWNWELLING.negate().mul(absorbing)), shade),
         );
         underwaterFill.assign(
           SCATTER_COLOR.mul(
@@ -1531,20 +1577,71 @@ export class ChunkMaterial extends NodeMaterial {
         );
         // The caustic net on the bed, projected down the sun so walls and
         // floors share one pattern, at the centre of the 1/16 texel.
-        const texel = floor(v.worldPosition.mul(16).add(normal.mul(0.5)))
-          .add(0.5)
-          .div(16);
-        const position = texel.xz.sub(
-          l.sunDirection.xz
-            .div(max(l.sunDirection.y, 0.3))
-            .mul(texel.y.sub(c.cameraWaterPlaneY)),
-        );
-        underwaterCaustic.assign(
-          waterCausticWeb(position, c.time.mul(0.001))
-            .mul(exp(depth.mul(-W.bedCausticDepthFalloff)))
-            .mul(shade)
-            .mul(v.isFluid.oneMinus()),
-        );
+        const classicCaustic = () => {
+          const texel = floor(v.worldPosition.mul(16).add(normal.mul(0.5)))
+            .add(0.5)
+            .div(16);
+          const position = texel.xz.sub(
+            l.sunDirection.xz
+              .div(max(l.sunDirection.y, 0.3))
+              .mul(texel.y.sub(c.cameraWaterPlaneY)),
+          );
+          underwaterCaustic.assign(
+            waterCausticWeb(position, c.time.mul(0.001))
+              .mul(exp(depth.mul(-W.bedCausticDepthFalloff)))
+              .mul(shade)
+              .mul(v.isFluid.oneMinus()),
+          );
+        };
+        // Water 2.0 (`waterCaustics`): the light the shared wave field
+        // focuses here, exactly as the surface seen from above lights the
+        // same bed (`causticFocusNode`): the sun's refracted ray to this
+        // face crossed the surface up-sun of it, and the field's curvature
+        // there (the ripples, the rings of a splash) gathers or spreads it.
+        // Signed: bright lines and dimmer cells about the plain light.
+        // Glass programs keep the classic net (they are at WebGPU's
+        // sixteen textures a stage; the wave tile would be a seventeenth).
+        if (kind === "seeThrough") {
+          classicCaustic();
+        } else {
+          If(c.waterCaustics.x.greaterThan(0.5), () => {
+            const sunIn = refract(
+              l.celestialDirection.negate(),
+              vec3(0, 1, 0),
+              1 / W.refractiveIndex,
+            );
+            const sunDown = max(sunIn.y.negate(), 0.2);
+            // From the centre of the face's 1/16 texel, as the block art and
+            // the stepped surface above it: the light is per texel, crisp.
+            const texel = floor(v.worldPosition.mul(16).add(normal.mul(0.5)))
+              .add(0.5)
+              .div(16);
+            const entry = texel.xz.sub(
+              sunIn.xz.mul(c.cameraWaterPlaneY.sub(texel.y).div(sunDown)),
+            );
+            const rings = rippleFieldNode(c, entry as Vec2Node, c.time);
+            const gain = causticLightNode({
+              entryXZ: entry as Vec2Node,
+              depth,
+              timeMs: c.time,
+              footprintBlocks: bedFootprint,
+              sunHeight: l.celestialDirection.y,
+              tilt: float(refractedTiltPerSlope(W.refractiveIndex)).div(
+                sunDown,
+              ),
+              strength: c.waterCaustics.y,
+              map: c.waterNormalMap as unknown as WaveMapNode,
+              ringLaplacian: rings.laplacian,
+            });
+            underwaterCaustic.assign(
+              gain
+                .sub(1)
+                .div(W.bedCausticStrength)
+                .mul(shade)
+                .mul(v.isFluid.oneMinus()),
+            );
+          }).Else(classicCaustic);
+        }
       },
     );
     const globalAmbient = vec3(0.025, 0.03, 0.04)
@@ -1555,7 +1652,9 @@ export class ChunkMaterial extends NodeMaterial {
     const ambientOcclusion = mix(0.72, 1, shadow);
     const tunnelDarkening = mix(ambientFloor, 1, sunVisibility);
     // The sky's share by how far a face looks up; a solid's, a side's.
-    const skyward = normal.y.mul(0.5).add(0.5);
+    const skyward = fluidSpill
+      ? fluidBodyLight(normal.y.mul(0.5).add(0.5), float(1)).y
+      : normal.y.mul(0.5).add(0.5);
     const skyAmbient = mix(
       l.ambientColor.mul(0.4),
       l.ambientColor,
@@ -1597,7 +1696,9 @@ export class ChunkMaterial extends NodeMaterial {
     // cube's faces apart, and a solid's faces are one mass.
     const faceShade = isSolidLit
       ? select(isSolidLit, float(1), surfaceShade)
-      : surfaceShade;
+      : fluidSpill
+        ? fluidBodyLight(float(0.5), surfaceShade).z
+        : surfaceShade;
 
     const sunTotal = skyAmbient
       .mul(ambientOcclusion)
@@ -1723,8 +1824,9 @@ export class ChunkMaterial extends NodeMaterial {
     });
 
     // Bed caustics ride the lit colour, gated by the direct sun reaching
-    // the face and by the beam the sky lets through.
-    If(underwaterCaustic.greaterThan(0), () => {
+    // the face and by the beam the sky lets through (the field's are
+    // signed: dimmer cells between the bright lines).
+    If(underwaterCaustic.notEqual(0), () => {
       const causticSun = smoothstep(
         0.02,
         0.2,

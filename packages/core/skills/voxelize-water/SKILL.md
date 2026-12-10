@@ -1,0 +1,68 @@
+---
+name: voxelize-water
+description: Water 2.0 - one physically consistent water model in Voxelize, where looking down, looking up from under it, the eye crossing the surface, splashes and falls all read one wave field and one set of optics - caustics on the bed seen from above and below, Snell's window with a mirror outside it, a half-in/half-out waterline, interactive ripples, foam, falling water as an aerated sheet - configured with world.setWater and the water half of the quality presets. Use when water looks flat, glassy, gloomy or noisy, when adding splashes or wakes, when a camera or a floating object should ride the surface, when tuning underwater fog, caustics or waterfalls, or when wiring water into a graphics setting.
+library: "@voxelize/core"
+library_version: "3.0.0"
+sources:
+  - packages/core/src/core/world/water-settings.ts
+  - packages/core/src/core/world/water-waves.ts
+  - packages/core/src/core/world/water-optics.ts
+  - packages/core/src/core/world/shading/water-surface.ts
+  - packages/core/src/core/world/shading/water-view.ts
+  - packages/core/src/core/world/render-effects.ts
+  - examples/client/src/water.ts
+  - docs/docs/wiki/rendering/water.md
+---
+
+# Water in Voxelize: one model, every view
+
+Every view of the water reads one wave field (a baked tile laid at three world scales: a swell, ripples, capillary texture) and one set of optics (index of refraction 1.333, per-channel absorption per block, in-scatter). The vertex swell, the surface normal (reflection, refraction, glint, Snell's window), the caustics, the waterline and anything floating sample the same field, on the GPU and on the CPU, so they agree. All of it is client-side looks: the server's water and gameplay are untouched.
+
+## Zero config, one line per change
+
+```ts
+import * as VOXELIZE from "@voxelize/core";
+
+const world = new VOXELIZE.World({
+  renderEffects: VOXELIZE.WORLD_QUALITY_PRESETS.medium, // the whole model, no extra pass
+});
+// A bare `new VOXELIZE.World()` keeps the classic water (new effects start off);
+// world.setWater(VOXELIZE.DEFAULT_WATER_SETTINGS) turns the model on alone.
+
+world.setWater({ caustics: { strength: 1.4 } });
+world.setWater({ foam: { enabled: true } }); // on in the high preset
+world.setWater({ waves: { amplitude: 1.8, speed: 1.2 } }); // choppier
+world.setWater(VOXELIZE.WATER_QUALITY_PRESETS.low); // the classic water
+console.log(world.water.waterline.enabled);
+```
+
+`VOXELIZE.WORLD_QUALITY_PRESETS[quality].water` is `VOXELIZE.WATER_QUALITY_PRESETS[quality]`, so `world.setRenderEffects(VOXELIZE.WORLD_QUALITY_PRESETS.high)` switches the world's effects and its water together. Every switch is a uniform: nothing rebuilds.
+
+Sections: `waves` (amplitude 0..3, speed 0..4), `ripples` (enabled, strength), `caustics` (enabled, strength 0..2), `reflections` (screenSpace, underside), `waterline` (enabled, lensDepth, meniscus), `foam` (enabled, contactWidth, strength), `falls` (enabled, foam). The docs page has every field's meaning, range and default.
+
+## Feed it the camera and the splashes
+
+```ts
+// Once a frame, after world.update: underwater fog, the waterline split, the camera's surface.
+world.updateWaterOptics(eye, deltaSeconds, camera);
+
+// A body fell in: a ring that bends the reflections, caustics and Snell window.
+world.addWaterRipple({ x: body.position.x, z: body.position.z, strength: 0.06 });
+
+// Ride the drawn surface (a float, a hull, a camera bob).
+const lift = world.getWaterSurfaceLift(x, z);
+const surfaceAtEye = world.cameraWaterSurface; // null away from water
+```
+
+## Texel-stepped by default
+
+With `renderEffects.smoothWater` off (every quality preset), the field is read at each 1/16-block texel's centre and the sun's highlights come in flat steps: the water is drawn in the same crisp texels as the blocks. `smoothWater: true` reads the same model continuously.
+
+## What each view does (so you can tell a bug from the model)
+
+- Looking down: the bed shifts only as much as the water over it bends a ray (nothing at a shore), caustics brighten shallow sunlit beds gently and fade out by about nine blocks, the sky is mirrored by Fresnel.
+- Looking up: the sky and the shore squeezed into Snell's window; outside it the surface mirrors the bed.
+- At the surface: the view splits on a straight line where a lens plane `lensDepth` ahead of the eye meets the water.
+- Falling water and water running to a drop: one moving, aerated sheet, whiter toward the foot.
+
+The engine's example client (`examples/client/src/water.ts`) wires all of it: `?water=low|medium|high`, and KeyJ drops a ring ahead of the camera.

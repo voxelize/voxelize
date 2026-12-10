@@ -27,6 +27,17 @@ export const WATER_OPTICS = Object.freeze({
   downwellingExtinction: { red: 0.14, green: 0.055, blue: 0.038 },
 
   /**
+   * Depth (blocks) under which the light reaching a face keeps its colour
+   * (Water 2.0): the downwelling extinction acts on `absorbingDepth(d) =
+   * d^2 / (d + shallowClearDepth)`, about the depth itself past a dozen
+   * blocks and a fraction of it in the shallows, so sand two to four blocks
+   * down stays bright, clear and sunlit and the blue-green ramps in only
+   * with depth. Read by the light on submerged faces, the ambient around a
+   * diver and the bed seen from above alike.
+   */
+  shallowClearDepth: 6,
+
+  /**
    * Scale from downwelling extinction to extinction along the camera's view
    * ray, which drives the exponential in-scattering fog while submerged.
    * 0.22 lets shallow daylight water carry about 1.6 times as far as the
@@ -640,6 +651,57 @@ export const WATER_OPTICS = Object.freeze({
    */
   spillAlpha: 0.9,
   spillBody: 1,
+  /**
+   * The falling body's light (`waterBodyLightNode`): sunlight scattered
+   * through the aerated volume (`scattered`, the same on every face) and a
+   * gentle lean toward the sun (`directional`, times N.L), so its sunlit
+   * side is brighter without any two faces meeting at a step.
+   */
+  spillVolumeLight: Object.freeze({ scattered: 0.5, directional: 0.15 }),
+  /**
+   * The share of its Fresnel mirror falling water keeps: churned and full
+   * of air, a fall's face scatters rather than mirrors (a calm sheet of the
+   * same water would read as polished glass).
+   */
+  spillMirror: 0.35,
+
+  /**
+   * Falling water as a moving, aerated sheet (Water 2.0, `water.falls`): the
+   * shared wave tile laid in the sheet's own frame (across the fall and down
+   * it), stretched long down the fall and running down at `speed` blocks a
+   * second, so it reads as streaks of water pouring; air taken in grows with
+   * how far the water has fallen below its column's top
+   * (`aerationBase + aerationGain * fallen / aerateBlocks`), turning the
+   * streaks to whitewater toward the foot. Water dropping down a steep fold
+   * (a cascade's step, a chute: the surface tilted between `foldTilt[0]` and
+   * `foldTilt[1]` of up, eased out toward level by `foldTilt[2..3]`) is
+   * churned from the first step, whatever the height of its own short
+   * column: it takes at least `foldAeration`. Between the streaks the sheet
+   * is the water's own tinted body, see-through at `clearAlpha`.
+   */
+  falls: Object.freeze({
+    speed: 3.2,
+    streakWide: 2.6,
+    streakFine: 0.95,
+    streakLong: 4,
+    aerateBlocks: 5,
+    aerationBase: 0.4,
+    aerationGain: 0.55,
+    foldAeration: 0.58,
+    foldTilt: [0.05, 0.3, 0.97, 0.75] as const,
+    whiteSoftness: 0.5,
+    clearAlpha: 0.62,
+    /**
+     * Rapids: water flowing toward a drop takes this share of the falling
+     * sheet's whitewater, where its surface tilts past an ordinary spread
+     * (`rapidsTilt`, normal y: none at 0.995 and flatter, all at 0.97 and
+     * steeper). A spread's surface drops a level an eighth of a block a
+     * block (normal y 0.992) and stays clear: a thin film flowing over
+     * stone is a window onto the stone, not a sheet.
+     */
+    rapidsShare: 0.55,
+    rapidsTilt: [0.995, 0.97] as const,
+  }),
   spillSlope: [0.3, 0.5, 0.95, 0.995] as const,
 
   /**
@@ -798,6 +860,32 @@ export function underwaterInScatterScale(dirY: number): number {
 }
 
 /**
+ * The in-scatter seen looking straight down from just under the surface,
+ * against the scatter colour, per channel (Water 2.0): the light coming up
+ * from below was scattered deeper, where the water has taken more red, so
+ * the abyss is bluer than the water around the eye. It is the colour deep
+ * water shows from above (`deepSurfaceScatterScale` through the column)
+ * before the surface's transmission (1 - F) / n^2 takes its share, so the
+ * fog a diver looks down into and the sea seen from above are one colour.
+ */
+export function underwaterAbyssTint(): WaterChannelCoefficients {
+  const W = WATER_OPTICS;
+  const n = W.refractiveIndex;
+  const leave = (1 - 0.02) / (n * n);
+  const depth = 16 * W.aboveSurfaceScatterDepthScale;
+  const of = (scale: number, extinction: number) =>
+    (scale * Math.exp(-extinction * depth)) / leave;
+  return {
+    red: of(W.deepSurfaceScatterScale.red, W.downwellingExtinction.red),
+    green: of(W.deepSurfaceScatterScale.green, W.downwellingExtinction.green),
+    blue: of(W.deepSurfaceScatterScale.blue, W.downwellingExtinction.blue),
+  };
+}
+
+/** The classic abyss: the in-scatter tilt's own floor, the same in every channel. */
+export const CLASSIC_ABYSS_TINT = 1 - WATER_OPTICS.underwaterInScatterTilt;
+
+/**
  * The share of light the surface passes from above to a ray meeting it
  * from below at `cosIncidence` to its normal (mirrors the Snell-window
  * underside): none beyond the critical angle, where the surface reflects
@@ -835,8 +923,18 @@ export function undersideSceneShare(cosIncidence: number): number {
   return window + (1 - window) * leak;
 }
 
+/**
+ * How much of a depth the downwelling extinction acts on
+ * (`WATER_OPTICS.shallowClearDepth`): d^2 / (d + clear), so shallow water
+ * keeps its light and deep water absorbs as before.
+ */
+export function absorbingDepth(depth: number): number {
+  const d = Math.max(depth, 0);
+  return (d * d) / (d + WATER_OPTICS.shallowClearDepth);
+}
+
 export function getDownwellingTransmittance(depth: number, out: Color): Color {
-  const clampedDepth = Math.max(depth, 0);
+  const clampedDepth = absorbingDepth(depth);
   const { red, green, blue } = WATER_OPTICS.downwellingExtinction;
   return out.setRGB(
     Math.exp(-red * clampedDepth),

@@ -24,17 +24,21 @@ describe("getDownwellingTransmittance", () => {
     expect(out.b).toBeCloseTo(1);
   });
 
-  it("keeps shallow reef color and loses red before green and blue", () => {
+  it("keeps shallow sand bright and its own colour, and loses red before green and blue with depth", () => {
+    // Water 2.0: the absorption ramps in with depth (shallowClearDepth), so
+    // sunlit sand two to four blocks down stays bright and warm.
+    const shallow = getDownwellingTransmittance(3, new Color());
+    expect(shallow.r).toBeGreaterThan(0.75);
     const out = getDownwellingTransmittance(10, new Color());
-    expect(out.r).toBeGreaterThan(0.2);
-    expect(out.r).toBeLessThan(0.3);
-    expect(getDownwellingTransmittance(30, new Color()).r).toBeLessThan(0.02);
+    expect(out.r).toBeGreaterThan(0.35);
+    expect(out.r).toBeLessThan(0.5);
+    expect(getDownwellingTransmittance(30, new Color()).r).toBeLessThan(0.05);
     expect(out.b).toBeGreaterThan(out.g);
     expect(out.g).toBeGreaterThan(out.r);
   });
 
   it("fades even blue toward black in the abyss", () => {
-    const out = getDownwellingTransmittance(80, new Color());
+    const out = getDownwellingTransmittance(100, new Color());
     expect(out.b).toBeLessThan(0.05);
   });
 });

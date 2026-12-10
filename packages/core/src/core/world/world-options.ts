@@ -4,6 +4,7 @@ import { LocalLightsOptions } from "./local-lights/types";
 import { MemoryPressureOptions } from "./memory-pressure";
 import type { OrderIndependentTransparencyOptions } from "./order-independent-transparency";
 import type { WorldRenderEffects } from "./render-effects";
+import type { WaterSettingsInput } from "./water-settings";
 import { SkyOptions } from "./sky";
 import type { VolumetricCloudsOptions } from "./volumetric-clouds";
 
@@ -541,6 +542,19 @@ export type WorldClientOptions = {
    * preset: glass panes on, translucent shadows off).
    */
   renderEffects: Partial<WorldRenderEffects>;
+
+  /**
+   * Water 2.0's settings (`WaterSettings`: the shared wave field, ripples,
+   * caustics, reflections, the waterline, foam), laid over the defaults and
+   * over `renderEffects.water`. Leave it out for the default water; change
+   * it later with `World.setWater`.
+   *
+   * @example
+   * ```ts
+   * new VOXELIZE.World({ water: { foam: { enabled: true } } });
+   * ```
+   */
+  water: WaterSettingsInput;
 };
 
 /**
@@ -653,6 +667,7 @@ export const defaultWorldClientOptions: WorldClientOptions = {
   meshApplyBudgetMs: 3,
   orderIndependentTransparency: null,
   renderEffects: {},
+  water: {},
 };
 
 /**
