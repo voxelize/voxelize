@@ -1,5 +1,6 @@
 import * as THREE from "three/webgpu";
 
+import { updateShownMatrixWorld } from "../../utils/shown-matrix-walk";
 
 import {
   BudgetedDrain,
@@ -54,6 +55,11 @@ export interface RosterWarmupStats {
  * held out of the world until the whole roster is baked. Pools take part by
  * implementing {@link WarmablePool}; a pool that does not is never warmed
  * and should report its on-demand builds through `noteLazyBake`.
+ *
+ * A warmed roster is mostly meshes with nothing in them yet, hidden until
+ * an entity takes a slot. The scene's per-frame world-matrix walk passes
+ * over whatever is hidden in here; a mesh's matrix is brought up to date by
+ * the walk of the frame it is shown in.
  */
 export class InstancedEntityRoster extends THREE.Group {
   private readonly entries: {
@@ -75,6 +81,11 @@ export class InstancedEntityRoster extends THREE.Group {
   private drainedPoolVariantCount = 0;
   private warmupBakeMs = 0;
   protected isDisposed = false;
+  private readonly meshWalk: THREE.Object3D[] = [];
+
+  override updateMatrixWorld(force?: boolean): void {
+    updateShownMatrixWorld(this, force === true);
+  }
 
   /** Adds a pool whose `update(deltaTime, renderer)` advances it. */
   register<T extends UpdatingRosterPool>(pool: T): T;
@@ -234,15 +245,18 @@ export class InstancedEntityRoster extends THREE.Group {
    * free. Hide them until a slot is actually allocated.
    */
   private hideEmptyInstanceMeshes(): void {
-    const stack: THREE.Object3D[] = [...this.children];
+    const stack = this.meshWalk;
+    const pools = this.children;
+    for (let i = 0; i < pools.length; i++) stack.push(pools[i]);
     while (stack.length > 0) {
-      const node = stack.pop();
-      if (!node) continue;
+      const node = stack.pop() as THREE.Object3D;
       const instanced = node as THREE.InstancedMesh;
       if (instanced.isInstancedMesh) {
-        instanced.visible = instanced.count > 0;
+        const isShown = instanced.count > 0;
+        if (instanced.visible !== isShown) instanced.visible = isShown;
       }
-      for (const child of node.children) stack.push(child);
+      const children = node.children;
+      for (let i = 0; i < children.length; i++) stack.push(children[i]);
     }
   }
 }
