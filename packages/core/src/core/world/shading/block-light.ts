@@ -13,6 +13,8 @@ import {
 } from "three/tsl";
 
 import {
+  ACES_FIT_AT_ONE,
+  ACES_FIT_SLOPE_AT_ONE,
   ANALYTIC_FILTER_TINT_FLOOR,
   BLOCK_LIGHT_LOG2_RATIO,
   BLOCK_LIGHT_TAIL,
@@ -107,6 +109,20 @@ export const analyticFilterTintNode = (
 /** The ACES fit the chunk light multiplier is tone-mapped through. */
 export const acesFitNode = <T extends FloatNode | Vec3Node>(x: T): T =>
   x.mul(x.mul(2.51).add(0.03)).div(x.mul(x.mul(2.43).add(0.59)).add(0.14)) as T;
+
+/**
+ * The chunk light's response in an HDR frame (`hdr` 1): the ACES fit up to
+ * 1, then on along its tangent there, so light past white keeps growing for
+ * the frame's tone map instead of flattening near 1.03 (`acesFitHdr` is its
+ * CPU twin). At `hdr` 0, the fit itself.
+ */
+export const acesFitHdrNode = <T extends FloatNode | Vec3Node>(
+  x: T,
+  hdr: FloatNode,
+): T => {
+  const tail = x.sub(1).mul(ACES_FIT_SLOPE_AT_ONE).add(ACES_FIT_AT_ONE);
+  return mix(acesFitNode(x), tail, step(1, x).mul(hdr)) as unknown as T;
+};
 
 /**
  * Windowed inverse square: a hot core of `kernelCoreRatio x range` that

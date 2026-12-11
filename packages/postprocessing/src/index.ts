@@ -14,7 +14,9 @@ export * from "./composer";
 export * from "./depth-of-field";
 export * from "./effect";
 export * from "./effect-pass";
+export * from "./effects/auto-exposure";
 export * from "./effects/bloom";
+export * from "./effects/color-grade";
 export * from "./effects/fxaa";
 export * from "./effects/god-rays";
 export * from "./effects/grade";
@@ -22,6 +24,7 @@ export * from "./effects/lens-flare";
 export * from "./effects/overlay";
 export * from "./effects/tone-map";
 export * from "./encoding";
+export * from "./hdr";
 export {
   depthInput,
   finiteColor,

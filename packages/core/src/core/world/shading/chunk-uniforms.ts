@@ -106,6 +106,27 @@ export function createChunkUniforms() {
     sunlightIntensity: worldUniform(1),
     time: worldUniform(0),
     lightIntensityAdjustment: worldUniform(0.8),
+    /**
+     * 1 while the frame is drawn in HDR (`world.rendering.isHdrLight`):
+     * the light's response curve runs on past white instead of flattening
+     * at 1, so bright light keeps its value to the frame's one tone map. At
+     * 0, the response as before (capped near 1.03).
+     */
+    hdrLight: worldUniform(0),
+    /**
+     * Above 0 while the frame is HDR (`world.rendering.hdr.emissive.gain`):
+     * an emissive face shows its 8-bit colour (each channel capped at
+     * white) scaled past white by `1 + (level - 1) * gain`, so it keeps
+     * that colour and blooms. At 0, the texture times its level as before.
+     */
+    emissiveHdrGain: worldUniform(0),
+    /**
+     * The frame's `filmic` shoulder (knee, desaturation) while the frame is
+     * HDR: an emissive face's light is set so the shoulder's whitening
+     * leaves it at its own hue and saturation (`hdrEmissiveLight`). A
+     * desaturation of 0 (another curve, or an 8-bit frame): left as is.
+     */
+    emissiveHdrShoulder: worldUniform(new Vector2(0.7, 0)),
     atlasSize: worldUniform(16),
     showGreedyDebug: worldUniform(0),
     /**

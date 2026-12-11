@@ -26,6 +26,12 @@ export type PostQualityPreset = {
  * The frame's half of a quality setting (the world's half is the engine's
  * `WORLD_QUALITY_PRESETS`). `low` adds nothing: the chain as it was.
  *
+ * The lens flare and god rays are this table's. The HDR frame itself (the
+ * half-float buffers, the exposure, the tone map, the bloom and the grade)
+ * is the engine's `world.rendering.hdr` with its `HDR_QUALITY_PRESETS`,
+ * drawn by {@link HdrEffects}; `hdr` and `toneMap` here are for a chain
+ * built by hand without it.
+ *
  * @example
  * ```ts
  * const post = POST_QUALITY_PRESETS[quality];

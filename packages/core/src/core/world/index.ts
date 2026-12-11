@@ -374,6 +374,7 @@ import {
   isClockDriftBeyond,
 } from "./world-clock";
 import { WorldOptions, defaultWorldClientOptions } from "./world-options";
+import { WorldRendering } from "./world-rendering";
 
 export * from "./biome-tint";
 export * from "./block";
@@ -428,6 +429,8 @@ export * from "./water-waves";
 export * from "./fluid-waves";
 export * from "./block-light-transfer";
 export * from "./world-clock";
+export * from "./hdr";
+export * from "./world-rendering";
 export * from "./world-options";
 
 const warnedUnknownBlockIds = new Set<number>();
@@ -1695,6 +1698,8 @@ export class World<T = any> extends Scene implements NetIntercept {
     // pass: the renderer ends it, computes, and opens it again, and a pass
     // the size of the frame was stored and loaded back for nothing.
     this.gpuTerrainCulls.cullFor(renderer, camera);
+    // The chunk light's response follows the frame (`rendering.isHdrLight`).
+    this.rendering.syncWorld();
     if (!this.orderIndependent) {
       this.waterDepth.render(renderer, camera);
       renderer.setRenderTarget(target);
@@ -4859,6 +4864,38 @@ export class World<T = any> extends Scene implements NetIntercept {
     const chunk = this.getChunkByPosition(px, py, pz);
     if (chunk === undefined) return 0;
     return chunk.getSunlight(px, py, pz);
+  }
+
+  /**
+   * How this world's frame is brought to the screen: `rendering.hdr`
+   * (exposure, eye adaptation, tone map, bloom, colour grade), read every
+   * frame by the postprocessing package's `HdrEffects`. See `HdrSettings`.
+   *
+   * @example
+   * ```ts
+   * world.rendering.hdr.bloom.enabled = false;
+   * world.rendering.setHdr(VOXELIZE.HDR_QUALITY_PRESETS.low);
+   * ```
+   */
+  public rendering!: WorldRendering;
+
+  /**
+   * The daylight that reaches a point (0..1): its voxel's sunlight over the
+   * maximum, times the sun's strength now. 1 before the world is loaded or
+   * where its chunk is not, so an unknown eye reads as daylight.
+   */
+  daylightAt(position: { x: number; y: number; z: number }): number {
+    if (!this.isInitialized) return 1;
+    const x = Math.floor(position.x);
+    const y = Math.floor(position.y);
+    const z = Math.floor(position.z);
+    const chunk = this.getChunkByPosition(x, y, z);
+    if (chunk === undefined) return 1;
+    const sun = Math.min(
+      Math.max(this.chunkRenderer.uniforms.sunlightIntensity.value, 0),
+      1,
+    );
+    return (chunk.getSunlight(x, y, z) / this.options.maxLightLevel) * sun;
   }
 
   setSunlightAt(px: number, py: number, pz: number, level: number) {
@@ -10439,6 +10476,28 @@ export class World<T = any> extends Scene implements NetIntercept {
     // to each material with `fog` on).
     (this as unknown as { fogNode: unknown }).fogNode = worldFogNode(
       this.skyFogInputsOf(chunkUniforms),
+    );
+
+    // How the frame is exposed, tone mapped, bloomed and graded
+    // (`world.rendering.hdr`); its `enabled` switches the chunk light's
+    // response past white.
+    this.rendering = new WorldRendering(
+      {
+        dayFraction: () =>
+          this.time / Math.max(this.options.timePerDay ?? 1, 1e-6),
+        daylightAt: (position) => this.daylightAt(position),
+        setHdrLight: (isOn) => {
+          this.chunkRenderer.uniforms.hdrLight.value = isOn ? 1 : 0;
+        },
+        setEmissive: (gain, knee, desaturation) => {
+          const u = this.chunkRenderer.uniforms;
+          u.emissiveHdrGain.value = gain;
+          u.emissiveHdrShoulder.value.set(knee, desaturation);
+        },
+        submersion: () => this.waterOptics.submersion,
+        sunStrength: () => this.chunkRenderer.uniforms.sunlightIntensity.value,
+      },
+      this.options.hdr ?? {},
     );
 
     // One set of glow uniforms for the dome and every fogged surface.

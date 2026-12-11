@@ -580,9 +580,10 @@ export class LightShined {
           uniform.value.lerp(color, this.options.lerpFactor);
         }
         // Apply the brightness cap
-        uniform.value.r = Math.min(uniform.value.r, this.options.maxBrightness);
-        uniform.value.g = Math.min(uniform.value.g, this.options.maxBrightness);
-        uniform.value.b = Math.min(uniform.value.b, this.options.maxBrightness);
+        const cap = this.brightnessCap;
+        uniform.value.r = Math.min(uniform.value.r, cap);
+        uniform.value.g = Math.min(uniform.value.g, cap);
+        uniform.value.b = Math.min(uniform.value.b, cap);
       });
     }
     obj.userData.justChanged = false;
@@ -797,12 +798,26 @@ export class LightShined {
     floodRemainderArgs.windowFade = localLightSample.windowFade;
     lightSample.floodRemainder = blockLightFloodRemainder(floodRemainderArgs);
 
-    composeEntityLight(lightSample, tempColor);
+    composeEntityLight(lightSample, tempColor, {
+      isHdr: this.world.rendering?.isHdrLight === true,
+    });
+    const cap = this.brightnessCap;
     return tempColor.setRGB(
-      Math.min(tempColor.r, this.options.maxBrightness),
-      Math.min(tempColor.g, this.options.maxBrightness),
-      Math.min(tempColor.b, this.options.maxBrightness),
+      Math.min(tempColor.r, cap),
+      Math.min(tempColor.g, cap),
+      Math.min(tempColor.b, cap),
     );
+  }
+
+  /**
+   * `maxBrightness` on an 8-bit frame, where a multiplier past it only
+   * whitens a texture; none on an HDR frame (`world.rendering.isHdrLight`),
+   * where light past white is kept for the tone map as the terrain's is.
+   */
+  private get brightnessCap() {
+    return this.world.rendering?.isHdrLight === true
+      ? Infinity
+      : this.options.maxBrightness;
   }
 
   private computeShadowFactor(pos: Vector3): number {

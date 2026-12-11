@@ -8,11 +8,11 @@ import {
   EffectPass,
   FxaaEffect,
   GodRaysEffect,
+  HdrEffects,
   LensFlareEffect,
   POST_QUALITY_PRESETS,
   SceneOverlayEffect,
   ScenePass,
-  ToneMapEffect,
   type EffectInputs,
   type Vec4Node,
 } from "@voxelize/postprocessing";
@@ -66,6 +66,10 @@ const isFixtureShadowsOn =
 
 const world = new VOXELIZE.World({
   textureUnitDimension: 8,
+  // The frame's HDR stages by quality (exposure, eye adaptation, tone map,
+  // bloom, grade): `low` an 8-bit frame, `medium` and up linear HDR. Any
+  // field can be tuned live on `world.rendering.hdr` (see the keys below).
+  hdr: VOXELIZE.HDR_QUALITY_PRESETS[graphicsQuality],
   renderEffects: {
     ...VOXELIZE.WORLD_QUALITY_PRESETS[graphicsQuality],
     glass: isGlassOn,
@@ -1845,9 +1849,40 @@ class BlockOverlay extends Effect {
   }
 }
 
+// A grade of the example's own over the neutral default: a touch warmer and
+// richer by day, a golden hour warmer still, and moonlight-blue darks.
+world.rendering.hdr.grade = {
+  ...world.rendering.hdr.grade,
+  day: { saturation: 1.05, temperature: 0.05, contrast: 0.06 },
+  keys: [
+    { at: 0.25, grade: { temperature: -0.05 } },
+    { at: 0.5, grade: {} },
+    { at: 0.73, grade: { temperature: 0.18, saturation: 1.1 } },
+    { at: 0.88, grade: { temperature: -0.08 } },
+  ],
+  dark: { contrast: 0.2, pivot: 0.12, shadowAmount: 0.3, shadowTint: [0.8, 0.94, 1.24] },
+};
+// The HDR stages read `world.rendering.hdr` every frame.
+const hdr = new HdrEffects({ source: world.rendering, camera });
 const composer = new EffectComposer(
   renderer,
-  postQuality.hdr ? { frameBufferType: THREE.HalfFloatType } : {},
+  hdr.isHdr ? { frameBufferType: THREE.HalfFloatType } : {},
+);
+// B: the bloom on and off. E: the exposure pinned (no adaptation) or free.
+inputs.bind(
+  "KeyB",
+  () => {
+    world.rendering.hdr.bloom.enabled = !world.rendering.hdr.bloom.enabled;
+  },
+  "in-game",
+);
+inputs.bind(
+  "KeyE",
+  () => {
+    const adaptation = world.rendering.hdr.adaptation;
+    adaptation.enabled = !adaptation.enabled;
+  },
+  "in-game",
 );
 // The world draws its own frame: shadows already rendered, the scene pass,
 // then its blended layers accumulated against the scene's own depth.
@@ -1875,22 +1910,26 @@ const overlayEffect = new VOXELIZE.BlockOverlayEffect(world, camera);
 overlayEffect.addOverlay("water", new THREE.Color("#5F9DF7"), 0.001);
 // The arm draws over the finished frame with a depth buffer of its own.
 const armOverlay = new SceneOverlayEffect(armScene, armCamera);
-// The sun through the lens, fed from the sky each frame, and the tone map
-// for a half-float frame (both free while off).
+// The sun through the lens, fed from the sky each frame (free while off).
 const lensFlare = postQuality.lensFlare ? new LensFlareEffect(camera) : null;
 // Shafts of light before a low sun (high and up).
 const godRays = postQuality.godRays ? new GodRaysEffect(camera) : null;
-const toneMap = postQuality.toneMap
-  ? new ToneMapEffect({ operator: postQuality.toneMap })
-  : null;
+// In order: the meter and the bloom on the linear HDR frame, the lens's own
+// light, the tone map (none on an 8-bit frame), then the grade on what is
+// shown; the pass encodes sRGB once. `effectsWith` places ours: FXAA reads
+// its input, so it comes first, with the block overlay, in the scene; the
+// lens's light and the arm (exposed with the world it stands in) before the
+// tone map.
 composer.addPass(
   new EffectPass(
-    new FxaaEffect(),
-    new BlockOverlay(overlayEffect),
-    ...(godRays ? [godRays] : []),
-    ...(lensFlare ? [lensFlare] : []),
-    ...(toneMap ? [toneMap] : []),
-    armOverlay,
+    ...hdr.effectsWith({
+      scene: [new FxaaEffect(), new BlockOverlay(overlayEffect)],
+      lens: [
+        ...(godRays ? [godRays] : []),
+        ...(lensFlare ? [lensFlare] : []),
+        armOverlay,
+      ],
+    }),
   ),
 );
 composer.setSize(

@@ -75,7 +75,7 @@ import {
 } from "../water-optics";
 
 import {
-  acesFitNode,
+  acesFitHdrNode,
   analyticFilterTintNode,
   blockLightAdaptNode,
   blockLightCurveNode,
@@ -1768,11 +1768,13 @@ export class ChunkMaterial extends NodeMaterial {
     // Block-lit fragments keep their light's hue through the tone map,
     // rescaled to the per-channel fit's luminance and lifted to the lamp's
     // white point; daylight keeps the per-channel fit exactly.
+    // In an HDR frame (`hdrLight`) the response runs on past 1, so bright
+    // light keeps its value to the frame's tone map.
     const toneMapPeak = max(max(totalLight.x, totalLight.y), totalLight.z);
     const toneMapHue = totalLight.mul(
-      acesFitNode(toneMapPeak).div(max(toneMapPeak, 1e-4)),
+      acesFitHdrNode(toneMapPeak, c.hdrLight).div(max(toneMapPeak, 1e-4)),
     );
-    const fitted = acesFitNode(totalLight).toVar();
+    const fitted = acesFitHdrNode(totalLight, c.hdrLight).toVar();
     const hueMatched = toneMapHue.mul(
       luminance709(fitted).div(max(luminance709(toneMapHue), 1e-4)),
     );
@@ -1803,10 +1805,35 @@ export class ChunkMaterial extends NodeMaterial {
     totalLight.assign(max(totalLight, darknessFloor.mul(faceShade)));
 
     // An emissive face is its own light source: it bypasses the lighting
-    // model and renders the texture at its declared strength.
+    // model and renders the texture at its declared strength. On an HDR
+    // frame (`emissiveHdrGain` above 0) it shows the colour an 8-bit frame
+    // showed (each channel capped at white) scaled past white by its level,
+    // so it keeps that colour and blooms, set so the filmic shoulder's
+    // whitening leaves its hue and saturation (`hdrEmissiveLight` on the
+    // CPU).
     const lit = vec3(0).toVar("chunkLit");
     If(v.emissive.greaterThan(0), () => {
-      lit.assign(albedo.mul(v.emissive));
+      const emitted = albedo.mul(v.emissive);
+      const pastWhite = min(emitted, vec3(1)).mul(
+        max(v.emissive.sub(1), 0).mul(c.emissiveHdrGain).add(1),
+      );
+      const knee = clamp(c.emissiveHdrShoulder.x, 0, 0.95);
+      const peak = max(max(pastWhite.x, pastWhite.y), pastWhite.z);
+      const over = max(peak.sub(knee), 0).div(knee.oneMinus());
+      const shown = select(
+        peak.greaterThan(knee),
+        knee.add(knee.oneMinus().mul(over.div(over.add(1)))),
+        peak,
+      );
+      const white = float(1).sub(
+        float(1).div(
+          max(c.emissiveHdrShoulder.y, 0).mul(peak.sub(shown)).add(1),
+        ),
+      );
+      const kept = max(pastWhite.sub(vec3(white.mul(peak))), vec3(0)).div(
+        max(white.oneMinus(), 1e-4),
+      );
+      lit.assign(select(c.emissiveHdrGain.greaterThan(0), kept, emitted));
     }).Else(() => {
       lit.assign(
         hooks?.lit

@@ -219,6 +219,27 @@ export function analyticFilterTint(
 export const acesFit = (x: number) =>
   (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14);
 
+/** `acesFit(1)`: where the HDR response leaves the fit. */
+export const ACES_FIT_AT_ONE = 2.54 / 3.16;
+
+/** The fit's slope at 1: the HDR response's slope past it. */
+export const ACES_FIT_SLOPE_AT_ONE = (5.05 * 3.16 - 2.54 * 5.45) / (3.16 * 3.16);
+
+/**
+ * The light's response in an HDR frame (`world.rendering.isHdrLight`):
+ * the ACES fit up to 1, then on along its tangent there (continuous in
+ * value and slope), so light past white keeps growing for the frame's one
+ * tone map instead of flattening near 1.03. Below 1 it is the fit exactly,
+ * so a day's diffuse light looks as it did. `acesFitHdrNode` is the
+ * shader's twin.
+ */
+export const acesFitHdr = (x: number) =>
+  x > 1 ? ACES_FIT_AT_ONE + ACES_FIT_SLOPE_AT_ONE * (x - 1) : acesFit(x);
+
+/** The chunk light's response: `acesFitHdr` in an HDR frame, else `acesFit`. */
+export const lightResponse = (x: number, isHdr: boolean) =>
+  isHdr ? acesFitHdr(x) : acesFit(x);
+
 /**
  * Warm tint for flood light; saturated emitters keep their own hue. Gold
  * rather than orange: under (1.05, 0.92, 0.75) on top of a torch's own
@@ -281,13 +302,16 @@ export function blockLightToneMap(
   b: number,
   torchDominance: number,
   out: [number, number, number],
+  /** An HDR frame's response (`lightResponse`): past 1 the light keeps growing. */
+  isHdr = false,
 ): [number, number, number] {
+  const fit = isHdr ? acesFitHdr : acesFit;
   const peak = Math.max(r, g, b);
-  const scale = acesFit(peak) / Math.max(peak, 1e-4);
+  const scale = fit(peak) / Math.max(peak, 1e-4);
   const t = clamp01(torchDominance);
-  const cr = acesFit(r),
-    cg = acesFit(g),
-    cb = acesFit(b);
+  const cr = fit(r),
+    cg = fit(g),
+    cb = fit(b);
   // Hue from the peak mapping, luminance from the per-channel fit.
   const hueLuma = (0.2126 * r + 0.7152 * g + 0.0722 * b) * scale;
   const channelLuma = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
