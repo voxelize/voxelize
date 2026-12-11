@@ -1,0 +1,9 @@
+{
+  "perFrame": {
+    "matrixOps": 1982,
+    "lightWrites": 148.1,
+    "traversals": 81.1,
+    "layerVisits": 160,
+    "shadowVisits": 9264
+  }
+}
