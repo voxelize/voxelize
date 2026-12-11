@@ -40,3 +40,13 @@ a major collection ends in a pause of 10 ms or more that no code can split, and 
 - clearing and refilling a `Map` or `Set` that has lived a while. `clear()` and growth give it new tables in the old generation every time. stamp entries with a pass counter, or keep an array (`length = 0` and `push` cost nothing there).
 - replacing a long-lived value with an equal copy. an entity's decoded metadata, a cached list, a config object: keep the one already held when the new one says the same thing, and the copy dies young.
 
+
+## the frame walks only what it draws
+
+three walks every object in `updateMatrixWorld` and in every render pass's list, hidden ones included in the matrix walk, and a scene a player has flown through is mostly things parked out of sight (the furniture of chunks left behind, roster meshes waiting for their first instance). per-frame cost must scale with what is shown and what changed, not with what has ever been loaded:
+
+- a container that parks things by hiding them walks with `updateShownMatrixWorld` (`packages/core/src/utils/shown-matrix-walk.ts`): hidden subtrees are passed over and brought up to date the frame they are shown. a container whose contents never move is a `StaticGroup`, re-walked only when `markMatrixDirty` is called.
+- an extra pass over the scene (the coloured-light layer's caster passes) walks only the objects it draws, collected once per redraw, never the whole world to turn most of it away.
+- per-object upkeep (`LightShined`) rests what has settled and skips what is hidden, and wakes on a change, not on the frame.
+
+`packages/core/src/core/world/frame-work-census.test.ts` holds this to a budget: a dense synthetic world flown frame after frame, its matrix updates, light writes and pass walks counted per frame against `frame-work-census.json`. it runs on any machine, GPU or not. a change that makes a frame do more work there fails it; re-pin with `VOXELIZE_FRAME_CENSUS_UPDATE=1` only when the extra work is meant, and say why in the commit. `VOXELIZE_FRAME_BENCH=<file>` times the same passes (median of runs) for an A/B against the code before a change.
