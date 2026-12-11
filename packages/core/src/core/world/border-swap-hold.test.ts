@@ -59,7 +59,11 @@ describe("BorderSwapHold", () => {
  * (`markChunkAndNeighborsForMeshing`), and every worker takes the nearest
  * dirty section as soon as its last job lands (`processDirtyChunks`). The
  * `batched` dispatch is the one before it: a batch of one job per worker,
- * awaited whole, the next starting two frames later. Time is in frames.
+ * awaited whole, the next starting two frames later. Time is in frames, and
+ * the pipeline is given that clock (`FRAME_MS` a frame): left to read the
+ * wall clock, its rebuild cooldown would count real milliseconds against a
+ * run that covers minutes of frames in a few, and which rebuilds waited,
+ * and whether the last of them ever started, would turn on the machine.
  *
  * A border gap is a re-mesh swapped in (the wall it drew against a missing
  * chunk comes down) while the chunk whose arrival asked for it still has a
@@ -71,6 +75,9 @@ type Policy = "before" | "held";
 
 /** `refill` is the World's dispatch now; `batched` the one before it. */
 type Dispatch = "refill" | "batched";
+
+/** A frame of the scenarios, which count arrivals at sixty frames a second. */
+const FRAME_MS = 1000 / 60;
 
 type Scenario = {
   radius: number;
@@ -236,12 +243,18 @@ function stream(
           : 0
         : scenario.workers - batch.length;
     if (free > 0) {
-      for (const key of pipeline.nearestDirtyKeys([0, 0], free)) {
+      const nowMs = frame * FRAME_MS;
+      for (const key of pipeline.nearestDirtyKeys(
+        [0, 0],
+        free,
+        undefined,
+        nowMs,
+      )) {
         const covers = causes.get(key) ?? new Set<string>();
         causes.delete(key);
         batch.push({
           key,
-          generation: pipeline.startJob(key),
+          generation: pipeline.startJob(key, nowMs),
           doneAt: frame + between(scenario.jobFrames),
           covers,
         });
