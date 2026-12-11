@@ -1676,9 +1676,7 @@ export class World<T = any> extends Scene implements NetIntercept {
    */
   renderFrame(renderer: Renderer, camera: Camera, target: RenderTarget | null) {
     // The mean texels smooth surfaces draw, once per texture write.
-    if (this.meanTexelGeneration !== this.blockTextureGeneration) {
-      this.refreshMeanTexels();
-    }
+    if (this.areMeanTexelsStale()) this.refreshMeanTexels();
     // The GPU terrain's culls for this view, before any pass opens. A cull
     // asked for by the first bucket to draw runs in the middle of that
     // pass: the renderer ends it, computes, and opens it again, and a pass
@@ -2198,6 +2196,29 @@ export class World<T = any> extends Scene implements NetIntercept {
   private meanTexelGeneration = -1;
 
   /**
+   * Set while a face the mean texels read was still unpainted: the atlas,
+   * and how many of its slots were painted at that read. The read is taken
+   * again when that count moves (a slot's first paint; an animation's
+   * keyframe paints one without a texture write), and never frame after
+   * frame: a slot that stays unpainted (art that failed to load, a block the
+   * server knows and this client has no art for) would otherwise have every
+   * see-through block's texels read back from the atlas in every frame.
+   */
+  private meanTexelsAwaitingPaint: {
+    atlas: AtlasTexture;
+    painted: number;
+  } | null = null;
+
+  /** Whether the mean texels are due a read (see {@link refreshMeanTexels}). */
+  private areMeanTexelsStale(): boolean {
+    if (this.meanTexelGeneration !== this.blockTextureGeneration) return true;
+    const awaiting = this.meanTexelsAwaitingPaint;
+    return (
+      awaiting !== null && awaiting.atlas.paintedRangeCount !== awaiting.painted
+    );
+  }
+
+  /**
    * Writes the mean texel (`ChunkMaterial.meanTexel`) of every surface that
    * draws one: a smooth glass pane (`GlassOptics.smooth`, while `glass` is
    * on) and the water (while `smoothWater` is on), read from their atlas
@@ -2205,6 +2226,7 @@ export class World<T = any> extends Scene implements NetIntercept {
    */
   private refreshMeanTexels() {
     this.meanTexelGeneration = this.blockTextureGeneration;
+    this.meanTexelsAwaitingPaint = null;
     const { glass, smoothWater, translucentShadows } = this.renderEffectsState;
     if (!glass && !smoothWater && !translucentShadows) return;
     const atlas = this.chunkRenderer.materials.get(SHARED_OPAQUE_MATERIAL_KEY)
@@ -2266,10 +2288,15 @@ export class World<T = any> extends Scene implements NetIntercept {
           }
         }
       }
-      // Unpainted yet: the next texture write reads it again. (A block whose
-      // faces all own their textures has no atlas texels to read: it keeps
-      // its defaults instead of being read again every frame.)
-      if (isUnpainted) this.meanTexelGeneration = -1;
+      // Unpainted yet: the slot's first paint reads it again, not the next
+      // frame. (A block whose faces all own their textures has no atlas
+      // texels to read: it keeps its defaults.)
+      if (isUnpainted) {
+        this.meanTexelsAwaitingPaint = {
+          atlas,
+          painted: atlas.paintedRangeCount,
+        };
+      }
       if (faces > 0) {
         material.meanTexel.set(
           sum[0] / faces,
