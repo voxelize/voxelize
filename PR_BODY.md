@@ -45,12 +45,56 @@ for its own PR:
 - vitest on every touched file: free-ranges, gpu-terrain-bucket,
   csm-renderer, render-effects-world, light-shined, instanced-entity-roster,
   shown-matrix-walk: 7 files, 130 tests, all pass.
+- `frame-work-census.test.ts` (new): passes on this branch; run against
+  main's engine (39ddb4b53) it fails on all four counts it guards.
 - `@voxelize/core` build incl. `tsc --emitDeclarationOnly`: 0 errors.
-- eslint/prettier on touched files: no new findings vs base 39ddb4b53.
+- eslint/prettier on touched files: no new findings vs base 39ddb4b53;
+  engine boundary check clean.
 
-## Measurements
+## Measurements: deterministic A/B (CPU side, same scene, main vs this branch)
 
-Pending: a fixed scripted flight through the consumer's dense terrain world
-(rig numbers, before/after), the
-attribution of the 10 Dec step, and a perf guard. This section is updated as
-they land.
+`packages/core/src/core/world/frame-work-census.test.ts` builds one dense
+synthetic world (a 450-chunk disc; 500 pieces of furniture, 85% of them
+hidden because their chunks were left behind; 60 walking creatures; a
+warmed instanced roster of 150 mostly empty pools; 40 see-through panes)
+and flies it frame after frame through the loop's CPU-side passes: the
+world-matrix walk, the LightShined pass, and the shadow cascades with the
+coloured-light layer, through a renderer stub that walks a scene the way
+three's render lists do. `VOXELIZE_FRAME_BENCH=<file>` times each pass.
+
+Same file run against 39ddb4b53 and this branch, alternating, 3 rounds x 5
+runs x 120 frames, median ms per frame (node on the agent host; the ratios
+are the claim, not the absolute numbers):
+
+| Pass | main | this branch | change |
+|---|---|---|---|
+| World-matrix walk | 0.174 ms | 0.120 ms | -31% |
+| LightShined pass | 0.367 ms | 0.072 ms | -80% |
+| Shadow cascades + coloured-light layer | 0.705 ms | 0.357 ms | -49% |
+| **total** | **1.244 ms** | **0.557 ms** | **-55%** |
+
+Counted work per frame: matrix updates 2,762 -> 1,982; light writes 3,500
+-> 148; light traversals 3,780 -> 81; objects the coloured-light passes walk
+18,528 -> 160 (the shadow passes' own walks unchanged at 9,264).
+
+The consumer's own A/B (its block-entity upkeep on `updateShownMatrixWorld`
+and `StaticGroup`, music synthesis in a worker) is in its PR: block-entity
+upkeep 0.73 -> 0.06 ms a frame; a 12-pitch music cue's start held the main
+thread 373-391 ms (longest stall 70 ms) before, 0-3 ms after.
+
+Reported by Ian's local session on his Mac (not re-measured here):
+coloured-light pass 1.5 -> 0.85 ms; streaming garbage 147 -> 130 MB/s.
+
+A scripted in-world flight on a shared GPU pod was tried and dropped as a
+measure: loop time there is dominated by the headless GPU process's
+back-pressure (`writeBuffer`/`writeTexture`), +-30% run to run, too noisy to
+resolve a 1-2 ms change.
+
+## Perf guard
+
+`frame-work-census.test.ts` holds the dense world's per-frame counts to
+`frame-work-census.json` (fails past +15%; `VOXELIZE_FRAME_CENSUS_UPDATE=1`
+re-pins, with the reason in the commit). It needs no GPU and no clock, so it
+runs wherever the engine's vitest suite runs (this repo's CI, and the
+consumer's voxelize gate). The frame-budget rule gains a section on walking
+only what is drawn.
