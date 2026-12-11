@@ -175,6 +175,16 @@ export class AtlasTexture extends CanvasTexture {
     return this.paintedRangeKeys.has(AtlasTexture.rangeKey(range));
   }
 
+  /**
+   * How many ranges have been drawn into since the atlas was built. It moves
+   * when a slot gets its first paint, by whichever path (a drawn image, an
+   * animation's keyframe): what a reader waiting on an unpainted slot
+   * watches, in place of asking again every frame.
+   */
+  get paintedRangeCount() {
+    return this.paintedRangeKeys.size;
+  }
+
   /** Whether `range` wears a fallback fill instead of its own texture. */
   isRangeFallback(range: UV) {
     return this.fallbackRangeKeys.has(AtlasTexture.rangeKey(range));
