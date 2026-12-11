@@ -138,7 +138,7 @@ world.rendering.hdr.bloom = {
   enabled: true,
   threshold: 1,   // exposed light: 1 is display white
   knee: 0.5,      // the soft ramp over the threshold
-  strength: 0.3,  // the share of the light above the threshold the lens spreads
+  strength: 0.5,  // the share of the light above the threshold the lens spreads
   radius: 0.5,    // how wide, 0..1
   levels: 6,      // mip levels (read when built)
 };

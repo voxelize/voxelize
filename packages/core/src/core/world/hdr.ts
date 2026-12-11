@@ -327,8 +327,9 @@ export type HdrBloomSettings = {
    * The share of the light above the threshold that the lens spreads,
    * 0..1: the spread light is taken from the source, so the frame's energy
    * is kept and nothing turns milky. On an 8-bit frame, the glow's strength
-   * laid over the frame (screen; the Low preset keeps 0.15). Default 0.3:
-   * a lantern by day shows a soft halo, the sky and lit surfaces none.
+   * laid over the frame (screen; the Low preset keeps 0.15). Default 0.5:
+   * a lantern by day shows the soft halo an 8-bit frame's screened bloom
+   * gave it, the sky and lit surfaces none (they are under white).
    */
   strength: number;
   /**
@@ -439,7 +440,7 @@ export const DEFAULT_HDR_SETTINGS: Readonly<HdrSettings> = Object.freeze({
     enabled: true,
     threshold: 1,
     knee: 0.5,
-    strength: 0.3,
+    strength: 0.5,
     radius: 0.5,
     levels: 6,
   }),
