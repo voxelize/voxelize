@@ -207,6 +207,147 @@ describe("GpuTerrainBucket", () => {
     }
   });
 
+  it("gives a section the room sections of other sizes left, before its end moves on", () => {
+    const bucket = make();
+    const state = bucket as unknown as Internals;
+    // Four small sections side by side (a slot of 256 each), one that stays.
+    for (let i = 0; i < 4; i++) {
+      bucket.setSectionGeometry(`small${i}`, section(200), i * 16, 0, 0);
+    }
+    bucket.setSectionGeometry("keeper", section(200), 80, 0, 0);
+    const end = bucket.stats.vertices;
+    expect(end).toBe(5 * 256);
+    for (let i = 0; i < 4; i++) bucket.clearSection(`small${i}`);
+
+    // No slot of its size (1024) was ever freed: the four hold it together.
+    bucket.setSectionGeometry("large", section(900), 0, 16, 0);
+    expect(bucket.stats.vertices).toBe(end);
+    const large = state.slots.get("large")!;
+    expect(large.vertexStart).toBe(0);
+    expect(large.indexStart).toBe(0);
+    expect(state.sectionIds.array[0]).toBe(large.id);
+    expect(state.sectionIds.array[899]).toBe(large.id);
+    expect(state.sourceIndex.array[large.indexStart + 6]).toBe(4);
+    // What stayed is as it was.
+    const keeper = state.slots.get("keeper")!;
+    expect(keeper.id).not.toBe(large.id);
+    expect(state.sectionIds.array[keeper.vertexStart]).toBe(keeper.id);
+    expect(state.sourceIndex.array[keeper.indexStart]).toBe(keeper.vertexStart);
+  });
+
+  it("carves a small section out of a larger one's room, its indices as far along as its vertices", () => {
+    const bucket = make();
+    const state = bucket as unknown as Internals;
+    bucket.setSectionGeometry("large", section(900), 0, 0, 0);
+    bucket.setSectionGeometry("keeper", section(200), 16, 0, 0);
+    const end = bucket.stats.vertices;
+    bucket.clearSection("large");
+
+    bucket.setSectionGeometry("a", section(200), 0, 16, 0);
+    bucket.setSectionGeometry("b", section(460), 0, 32, 0);
+    expect(bucket.stats.vertices).toBe(end);
+    const a = state.slots.get("a")!;
+    const b = state.slots.get("b")!;
+    expect([a.vertexStart, b.vertexStart]).toEqual([0, 256]);
+    for (const slot of [a, b]) {
+      expect(slot.indexStart).toBe(slot.vertexStart * 1.5);
+      expect(state.sectionIds.array[slot.vertexStart]).toBe(slot.id);
+      expect(state.sourceIndex.array[slot.indexStart]).toBe(slot.vertexStart);
+      const flagAt = slot.id * 4;
+      expect(state.flags.array[flagAt]).toBe(slot.indexStart);
+    }
+    expect(a.id).not.toBe(b.id);
+  });
+
+  it("pulls its end back over the room sections at its end leave", () => {
+    const bucket = make();
+    const state = bucket as unknown as Internals;
+    for (const key of ["a", "b", "c"]) {
+      bucket.setSectionGeometry(key, section(200), 0, 0, 0);
+    }
+    expect(bucket.stats.vertices).toBe(768);
+    bucket.clearSection("c");
+    expect(bucket.stats.vertices).toBe(512);
+    // Freed in the middle: the end stays, the room waits for a section.
+    bucket.clearSection("a");
+    expect(bucket.stats.vertices).toBe(512);
+    bucket.clearSection("b");
+    expect(bucket.stats.vertices).toBe(0);
+    bucket.setSectionGeometry("d", section(460), 0, 0, 0);
+    expect(state.slots.get("d")!.vertexStart).toBe(0);
+    expect(bucket.stats.vertices).toBe(512);
+  });
+
+  it("gives back the end of a slot whose section came back much smaller, the section staying put", () => {
+    const bucket = make();
+    const state = bucket as unknown as Internals;
+    bucket.setSectionGeometry("edge", section(900), 0, 0, 0);
+    bucket.setSectionGeometry("keeper", section(200), 16, 0, 0);
+    const before = { ...state.slots.get("edge")! };
+    expect(bucket.stats.vertices).toBe(1024 + 256);
+
+    // A little smaller: the slot is kept whole.
+    bucket.setSectionGeometry("edge", section(800), 0, 0, 0);
+    bucket.setSectionGeometry("probe", section(200), 32, 0, 0);
+    expect(state.slots.get("probe")!.vertexStart).toBe(1024 + 256);
+    bucket.clearSection("probe");
+
+    // Less than half: it keeps a slot of 512 where it was, same id.
+    bucket.setSectionGeometry("edge", section(400), 0, 0, 0);
+    const edge = state.slots.get("edge")!;
+    expect(edge.id).toBe(before.id);
+    expect(edge.vertexStart).toBe(before.vertexStart);
+    expect(edge.indexStart).toBe(before.indexStart);
+    expect(state.sourceIndex.array[edge.indexStart + 6]).toBe(4);
+    // What it gave back holds the next sections, before the end moves on.
+    bucket.setSectionGeometry("a", section(200), 32, 0, 0);
+    bucket.setSectionGeometry("b", section(200), 48, 0, 0);
+    expect(state.slots.get("a")!.vertexStart).toBe(512);
+    expect(state.slots.get("b")!.vertexStart).toBe(768);
+    expect(bucket.stats.vertices).toBe(1024 + 256);
+    // And it moves when it outgrows what it kept.
+    bucket.setSectionGeometry("edge", section(900), 0, 0, 0);
+    expect(state.slots.get("edge")!.vertexStart).toBe(1024 + 256);
+  });
+
+  it("pulls its end back when the section at its end shrinks", () => {
+    const bucket = make();
+    bucket.setSectionGeometry("a", section(200), 0, 0, 0);
+    bucket.setSectionGeometry("last", section(900), 16, 0, 0);
+    expect(bucket.stats.vertices).toBe(256 + 1024);
+    bucket.setSectionGeometry("last", section(200), 16, 0, 0);
+    expect(bucket.stats.vertices).toBe(256 + 256);
+  });
+
+  it("holds its size over a journey whose sections change size", () => {
+    const bucket = make();
+    const capacity = bucket.stats.vertexCapacity;
+    const live: string[] = [];
+    let next = 0;
+    // A window of sixteen sections, the oldest leaving as a new one comes:
+    // small ones, then twice their size, then small again.
+    const travel = (vertices: number, steps: number) => {
+      for (let step = 0; step < steps; step++) {
+        if (live.length === 16) bucket.clearSection(live.shift()!);
+        const key = `s${next++}`;
+        bucket.setSectionGeometry(key, section(vertices), next * 16, 0, 0);
+        live.push(key);
+      }
+    };
+    travel(200, 16);
+    expect(bucket.stats.vertices).toBe(16 * 256);
+    travel(460, 64);
+    // Sixteen slots of 512, and no more than the room they need.
+    expect(bucket.stats.vertices).toBeLessThanOrEqual(16 * 512 + 512);
+    travel(200, 64);
+    expect(bucket.stats.vertices).toBeLessThanOrEqual(16 * 256 + 512);
+    travel(460, 64);
+    travel(200, 64);
+    expect(bucket.stats.vertices).toBeLessThanOrEqual(16 * 256 + 512);
+    expect(bucket.stats.vertexCapacity).toBe(capacity);
+    expect(bucket.stats.sections).toBe(16);
+  });
+
   it("grows into a size made and compiled ahead, keeping its sections", async () => {
     const bucket = new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
       vertexCapacity: 1024,
