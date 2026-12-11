@@ -909,6 +909,85 @@ describe("CSMRenderer translucent caster layer", () => {
     expect(draws).toEqual([]);
   });
 
+  /** The scene's top-level names at each render into the translucent layer. */
+  const walksOfLayer = (renderer: WebGPURenderer) => {
+    const walked: string[][] = [];
+    const render = renderer.render.bind(renderer);
+    renderer.render = ((scene: Scene, camera: PerspectiveCamera) => {
+      if (renderer.getRenderTarget()?.texture.name === "csm-translucent") {
+        walked.push(scene.children.map((child) => child.name));
+      }
+      return render(scene, camera);
+    }) as typeof renderer.render;
+    return walked;
+  };
+
+  it("walks only its casters in each pass of the layer, and hands the scene back whole", () => {
+    const csm = new CSMRenderer();
+    const scene = new Scene();
+    const glass = pane("glass");
+    // A caster under a caster: the pass reaches it from its parent.
+    const nested = pane("nested-glass");
+    glass.add(nested);
+    const hidden = pane("hidden-glass");
+    hidden.visible = false;
+    const group = new Group();
+    group.name = "group";
+    group.add(glass, pane("stone-a"));
+    scene.add(group, pane("stone-b"), hidden);
+    const children = [...scene.children];
+    const transmittance = new MeshBasicNodeMaterial();
+    transmittance.name = "transmittance";
+    const lattice = new MeshBasicNodeMaterial();
+    lattice.name = "lattice";
+    const isGlass = (object: Object3D) => object.name.endsWith("glass");
+    csm.setTranslucentCasters({
+      materialFor: (object) => (isGlass(object) ? transmittance : null),
+      latticeMaterialFor: (object) => (isGlass(object) ? lattice : null),
+    });
+    const { draws, renderer } = makeLayerRenderer();
+    const walked = walksOfLayer(renderer);
+    const camera = makeCamera(new Vector3(0, 40, 0), new Vector3(10, 40, 0));
+    csm.update(camera, SUN, camera.position);
+    csm.render(renderer, scene);
+
+    // Two near cascades, a light half and a lattice half each: four passes,
+    // none of them over the stone, the group or the hidden pane.
+    expect(walked).toEqual([["glass"], ["glass"], ["glass"], ["glass"]]);
+    expect(scene.children).toEqual(children);
+    const layer = draws.filter((d) => d.target === "csm-translucent");
+    expect(layer.map((d) => `${d.object}:${d.material}`)).toEqual([
+      "glass:transmittance",
+      "nested-glass:transmittance",
+      "glass:transmittance",
+      "nested-glass:transmittance",
+      "glass:lattice",
+      "nested-glass:lattice",
+      "glass:lattice",
+      "nested-glass:lattice",
+    ]);
+  });
+
+  it("clears the layer in one pass when nothing see-through is in the scene", () => {
+    const csm = new CSMRenderer();
+    const scene = new Scene();
+    scene.add(pane("stone-a"), pane("stone-b"));
+    const children = [...scene.children];
+    csm.setTranslucentCasters({
+      materialFor: () => null,
+      latticeMaterialFor: () => null,
+    });
+    const { draws, renderer } = makeLayerRenderer();
+    const walked = walksOfLayer(renderer);
+    const camera = makeCamera(new Vector3(0, 40, 0), new Vector3(10, 40, 0));
+    csm.update(camera, SUN, camera.position);
+    csm.render(renderer, scene);
+
+    expect(walked).toEqual([[]]);
+    expect(scene.children).toEqual(children);
+    expect(draws.filter((d) => d.target === "csm-translucent")).toEqual([]);
+  });
+
   it("draws the lattice half after the light half, each near cascade into its own region, the frame handed over first", () => {
     const csm = new CSMRenderer({ shadowMapSize: 1024, farShadowMapSize: 1024 });
     const scene = new Scene();
