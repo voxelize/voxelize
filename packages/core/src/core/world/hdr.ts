@@ -555,19 +555,33 @@ export function applyHdrSettings(
  * frame: each channel capped at white, as an 8-bit frame showed it, then
  * scaled past white by `1 + (level - 1) * gain` (`gain` never below 0), so
  * the face keeps that colour and blooms; a level-1 face shows as on an
- * 8-bit frame. The chunk shader's emissive path is its GPU twin.
+ * 8-bit frame. With the frame's `filmic` shoulder (`knee`, `desaturation`)
+ * the light is also set so the shoulder's whitening, meant for the sun and
+ * glints far past white, leaves it at its own hue and saturation (as the
+ * 8-bit frame showed it): `(light - w * peak) / (1 - w)`, `w` the whitening
+ * at its peak, each channel never below 0. The eye is taken as settled
+ * near no exposure (by day); in the dark it opens and the face whitens a
+ * little. The chunk shader's emissive path is its GPU twin.
  */
 export function hdrEmissiveLight(
   light: readonly [number, number, number],
   level: number,
   gain: number,
+  shoulder: { knee: number; desaturation: number } | null = null,
 ): HdrRgb {
   const boost = 1 + Math.max(level - 1, 0) * Math.max(gain, 0);
-  return [
+  const lit: HdrRgb = [
     Math.min(Math.max(light[0], 0), 1) * boost,
     Math.min(Math.max(light[1], 0), 1) * boost,
     Math.min(Math.max(light[2], 0), 1) * boost,
   ];
+  if (!shoulder || !(shoulder.desaturation > 0)) return lit;
+  const peak = Math.max(lit[0], lit[1], lit[2]);
+  const shown = filmicShoulder(peak, shoulder.knee);
+  const white = 1 - 1 / (shoulder.desaturation * (peak - shown) + 1);
+  if (!(white > 0)) return lit;
+  const undo = (v: number) => Math.max(v - white * peak, 0) / (1 - white);
+  return [undo(lit[0]), undo(lit[1]), undo(lit[2])];
 }
 
 /** `partial` over `base`: a whole grade. */

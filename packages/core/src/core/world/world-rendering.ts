@@ -28,10 +28,13 @@ export type WorldRenderingHost = {
   setHdrLight(isOn: boolean): void;
   /**
    * How emissive faces shine past white: `hdr.emissive.gain` while the
-   * frame is HDR ({@link hdrEmissiveLight}), 0 on an 8-bit frame (the
-   * texture times its level, as before). Absent: never touched.
+   * frame is HDR, 0 on an 8-bit frame (the texture times its level, as
+   * before), and the frame's `filmic` shoulder (knee, desaturation; a
+   * desaturation of 0 for any other curve) whose whitening the face's light
+   * is set to leave alone ({@link hdrEmissiveLight}). Absent: never
+   * touched.
    */
-  setEmissiveGain?(gain: number): void;
+  setEmissive?(gain: number, knee: number, desaturation: number): void;
   /** How far the eye is under water now, 0..1 (absent: never). */
   submersion?(): number;
   /** The sun's strength now, 0..1 (absent: full day). */
@@ -85,7 +88,9 @@ export class WorldRendering {
   private darkness: number | null = null;
   private isResetPending = false;
   private appliedHdrLight: boolean | null = null;
-  private appliedEmissiveGain: number | null = null;
+  private appliedGain: number | null = null;
+  private appliedKnee: number | null = null;
+  private appliedWhitening: number | null = null;
   private boundFrame: { isHdr: boolean; owner: object | undefined } | null =
     null;
   private hasWarnedRebuild = false;
@@ -169,10 +174,20 @@ export class WorldRendering {
         `[WorldRendering] hdr.enabled is ${this.hdr.enabled} but the frame's effects were built ${this.boundFrame.isHdr ? "HDR" : "8-bit"}: it applies when they are built again (a new HdrEffects and composer)`,
       );
     }
-    const gain = isOn ? Math.max(this.hdr.emissive.gain, 0) : 0;
-    if (this.host.setEmissiveGain && gain !== this.appliedEmissiveGain) {
-      this.appliedEmissiveGain = gain;
-      this.host.setEmissiveGain(gain);
+    if (this.host.setEmissive) {
+      const gain = isOn ? Math.max(this.hdr.emissive.gain, 0) : 0;
+      const { operator, knee, desaturation } = this.hdr.tonemap;
+      const whitening = isOn && operator === "filmic" ? desaturation : 0;
+      if (
+        gain !== this.appliedGain ||
+        knee !== this.appliedKnee ||
+        whitening !== this.appliedWhitening
+      ) {
+        this.appliedGain = gain;
+        this.appliedKnee = knee;
+        this.appliedWhitening = whitening;
+        this.host.setEmissive(gain, knee, whitening);
+      }
     }
     if (this.appliedHdrLight === isOn) return;
     this.appliedHdrLight = isOn;

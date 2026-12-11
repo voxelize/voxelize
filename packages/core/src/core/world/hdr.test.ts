@@ -287,39 +287,56 @@ describe("the grade by the hour and the eye", () => {
 });
 
 describe("emissive faces on an HDR frame", () => {
-  // A lamp's amber panel texel (linear) at the lit level 1.75.
-  const amber: [number, number, number] = [1.0, 0.75, 0.14];
-  const lamp = amber.map((v) => v * 1.75) as [number, number, number];
+  // The lantern's panel texel (linear), measured off the 8-bit frame: red
+  // past white at the lit level, green and blue under it.
+  const panel: [number, number, number] = [0.9, 0.489, 0.082];
+  const lamp = panel.map((v) => v * 1.75) as [number, number, number];
+  const shoulder = { knee: 0.7, desaturation: 0.15 };
+  const hsv = ([r, g, b]: readonly number[]) => {
+    const toDisplay = (v: number) =>
+      v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055;
+    const [R, G, B] = [r, g, b].map((v) => toDisplay(Math.min(v, 1)));
+    const max = Math.max(R, G, B);
+    const min = Math.min(R, G, B);
+    return { saturation: (max - min) / max, hue: (60 * (G - B)) / (max - min) };
+  };
+  // The 8-bit frame: each channel capped at white.
+  const eightBit = hsv(lamp.map((v) => Math.min(v, 1)));
 
-  it("shows the 8-bit colour (each channel capped at white) scaled past white by its level", () => {
+  it("carries the 8-bit colour (each channel capped at white) past white by its level", () => {
     const [r, g, b] = hdrEmissiveLight(lamp, 1.75, 1.5);
-    // The 8-bit frame showed (1, 1, 0.245): lemon, not amber. The HDR face
-    // keeps exactly that colour, 2.125 times past white.
     expect(r).toBeCloseTo(2.125, 6);
-    expect(g).toBeCloseTo(2.125, 6);
-    expect(b).toBeCloseTo(0.245 * 2.125, 6);
-    // Bright enough for a bloom that takes only light past white.
-    expect(0.2126 * r + 0.7152 * g + 0.0722 * b).toBeGreaterThan(1.9);
+    expect(g).toBeCloseTo(0.489 * 1.75 * 2.125, 6);
+    expect(b).toBeCloseTo(0.082 * 1.75 * 2.125, 6);
+    // Past white for a bloom that takes only light past white.
+    expect(0.2126 * r + 0.7152 * g + 0.0722 * b).toBeGreaterThan(1.5);
   });
 
-  it("keeps its colour through the filmic curve instead of whitening to cream", () => {
-    const shown = filmicToneMap(hdrEmissiveLight(lamp, 1.75, 1.5), 0.7, 0.15);
-    // Red and green stay level (lemon), blue far below them.
-    expect(shown[1] / shown[0]).toBeCloseTo(1, 6);
-    expect(shown[2] / shown[0]).toBeLessThan(0.45);
-    // The raw light boosted alone whitens: its blue climbs toward its red.
-    const boosted = filmicToneMap(
-      lamp.map((v) => v * 2.125) as [number, number, number],
-      0.7,
-      0.15,
+  it("keeps the 8-bit hue and saturation through the filmic curve, where whitening paled it", () => {
+    const kept = hsv(
+      filmicToneMap(hdrEmissiveLight(lamp, 1.75, 1.5, shoulder), 0.7, 0.15),
     );
-    expect(boosted[2] / boosted[0]).toBeGreaterThan(shown[2] / shown[0]);
+    expect(Math.abs(kept.saturation - eightBit.saturation)).toBeLessThan(0.03);
+    expect(Math.abs(kept.hue - eightBit.hue)).toBeLessThan(2);
+    // Without the shoulder taken into account the curve's whitening pales
+    // and yellows it (blue lifted toward red).
+    const pale = hsv(filmicToneMap(hdrEmissiveLight(lamp, 1.75, 1.5), 0.7, 0.15));
+    expect(pale.saturation).toBeLessThan(eightBit.saturation - 0.08);
   });
 
-  it("leaves a level-1 face as an 8-bit frame showed it, and gives no glow at a gain of 0", () => {
-    expect(hdrEmissiveLight([0.4, 0.5, 0.6], 1, 1.5)).toEqual([0.4, 0.5, 0.6]);
-    expect(hdrEmissiveLight(lamp, 1.75, 0)).toEqual([1, 1, lamp[2]]);
-    expect(hdrEmissiveLight(lamp, 1.75, -1)).toEqual([1, 1, lamp[2]]);
+  it("leaves a level-1 face and a curve without whitening alone, and gives no glow at a gain of 0", () => {
+    expect(hdrEmissiveLight([0.4, 0.5, 0.6], 1, 1.5, shoulder)).toEqual([
+      0.4, 0.5, 0.6,
+    ]);
+    expect(
+      hdrEmissiveLight(lamp, 1.75, 1.5, { knee: 0.7, desaturation: 0 }),
+    ).toEqual(hdrEmissiveLight(lamp, 1.75, 1.5));
+    expect(hdrEmissiveLight(lamp, 1.75, 0)).toEqual([1, lamp[1], lamp[2]]);
+    // Never below zero, never NaN.
+    for (const v of hdrEmissiveLight([1, 0, 0.01], 3.5, 3, shoulder)) {
+      expect(v).toBeGreaterThanOrEqual(0);
+      expect(Number.isFinite(v)).toBe(true);
+    }
   });
 
   it("is an HDR setting: on by default, patched like the rest", () => {
@@ -331,26 +348,31 @@ describe("emissive faces on an HDR frame", () => {
     expect(DEFAULT_HDR_SETTINGS.emissive.gain).toBe(1.5);
   });
 
-  it("follows the bound frame and live edits of the gain, writing the world only on a change", () => {
-    const gains: number[] = [];
+  it("follows the bound frame, the gain and the curve, writing the world only on a change", () => {
+    const calls: [number, number, number][] = [];
     const rendering = new WorldRendering({
       dayFraction: () => 0.5,
       daylightAt: () => 1,
       setHdrLight: () => {},
-      setEmissiveGain: (gain) => gains.push(gain),
+      setEmissive: (gain, knee, desaturation) =>
+        calls.push([gain, knee, desaturation]),
     });
-    // Nothing bound: the 8-bit emissive light.
-    expect(gains).toEqual([0]);
+    // Nothing bound: the 8-bit emissive light, no whitening to undo.
+    expect(calls).toEqual([[0, 0.7, 0]]);
     rendering.bindFrame(true);
-    expect(gains).toEqual([0, 1.5]);
+    expect(calls.at(-1)).toEqual([1.5, 0.7, 0.15]);
     rendering.syncWorld();
     rendering.syncWorld();
-    expect(gains).toHaveLength(2);
+    expect(calls).toHaveLength(2);
     rendering.hdr.emissive.gain = 2;
     rendering.syncWorld();
-    expect(gains.at(-1)).toBe(2);
+    expect(calls.at(-1)).toEqual([2, 0.7, 0.15]);
+    // Another curve has no whitening to undo.
+    rendering.hdr.tonemap.operator = "aces";
+    rendering.syncWorld();
+    expect(calls.at(-1)).toEqual([2, 0.7, 0]);
     rendering.bindFrame(false);
-    expect(gains.at(-1)).toBe(0);
+    expect(calls.at(-1)).toEqual([0, 0.7, 0]);
   });
 });
 

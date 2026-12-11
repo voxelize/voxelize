@@ -120,6 +120,13 @@ export function createChunkUniforms() {
      * that colour and blooms. At 0, the texture times its level as before.
      */
     emissiveHdrGain: worldUniform(0),
+    /**
+     * The frame's `filmic` shoulder (knee, desaturation) while the frame is
+     * HDR: an emissive face's light is set so the shoulder's whitening
+     * leaves it at its own hue and saturation (`hdrEmissiveLight`). A
+     * desaturation of 0 (another curve, or an 8-bit frame): left as is.
+     */
+    emissiveHdrShoulder: worldUniform(new Vector2(0.7, 0)),
     atlasSize: worldUniform(16),
     showGreedyDebug: worldUniform(0),
     /**

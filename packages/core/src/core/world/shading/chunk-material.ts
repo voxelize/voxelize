@@ -1808,14 +1808,32 @@ export class ChunkMaterial extends NodeMaterial {
     // model and renders the texture at its declared strength. On an HDR
     // frame (`emissiveHdrGain` above 0) it shows the colour an 8-bit frame
     // showed (each channel capped at white) scaled past white by its level,
-    // so it keeps that colour and blooms (`hdrEmissiveLight` on the CPU).
+    // so it keeps that colour and blooms, set so the filmic shoulder's
+    // whitening leaves its hue and saturation (`hdrEmissiveLight` on the
+    // CPU).
     const lit = vec3(0).toVar("chunkLit");
     If(v.emissive.greaterThan(0), () => {
       const emitted = albedo.mul(v.emissive);
       const pastWhite = min(emitted, vec3(1)).mul(
         max(v.emissive.sub(1), 0).mul(c.emissiveHdrGain).add(1),
       );
-      lit.assign(select(c.emissiveHdrGain.greaterThan(0), pastWhite, emitted));
+      const knee = clamp(c.emissiveHdrShoulder.x, 0, 0.95);
+      const peak = max(max(pastWhite.x, pastWhite.y), pastWhite.z);
+      const over = max(peak.sub(knee), 0).div(knee.oneMinus());
+      const shown = select(
+        peak.greaterThan(knee),
+        knee.add(knee.oneMinus().mul(over.div(over.add(1)))),
+        peak,
+      );
+      const white = float(1).sub(
+        float(1).div(
+          max(c.emissiveHdrShoulder.y, 0).mul(peak.sub(shown)).add(1),
+        ),
+      );
+      const kept = max(pastWhite.sub(vec3(white.mul(peak))), vec3(0)).div(
+        max(white.oneMinus(), 1e-4),
+      );
+      lit.assign(select(c.emissiveHdrGain.greaterThan(0), kept, emitted));
     }).Else(() => {
       lit.assign(
         hooks?.lit
