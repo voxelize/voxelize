@@ -8,6 +8,17 @@ loop work per frame), ideally back near the 2 Dec median of 6.7 ms.
 Engine half. The consumer game's PR (`agent/perf`) pins this branch and
 carries the consumer half (music synthesis in a worker, block-entity upkeep).
 
+## Update (11 Dec 03:40 UTC): the fixes are on main
+
+voxelize main has since taken the same six fixes as separate commits from
+Ian's own session (cc523b79a, 4c33dc4af, 8fffe7de8, 5f65fde38, bd88d62dc,
+fa951edd7) and the water work this branch had left out. Main is merged into
+this branch (8c1bd71c8) and they merged as identical content. **What this PR
+adds over main now:** the frame-work census (a CPU-side perf guard that runs
+in CI with no GPU), the frame-budget rule's section on walking only what is
+drawn, and the measurements below. Further cuts land here as they are
+measured.
+
 ## What changed (one commit per fix)
 
 | Commit | Fix | Reported on Ian's Mac (his local session) |
