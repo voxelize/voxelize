@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 
 import type { Coords3 } from "../../types";
 import { BlockUtils, ChunkUtils, LightColor } from "../../utils";
@@ -22,6 +22,11 @@ import {
 } from "./lighting";
 import { RawChunk, RawChunkOptions } from "./raw-chunk";
 import { Registry } from "./registry";
+
+// Some tests here are long synchronous simulations, seconds of CPU on a busy
+// host. Vitest fails a synchronous test that overruns its timeout (vitest 1
+// let it pass), so this file gets a budget that fits them.
+vi.setConfig({ testTimeout: 60_000 });
 
 /**
  * The client's whole relight path, end to end: an edit is analysed on the

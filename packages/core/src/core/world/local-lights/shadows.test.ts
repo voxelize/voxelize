@@ -11,7 +11,7 @@ import {
   WebGPUCoordinateSystem,
   type WebGPURenderer,
 } from "three/webgpu";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { slotStandIn } from "../shading/uniforms";
 
@@ -34,6 +34,11 @@ import { FIXTURE_SHADOW_NEAR, LocalShadowScheduler } from "./shadow-scheduler";
 import { LocalLightDescriptor, LocalLightStats } from "./types";
 
 import { LocalLights } from "./index";
+
+// Some tests here are long synchronous simulations, seconds of CPU on a busy
+// host. Vitest fails a synchronous test that overruns its timeout (vitest 1
+// let it pass), so this file gets a budget that fits them.
+vi.setConfig({ testTimeout: 60_000 });
 
 /** A face's cell clear draws the clear quad (`ScissoredDepthClear`). */
 const isCellClear = (scene: unknown) =>
