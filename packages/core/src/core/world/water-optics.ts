@@ -103,7 +103,13 @@ export const WATER_OPTICS = Object.freeze({
      * little light down, so it is dark a few blocks under. */
     scatterDepthDimming: 0.28,
     /** The camera's view extinction is multiplied by 1 + this in fully
-     * turned water: sight closes from tens of blocks to under two. */
+     * turned water: sight closes from tens of blocks to under two. Partly
+     * turned water is that for its turned share only (`lookAmount` of the
+     * view), as its surface hides only that share of the bed from above:
+     * the rest of the view stays as clear as plain water, under a veil of
+     * the look's colour. Multiplying the whole view's extinction by the
+     * share instead closed sight to a block in water whose bed showed
+     * plainly from the bank. */
     viewExtinctionBoost: 60,
     /** How fast the camera's look follows the water it is in, per second:
      * quick enough to keep up with a swimmer, slow enough that a chunk
@@ -125,10 +131,15 @@ export const WATER_OPTICS = Object.freeze({
   /** Eye depth over which underwater rendering blends in at the waterline. */
   waterlineFadeDepth: 0.12,
 
-  /** Smoothing speed (per second) when the camera submerges. */
+  /**
+   * Smoothing speed (per second) when the camera submerges away from any
+   * surface: a camera carried into water that has no surface near it (a
+   * fall's column, a jump between places). At a surface the submersion is
+   * where the eye is and is not eased (`WaterOpticsFrameInput.waterline`).
+   */
   submersionRiseSpeed: 16,
 
-  /** Smoothing speed (per second) when the camera surfaces. */
+  /** Smoothing speed (per second) when the camera leaves such water. */
   submersionFallSpeed: 11,
 
   /** Smoothing speed (per second) for camera depth changes. */
@@ -1115,7 +1126,113 @@ export type WaterOpticsFrameInput = {
    * (no chunk there yet), which holds the look the camera already has.
    */
   look?: WaterLook | null;
+  /**
+   * The eye against the water surface it is at, as drawn (`World`'s
+   * waterline measure), while one is within a block or two; `null` or left
+   * out with none near. Given, the submersion is where the eye is against
+   * that surface this frame and nothing eased over time: an eased value
+   * trails a body that falls in, and for as long as it trails, everything
+   * under the water is drawn without the water in front of it. The frame it
+   * stops being given, the submersion is wholly the side the eye is on.
+   */
+  waterline?: WaterlineEye | null;
 };
+
+/** The eye against the surface it is at (`WaterOpticsFrameInput.waterline`). */
+export type WaterlineEye = {
+  /**
+   * How far under the surface the view's middle is, blocks (negative over
+   * it): the eye's own depth, moved by the lens's tilt while the view is
+   * split.
+   */
+  below: number;
+  /**
+   * Half the height the view's split takes up there, blocks: the view is
+   * all air at `below <= -reach` and all water at `below >= reach`. Zero
+   * where the view is not split (the classic switch), which fades in over
+   * {@link WATER_OPTICS.waterlineFadeDepth} under the surface instead.
+   */
+  reach: number;
+};
+
+/** The field of view (degrees, vertical) `waterline.lensDepth` is given at. */
+export const WATERLINE_LENS_FOV = 100;
+
+/**
+ * The split's lens depth at a field of view: `lensDepth` at
+ * {@link WATERLINE_LENS_FOV} degrees, shallower for a wider view and deeper
+ * for a narrower one. What it keeps is the lens's reach: the furthest the
+ * eye can be from the surface with the line in the frame is
+ * `depth / cos(fov / 2)` (looking down at it), and a view that widens as a
+ * body sprints or falls would otherwise carry the line into the frame of
+ * someone wading, who stood clear of it at rest.
+ */
+export function waterlineLensDepthAt(
+  lensDepth: number,
+  fovDegrees: number,
+): number {
+  const halfCos = (degrees: number) =>
+    Math.cos(MathUtils.degToRad(MathUtils.clamp(degrees, 10, 170) / 2));
+  return (lensDepth * halfCos(fovDegrees)) / halfCos(WATERLINE_LENS_FOV);
+}
+
+/** The camera's frame for {@link waterlineLensSpan}: unit axes in the world. */
+export type WaterlineLensView = {
+  forward: { x: number; y: number; z: number };
+  up: { x: number; y: number; z: number };
+  right: { x: number; y: number; z: number };
+  /** Tangent of half the vertical field of view. */
+  tanHalfFovY: number;
+  /** Width over height. */
+  aspect: number;
+};
+
+/**
+ * Where the lens of the view's split (`water.waterline`) sits against the
+ * surface: the split's lens is a plane `lensDepth` in front of the eye,
+ * square to the view, and each pixel is under water where its point of that
+ * plane is under the surface (the surface at the eye, tilted by the swell's
+ * `slopeX`/`slopeZ`). `centre` is how far the plane's middle is under the
+ * eye against that surface, `reach` the half height it spans there, blocks:
+ * with the eye `below` the surface, the view is split exactly while
+ * `|below + centre| < reach`.
+ *
+ * Both follow the camera: looking down lowers the lens, a wide field of
+ * view makes it taller. A reach guessed for a level view (the first one,
+ * `lensDepth * 1.25`) is short of this whenever the view tilts, so the
+ * split came on with a slab of the frame already under the line: a block of
+ * the underwater look appearing whole at the foot of the screen, and
+ * leaving whole, as the eye bobbed across the guess.
+ */
+export function waterlineLensSpan(
+  lensDepth: number,
+  slopeX: number,
+  slopeZ: number,
+  view?: WaterlineLensView,
+): { centre: number; reach: number } {
+  if (!view) return { centre: 0, reach: lensDepth * 1.25 + 0.02 };
+  const against = (axis: { x: number; y: number; z: number }) =>
+    slopeX * axis.x + slopeZ * axis.z - axis.y;
+  return {
+    centre: lensDepth * against(view.forward),
+    reach:
+      lensDepth *
+      view.tanHalfFovY *
+      (view.aspect * Math.abs(against(view.right)) +
+        Math.abs(against(view.up))),
+  };
+}
+
+/**
+ * The share of the view that starts under the water, 0..1, for an eye at a
+ * surface (`WaterlineEye`): what the eye's own submersion is there.
+ */
+export function waterlineSubmersion(eye: WaterlineEye): number {
+  if (eye.reach > 0) {
+    return MathUtils.clamp(0.5 + eye.below / (2 * eye.reach), 0, 1);
+  }
+  return MathUtils.clamp(eye.below / WATER_OPTICS.waterlineFadeDepth, 0, 1);
+}
 
 /** A regional water look at a point: the colour water takes on there
  * (0..1) and how far it has turned (0 plain water, 1 wholly that colour). */
@@ -1138,7 +1255,11 @@ export class WaterOptics {
   /**
    * The underwater view extinction this frame, relative to the baked
    * `viewExtinctionScale`: 1 under full sun, up to
-   * `nightViewExtinctionBoost` with none.
+   * `nightViewExtinctionBoost` with none, times
+   * `1 + regionalLook.viewExtinctionBoost * lookAmount` in turned water. In
+   * partly turned water that product is one number standing in for two
+   * shares (`turbidScatter`): right for an effect that takes one number,
+   * while the fog itself takes the shares apart.
    */
   public viewExtinctionScale = 1;
 
@@ -1164,7 +1285,22 @@ export class WaterOptics {
   /** The look, premultiplied, as it is eased: colour times amount. */
   private readonly lookPremultiplied = new Color(0, 0, 0);
 
+  /**
+   * The in-scatter of the turned share of the water around the camera (the
+   * look's colour under this light, at this depth); black in plain water.
+   * Partly turned water is seen through as two shares, the way its surface
+   * shows it from above (`regionalLook.bodyDensity`): `lookAmount` of the
+   * view passes through fully turned water and fades into this within a
+   * block or two, the rest through plain water and into the plain scatter.
+   * `ambientColor` is the two mixed, `viewExtinctionScale` one number
+   * standing in for both.
+   */
+  public readonly turbidScatter = new Color(0, 0, 0);
+
   private readonly transmittanceScratch = new Color();
+
+  /** Whether the last frame had the eye at a surface (`waterline` given). */
+  private wasAtSurface = false;
 
   update(input: WaterOpticsFrameInput): void {
     const { column, sunStrength, deltaSeconds } = input;
@@ -1178,18 +1314,30 @@ export class WaterOptics {
       this.waterPlaneY = column.surfaceY;
     }
 
-    const submersionSpeed =
-      targetSubmersion > this.submersion
-        ? WATER_OPTICS.submersionRiseSpeed
-        : WATER_OPTICS.submersionFallSpeed;
-    this.submersion = expSmooth(
-      this.submersion,
-      targetSubmersion,
-      submersionSpeed,
-      delta,
-    );
-    if (this.submersion < 0.002 && targetSubmersion === 0) {
-      this.submersion = 0;
+    if (input.waterline) {
+      // At a surface the eye's side of it is where the eye is, this frame.
+      this.submersion = waterlineSubmersion(input.waterline);
+      this.wasAtSurface = true;
+    } else if (this.wasAtSurface) {
+      // The frame the surface is left behind (sunk past it, climbed out, or
+      // carried across by one slow frame) the eye is wholly on its own side:
+      // easing from where the surface left it would trail the body again.
+      this.wasAtSurface = false;
+      this.submersion = targetSubmersion;
+    } else {
+      const submersionSpeed =
+        targetSubmersion > this.submersion
+          ? WATER_OPTICS.submersionRiseSpeed
+          : WATER_OPTICS.submersionFallSpeed;
+      this.submersion = expSmooth(
+        this.submersion,
+        targetSubmersion,
+        submersionSpeed,
+        delta,
+      );
+      if (this.submersion < 0.002 && targetSubmersion === 0) {
+        this.submersion = 0;
+      }
     }
 
     this.depth = column
@@ -1260,11 +1408,11 @@ export class WaterOptics {
         getEffectiveScatterStrength(sunStrength) *
         R.scatterGain *
         Math.exp(-R.scatterDepthDimming * Math.max(this.depth, 0));
-      this.ambientColor.lerp(
-        this.transmittanceScratch.copy(this.lookColor).multiplyScalar(scatter),
-        this.lookAmount,
-      );
+      this.turbidScatter.copy(this.lookColor).multiplyScalar(scatter);
+      this.ambientColor.lerp(this.turbidScatter, this.lookAmount);
       this.viewExtinctionScale *= 1 + R.viewExtinctionBoost * this.lookAmount;
+    } else {
+      this.turbidScatter.setRGB(0, 0, 0);
     }
 
     this.skyFade =
