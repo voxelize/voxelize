@@ -221,6 +221,24 @@ export type TranslucentLatticeFrame = {
   readonly axisV: readonly Vector3[];
 };
 
+/** Whether `source` gives any of `material` a caster, light half or lattice. */
+function castsIntoTranslucentLayer(
+  source: TranslucentCasterSource,
+  object: Object3D,
+  material: THREE.Material | THREE.Material[],
+): boolean {
+  if (Array.isArray(material)) {
+    for (let m = 0; m < material.length; m++) {
+      if (castsIntoTranslucentLayer(source, object, material[m])) return true;
+    }
+    return false;
+  }
+  return (
+    source.materialFor(object, material) !== null ||
+    (source.latticeMaterialFor?.(object, material) ?? null) !== null
+  );
+}
+
 export class CSMRenderer {
   private config: CSMConfig;
   private cascades: Cascade[] = [];
@@ -284,6 +302,11 @@ export class CSMRenderer {
     axisV: [new Vector3(), new Vector3()],
   };
   private readonly translucentScratchColor = new THREE.Color();
+  /**
+   * The roots this frame's translucent passes draw from
+   * (`collectTranslucentCasters`); empty between frames.
+   */
+  private readonly translucentCasters: Object3D[] = [];
   private readonly renderedThisFrame: number[] = [];
   private hiddenEntities: VisibilitySnapshot[] = [];
   private activePoolsScratch: Group[] = [];
@@ -1149,6 +1172,34 @@ export class CSMRenderer {
     }
   }
 
+  /**
+   * Every visible object under `children` the source gives a caster
+   * material, into `out`. A caster's own subtree is left to the pass, which
+   * walks down from each caster as it would from the scene, so nothing is
+   * listed (and drawn) twice.
+   */
+  private collectTranslucentCasters(
+    children: readonly Object3D[],
+    source: TranslucentCasterSource,
+    out: Object3D[],
+  ) {
+    for (let c = 0; c < children.length; c++) {
+      const object = children[c];
+      if (!object.visible) continue;
+      const material = (object as THREE.Mesh).material as
+        | THREE.Material
+        | THREE.Material[]
+        | undefined;
+      if (material && castsIntoTranslucentLayer(source, object, material)) {
+        out.push(object);
+        continue;
+      }
+      if (object.children.length > 0) {
+        this.collectTranslucentCasters(object.children, source, out);
+      }
+    }
+  }
+
   private renderTranslucentCasters(renderer: Renderer, scene: Scene) {
     const target = this.translucentTarget;
     const source = this.translucentSource;
@@ -1159,6 +1210,18 @@ export class CSMRenderer {
       ? source.latticeMaterialFor
       : undefined;
     const layers = latticeMaterialFor ? regions / 2 : regions;
+    // The passes walk the casters alone. Each is a whole render of the
+    // scene, and there are up to four on every frame a near cascade
+    // redraws: walking every object of the world for each, to turn all but
+    // a few see-through meshes away, was half of what the layer cost.
+    const casters = this.translucentCasters;
+    casters.length = 0;
+    this.collectTranslucentCasters(scene.children, source, casters);
+    // With nothing see-through in the scene, the first pass's clear is the
+    // whole layer: all light through, no face in the lattice half.
+    const drawn = casters.length > 0 ? layers : 1;
+    const sceneChildren = scene.children;
+    scene.children = casters;
     renderer.setRenderTarget(target);
     const clearColor = renderer.getClearColor(this.translucentScratchColor);
     const clearAlpha = renderer.getClearAlpha();
@@ -1188,7 +1251,7 @@ export class CSMRenderer {
       },
     );
     try {
-      for (let index = 0; index < layers; index++) {
+      for (let index = 0; index < drawn; index++) {
         target.viewport.set(index * size, 0, size, size);
         renderClearing(
           renderer,
@@ -1206,12 +1269,14 @@ export class CSMRenderer {
         source.beginLattice?.(this.latticeFrameState);
         pick = (object, material) =>
           latticeMaterialFor.call(source, object, material);
-        for (let index = 0; index < layers; index++) {
+        for (let index = 0; index < layers && casters.length > 0; index++) {
           target.viewport.set((layers + index) * size, 0, size, size);
           renderClearing(renderer, scene, this.cascades[index].camera, {});
         }
       }
     } finally {
+      scene.children = sceneChildren;
+      casters.length = 0;
       target.viewport.set(0, 0, target.width, target.height);
       renderer.setRenderObjectFunction(previous);
       renderer.setClearColor(clearColor, clearAlpha);

@@ -93,9 +93,13 @@ export type WaterlineSettings = {
    */
   enabled: boolean;
   /**
-   * How far in front of the eye (blocks) the lens is taken: the waterline
-   * shows while the eye is within about this far of the surface. Range
-   * 0.02..1, default 0.3.
+   * How far in front of the eye (blocks) the lens is taken, at a 100 degree
+   * view (`waterlineLensDepthAt` keeps its reach at any other): the
+   * waterline can be in the frame while the eye is within 1.56 times this
+   * of the surface, looking down at it. Keep that short of how far a body's
+   * eye stands over a block of water it wades in, or the line sits in the
+   * frame of anyone walking a shallow pond (0.3 reached 0.47, past a short
+   * character's 0.41). Range 0.02..1, default 0.2.
    */
   lensDepth: number;
   /** Strength of the meniscus line. Range 0..1, default 0.6. */
@@ -158,7 +162,7 @@ export const DEFAULT_WATER_SETTINGS: Readonly<WaterSettings> = Object.freeze({
   ripples: Object.freeze({ enabled: true, strength: 1 }),
   caustics: Object.freeze({ enabled: true, strength: 1 }),
   reflections: Object.freeze({ screenSpace: true, underside: true }),
-  waterline: Object.freeze({ enabled: true, lensDepth: 0.3, meniscus: 0.6 }),
+  waterline: Object.freeze({ enabled: true, lensDepth: 0.2, meniscus: 0.6 }),
   foam: Object.freeze({ enabled: false, contactWidth: 0.12, strength: 0.85 }),
   falls: Object.freeze({ enabled: true, foam: 1 }),
 });
@@ -176,7 +180,7 @@ export const WATER_QUALITY_PRESETS = Object.freeze({
     ripples: Object.freeze({ enabled: false, strength: 1 }),
     caustics: Object.freeze({ enabled: false, strength: 1 }),
     reflections: Object.freeze({ screenSpace: true, underside: false }),
-    waterline: Object.freeze({ enabled: false, lensDepth: 0.3, meniscus: 0.6 }),
+    waterline: Object.freeze({ enabled: false, lensDepth: 0.2, meniscus: 0.6 }),
     foam: Object.freeze({ enabled: false, contactWidth: 0.12, strength: 0.85 }),
     // The sheet costs two tile reads on falling faces only, and without it a
     // fall is the flat tinted slab: on at every quality.

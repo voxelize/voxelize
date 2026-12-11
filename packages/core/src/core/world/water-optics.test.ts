@@ -13,8 +13,13 @@ import {
   undersideSceneShare,
   undersideTransmission,
   WATER_OPTICS,
+  WATER_VIEW_EXTINCTION,
+  waterlineLensDepthAt,
+  waterlineLensSpan,
+  waterlineSubmersion,
   WaterOptics,
 } from "./water-optics";
+import { WATER_QUALITY_PRESETS } from "./water-settings";
 
 describe("getDownwellingTransmittance", () => {
   it("keeps full transmission at the surface", () => {
@@ -395,6 +400,281 @@ describe("WaterOptics", () => {
     }
     expect(optics.submersion).toBe(0);
     expect(optics.lightFilter.r).toBeCloseTo(1);
+  });
+});
+
+describe("the eye at a surface", () => {
+  const column = (depth: number) =>
+    depth > 0 ? { depth, surfaceY: 50 } : null;
+
+  it("is under the water the frame it falls in, with nothing eased behind it", () => {
+    // A body dropping into a pool crosses the split's reach in a frame or
+    // two. Eased over time (16 a second), the eye's submersion was a third
+    // of the way there once the split handed the view back to it, so for a
+    // moment the pool was drawn with no water in front of it: in a swamp,
+    // a clear look at the bed and then nothing.
+    const optics = new WaterOptics();
+    const frame = 1 / 120;
+    optics.update({
+      column: null,
+      sunStrength: 1,
+      deltaSeconds: frame,
+      waterline: { below: -0.5, reach: 0.3 },
+    });
+    expect(optics.submersion).toBe(0);
+    optics.update({
+      column: column(0.4),
+      sunStrength: 1,
+      deltaSeconds: frame,
+      waterline: { below: 0.4, reach: 0.3 },
+    });
+    expect(optics.submersion).toBe(1);
+    // And out again the frame it leaves: no veil of fog over the air.
+    optics.update({
+      column: null,
+      sunStrength: 1,
+      deltaSeconds: frame,
+      waterline: { below: -0.31, reach: 0.3 },
+    });
+    expect(optics.submersion).toBe(0);
+  });
+
+  it("is the share of a split view that is under the line", () => {
+    expect(waterlineSubmersion({ below: 0, reach: 0.3 })).toBeCloseTo(0.5);
+    expect(waterlineSubmersion({ below: 0.15, reach: 0.3 })).toBeCloseTo(0.75);
+    expect(waterlineSubmersion({ below: -0.3, reach: 0.3 })).toBe(0);
+    expect(waterlineSubmersion({ below: 0.3, reach: 0.3 })).toBe(1);
+    // Rising through the band it never steps or turns back.
+    let last = 0;
+    for (let below = -0.4; below <= 0.4; below += 0.01) {
+      const now = waterlineSubmersion({ below, reach: 0.3 });
+      expect(now).toBeGreaterThanOrEqual(last);
+      expect(now - last).toBeLessThan(0.02);
+      last = now;
+    }
+  });
+
+  it("fades in under the surface where the view is not split (the classic switch)", () => {
+    const fade = WATER_OPTICS.waterlineFadeDepth;
+    expect(waterlineSubmersion({ below: -0.05, reach: 0 })).toBe(0);
+    expect(waterlineSubmersion({ below: 0, reach: 0 })).toBe(0);
+    expect(waterlineSubmersion({ below: fade / 2, reach: 0 })).toBeCloseTo(0.5);
+    expect(waterlineSubmersion({ below: fade, reach: 0 })).toBe(1);
+  });
+
+  it("is wholly on its own side the frame the surface is left behind", () => {
+    // One slow frame at the moment of a dive (the first one links the
+    // water's under-side drawing) carries the eye from the line to well
+    // under it. Easing on from the half the line left it at was the same
+    // clear look at the bed, a frame later.
+    const optics = new WaterOptics();
+    const frame = 1 / 120;
+    optics.update({
+      column: column(0.01),
+      sunStrength: 1,
+      deltaSeconds: frame,
+      waterline: { below: 0.01, reach: 0.3 },
+    });
+    expect(optics.submersion).toBeGreaterThan(0.4);
+    expect(optics.submersion).toBeLessThan(0.6);
+    optics.update({ column: column(2.4), sunStrength: 1, deltaSeconds: frame });
+    expect(optics.submersion).toBe(1);
+    // And out of it: a jump clear of the water from the line.
+    optics.update({
+      column: column(0.01),
+      sunStrength: 1,
+      deltaSeconds: frame,
+      waterline: { below: 0.01, reach: 0.3 },
+    });
+    optics.update({ column: null, sunStrength: 1, deltaSeconds: frame });
+    expect(optics.submersion).toBe(0);
+  });
+
+  it("still eases where no surface is near (a fall's column, a jump)", () => {
+    const optics = new WaterOptics();
+    optics.update({ column: column(3), sunStrength: 1, deltaSeconds: 1 / 60 });
+    expect(optics.submersion).toBeGreaterThan(0);
+    expect(optics.submersion).toBeLessThan(1);
+  });
+});
+
+describe("the waterline's lens", () => {
+  const level = {
+    forward: { x: 0, y: 0, z: -1 },
+    up: { x: 0, y: 1, z: 0 },
+    right: { x: 1, y: 0, z: 0 },
+    tanHalfFovY: Math.tan((50 * Math.PI) / 180),
+    aspect: 16 / 9,
+  };
+  const pitched = (degrees: number) => {
+    const p = (degrees * Math.PI) / 180;
+    return {
+      ...level,
+      forward: { x: 0, y: -Math.sin(p), z: -Math.cos(p) },
+      up: { x: 0, y: Math.cos(p), z: -Math.sin(p) },
+    };
+  };
+  /** Whether any pixel's lens point is under a flat surface `over` under the eye. */
+  const lineInFrame = (lensDepth: number, over: number, view: typeof level) => {
+    let under = 0;
+    let above = 0;
+    for (let row = -1; row <= 1; row += 0.01) {
+      const y =
+        lensDepth * (view.forward.y + row * view.tanHalfFovY * view.up.y);
+      if (y < -over) under += 1;
+      else above += 1;
+    }
+    return under > 0 && above > 0;
+  };
+
+  it("spans exactly the rows of the frame the line can be in, at any tilt", () => {
+    for (const degrees of [0, 10, 33, 45, 60, 80, 89]) {
+      const view = pitched(degrees);
+      const span = waterlineLensSpan(0.3, 0, 0, view);
+      for (let over = -0.6; over <= 0.6; over += 0.005) {
+        const below = -over + span.centre;
+        const isSplit = Math.abs(below) < span.reach;
+        // Inside the span the line is in the frame; outside it never is.
+        if (Math.abs(Math.abs(below) - span.reach) < 0.01) continue;
+        expect(lineInFrame(0.3, over, view), `${degrees} deg, ${over}`).toBe(
+          isSplit,
+        );
+      }
+    }
+  });
+
+  it("reaches further looking down than a level view's guess", () => {
+    // The first reach was lensDepth * 1.25 + 0.02 whatever the view: short
+    // of the lens whenever it tilts, so the split came on with a slab of
+    // the frame already under the line.
+    const guess = 0.3 * 1.25 + 0.02;
+    const span = waterlineLensSpan(0.3, 0, 0, pitched(40));
+    expect(span.centre + span.reach).toBeGreaterThan(guess);
+    expect(waterlineLensSpan(0.3, 0, 0).reach).toBeCloseTo(guess);
+  });
+
+  it("keeps its reach as the view widens, and its depth at the view it is given at", () => {
+    expect(waterlineLensDepthAt(0.2, 100)).toBeCloseTo(0.2);
+    const reachAt = (fov: number) =>
+      waterlineLensDepthAt(0.2, fov) / Math.cos(((fov / 2) * Math.PI) / 180);
+    for (const fov of [60, 85, 115, 124]) {
+      expect(reachAt(fov)).toBeCloseTo(reachAt(100));
+    }
+    expect(waterlineLensDepthAt(0.2, 124)).toBeLessThan(0.2);
+  });
+
+  it("still shows the line to a swimmer treading with the eye a quarter block up", () => {
+    // The half-in view is for a body floating at the surface: looking a
+    // little down, the line is in its frame.
+    const span = waterlineLensSpan(
+      WATER_QUALITY_PRESETS.medium.waterline.lensDepth,
+      0,
+      0,
+      pitched(20),
+    );
+    expect(Math.abs(-0.25 + span.centre)).toBeLessThan(span.reach);
+  });
+
+  it("leaves a body wading in a block of water out of the split, at the default lens", () => {
+    // A short character's eye stands 0.41 over a block of water (a 1.28
+    // eye, the surface at 0.875), and the swell lifts the surface a few
+    // hundredths. At any tilt, and at any view from a narrow one to the
+    // widest a sprint or a fall opens, the default lens stays short of it:
+    // no line in the frame of someone walking a pond.
+    const eyeOver = 1.2825 - WATER_OPTICS.fluidSurfaceHeight - 0.05;
+    for (const fov of [60, 70, 100, 115, 124]) {
+      const lensDepth = waterlineLensDepthAt(
+        WATER_QUALITY_PRESETS.medium.waterline.lensDepth,
+        fov,
+      );
+      const tanHalfFovY = Math.tan(((fov / 2) * Math.PI) / 180);
+      for (let degrees = -89; degrees <= 89; degrees += 1) {
+        const span = waterlineLensSpan(lensDepth, 0.03, 0.03, {
+          ...pitched(degrees),
+          tanHalfFovY,
+        });
+        expect(
+          Math.abs(-eyeOver + span.centre),
+          `fov ${fov}, ${degrees} deg`,
+        ).toBeGreaterThan(span.reach);
+      }
+    }
+  });
+});
+
+describe("partly turned water", () => {
+  const turnedBy = (amount: number) => {
+    const optics = new WaterOptics();
+    for (let frame = 0; frame < 200; frame += 1) {
+      optics.update({
+        column: { depth: 2, surfaceY: 50 },
+        sunStrength: 1,
+        deltaSeconds: 0.1,
+        look: { r: 0.38, g: 0.26, b: 0.12, amount },
+      });
+    }
+    return optics;
+  };
+  /** What is left of a thing `path` blocks off, as the fog takes it (green). */
+  const seen = (optics: WaterOptics, path: number) => {
+    const boost = WATER_OPTICS.regionalLook.viewExtinctionBoost;
+    const share = optics.lookAmount;
+    const plainScale = optics.viewExtinctionScale / (1 + boost * share);
+    const depth = WATER_VIEW_EXTINCTION.green * path * plainScale;
+    return (
+      (1 - share) * Math.exp(-depth) + share * Math.exp(-depth * (1 + boost))
+    );
+  };
+
+  it("keeps what lies ahead in sight as its surface shows the bed from above", () => {
+    // The edge of a swamp: 0.22 turned, which the surface draws as 0.46 of
+    // the look over a bed still more than half there. Its one extinction
+    // (28 times plain water's) left a fifth of a thing five blocks off and
+    // nothing at ten: sight cut short in water clear from the bank.
+    const optics = turnedBy(0.22);
+    expect(optics.lookAmount).toBeGreaterThan(0.4);
+    expect(optics.lookAmount).toBeLessThan(0.5);
+    const fiveBlocks = seen(optics, 5);
+    expect(fiveBlocks).toBeGreaterThan(0.45);
+    // From above, that share of the bed is what the surface leaves
+    // (`bodyDensity` hides the turned share within a block).
+    const fromAbove =
+      1 -
+      optics.lookAmount *
+        (1 - Math.exp(-WATER_OPTICS.regionalLook.bodyDensity * 5));
+    expect(Math.abs(fiveBlocks - fromAbove)).toBeLessThan(0.1);
+    const single = Math.exp(
+      -WATER_VIEW_EXTINCTION.green * 5 * optics.viewExtinctionScale,
+    );
+    expect(single).toBeLessThan(fiveBlocks / 2);
+    // And it holds with distance: ten blocks off is still there.
+    expect(seen(optics, 10)).toBeGreaterThan(0.4);
+  });
+
+  it("is plain water's fog untouched, and wholly turned water's one thick fog", () => {
+    const plain = turnedBy(0);
+    expect(plain.turbidScatter.r).toBe(0);
+    expect(seen(plain, 5)).toBeCloseTo(
+      Math.exp(-WATER_VIEW_EXTINCTION.green * 5 * plain.viewExtinctionScale),
+    );
+    const swamp = turnedBy(1);
+    expect(seen(swamp, 5)).toBeCloseTo(
+      Math.exp(-WATER_VIEW_EXTINCTION.green * 5 * swamp.viewExtinctionScale),
+    );
+    expect(seen(swamp, 5)).toBeLessThan(0.1);
+    // Its scatter is the whole of the ambient: nothing of plain water left.
+    expect(swamp.turbidScatter.g).toBeCloseTo(swamp.ambientColor.g, 3);
+  });
+
+  it("never scatters more of the look than the water's own light holds", () => {
+    for (const amount of [0.1, 0.22, 0.5, 0.8]) {
+      const optics = turnedBy(amount);
+      for (const channel of ["r", "g", "b"] as const) {
+        expect(
+          optics.turbidScatter[channel] * optics.lookAmount,
+        ).toBeLessThanOrEqual(optics.ambientColor[channel] + 1e-9);
+      }
+    }
   });
 });
 

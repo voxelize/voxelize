@@ -8,7 +8,7 @@ import {
   Scene,
   Vector3,
 } from "three/webgpu";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { World } from "../../core";
 import { isLightConesCovered, LightCones } from "../../core/world/light-cones";
@@ -161,6 +161,155 @@ describe("LightShined sampling cadence", () => {
     obj.position.set(3, 0, 0);
     shined.update();
     expect(counter.raycasts).toBe(1);
+  });
+});
+
+describe("LightShined at rest", () => {
+  const litBox = (shined: LightShined) => {
+    const parent = new Object3D();
+    const box = new Object3D();
+    const mesh = new Mesh(new BoxGeometry(), new MeshBasicNodeMaterial());
+    box.add(mesh);
+    parent.add(box);
+    shined.add(box);
+    const lights = () => box.userData.lightUniforms as { value: Color }[];
+    return { box, mesh, lights };
+  };
+
+  it("stops walking a root whose lights have reached the sampled colour", () => {
+    const { world } = makeWorld();
+    const shined = new LightShined(world, { sampleIntervalFrames: 4 });
+    const { box, lights } = litBox(shined);
+    const walks = vi.spyOn(box, "traverse");
+
+    // The first update puts the light on the sampled colour outright.
+    shined.update();
+    expect(walks).toHaveBeenCalledTimes(1);
+    const lit = lights()[0].value.clone();
+
+    for (let i = 0; i < 20; i++) shined.update();
+    expect(walks).toHaveBeenCalledTimes(1);
+    expect(lights()[0].value.equals(lit)).toBe(true);
+  });
+
+  it("eases again as soon as the light around it changes, and lands on it", () => {
+    const light = { red: 0, green: 0, blue: 0, sunlight: 15 };
+    const { world } = makeWorld({ light });
+    const shined = new LightShined(world, { sampleIntervalFrames: 1 });
+    const { box, lights } = litBox(shined);
+    shined.update();
+    const bright = lights()[0].value.clone();
+    const walks = vi.spyOn(box, "traverse");
+
+    light.sunlight = 0;
+    shined.update();
+    expect(walks).toHaveBeenCalledTimes(1);
+    const firstStep = lights()[0].value.clone();
+    expect(firstStep.r).toBeLessThan(bright.r);
+
+    // The easing is the same ten percent a frame as ever...
+    shined.update();
+    const dark = shined.lightAt(new Vector3()).clone();
+    expect(lights()[0].value.r).toBeCloseTo(
+      firstStep.r + (dark.r - firstStep.r) * 0.1,
+      10,
+    );
+
+    // ...and it ends exactly on the new colour, where the walks stop.
+    for (let i = 0; i < 200; i++) shined.update();
+    expect(lights()[0].value.equals(dark)).toBe(true);
+    const settled = walks.mock.calls.length;
+    for (let i = 0; i < 20; i++) shined.update();
+    expect(walks).toHaveBeenCalledTimes(settled);
+    expect(settled).toBeLessThan(120);
+  });
+
+  it("eases a light put on a resting root from outside", () => {
+    const { world } = makeWorld();
+    const shined = new LightShined(world, { sampleIntervalFrames: 4 });
+    const { lights } = litBox(shined);
+    for (let i = 0; i < 5; i++) shined.update();
+    const lit = lights()[0].value.clone();
+
+    // Worn gear swapped in one frame: one light out, another in.
+    const worn = { value: new Color(1, 1, 1) };
+    lights().splice(0, 1, worn);
+    shined.update();
+    expect(worn.value.r).toBeCloseTo(1 + (lit.r - 1) * 0.1, 10);
+    for (let i = 0; i < 200; i++) shined.update();
+    expect(worn.value.equals(lit)).toBe(true);
+  });
+
+  it("snaps a resting root's new part to its light on the next update", () => {
+    const { world } = makeWorld();
+    const shined = new LightShined(world, { sampleIntervalFrames: 4 });
+    const { box, lights } = litBox(shined);
+    for (let i = 0; i < 5; i++) shined.update();
+    const lit = lights()[0].value.clone();
+
+    box.add(new Mesh(new BoxGeometry(), new MeshBasicNodeMaterial()));
+    expect(lights()).toHaveLength(2);
+    shined.update();
+    expect(lights()[1].value.equals(lit)).toBe(true);
+  });
+
+  it("keeps easing the lights of a root shined inside another", () => {
+    const { world } = makeWorld();
+    const shined = new LightShined(world, { sampleIntervalFrames: 4 });
+    const { box } = litBox(shined);
+    for (let i = 0; i < 5; i++) shined.update();
+    const walks = vi.spyOn(box, "traverse");
+
+    // Shined on its own after the outer root came to rest.
+    const inner = new Object3D();
+    inner.add(new Mesh(new BoxGeometry(), new MeshBasicNodeMaterial()));
+    shined.add(inner);
+    box.add(inner);
+    expect(inner.userData.lightUniforms).toHaveLength(1);
+
+    for (let i = 0; i < 10; i++) shined.update();
+    expect(walks).toHaveBeenCalledTimes(10);
+  });
+
+  it("passes over a hidden root, and lights it outright when it returns", () => {
+    const light = { red: 0, green: 0, blue: 0, sunlight: 15 };
+    const { counter, world } = makeWorld({ light });
+    const shined = new LightShined(world, { sampleIntervalFrames: 1 });
+    const { box, lights } = litBox(shined);
+    shined.update();
+    const bright = lights()[0].value.clone();
+
+    box.visible = false;
+    light.sunlight = 0;
+    const sampled = counter.raycasts;
+    for (let i = 0; i < 10; i++) shined.update();
+    expect(counter.raycasts).toBe(sampled);
+    expect(lights()[0].value.equals(bright)).toBe(true);
+
+    // Back in a darker place: no easing out of the light it left in.
+    box.visible = true;
+    shined.update();
+    const dark = shined.lightAt(new Vector3()).clone();
+    expect(dark.r).toBeLessThan(bright.r);
+    expect(lights()[0].value.equals(dark)).toBe(true);
+  });
+
+  it("walks every resting root once more when the shined set changes", () => {
+    const { world } = makeWorld();
+    const shined = new LightShined(world, { sampleIntervalFrames: 4 });
+    const { box } = litBox(shined);
+    for (let i = 0; i < 5; i++) shined.update();
+    const walks = vi.spyOn(box, "traverse");
+
+    const other = makeShinedObject(shined);
+    shined.update();
+    shined.update();
+    expect(walks).toHaveBeenCalledTimes(1);
+
+    shined.remove(other);
+    shined.update();
+    shined.update();
+    expect(walks).toHaveBeenCalledTimes(2);
   });
 });
 

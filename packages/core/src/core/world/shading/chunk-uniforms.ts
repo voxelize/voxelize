@@ -222,6 +222,13 @@ export function createChunkUniforms() {
     underwaterAmbient: worldUniform(new Color(0, 0, 0)),
     /** The water's view extinction against its tuned clarity (sun-scaled). */
     underwaterViewScale: worldUniform(1),
+    /**
+     * The turned share of the water around the camera
+     * (`WaterOptics.turbidScatter`): its in-scatter times its share, and the
+     * share (`lookAmount`). The fog takes the view apart into that share,
+     * through fully turned water, and the rest through plain water.
+     */
+    underwaterTurbid: worldUniform(new Vector4(0, 0, 0, 0)),
     ...createWaterModelUniforms(),
   };
 }

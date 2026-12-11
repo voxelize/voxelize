@@ -4,5 +4,6 @@ export * from "./chunk-utils";
 export * from "./dom-utils";
 export * from "./light-utils";
 export * from "./math-utils";
+export * from "./shown-matrix-walk";
 export * from "./string-utils";
 export * from "./three-utils";

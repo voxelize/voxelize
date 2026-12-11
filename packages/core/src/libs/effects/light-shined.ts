@@ -87,6 +87,47 @@ const isWithin = (object: Object3D, ancestor: Object3D) => {
   return false;
 };
 
+/** A light this close to its target (per channel) is put on it. */
+const SETTLE_EPSILON = 1 / 1024;
+
+const lightCountOf = (object: Object3D): number => {
+  const lights = object.userData.lightUniforms as unknown[] | undefined;
+  return lights ? lights.length : 0;
+};
+
+/** Whether every light of `object` stands exactly on `color`. */
+const areLightsOn = (object: Object3D, color: Color): boolean => {
+  const lights = object.userData.lightUniforms as
+    | { value: Color }[]
+    | undefined;
+  if (!lights) return true;
+  for (let i = 0; i < lights.length; i++) {
+    const value = lights[i].value;
+    if (value.r !== color.r || value.g !== color.g || value.b !== color.b) {
+      return false;
+    }
+  }
+  return true;
+};
+
+/** Puts each light of `object` within a hair of `color` exactly on it. */
+const landLights = (object: Object3D, color: Color) => {
+  const lights = object.userData.lightUniforms as
+    | { value: Color }[]
+    | undefined;
+  if (!lights) return;
+  for (let i = 0; i < lights.length; i++) {
+    const value = lights[i].value;
+    if (
+      Math.abs(value.r - color.r) <= SETTLE_EPSILON &&
+      Math.abs(value.g - color.g) <= SETTLE_EPSILON &&
+      Math.abs(value.b - color.b) <= SETTLE_EPSILON
+    ) {
+      value.copy(color);
+    }
+  }
+};
+
 /** Whether `object`'s ancestor chain ends in a Scene, i.e. it can be drawn. */
 const isUnderScene = (object: Object3D): boolean => {
   let root = object;
@@ -150,6 +191,13 @@ type LightSample = {
   color: Color;
   position: Vector3;
   phase: number;
+  /**
+   * The {@link LightShined.settleEpoch} at which the root's subtree was last
+   * walked and held no lights but the root's own, or -1.
+   */
+  aloneAt: number;
+  /** Passed over while hidden; its lights are put right when it returns. */
+  isParked: boolean;
 };
 
 /**
@@ -213,6 +261,18 @@ export class LightShined {
   private nextSamplePhase = 0;
 
   /**
+   * Moves on whenever the shined set or a shined subtree changes, which
+   * sends every resting root through one more full update: a root shined
+   * inside another has its lights eased by both, so the outer one may not
+   * rest on a walk made before the inner one arrived.
+   */
+  private settleEpoch = 0;
+
+  /** The root being walked, and whether a node below it carries lights. */
+  private walkRoot: Object3D | null = null;
+  private walkMetNestedLights = false;
+
+  /**
    * The shined root a hooked node sets new materials up for. Weak, so a
    * dropped subtree is not kept alive by the effect.
    */
@@ -257,6 +317,7 @@ export class LightShined {
    */
   add = (obj: Object3D) => {
     this.list.add(obj);
+    this.settleEpoch++;
     this.setupLightMaterials(obj);
   };
 
@@ -267,6 +328,7 @@ export class LightShined {
    */
   remove = (obj: Object3D) => {
     this.list.delete(obj);
+    this.settleEpoch++;
     this.samples.delete(obj);
     this.unhookSubtree(obj, obj);
     const materials = this.rootMaterials.get(obj);
@@ -492,6 +554,7 @@ export class LightShined {
     this.setupObjectAndChildren(root, event.child);
     if (this.hookSubtree(root, event.child)) {
       root.userData.justChanged = true;
+      this.settleEpoch++;
     }
   };
 
@@ -507,6 +570,9 @@ export class LightShined {
     }
 
     if (obj.userData.lightUniforms) {
+      if (obj !== this.walkRoot && lightCountOf(obj) > 0) {
+        this.walkMetNestedLights = true;
+      }
       obj.userData.lightUniforms.forEach((uniform: { value: Color }) => {
         if (obj.userData.justChanged) {
           uniform.value.copy(color);
@@ -525,12 +591,21 @@ export class LightShined {
 
   private recursiveUpdate = (obj: Object3D, color: Color | null = null) => {
     if (!obj.parent) return;
+    // Hidden, so nothing draws it: no sample, no easing. Shown again it
+    // takes the light of where it stands outright, like a new arrival,
+    // rather than easing out of whatever it was hidden in.
+    if (!obj.visible) {
+      const parked = this.samples.get(obj);
+      if (parked) parked.isParked = true;
+      return;
+    }
     if (this.options.skipDetached && !isUnderScene(obj)) return;
 
     for (const type of this.ignored) {
       if (obj instanceof type) return;
     }
 
+    let sample: LightSample | null = null;
     if (color === null) {
       const override = this.positionOverrides.get(obj);
       if (override) {
@@ -539,19 +614,50 @@ export class LightShined {
         obj.getWorldPosition(position);
       }
 
-      color = this.sampleLight(obj, position);
+      const returning = this.samples.get(obj);
+      if (returning?.isParked) {
+        returning.isParked = false;
+        obj.userData.justChanged = true;
+      }
+      sample = this.sampleLight(obj, position);
+      color = sample.color;
+      // At rest: every light already stands on this colour, and easing
+      // toward it again would write the same numbers into the subtree.
+      if (
+        sample.aloneAt === this.settleEpoch &&
+        obj.userData.justChanged !== true &&
+        areLightsOn(obj, color)
+      ) {
+        return;
+      }
     }
 
+    const target = color;
+    this.walkRoot = obj;
+    this.walkMetNestedLights = false;
     obj.traverse((child) => {
-      this.updateObject(child, color);
+      this.updateObject(child, target);
     });
+    this.walkRoot = null;
+    if (!sample) return;
+    // A root with lit nodes below it never rests: it eases their lights
+    // too, every frame, against whatever those nodes' own roots do.
+    if (this.walkMetNestedLights) {
+      sample.aloneAt = -1;
+      return;
+    }
+    sample.aloneAt = this.settleEpoch;
+    landLights(obj, target);
   };
 
   /** The cached target color for an object, refreshed on its stagger phase,
    * on real movement, or on a material swap — never merely because another
    * frame elapsed. The per-frame smoothing in updateObject is what consumers
    * see; it keeps running against the cached target every frame. */
-  private sampleLight = (obj: Object3D, worldPosition: Vector3): Color => {
+  private sampleLight = (
+    obj: Object3D,
+    worldPosition: Vector3,
+  ): LightSample => {
     let sample = this.samples.get(obj);
 
     if (!sample) {
@@ -559,11 +665,13 @@ export class LightShined {
         color: new Color(),
         position: new Vector3(),
         phase: this.nextSamplePhase++,
+        aloneAt: -1,
+        isParked: false,
       };
       this.samples.set(obj, sample);
       sample.color.copy(this.computeShaderBasedLight(worldPosition));
       sample.position.copy(worldPosition);
-      return sample.color;
+      return sample;
     }
 
     const interval = Math.max(1, this.options.sampleIntervalFrames);
@@ -577,7 +685,7 @@ export class LightShined {
       sample.position.copy(worldPosition);
     }
 
-    return sample.color;
+    return sample;
   };
 
   /**

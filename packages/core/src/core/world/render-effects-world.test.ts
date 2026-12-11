@@ -34,9 +34,15 @@ vi.mock("../../libs/workers/interval-worker?worker&inline", () => ({
   default: SilentWorker,
 }));
 
-import { CustomBlending, DoubleSide, FrontSide, type Material } from "three";
+import {
+  Color,
+  CustomBlending,
+  DoubleSide,
+  FrontSide,
+  type Material,
+} from "three";
 
-import { isChunkMaterial } from "./chunk-materials";
+import { isChunkMaterial, SHARED_OPAQUE_MATERIAL_KEY } from "./chunk-materials";
 import type { ChunkMaterial } from "./shading/chunk-material";
 import { separatorBiasOf } from "./oit-covering";
 import { defaultOrderIndependentTransparencyOptions } from "./order-independent-transparency";
@@ -46,6 +52,7 @@ import {
   texelPlanOf,
   type TexelClasses,
 } from "./see-through-texels";
+import type { AtlasTexture } from "./textures";
 
 import { World } from "./index";
 
@@ -264,6 +271,46 @@ describe("the sun's coloured light through see-through blocks", () => {
       `${world.getBlockByName("Stone")!.id}`,
     );
     expect(source.latticeMaterialFor({}, stone)).toBeNull();
+  });
+});
+
+describe("the mean texels of see-through faces", () => {
+  it("reads a face left unpainted again at its slot's first paint, not in every frame", async () => {
+    const world = new World({ renderEffects: { translucentShadows: true } });
+    world.onMessage(init(registry(), TALL) as never);
+    await world.initialize();
+    // What `renderFrame` asks before it draws, and what it runs on a yes.
+    const frames = world as unknown as {
+      areMeanTexelsStale(): boolean;
+      refreshMeanTexels(): void;
+    };
+    const atlas = world.chunkRenderer.materials.get(SHARED_OPAQUE_MATERIAL_KEY)!
+      .map as AtlasTexture;
+    const glass = world.getBlockByName("Glass")!.faces[0];
+    expect(atlas.isRangePainted(glass.range)).toBe(false);
+    const read = vi.spyOn(atlas, "readRangePixels");
+
+    // The first frame reads every see-through face, and finds no art yet.
+    expect(frames.areMeanTexelsStale()).toBe(true);
+    frames.refreshMeanTexels();
+    expect(read).toHaveBeenCalled();
+    expect(read.mock.results.every((result) => result.value === null)).toBe(
+      true,
+    );
+    // The frames after it read nothing: a slot that stays unpainted (art
+    // that never loaded, a block this client has no art for) had every
+    // see-through block's texels read back from the atlas in every frame,
+    // which was half of each frame once two forests' worth were missing.
+    for (let frame = 0; frame < 3; frame++) {
+      expect(frames.areMeanTexelsStale()).toBe(false);
+    }
+
+    // A slot's first paint with no texture write announced (an animation's
+    // keyframe paints its slot so): read again, once.
+    atlas.drawImageToRange(glass.range, new Color("#88aaff"));
+    expect(frames.areMeanTexelsStale()).toBe(true);
+    frames.refreshMeanTexels();
+    expect(frames.areMeanTexelsStale()).toBe(false);
   });
 });
 

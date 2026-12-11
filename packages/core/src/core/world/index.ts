@@ -344,6 +344,10 @@ import {
   CLASSIC_ABYSS_TINT,
   underwaterAbyssTint,
   type WaterLook,
+  type WaterlineEye,
+  type WaterlineLensView,
+  waterlineLensDepthAt,
+  waterlineLensSpan,
   findWaterBodySurface,
   measureWaterColumn,
   type WaterColumnSample,
@@ -1154,6 +1158,15 @@ export class World<T = any> extends Scene implements NetIntercept {
   };
   /** The water surface at the camera last measured (`cameraWaterSurface`). */
   private cameraWaterSurfaceY: number | null = null;
+
+  /** The camera's frame for the waterline's lens, reused every frame. */
+  private readonly waterlineLensAxes = {
+    forward: new Vector3(0, 0, -1),
+    up: new Vector3(0, 1, 0),
+    right: new Vector3(1, 0, 0),
+    tanHalfFovY: 1,
+    aspect: 1,
+  };
   /** The interactive ripples' ring buffer, writing the chunk uniforms' nodes. */
   private waterRipplesState: WaterRipples | null = null;
   private get waterRipples(): WaterRipples {
@@ -1679,9 +1692,7 @@ export class World<T = any> extends Scene implements NetIntercept {
    */
   renderFrame(renderer: Renderer, camera: Camera, target: RenderTarget | null) {
     // The mean texels smooth surfaces draw, once per texture write.
-    if (this.meanTexelGeneration !== this.blockTextureGeneration) {
-      this.refreshMeanTexels();
-    }
+    if (this.areMeanTexelsStale()) this.refreshMeanTexels();
     // The GPU terrain's culls for this view, before any pass opens. A cull
     // asked for by the first bucket to draw runs in the middle of that
     // pass: the renderer ends it, computes, and opens it again, and a pass
@@ -2203,6 +2214,29 @@ export class World<T = any> extends Scene implements NetIntercept {
   private meanTexelGeneration = -1;
 
   /**
+   * Set while a face the mean texels read was still unpainted: the atlas,
+   * and how many of its slots were painted at that read. The read is taken
+   * again when that count moves (a slot's first paint; an animation's
+   * keyframe paints one without a texture write), and never frame after
+   * frame: a slot that stays unpainted (art that failed to load, a block the
+   * server knows and this client has no art for) would otherwise have every
+   * see-through block's texels read back from the atlas in every frame.
+   */
+  private meanTexelsAwaitingPaint: {
+    atlas: AtlasTexture;
+    painted: number;
+  } | null = null;
+
+  /** Whether the mean texels are due a read (see {@link refreshMeanTexels}). */
+  private areMeanTexelsStale(): boolean {
+    if (this.meanTexelGeneration !== this.blockTextureGeneration) return true;
+    const awaiting = this.meanTexelsAwaitingPaint;
+    return (
+      awaiting !== null && awaiting.atlas.paintedRangeCount !== awaiting.painted
+    );
+  }
+
+  /**
    * Writes the mean texel (`ChunkMaterial.meanTexel`) of every surface that
    * draws one: a smooth glass pane (`GlassOptics.smooth`, while `glass` is
    * on) and the water (while `smoothWater` is on), read from their atlas
@@ -2210,6 +2244,7 @@ export class World<T = any> extends Scene implements NetIntercept {
    */
   private refreshMeanTexels() {
     this.meanTexelGeneration = this.blockTextureGeneration;
+    this.meanTexelsAwaitingPaint = null;
     const { glass, smoothWater, translucentShadows } = this.renderEffectsState;
     if (!glass && !smoothWater && !translucentShadows) return;
     const atlas = this.chunkRenderer.materials.get(SHARED_OPAQUE_MATERIAL_KEY)
@@ -2271,10 +2306,15 @@ export class World<T = any> extends Scene implements NetIntercept {
           }
         }
       }
-      // Unpainted yet: the next texture write reads it again. (A block whose
-      // faces all own their textures has no atlas texels to read: it keeps
-      // its defaults instead of being read again every frame.)
-      if (isUnpainted) this.meanTexelGeneration = -1;
+      // Unpainted yet: the slot's first paint reads it again, not the next
+      // frame. (A block whose faces all own their textures has no atlas
+      // texels to read: it keeps its defaults.)
+      if (isUnpainted) {
+        this.meanTexelsAwaitingPaint = {
+          atlas,
+          painted: atlas.paintedRangeCount,
+        };
+      }
       if (faces > 0) {
         material.meanTexel.set(
           sum[0] / faces,
@@ -8989,11 +9029,16 @@ export class World<T = any> extends Scene implements NetIntercept {
       if (block?.isFluid && !this.waterOpticsFluidFilter(block)) column = null;
     }
 
+    // The surface the eye is at comes first: beside one, the eye's side of
+    // the water is where it is this frame, not a value eased toward it.
+    const waterline = this.updateWaterline(cameraPosition, camera);
+
     this.waterOptics.update({
       column,
       sunStrength: this.chunkRenderer.uniforms.sunlightIntensity.value,
       deltaSeconds,
       look: this.getWaterLookAt(cameraPosition.x, cameraPosition.z),
+      waterline,
     });
 
     const { uniforms } = this.chunkRenderer;
@@ -9001,8 +9046,17 @@ export class World<T = any> extends Scene implements NetIntercept {
     uniforms.cameraWaterPlaneY.value = this.waterOptics.waterPlaneY;
     uniforms.underwaterAmbient.value.copy(this.waterOptics.ambientColor);
     uniforms.underwaterViewScale.value = this.waterOptics.viewExtinctionScale;
+    const turned = this.waterOptics.lookAmount;
+    const turbid = this.waterOptics.turbidScatter;
+    uniforms.underwaterTurbid.value.set(
+      turbid.r * turned,
+      turbid.g * turned,
+      turbid.b * turned,
+      turned,
+    );
+    uniforms.waterlineState.value.z = this.waterOptics.submersion;
 
-    const isSplit = this.updateWaterline(cameraPosition, camera);
+    const isSplit = waterline?.isLive ?? false;
     // A split view sees the surface from both sides at once (both draw, the
     // shading keeps each pixel's own); otherwise one side, by the eye's.
     const renderFluidBackSides = this.waterOptics.submersion >= 0.5;
@@ -9052,26 +9106,30 @@ export class World<T = any> extends Scene implements NetIntercept {
    * The water surface at the camera, for the view split at the waterline
    * (`water.waterline`): the rest height of the water the eye is in or just
    * over, lifted by the shared wave field and the live ripples there, and
-   * the field's slope. Returns whether the split is live (the eye within the
-   * lens's reach of that surface).
+   * the field's slope. Returns the eye against that surface (how far under
+   * it the view's middle is, the split's reach, and whether the split is
+   * live: the line somewhere in the frame), or null with no surface near.
    */
-  private updateWaterline(cameraPosition: Vector3, camera?: Camera): boolean {
+  private updateWaterline(
+    cameraPosition: Vector3,
+    camera?: Camera,
+  ): (WaterlineEye & { isLive: boolean }) | null {
     const u = this.chunkRenderer.uniforms;
     const settings = this.waterSettingsState.waterline;
     const perspective = camera as PerspectiveCamera | undefined;
-    if (perspective?.isPerspectiveCamera) {
+    const isPerspective = !!perspective?.isPerspectiveCamera;
+    if (perspective && isPerspective) {
       const height = Math.max(u.sceneTextureSize.value.y, 1);
       u.waterPixelAngle.value =
         ThreeMathUtils.degToRad(perspective.fov) / (height > 1 ? height : 780);
     }
-    u.waterlineState.value.z = this.waterOptics.submersion;
     // Measured whatever the setting: a camera floating at the surface
     // follows it at every quality (`cameraWaterSurface`).
     const rest = this.measureWaterlineRest(cameraPosition);
     if (rest === null) {
       u.waterlineState.value.x = 0;
       this.cameraWaterSurfaceY = null;
-      return false;
+      return null;
     }
     const t = u.time.value;
     const field = getWaterWaveField();
@@ -9080,13 +9138,37 @@ export class World<T = any> extends Scene implements NetIntercept {
       rest + field.heightAt(x, z, t) + this.waterRipples.heightAt(x, z, t);
     const [slopeX, slopeZ] = field.slopeAt(x, z, t);
     this.cameraWaterSurfaceY = surface;
-    // The lens's half height at the widest field of view a game uses.
-    const reach = settings.lensDepth * 1.25 + 0.02;
-    const isLive =
-      settings.enabled && Math.abs(cameraPosition.y - surface) < reach;
-    u.cameraWaterline.value.set(surface, slopeX, slopeZ, settings.lensDepth);
+    // The lens keeps its reach as the view widens (`waterlineLensDepthAt`).
+    const lensDepth =
+      perspective && isPerspective
+        ? waterlineLensDepthAt(settings.lensDepth, perspective.fov)
+        : settings.lensDepth;
+    u.cameraWaterline.value.set(surface, slopeX, slopeZ, lensDepth);
+    const eyeBelow = surface - cameraPosition.y;
+    if (!settings.enabled) {
+      u.waterlineState.value.x = 0;
+      return { below: eyeBelow, reach: 0, isLive: false };
+    }
+    let view: WaterlineLensView | undefined;
+    if (perspective && isPerspective) {
+      perspective.updateWorldMatrix(true, false);
+      const e = perspective.matrixWorld.elements;
+      const axes = this.waterlineLensAxes;
+      axes.right.set(e[0], e[1], e[2]).normalize();
+      axes.up.set(e[4], e[5], e[6]).normalize();
+      axes.forward.set(-e[8], -e[9], -e[10]).normalize();
+      axes.tanHalfFovY = Math.tan(ThreeMathUtils.degToRad(perspective.fov) / 2);
+      axes.aspect = perspective.aspect;
+      view = axes;
+    }
+    const lens = waterlineLensSpan(lensDepth, slopeX, slopeZ, view);
+    const below = eyeBelow + lens.centre;
+    // The line's own edge is a pixel of the lens wide: live a little before
+    // it enters the frame, so it never arrives part-way in.
+    const edge = lensDepth * u.waterPixelAngle.value * 2 + 0.004;
+    const isLive = Math.abs(below) < lens.reach + edge;
     u.waterlineState.value.x = isLive ? 1 : 0;
-    return isLive;
+    return { below, reach: lens.reach, isLive };
   }
 
   /**
@@ -9103,6 +9185,23 @@ export class World<T = any> extends Scene implements NetIntercept {
         this.isFluidOrWaterloggedAt(vx, vy, vz) &&
         !this.isFluidOrWaterloggedAt(vx, vy + 1, vz)
       ) {
+        // No waterline where the water has no surface to draw one on:
+        // filled up to a ceiling, or a fluid the water optics leave to the
+        // game (`waterOpticsFluidFilter`).
+        const raw = this.getRawVoxelAt(vx, vy, vz);
+        if (
+          this.isRawVoxelSealedFluid(raw, this.getRawVoxelAt(vx, vy + 1, vz))
+        ) {
+          return null;
+        }
+        const block = this.registry.blocksById.get(BlockUtils.extractID(raw));
+        if (
+          block?.isFluid &&
+          this.waterOpticsFluidFilter &&
+          !this.waterOpticsFluidFilter(block)
+        ) {
+          return null;
+        }
         const stage = this.getVoxelStageAt(vx, vy, vz) ?? 0;
         return (
           vy +
@@ -9972,7 +10071,11 @@ export class World<T = any> extends Scene implements NetIntercept {
 
     let isApplied = false;
     for (const arenas of this.arenaSets.values()) {
-      if (arenas.setSectionReveal(cx, cz, level, clamped)) isApplied = true;
+      // One key for the lot: a fading section is set every frame, in
+      // every bucket.
+      if (arenas.setSectionReveal(cx, cz, level, clamped, key)) {
+        isApplied = true;
+      }
     }
     const meshes = this.getChunkByCoords(cx, cz)?.meshes.get(level);
     if (meshes) {
@@ -11953,14 +12056,24 @@ export class World<T = any> extends Scene implements NetIntercept {
     const { subChunks, maxHeight } = this.options;
     const heightPerSubChunk = Math.floor(maxHeight / subChunks);
     const floor =
-      this.chunkDetailFloor.get(ChunkUtils.getChunkName([cx, cz])) ??
-      this.detailFloorYFor(cx, cz);
+      this.chunkDetailFloor.get(chunk.name) ?? this.detailFloorYFor(cx, cz);
+    const keys = this.sectionKeysOf(chunk);
     for (let level = 0; level < subChunks; level++) {
       if (heightPerSubChunk * (level + 1) <= floor) continue;
-      const key = MeshPipeline.makeKey(cx, cz, level);
-      if (!this.meshPipeline.hasDisplayed(key)) return false;
+      if (!this.meshPipeline.hasDisplayed(keys[level])) return false;
     }
     return true;
+  }
+
+  private sectionKeysOf(chunk: Chunk) {
+    if (chunk.sectionKeys) return chunk.sectionKeys;
+    const [cx, cz] = chunk.coords;
+    const keys: string[] = [];
+    for (let level = 0; level < this.options.subChunks; level++) {
+      keys.push(MeshPipeline.makeKey(cx, cz, level));
+    }
+    chunk.sectionKeys = keys;
+    return keys;
   }
 
   private hasUndrawnNeighbor(cx: number, cz: number) {

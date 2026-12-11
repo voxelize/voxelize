@@ -134,6 +134,81 @@ describe("InstancedEntityRoster", () => {
     assert.equal(walkers.mesh.visible, true);
   });
 
+  it("leaves a hidden mesh out of the world-matrix walk until it is shown", () => {
+    const roster = new InstancedEntityRoster();
+    const pool = roster.register(new FakePool(["a"]));
+    const scene = new THREE.Scene();
+    scene.add(roster);
+    const renderer = {} as THREE.Renderer;
+
+    // Empty, so the roster hides it; moving it is not seen by the walk.
+    roster.update(0.016, renderer);
+    assert.equal(pool.mesh.visible, false);
+    pool.mesh.position.set(3, 0, 0);
+    scene.updateMatrixWorld();
+    assert.equal(pool.mesh.matrixWorld.elements[12], 0);
+
+    // The frame an entity takes a slot, the same walk brings it up to date.
+    pool.mesh.count = 1;
+    roster.update(0.016, renderer);
+    scene.updateMatrixWorld();
+    assert.equal(pool.mesh.matrixWorld.elements[12], 3);
+
+    // A shown mesh is walked every frame, as anywhere in a scene.
+    pool.mesh.position.set(5, 0, 0);
+    scene.updateMatrixWorld();
+    assert.equal(pool.mesh.matrixWorld.elements[12], 5);
+  });
+
+  it("recomputes a mesh whose pool moved while it was hidden", () => {
+    const roster = new InstancedEntityRoster();
+    const pool = roster.register(new FakePool(["a"]));
+    pool.mesh.matrixAutoUpdate = false;
+    const scene = new THREE.Scene();
+    scene.add(roster);
+    const renderer = {} as THREE.Renderer;
+    roster.update(0.016, renderer);
+    scene.updateMatrixWorld();
+
+    pool.position.set(0, 7, 0);
+    scene.updateMatrixWorld();
+    assert.equal(pool.mesh.matrixWorld.elements[13], 0);
+
+    // The pool holds still from here; the mesh must still catch up.
+    pool.matrixAutoUpdate = false;
+    pool.mesh.count = 1;
+    roster.update(0.016, renderer);
+    scene.updateMatrixWorld();
+    assert.equal(pool.mesh.matrixWorld.elements[13], 7);
+  });
+
+  it("keeps a pool part's own matrix walk", () => {
+    class OwnWalk extends THREE.Group {
+      walks = 0;
+      override updateMatrixWorld(force?: boolean): void {
+        this.walks += 1;
+        super.updateMatrixWorld(force);
+      }
+    }
+    const roster = new InstancedEntityRoster();
+    const pool = roster.register(new FakePool(["a"]));
+    const part = new OwnWalk();
+    const leaf = new THREE.Object3D();
+    leaf.position.set(0, 0, 2);
+    part.add(leaf);
+    pool.add(part);
+    const scene = new THREE.Scene();
+    scene.add(roster);
+
+    scene.updateMatrixWorld();
+    assert.equal(part.walks, 1);
+    assert.equal(leaf.matrixWorld.elements[14], 2);
+
+    part.visible = false;
+    scene.updateMatrixWorld();
+    assert.equal(part.walks, 1);
+  });
+
   it("disposes every pool and resolves a warmup that never got to start", async () => {
     const roster = new InstancedEntityRoster();
     const pool = roster.register(new FakePool(["tall"]));
