@@ -74,6 +74,7 @@ export type SkyFogInputs = Pick<
       | "waterlineState"
       | "waterPixelAngle"
       | "underwaterAbyssTint"
+      | "underwaterTurbid"
     >
   >;
 
@@ -469,6 +470,12 @@ export type UnderwaterFogInputs = {
   underwaterViewScale: FloatNode;
   /** The abyss's tint (`underwaterAbyssTint`); the classic grey tilt without it. */
   underwaterAbyssTint?: Vec3Node;
+  /**
+   * The turned share of the water around the camera (`underwaterTurbid`:
+   * its in-scatter times its share, and the share). Without it the whole
+   * view takes `underwaterViewScale` as one extinction.
+   */
+  underwaterTurbid?: Vec4Node;
 };
 
 /**
@@ -497,6 +504,14 @@ export function underwaterInScatterNode(
  * the submerged segment. Emission loses light along the ray but gains no
  * ambient water light. Mixed in by the camera's submersion, so dry it is
  * the colour unchanged.
+ *
+ * Water that has partly turned to a regional look (`underwaterTurbid`) is
+ * seen through as two shares, the way its surface shows it from above: the
+ * turned share of the view passes through fully turned water (plain water's
+ * extinction times `1 + regionalLook.viewExtinctionBoost`) and fades into
+ * the look's own scatter within a block or two; the rest passes through
+ * plain water. What lies ahead stays in sight under a veil as thick as the
+ * water has turned, and wholly turned water is the one thick fog it was.
  */
 export function underwaterFog(u: UnderwaterFogInputs) {
   return (
@@ -515,17 +530,45 @@ export function underwaterFog(u: UnderwaterFogInputs) {
     const path = ray.y
       .greaterThan(1e-4)
       .select(min(dist, max(toPlane, 0)), dist);
-    const transmit = exp(
-      WATER_VIEW_EXTINCTION_VEC.negate().mul(path).mul(u.underwaterViewScale),
-    );
-    const inScatter = underwaterInScatterNode(
-      u.underwaterAmbient,
-      ray.y.div(dist),
-      u.underwaterAbyssTint,
-    );
+    const turbid = u.underwaterTurbid;
+    if (!turbid) {
+      const transmit = exp(
+        WATER_VIEW_EXTINCTION_VEC.negate().mul(path).mul(u.underwaterViewScale),
+      );
+      const inScatter = underwaterInScatterNode(
+        u.underwaterAmbient,
+        ray.y.div(dist),
+        u.underwaterAbyssTint,
+      );
+      const fogged = isEmission
+        ? color.mul(transmit)
+        : color.mul(transmit).add(inScatter.mul(transmit.oneMinus()));
+      return submersion
+        .greaterThan(0.001)
+        .select(mix(color, fogged, submersion), color);
+    }
+    // `underwaterViewScale` carries both shares as one number
+    // (`1 + boost * share` times the plain water's); taken apart again here.
+    const boost = WATER_OPTICS.regionalLook.viewExtinctionBoost;
+    const share = turbid.w;
+    const plainScale = u.underwaterViewScale.div(share.mul(boost).add(1));
+    const plainDepth = WATER_VIEW_EXTINCTION_VEC.mul(path).mul(plainScale);
+    const plain = exp(plainDepth.negate());
+    const turned = exp(plainDepth.mul(-(1 + boost)));
+    const transmit = mix(plain, turned, share);
+    // The tilt toward the light (and the abyss) is a factor on the scatter,
+    // so each share's own colour takes it: the mixed ambient less the
+    // turned share's is the plain water's share.
+    const tilt = (ambient: Vec3Node) =>
+      underwaterInScatterNode(ambient, ray.y.div(dist), u.underwaterAbyssTint);
+    const inScatter = tilt(
+      max(u.underwaterAmbient.sub(turbid.xyz), 0) as Vec3Node,
+    )
+      .mul(plain.oneMinus())
+      .add(tilt(turbid.xyz as Vec3Node).mul(turned.oneMinus()));
     const fogged = isEmission
       ? color.mul(transmit)
-      : color.mul(transmit).add(inScatter.mul(transmit.oneMinus()));
+      : color.mul(transmit).add(inScatter);
     return submersion
       .greaterThan(0.001)
       .select(mix(color, fogged, submersion), color);

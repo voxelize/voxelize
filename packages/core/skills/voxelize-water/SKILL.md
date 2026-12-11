@@ -62,7 +62,8 @@ With `renderEffects.smoothWater` off (every quality preset), the field is read a
 
 - Looking down: the bed shifts only as much as the water over it bends a ray (nothing at a shore), caustics brighten shallow sunlit beds gently and fade out by about nine blocks, the sky is mirrored by Fresnel.
 - Looking up: the sky and the shore squeezed into Snell's window; outside it the surface mirrors the bed.
-- At the surface: the view splits on a straight line where a lens plane `lensDepth` ahead of the eye meets the water.
+- At the surface: the view splits on a straight line where a lens plane `lensDepth` ahead of the eye meets the water (0.2 blocks at a 100 degree view; the line can be in the frame while the eye is within about 1.56 times that of the surface, so keep it short of a wading body's eye over the water). `world.waterOptics.submersion` is the share of the frame under the line that frame, never eased: do not smooth it again in your own effects, or a body that drops in sees clear water for a moment.
+- Water a region has turned (`Chunk.waterTints`, `world.getWaterLookAt(x, z)`): the same veil from above and from under it. Partly turned water keeps far things in sight under a veil as thick as it has turned; wholly turned water is a thick fog. Scale an effect of your own by `world.waterOptics.lookAmount`.
 - Falling water and water running to a drop: one moving, aerated sheet, whiter toward the foot.
 
 The engine's example client (`examples/client/src/water.ts`) wires all of it: `?water=low|medium|high`, and KeyJ drops a ring ahead of the camera.
