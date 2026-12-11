@@ -138,13 +138,21 @@ world.rendering.hdr.bloom = {
   enabled: true,
   threshold: 1,   // exposed light: 1 is display white
   knee: 0.5,      // the soft ramp over the threshold
-  strength: 0.15, // the share of the light above the threshold the lens spreads
-  radius: 0.65,   // how wide, 0..1
+  strength: 0.3,  // the share of the light above the threshold the lens spreads
+  radius: 0.5,    // how wide, 0..1
   levels: 6,      // mip levels (read when built)
 };
 ```
 
 Only what shows brighter than white blooms, and the spread light is taken from the source, so a lamp or the sun glows without a milky haze over the rest of the frame.
+
+### Emissive faces
+
+An emissive face renders as its texture times its level (the engine's table: 1, 1.75, 2.5, 3.5), levels tuned for an 8-bit frame, where each channel past white clips (an amber lamp reads lemon-bright) and the bloom keys on near-white. On an HDR frame nothing clips and only light past white blooms, so the same face showed as a flat amber-cream block, and boosting it alone only whitens it through the tone map's shoulder. So on an HDR frame an emissive face shows the colour the 8-bit frame showed (each channel capped at white) scaled past white by `1 + (level - 1) * hdr.emissive.gain` (default 1.5: a lantern's panel 2.1 times white, a flame 3.25 times): it keeps that colour and blooms by day, while a face that reads as lit rather than as a light (level 1) shows exactly as before. The sky and lit surfaces are untouched.
+
+```ts
+world.rendering.hdr.emissive.gain = 1; // a softer glow; 0: capped at white, no glow of its own
+```
 
 ## Colour grading by world and time of day
 

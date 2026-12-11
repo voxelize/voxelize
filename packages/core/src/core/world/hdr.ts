@@ -211,6 +211,29 @@ export type HdrExposureSettings = {
 };
 
 /**
+ * How emissive faces shine on an HDR frame (`world.rendering.hdr.emissive`).
+ * An emissive face renders as its texture times its level (the engine's
+ * level table, `EMISSIVE_LEVELS`: 1, 1.75, 2.5, 3.5), levels tuned for an
+ * 8-bit frame, where each channel past white clips (an amber lamp reads
+ * lemon-bright) and the bloom keys on near-white. On an HDR frame nothing
+ * clips and only light past white blooms, so the same face showed as a
+ * flat amber-cream block with no glow: boosting it alone only whitens it
+ * through the tone map's shoulder.
+ */
+export type HdrEmissiveSettings = {
+  /**
+   * On an HDR frame an emissive face shows the colour an 8-bit frame showed
+   * (texture times level, each channel capped at white), scaled past white
+   * by `1 + (level - 1) * gain`: a light source (a lantern's panel at 1.75,
+   * a flame at 2.5) keeps its colour and blooms by day, while a face that
+   * reads as lit rather than as a light (level 1) shows exactly as on an
+   * 8-bit frame. 0: capped at white, no glow of its own. Range about 0..3.
+   * Default 1.5.
+   */
+  gain: number;
+};
+
+/**
  * The eye's adaptation (`world.rendering.hdr.adaptation`): the frame's
  * light is metered every frame (the log-average luminance, weighted to the
  * centre) and the exposure eases toward bringing it to `target`, within
@@ -304,12 +327,13 @@ export type HdrBloomSettings = {
    * The share of the light above the threshold that the lens spreads,
    * 0..1: the spread light is taken from the source, so the frame's energy
    * is kept and nothing turns milky. On an 8-bit frame, the glow's strength
-   * laid over the frame (screen). Default 0.15.
+   * laid over the frame (screen; the Low preset keeps 0.15). Default 0.3:
+   * a lantern by day shows a soft halo, the sky and lit surfaces none.
    */
   strength: number;
   /**
    * How wide the glow reaches, 0..1: each mip level's share of the coarser
-   * one. Default 0.65.
+   * one. Default 0.5 (the Low preset keeps 0.65): the halo hugs its source.
    */
   radius: number;
   /**
@@ -340,11 +364,13 @@ export type HdrSettings = {
   tonemap: HdrToneMapSettings;
   bloom: HdrBloomSettings;
   grade: HdrGradeSettings;
+  emissive: HdrEmissiveSettings;
 };
 
 /** Any part of {@link HdrSettings}: a preset, an option, a patch. */
 export type HdrSettingsPatch = {
   enabled?: boolean;
+  emissive?: Partial<HdrEmissiveSettings>;
   exposure?: Partial<HdrExposureSettings>;
   adaptation?: Partial<HdrAdaptationSettings>;
   tonemap?: Partial<HdrToneMapSettings>;
@@ -390,6 +416,7 @@ export const NEUTRAL_COLOR_GRADE: Readonly<ColorGrade> = Object.freeze({
 export const DEFAULT_HDR_SETTINGS: Readonly<HdrSettings> = Object.freeze({
   enabled: true,
   exposure: Object.freeze({ compensation: 0 }),
+  emissive: Object.freeze({ gain: 1.5 }),
   adaptation: Object.freeze({
     enabled: true,
     target: 0.18,
@@ -412,8 +439,8 @@ export const DEFAULT_HDR_SETTINGS: Readonly<HdrSettings> = Object.freeze({
     enabled: true,
     threshold: 1,
     knee: 0.5,
-    strength: 0.15,
-    radius: 0.65,
+    strength: 0.3,
+    radius: 0.5,
     levels: 6,
   }),
   grade: Object.freeze({
@@ -445,7 +472,13 @@ export const HDR_QUALITY_PRESETS: Readonly<
   low: Object.freeze({
     enabled: false,
     adaptation: Object.freeze({ enabled: false }),
-    bloom: Object.freeze({ enabled: true, levels: 5 }),
+    // The 8-bit frame's screened glow as it was.
+    bloom: Object.freeze({
+      enabled: true,
+      levels: 5,
+      strength: 0.15,
+      radius: 0.65,
+    }),
   }),
   medium: Object.freeze({
     enabled: true,
@@ -472,6 +505,7 @@ export function createHdrSettings(...patches: HdrSettingsPatch[]): HdrSettings {
   const settings: HdrSettings = {
     enabled: d.enabled,
     exposure: { ...d.exposure },
+    emissive: { ...d.emissive },
     adaptation: { ...d.adaptation },
     tonemap: { ...d.tonemap },
     bloom: { ...d.bloom },
@@ -497,6 +531,7 @@ export function applyHdrSettings(
 ): HdrSettings {
   if (patch.enabled !== undefined) settings.enabled = patch.enabled;
   if (patch.exposure) Object.assign(settings.exposure, patch.exposure);
+  if (patch.emissive) Object.assign(settings.emissive, patch.emissive);
   if (patch.adaptation) Object.assign(settings.adaptation, patch.adaptation);
   if (patch.tonemap) Object.assign(settings.tonemap, patch.tonemap);
   if (patch.bloom) Object.assign(settings.bloom, patch.bloom);
@@ -513,6 +548,26 @@ export function applyHdrSettings(
     if (dark !== undefined) settings.grade.dark = dark ? { ...dark } : null;
   }
   return settings;
+}
+
+/**
+ * The light an emissive face renders (`texture * level`, linear) on an HDR
+ * frame: each channel capped at white, as an 8-bit frame showed it, then
+ * scaled past white by `1 + (level - 1) * gain` (`gain` never below 0), so
+ * the face keeps that colour and blooms; a level-1 face shows as on an
+ * 8-bit frame. The chunk shader's emissive path is its GPU twin.
+ */
+export function hdrEmissiveLight(
+  light: readonly [number, number, number],
+  level: number,
+  gain: number,
+): HdrRgb {
+  const boost = 1 + Math.max(level - 1, 0) * Math.max(gain, 0);
+  return [
+    Math.min(Math.max(light[0], 0), 1) * boost,
+    Math.min(Math.max(light[1], 0), 1) * boost,
+    Math.min(Math.max(light[2], 0), 1) * boost,
+  ];
 }
 
 /** `partial` over `base`: a whole grade. */

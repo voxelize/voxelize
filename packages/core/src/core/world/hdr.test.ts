@@ -11,6 +11,7 @@ import {
   createHdrSettings,
   darknessForDaylight,
   DEFAULT_HDR_SETTINGS,
+  hdrEmissiveLight,
   exposureLimits,
   filmicShoulder,
   filmicShoulderInverse,
@@ -282,6 +283,74 @@ describe("the grade by the hour and the eye", () => {
       expect(darknessForDaylight(edges, edge)).toBe(0);
     }
     expect(darknessForDaylight({ darkBelow: 0.3, dayAbove: 0.3 }, 0.1)).toBe(1);
+  });
+});
+
+describe("emissive faces on an HDR frame", () => {
+  // A lamp's amber panel texel (linear) at the lit level 1.75.
+  const amber: [number, number, number] = [1.0, 0.75, 0.14];
+  const lamp = amber.map((v) => v * 1.75) as [number, number, number];
+
+  it("shows the 8-bit colour (each channel capped at white) scaled past white by its level", () => {
+    const [r, g, b] = hdrEmissiveLight(lamp, 1.75, 1.5);
+    // The 8-bit frame showed (1, 1, 0.245): lemon, not amber. The HDR face
+    // keeps exactly that colour, 2.125 times past white.
+    expect(r).toBeCloseTo(2.125, 6);
+    expect(g).toBeCloseTo(2.125, 6);
+    expect(b).toBeCloseTo(0.245 * 2.125, 6);
+    // Bright enough for a bloom that takes only light past white.
+    expect(0.2126 * r + 0.7152 * g + 0.0722 * b).toBeGreaterThan(1.9);
+  });
+
+  it("keeps its colour through the filmic curve instead of whitening to cream", () => {
+    const shown = filmicToneMap(hdrEmissiveLight(lamp, 1.75, 1.5), 0.7, 0.15);
+    // Red and green stay level (lemon), blue far below them.
+    expect(shown[1] / shown[0]).toBeCloseTo(1, 6);
+    expect(shown[2] / shown[0]).toBeLessThan(0.45);
+    // The raw light boosted alone whitens: its blue climbs toward its red.
+    const boosted = filmicToneMap(
+      lamp.map((v) => v * 2.125) as [number, number, number],
+      0.7,
+      0.15,
+    );
+    expect(boosted[2] / boosted[0]).toBeGreaterThan(shown[2] / shown[0]);
+  });
+
+  it("leaves a level-1 face as an 8-bit frame showed it, and gives no glow at a gain of 0", () => {
+    expect(hdrEmissiveLight([0.4, 0.5, 0.6], 1, 1.5)).toEqual([0.4, 0.5, 0.6]);
+    expect(hdrEmissiveLight(lamp, 1.75, 0)).toEqual([1, 1, lamp[2]]);
+    expect(hdrEmissiveLight(lamp, 1.75, -1)).toEqual([1, 1, lamp[2]]);
+  });
+
+  it("is an HDR setting: on by default, patched like the rest", () => {
+    expect(DEFAULT_HDR_SETTINGS.emissive.gain).toBe(1.5);
+    const settings = createHdrSettings({ emissive: { gain: 2 } });
+    expect(settings.emissive.gain).toBe(2);
+    applyHdrSettings(settings, { emissive: { gain: 1 } });
+    expect(settings.emissive.gain).toBe(1);
+    expect(DEFAULT_HDR_SETTINGS.emissive.gain).toBe(1.5);
+  });
+
+  it("follows the bound frame and live edits of the gain, writing the world only on a change", () => {
+    const gains: number[] = [];
+    const rendering = new WorldRendering({
+      dayFraction: () => 0.5,
+      daylightAt: () => 1,
+      setHdrLight: () => {},
+      setEmissiveGain: (gain) => gains.push(gain),
+    });
+    // Nothing bound: the 8-bit emissive light.
+    expect(gains).toEqual([0]);
+    rendering.bindFrame(true);
+    expect(gains).toEqual([0, 1.5]);
+    rendering.syncWorld();
+    rendering.syncWorld();
+    expect(gains).toHaveLength(2);
+    rendering.hdr.emissive.gain = 2;
+    rendering.syncWorld();
+    expect(gains.at(-1)).toBe(2);
+    rendering.bindFrame(false);
+    expect(gains.at(-1)).toBe(0);
   });
 });
 

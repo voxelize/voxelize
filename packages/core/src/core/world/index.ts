@@ -10386,6 +10386,9 @@ export class World<T = any> extends Scene implements NetIntercept {
         setHdrLight: (isOn) => {
           this.chunkRenderer.uniforms.hdrLight.value = isOn ? 1 : 0;
         },
+        setEmissiveGain: (gain) => {
+          this.chunkRenderer.uniforms.emissiveHdrGain.value = gain;
+        },
         submersion: () => this.waterOptics.submersion,
         sunStrength: () => this.chunkRenderer.uniforms.sunlightIntensity.value,
       },

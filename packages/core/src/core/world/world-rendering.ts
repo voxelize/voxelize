@@ -26,6 +26,12 @@ export type WorldRenderingHost = {
    * frame it is drawn into is HDR (see {@link WorldRendering.bindFrame}).
    */
   setHdrLight(isOn: boolean): void;
+  /**
+   * How emissive faces shine past white: `hdr.emissive.gain` while the
+   * frame is HDR ({@link hdrEmissiveLight}), 0 on an 8-bit frame (the
+   * texture times its level, as before). Absent: never touched.
+   */
+  setEmissiveGain?(gain: number): void;
   /** How far the eye is under water now, 0..1 (absent: never). */
   submersion?(): number;
   /** The sun's strength now, 0..1 (absent: full day). */
@@ -79,6 +85,7 @@ export class WorldRendering {
   private darkness: number | null = null;
   private isResetPending = false;
   private appliedHdrLight: boolean | null = null;
+  private appliedEmissiveGain: number | null = null;
   private boundFrame: { isHdr: boolean; owner: object | undefined } | null =
     null;
   private hasWarnedRebuild = false;
@@ -146,8 +153,9 @@ export class WorldRendering {
 
   /**
    * Keeps the world's light in step with the bound frame (the chunk light's
-   * response past white). Called by `resolveHdrFrame` and by the world's
-   * frame, so a host without the HDR effects still draws consistently.
+   * response past white, the emissive faces' levels). Called by
+   * `resolveHdrFrame` and by the world's frame, so a host without the HDR
+   * effects still draws consistently.
    */
   syncWorld() {
     const isOn = this.isHdrLight;
@@ -160,6 +168,11 @@ export class WorldRendering {
       console.warn(
         `[WorldRendering] hdr.enabled is ${this.hdr.enabled} but the frame's effects were built ${this.boundFrame.isHdr ? "HDR" : "8-bit"}: it applies when they are built again (a new HdrEffects and composer)`,
       );
+    }
+    const gain = isOn ? Math.max(this.hdr.emissive.gain, 0) : 0;
+    if (this.host.setEmissiveGain && gain !== this.appliedEmissiveGain) {
+      this.appliedEmissiveGain = gain;
+      this.host.setEmissiveGain(gain);
     }
     if (this.appliedHdrLight === isOn) return;
     this.appliedHdrLight = isOn;

@@ -1805,10 +1805,17 @@ export class ChunkMaterial extends NodeMaterial {
     totalLight.assign(max(totalLight, darknessFloor.mul(faceShade)));
 
     // An emissive face is its own light source: it bypasses the lighting
-    // model and renders the texture at its declared strength.
+    // model and renders the texture at its declared strength. On an HDR
+    // frame (`emissiveHdrGain` above 0) it shows the colour an 8-bit frame
+    // showed (each channel capped at white) scaled past white by its level,
+    // so it keeps that colour and blooms (`hdrEmissiveLight` on the CPU).
     const lit = vec3(0).toVar("chunkLit");
     If(v.emissive.greaterThan(0), () => {
-      lit.assign(albedo.mul(v.emissive));
+      const emitted = albedo.mul(v.emissive);
+      const pastWhite = min(emitted, vec3(1)).mul(
+        max(v.emissive.sub(1), 0).mul(c.emissiveHdrGain).add(1),
+      );
+      lit.assign(select(c.emissiveHdrGain.greaterThan(0), pastWhite, emitted));
     }).Else(() => {
       lit.assign(
         hooks?.lit

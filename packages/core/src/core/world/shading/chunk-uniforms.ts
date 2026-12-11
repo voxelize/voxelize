@@ -113,6 +113,13 @@ export function createChunkUniforms() {
      * 0, the response as before (capped near 1.03).
      */
     hdrLight: worldUniform(0),
+    /**
+     * Above 0 while the frame is HDR (`world.rendering.hdr.emissive.gain`):
+     * an emissive face shows its 8-bit colour (each channel capped at
+     * white) scaled past white by `1 + (level - 1) * gain`, so it keeps
+     * that colour and blooms. At 0, the texture times its level as before.
+     */
+    emissiveHdrGain: worldUniform(0),
     atlasSize: worldUniform(16),
     showGreedyDebug: worldUniform(0),
     /**
