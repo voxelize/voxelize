@@ -71,6 +71,7 @@ import {
 } from "three/webgpu";
 
 import { setSectionBounds } from "./chunk-region-arenas";
+import { FreeRanges } from "./free-ranges";
 import type { Vec4Node } from "./shading/types";
 import { isShadowView } from "./shadow-casters";
 import { POSITION_BLOCK_BIAS } from "./vertex-quantization";
@@ -195,8 +196,12 @@ const SECTION_ATTRIBUTES = [
 const SLOT_STEP = 256;
 /** Room a new slot leaves for a remesh to grow into. */
 const SLOT_SLACK = 1.1;
-/** How much larger than needed a freed slot a section may take. */
-const REUSE_SLACK = 1.3;
+/**
+ * A section remeshed to fit a slot at most this share of its own gives the
+ * rest of its slot back; above it the slot is kept whole, so a section
+ * whose size wavers does not hand room back and forth.
+ */
+const TRIM_BELOW = 0.75;
 /** Indices a slot reserves per vertex it reserves (quads: 6 per 4). */
 const INDEX_PER_VERTEX = 1.5;
 /** Threads per workgroup of the cull. */
@@ -537,7 +542,14 @@ export class GpuTerrainBucket {
   private flags: StorageBufferAttribute;
 
   private readonly slots = new Map<string, Slot>();
-  private readonly free = new Map<number, Slot[]>();
+  /**
+   * The vertices sections have left (`release`): the next section is carved
+   * from them, whatever its size, before the bucket's end moves on.
+   */
+  private readonly free = new FreeRanges();
+  /** Record ids sections have left, oldest first from `freeIdHead`. */
+  private readonly freeIds: number[] = [];
+  private freeIdHead = 0;
   private nextId = 0;
   private vertexEnd = 0;
   private indexEnd = 0;
@@ -649,6 +661,8 @@ export class GpuTerrainBucket {
       this.release(slot);
       this.slots.delete(key);
       slot = undefined;
+    } else if (slot) {
+      this.trim(slot, vertexCount, index.count);
     }
     const isFresh = !slot;
     if (!slot) {
@@ -779,6 +793,8 @@ export class GpuTerrainBucket {
     this.geometry.dispose();
     this.slots.clear();
     this.free.clear();
+    this.freeIds.length = 0;
+    this.freeIdHead = 0;
   }
 
   private isDisposed = false;
@@ -1338,55 +1354,89 @@ export class GpuTerrainBucket {
     }
   }
 
+  /**
+   * Gives back the end of a slot whose section came back much smaller, the
+   * section staying where it is. A chunk is often meshed first at the edge
+   * of what is loaded, with faces its neighbours later cover: slots kept at
+   * that first size held half as much again as their sections used.
+   */
+  private trim(slot: Slot, vertexCount: number, indexCount: number) {
+    const fitted = slotSize(
+      Math.max(vertexCount, Math.ceil(indexCount / INDEX_PER_VERTEX)),
+    );
+    if (fitted > slot.capacity * TRIM_BELOW) return;
+    const freed = slot.capacity - fitted;
+    slot.capacity = fitted;
+    this.free.give(slot.vertexStart + fitted, freed);
+    this.pullEndBack();
+  }
+
+  /**
+   * Room freed at the end is not held as free: the end comes back over it,
+   * so a bucket whose sections leave stops asking for a larger size.
+   */
+  private pullEndBack() {
+    const tail = this.free.takeEndingAt(this.vertexEnd);
+    if (tail < 0) return;
+    this.vertexEnd = tail;
+    this.indexEnd = tail * INDEX_PER_VERTEX;
+  }
+
   private allocate(vertexCount: number, indexCount: number): Slot {
     const needed = Math.max(
       vertexCount,
       Math.ceil(indexCount / INDEX_PER_VERTEX),
     );
     const capacity = slotSize(needed);
-    for (
-      let size = capacity;
-      size <= capacity * REUSE_SLACK;
-      size += SLOT_STEP
-    ) {
-      const reused = this.free.get(size)?.pop();
-      if (reused) return { ...reused, indexCount: 0 };
-    }
-    // A new range at the end, under an id of its own while the records
-    // have room, else a freed slot's (its old range is left behind).
-    let id: number;
-    if (this.nextId < this.flags.count) {
-      id = this.nextId++;
-    } else {
-      const spare = this.takeAnyFree();
-      if (!spare) {
-        throw new Error(
-          `[gpu-terrain] ${this.mesh.name}: ${this.flags.count} sections live at once`,
-        );
+    const id = this.takeId();
+    // From what sections have left, where any of it is large enough: the
+    // end moves on (and the buffers grow) only when nothing freed holds it.
+    let vertexStart = this.free.take(capacity);
+    if (vertexStart < 0) {
+      const indexRoom = capacity * INDEX_PER_VERTEX;
+      if (
+        this.vertexEnd + capacity > this.sectionIds.count ||
+        this.indexEnd + indexRoom > this.sourceIndex.count
+      ) {
+        this.grow(this.vertexEnd + capacity);
       }
-      id = spare.id;
+      vertexStart = this.vertexEnd;
+      this.vertexEnd += capacity;
+      this.indexEnd += indexRoom;
+      this.prepareGrowth();
     }
-    const indexRoom = capacity * INDEX_PER_VERTEX;
-    if (
-      this.vertexEnd + capacity > this.sectionIds.count ||
-      this.indexEnd + indexRoom > this.sourceIndex.count
-    ) {
-      this.grow(this.vertexEnd + capacity);
-    }
-    const vertexStart = this.vertexEnd;
-    const indexStart = this.indexEnd;
-    this.vertexEnd += capacity;
-    this.indexEnd += indexRoom;
-    this.prepareGrowth();
-    return { id, vertexStart, capacity, indexStart, indexCount: 0 };
+    // A slot's indices sit as far along their buffer as its vertices along
+    // theirs: both ends advance together, a slot at a time.
+    return {
+      id,
+      vertexStart,
+      capacity,
+      indexStart: vertexStart * INDEX_PER_VERTEX,
+      indexCount: 0,
+    };
   }
 
-  private takeAnyFree(): Slot | null {
-    for (const list of this.free.values()) {
-      const slot = list.pop();
-      if (slot) return slot;
+  /**
+   * A record id for a new slot: the one freed longest ago, else the next
+   * never used. The culls run a thread for every id made so far, so a freed
+   * id goes round again before a new one is made.
+   */
+  private takeId(): number {
+    if (this.freeIdHead < this.freeIds.length) {
+      const id = this.freeIds[this.freeIdHead++];
+      if (
+        this.freeIdHead >= 1024 &&
+        this.freeIdHead * 2 >= this.freeIds.length
+      ) {
+        this.freeIds.splice(0, this.freeIdHead);
+        this.freeIdHead = 0;
+      }
+      return id;
     }
-    return null;
+    if (this.nextId < this.flags.count) return this.nextId++;
+    throw new Error(
+      `[gpu-terrain] ${this.mesh.name}: ${this.flags.count} sections live at once`,
+    );
   }
 
   /**
@@ -1533,12 +1583,9 @@ export class GpuTerrainBucket {
     this.flags.addUpdateRange(slot.id * 4 + 2, 1);
     this.flags.needsUpdate = true;
     this.version += 1;
-    let list = this.free.get(slot.capacity);
-    if (!list) {
-      list = [];
-      this.free.set(slot.capacity, list);
-    }
-    list.push(slot);
+    this.freeIds.push(slot.id);
+    this.free.give(slot.vertexStart, slot.capacity);
+    this.pullEndBack();
   }
 }
 
@@ -1644,8 +1691,14 @@ export class GpuTerrainArenas {
     this.bucket.setSectionVisible(`${cx},${cz},${level}`, isVisible);
   }
 
-  setSectionReveal(cx: number, cz: number, level: number, reveal: number) {
-    return this.bucket.setSectionReveal(`${cx},${cz},${level}`, reveal);
+  setSectionReveal(
+    cx: number,
+    cz: number,
+    level: number,
+    reveal: number,
+    key = `${cx},${cz},${level}`,
+  ) {
+    return this.bucket.setSectionReveal(key, reveal);
   }
 
   clearSection(cx: number, cz: number, level: number) {
