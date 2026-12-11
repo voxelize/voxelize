@@ -1691,8 +1691,14 @@ export class GpuTerrainArenas {
     this.bucket.setSectionVisible(`${cx},${cz},${level}`, isVisible);
   }
 
-  setSectionReveal(cx: number, cz: number, level: number, reveal: number) {
-    return this.bucket.setSectionReveal(`${cx},${cz},${level}`, reveal);
+  setSectionReveal(
+    cx: number,
+    cz: number,
+    level: number,
+    reveal: number,
+    key = `${cx},${cz},${level}`,
+  ) {
+    return this.bucket.setSectionReveal(key, reveal);
   }
 
   clearSection(cx: number, cz: number, level: number) {

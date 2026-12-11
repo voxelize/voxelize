@@ -9935,7 +9935,11 @@ export class World<T = any> extends Scene implements NetIntercept {
 
     let isApplied = false;
     for (const arenas of this.arenaSets.values()) {
-      if (arenas.setSectionReveal(cx, cz, level, clamped)) isApplied = true;
+      // One key for the lot: a fading section is set every frame, in
+      // every bucket.
+      if (arenas.setSectionReveal(cx, cz, level, clamped, key)) {
+        isApplied = true;
+      }
     }
     const meshes = this.getChunkByCoords(cx, cz)?.meshes.get(level);
     if (meshes) {
@@ -11896,14 +11900,24 @@ export class World<T = any> extends Scene implements NetIntercept {
     const { subChunks, maxHeight } = this.options;
     const heightPerSubChunk = Math.floor(maxHeight / subChunks);
     const floor =
-      this.chunkDetailFloor.get(ChunkUtils.getChunkName([cx, cz])) ??
-      this.detailFloorYFor(cx, cz);
+      this.chunkDetailFloor.get(chunk.name) ?? this.detailFloorYFor(cx, cz);
+    const keys = this.sectionKeysOf(chunk);
     for (let level = 0; level < subChunks; level++) {
       if (heightPerSubChunk * (level + 1) <= floor) continue;
-      const key = MeshPipeline.makeKey(cx, cz, level);
-      if (!this.meshPipeline.hasDisplayed(key)) return false;
+      if (!this.meshPipeline.hasDisplayed(keys[level])) return false;
     }
     return true;
+  }
+
+  private sectionKeysOf(chunk: Chunk) {
+    if (chunk.sectionKeys) return chunk.sectionKeys;
+    const [cx, cz] = chunk.coords;
+    const keys: string[] = [];
+    for (let level = 0; level < this.options.subChunks; level++) {
+      keys.push(MeshPipeline.makeKey(cx, cz, level));
+    }
+    chunk.sectionKeys = keys;
+    return keys;
   }
 
   private hasUndrawnNeighbor(cx: number, cz: number) {
