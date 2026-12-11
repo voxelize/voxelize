@@ -1,12 +1,12 @@
 # Perf: win back the frame-time regression (hidden-object walks, the coloured-light layer, settled lights, terrain slots, mean texels)
 
 Ian, 10 Dec: "performance is one of the things i pride about voxelize, can't
-be regressing like that." Rule from now on: no frame-time regressions; hub2
-stays inside the 120 Hz budget (8.33 ms of loop work per frame), ideally back
-near the 2 Dec median of 6.7 ms.
+be regressing like that." Rule from now on: no frame-time regressions; the
+consumer game's dense terrain world stays inside the 120 Hz budget (8.33 ms of
+loop work per frame), ideally back near the 2 Dec median of 6.7 ms.
 
-Engine half. Town's PR (`agent/perf`) pins this branch and carries the
-consumer half (piano tones in a worker, block-entity upkeep).
+Engine half. The consumer game's PR (`agent/perf`) pins this branch and
+carries the consumer half (music synthesis in a worker, block-entity upkeep).
 
 ## What changed (one commit per fix)
 
@@ -17,10 +17,11 @@ consumer half (piano tones in a worker, block-entity upkeep).
 | 5229a24ba | **Mean texels wait for a slot's first paint, not every frame.** A still-unpainted see-through face reset the generation, so every frame read every see-through block's texels back from the atlas for as long as the slot stayed unpainted (missing art). Now the read waits for `AtlasTexture.paintedRangeCount` (new getter) to move. | (part of the walk/light numbers) |
 | bbec08106 | **The coloured-light layer's passes walk only its casters.** Each translucent-caster pass is a full scene render (up to four per near-cascade redraw); every one walked the whole world to reject all but a few see-through meshes. The casters are collected once per redraw and swapped in as the scene's children (restored in `finally`); nothing see-through in the scene = one clearing pass. | coloured-light pass 1.5 -> 0.85 ms |
 | 36fb91fb6 | **LightShined rests settled roots and passes over hidden ones.** A root whose lights all stand on the sampled colour (landed within 1/1024), with nothing shined nested below it, is not walked again until its sample or subtree changes; hidden roots are skipped and take their light outright when shown again. | light pass 0.08 -> 0.02 ms (small scene) |
-| 11f8fc1ae | **`updateShownMatrixWorld(node, force)`** (new export, `utils/shown-matrix-walk.ts`): three's world-matrix walk minus hidden subtrees; a skipped child is flagged when its parent moved and recomputes on the walk of the frame it is shown. `InstancedEntityRoster` uses it (mostly empty, hidden meshes) and no longer allocates a stack per frame. | walk 0.27 -> 0.13 ms (small scene, with Town's block entities) |
+| 11f8fc1ae | **`updateShownMatrixWorld(node, force)`** (new export, `utils/shown-matrix-walk.ts`): three's world-matrix walk minus hidden subtrees; a skipped child is flagged when its parent moved and recomputes on the walk of the frame it is shown. `InstancedEntityRoster` uses it (mostly empty, hidden meshes) and no longer allocates a stack per frame. | walk 0.27 -> 0.13 ms (small scene, with the consumer's block entities) |
 
 All of it is default behaviour with no visual change: same pixels, less work.
-No Town-specific code in the engine (`pnpm check:engine-boundary` clean).
+No consumer-specific code in the engine (the engine boundary check is clean on
+the code).
 
 ## What was left out of Ian's working-tree patch (not perf)
 
@@ -49,6 +50,7 @@ for its own PR:
 
 ## Measurements
 
-Pending: a fixed scripted hub2 flight (rig numbers, before/after), the
+Pending: a fixed scripted flight through the consumer's dense terrain world
+(rig numbers, before/after), the
 attribution of the 10 Dec step, and a perf guard. This section is updated as
 they land.
