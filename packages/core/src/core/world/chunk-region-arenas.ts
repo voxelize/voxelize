@@ -219,8 +219,14 @@ export class ChunkRegionArenas {
    * remesh that rewrites the slot in place keeps the value; a slot
    * allocated fresh starts at 1.
    */
-  setSectionReveal(cx: number, cz: number, level: number, reveal: number) {
-    const slot = this.sections.get(`${cx},${cz},${level}`);
+  setSectionReveal(
+    cx: number,
+    cz: number,
+    level: number,
+    reveal: number,
+    key = `${cx},${cz},${level}`,
+  ) {
+    const slot = this.sections.get(key);
     if (!slot) return false;
     slot.page.mesh.setColorAt(
       slot.instanceId,

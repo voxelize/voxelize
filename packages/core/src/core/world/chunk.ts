@@ -70,6 +70,14 @@ export class Chunk extends RawChunk {
   public group = new StaticGroup();
 
   /**
+   * The mesh pipeline's key for each of this chunk's sections, by level,
+   * made the first time they are asked for: questions asked of every
+   * section of every neighbour (is it drawn yet?) would otherwise build
+   * the same strings again on every mesh that arrives.
+   */
+  public sectionKeys: string[] | null = null;
+
+  /**
    * Whether this chunk's plant meshes are currently shown, or `null` when the
    * question has not been asked since its meshes last changed. Lets the
    * per-frame distance check skip chunks whose band has not moved.
