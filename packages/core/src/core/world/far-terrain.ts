@@ -216,9 +216,11 @@ export type FarTerrainOptions = {
    */
   pendingGuardRadius: number;
   /**
-   * Skip repeat scans of exhausted request and build queues. A chunk inside
-   * a single aligned tile also needs just one stand-in probe. Off by default.
-   * The world enables this when constructed with a streaming corridor.
+   * Skip repeat scans of exhausted request and build queues. After all tile
+   * fades settle, scan resident tiles again on a new detail plan or when
+   * eviction is due. Chunk coverage still follows each frame's visibility.
+   * A chunk inside a single aligned tile needs just one stand-in probe.
+   * Off by default. The world enables this with a streaming corridor.
    *
    * @example
    * new World({ farTerrainDistance: 384, streamCorridor: { minSpeed: 18, halfWidth: 3 } });
@@ -664,8 +666,13 @@ export class FarTerrain extends Group {
   private readonly drawnIds = new Set<string>();
   private readonly keepIds = new Set<string>();
 
-  /** Resident tiles hidden and faded out, gathered each frame. */
+  /** Resident tiles eligible for eviction, oldest first after a scan. */
   private readonly idleTiles: [string, ResidentTile][] = [];
+
+  /** Every resident tile reached the opacity requested by `idsPlan`. */
+  private areTilesSettled = false;
+  /** Last frame the drawn tiles shared a timestamp instead of a scan. */
+  private deferredDrawAt: number | null = null;
 
   /** Bumped whenever `standIns` changes, so the mask follows it. */
   private standInGeneration = 0;
@@ -1003,6 +1010,7 @@ export class FarTerrain extends Group {
     this.chunkSize = world.chunkSize;
     if (!descriptor || this.options.distance <= 0) {
       this.visible = false;
+      this.areTilesSettled = false;
       this.hiddenChunks = null;
       this.stats.isActive = false;
       this.stats.rings = 0;
@@ -1139,6 +1147,9 @@ export class FarTerrain extends Group {
   clearTiles() {
     for (const tile of this.resident.values()) this.disposeTile(tile);
     this.resident.clear();
+    this.idleTiles.length = 0;
+    this.areTilesSettled = false;
+    this.deferredDrawAt = null;
     this.hasBuildCandidates = false;
     this.reliefs.clear();
     this.planVersion += 1;
@@ -1257,15 +1268,29 @@ export class FarTerrain extends Group {
    * seconds. Pending asks no plan wants any more are forgotten too.
    */
   private applyDrawn(plan: FarLodPlan, now: number, elapsed: number) {
-    // The ids a plan draws and keeps only change with the plan: taken once
-    // per plan, not once per frame.
+    // Replies, rebuilds, evictions and reach changes all invalidate the
+    // plan. Chunk edits and near-radius changes still reach updateCoverage
+    // after this step even when the far tiles need no work.
+    const idle = this.idleTiles;
     if (this.idsPlan !== plan) {
       this.idsPlan = plan;
       this.takePlanIds(plan);
       for (const id of this.pending.keys()) {
         if (!this.keepIds.has(id)) this.pending.delete(id);
       }
+    } else if (
+      this.options.deferIdleWork &&
+      this.areTilesSettled &&
+      (!idle.length ||
+        (this.resident.size <= this.options.maxResidentTiles &&
+          now - idle[0][1].lastDrawnAt < this.options.evictAfterMs))
+    ) {
+      this.deferredDrawAt = now;
+      return;
     }
+    const deferredDrawAt = this.deferredDrawAt;
+    this.deferredDrawAt = null;
+    let settled = true;
     const { drawnIds, keepIds } = this;
     const step = this.options.fadeMs > 0 ? elapsed / this.options.fadeMs : 1;
     const levels = this.stats.levelCounts;
@@ -1280,7 +1305,6 @@ export class FarTerrain extends Group {
     quads.skirts = 0;
     quads.crowns = 0;
     quads.seams = 0;
-    const idle = this.idleTiles;
     idle.length = 0;
     const standIns = this.nextStandIns;
     standIns.clear();
@@ -1296,6 +1320,10 @@ export class FarTerrain extends Group {
           quads.crowns += tile.counts.crowns;
           quads.seams += tile.counts.seams;
         }
+      } else if (tile.isDrawn && deferredDrawAt !== null) {
+        // Leaving the drawn set starts the idle clock at the last frame
+        // it drew, even if the last full scan was many frames earlier.
+        tile.lastDrawnAt = deferredDrawAt;
       }
       tile.isDrawn = isDrawn;
       // With nothing of its ground on screen there is nothing to dissolve
@@ -1308,6 +1336,7 @@ export class FarTerrain extends Group {
         1,
         Math.max(0, tile.opacity + (isDrawn ? step : -step)),
       );
+      if (tile.opacity !== (isDrawn ? 1 : 0)) settled = false;
       // A stand-in keeps standing in while it dissolves out under what
       // replaces it: together the two draw every pixel of their ground.
       if (
@@ -1361,6 +1390,7 @@ export class FarTerrain extends Group {
     let rings = 0;
     for (const count of levels) if (count > 0) rings += 1;
     this.stats.rings = rings;
+    this.areTilesSettled = settled;
   }
 
   /**

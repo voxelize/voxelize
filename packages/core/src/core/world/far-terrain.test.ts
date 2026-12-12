@@ -474,6 +474,82 @@ describe("FarTerrain with deferred idle work", () => {
     expect(far.hidesChunk(1, 0, () => true)).toBe(true);
   });
 
+  it("updates coverage between tile scans and rescans on reach changes and replies", async () => {
+    vi.spyOn(performance, "now").mockReturnValue(1000);
+    const far = create();
+    const home = new Vector3(8, 120, 8);
+    far.configure({ ...descriptor, tileSamples: 9 });
+    const reply = () =>
+      far.onMethodReply(FAR_TERRAIN_METHOD, tileReply(0, 0, 9));
+    reply();
+    far.update(home, world);
+    await flush();
+    far.update(home, world);
+    expect(far.drawsColumn(0, 0)).toBe(true);
+    const scans = vi.spyOn(far["drawnIds"], "has");
+    // Lower sections arrive after the first one. Near terrain takes over
+    // exactly when the last lands, without a change to the far detail plan.
+    let pending = true;
+    const chunks = {
+      ...world,
+      loadedGeneration: 1,
+      forEachMeshedChunk: (add: (x: number, z: number) => void) => add(0, 0),
+      isChunkPending: (x: number, z: number) => pending && x === 0 && z === 0,
+    };
+    expect(far.hidesChunk(0, 0, () => pending)).toBe(true);
+    far.update(home, chunks);
+    expect(far.isHeld(0, 0)).toBe(true);
+    pending = false;
+    chunks.loadedGeneration++;
+    expect(far.hidesChunk(0, 0, () => pending)).toBe(false);
+    far.update(home, chunks);
+    expect(far.isHeld(0, 0)).toBe(false);
+    const masks = far.stats.maskRebuilds;
+    chunks.renderRadius++;
+    far.update(home, chunks);
+    expect(far.stats.maskRebuilds).toBe(masks + 1);
+    expect(scans).not.toHaveBeenCalled();
+
+    far.distance = 2;
+    far.update(home, chunks);
+    expect(scans).toHaveBeenCalledTimes(1);
+    reply();
+    far.update(home, chunks);
+    expect(far.stats.meshes).toBe(0);
+    await flush();
+    far.update(home, chunks);
+    expect(far.stats.meshes).toBe(1);
+    expect(scans).toHaveBeenCalledTimes(3);
+    far.dispose();
+  });
+
+  it("runs a fade from zero elapsed time and observes the live resident cap", async () => {
+    let now = 1000;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const far = create({ fadeMs: 100 });
+    far.configure(descriptor);
+    const home = new Vector3(2, 120, 2);
+    const away = new Vector3(82, 120, 2);
+    far.onMethodReply(FAR_TERRAIN_METHOD, tileReply());
+    far.update(home, world);
+    await flush();
+    far.update(home, world);
+    const slot = must(landMeshes(far)[0]);
+    far.update(away, world);
+    expect(slot.opacity).toBe(1);
+    now += 50;
+    far.update(away, world);
+    expect(slot.opacity).toBe(0.5);
+    now += 50;
+    far.update(away, world);
+    expect(slot.visible).toBe(false);
+    expect(far.stats.tilesResident).toBe(1);
+    far.options.maxResidentTiles = 0;
+    far.update(away, world);
+    expect(far.stats.tilesResident).toBe(0);
+    far.dispose();
+  });
+
   it("continues idle eviction and requests the lost tile on return", async () => {
     let now = 1000;
     vi.spyOn(performance, "now").mockImplementation(() => now);
@@ -485,11 +561,14 @@ describe("FarTerrain with deferred idle work", () => {
     far.update(home, world);
     await flush();
     far.update(home, world);
+    const scans = vi.spyOn(far["drawnIds"], "has");
     now += 40;
     far.update(home, world);
+    expect(scans).not.toHaveBeenCalled();
     far.update(away, world);
     now += 49;
     far.update(away, world);
+    expect(scans).toHaveBeenCalledTimes(1);
     expect(far.stats.tilesResident).toBe(1);
     now += 1;
     far.update(away, world);
@@ -497,6 +576,7 @@ describe("FarTerrain with deferred idle work", () => {
     far.takePackets();
     far.update(home, world);
     expect(far.takePackets()).toHaveLength(1);
+    far.dispose();
   });
 });
 
