@@ -84,14 +84,14 @@ const passOver = (state = uniforms(), cullGpuWater?: boolean) =>
 const fluidBucket = (scene: Scene, pass: WaterDepthPass, windowed = false) => {
   const material = chunkMaterial("fluid");
   material.drawsGpuSections = true;
-  const bucket = new GpuTerrainBucket(material, {
+  const terrain = new GpuTerrainBucket(material, {
     vertexCapacity: 1024,
     sectionCapacity: 16,
     positionUnits: 8,
   });
-  scene.add(bucket.mesh);
-  pass.addGpuWater(bucket.mesh, () => {}, windowed ? bucket : undefined);
-  return bucket;
+  scene.add(terrain.mesh);
+  pass.addGpuWater(terrain.mesh, () => {}, windowed ? terrain : undefined);
+  return terrain;
 };
 
 const FLUID_BIT = 1 << 18;
