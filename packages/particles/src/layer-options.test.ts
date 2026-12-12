@@ -228,6 +228,41 @@ describe("soft layer render order", () => {
 });
 
 describe("soft layers split by medium", () => {
+  it("keeps every mesh available for warmup, then wakes only occupied draws on request", () => {
+    const { world } = stubWorld(0);
+    const system = new ParticleSystem(world, { maxFlashLights: 0 });
+    const spray = { ...CUBE, lifetimeSec: { min: 0.04, max: 0.04 } };
+    const chip = { ...spray, isCutout: true };
+    system.prewarm(spray);
+    system.prewarm(chip);
+    system.update(0.05, camera);
+    const draws = layerMeshes(system);
+    const visible = () => draws.filter((m) => m.visible);
+    expect(visible().length).toBe(draws.length);
+    system.setCullEmptyDraws(true);
+    expect(visible()).toHaveLength(0);
+    for (const y of [-3, 3, -1]) {
+      system.burst(spray, { position: { ...at, y }, count: 1, speed: still });
+      system.update(0, camera);
+      expect(visible()).toHaveLength(1);
+      expect(visible()[0].userData[TRANSPARENT_MEDIUM_KEY]).toBe(
+        y < 0 ? "water" : "air",
+      );
+      system.update(0.05, camera);
+      expect(visible()).toHaveLength(0);
+    }
+    system.burst(chip, { position: at, count: 1, speed: still });
+    system.update(0, camera);
+    expect(visible()).toHaveLength(1);
+    expect(visible()[0].userData[TRANSPARENT_MEDIUM_KEY]).toBeUndefined();
+    system.setCullEmptyDraws(false);
+    expect(visible().length).toBe(draws.length);
+    system.update(0.05, camera);
+    expect(visible().length).toBe(draws.length);
+    expect(layerMeshes(system)).toHaveLength(draws.length);
+    system.dispose();
+  });
+
   const countIn = (system: ParticleSystem, medium: string) =>
     layerMeshes(system)
       .filter((mesh) => mesh.userData[TRANSPARENT_MEDIUM_KEY] === medium)

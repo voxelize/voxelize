@@ -131,6 +131,7 @@ class NearFadeLayer extends ParticleLayer {
 export class ParticleSystem {
   private readonly group = new Group();
   private readonly layers = new Map<string, ParticleLayer>();
+  private cullEmptyDraws = false;
   private readonly flashes: FlashSlot[] = [];
   private flashCursor = 0;
   private readonly capacityPerLayer: number;
@@ -211,6 +212,20 @@ export class ParticleSystem {
       this.scratchPosition,
       { speed: { min: 0, max: 0 } },
     );
+  }
+
+  /**
+   * After shader warmup, skip scene traversal and transparent sorting for
+   * empty particle draws. The system then owns the visibility of its draw
+   * meshes, including each side of a medium split. Pass false to expose
+   * all of them again (the default) before another shader warmup.
+   */
+  setCullEmptyDraws(enabled: boolean): void {
+    if (this.cullEmptyDraws === enabled) return;
+    this.cullEmptyDraws = enabled;
+    for (const layer of this.layers.values()) {
+      for (const mesh of layer.meshes) mesh.visible = !enabled || mesh.count > 0;
+    }
   }
 
   burst(config: ParticleConfig, options: BurstOptions): void {
@@ -620,7 +635,7 @@ export class ParticleSystem {
           (layer.alphaEnd[i] - layer.alphaStart[i]) * alphaT,
       );
     }
-    layer.markDirty();
+    layer.markDirty(this.cullEmptyDraws);
   }
 
   /**

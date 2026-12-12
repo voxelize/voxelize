@@ -44,3 +44,13 @@ ramps smoothly up to its ordinary life-based value at `end`. Use finite
 values with `0 <= start < end` and soft particles only. Each distinct
 range owns a separate layer and capacity. Omitting the option retains the
 ordinary layer, with no per-particle depth calculation or shader change.
+
+## Skipping empty draws
+
+By default the renderer sees all particle meshes, even those with zero
+instances. Leave them visible while compiling shaders. Once warmup has
+finished, call `system.setCullEmptyDraws(true)` to keep unused meshes out
+of render lists and transparency sorting. The system controls mesh
+visibility in this mode. Each update wakes the air and water draws
+independently when they have particles to show. Call
+`system.setCullEmptyDraws(false)` before warming shaders again.
