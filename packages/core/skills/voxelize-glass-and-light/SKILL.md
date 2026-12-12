@@ -14,6 +14,7 @@ sources:
   - packages/core/src/core/world/order-independent-transparency.ts
   - packages/core/src/core/world/water-depth.ts
   - packages/core/src/core/world/render-effects.ts
+  - packages/core/src/core/world/far-terrain.ts
   - packages/core/src/core/world/far-terrain-tiles.ts
   - packages/core/src/core/world/shading/far-terrain.ts
   - packages/core/src/core/world/shading/glass.ts
@@ -128,6 +129,10 @@ Set `maxContinuousSpeed` to a plausible upper speed in blocks per second
 to keep a third column ahead during long steps. With a drawn far layer,
 `edgeWaitMs: 750` can avoid meshing the outer ring twice while the next
 row loads. The wait is capped at one second and defaults to zero.
+The corridor sets `world.farTerrain.options.deferIdleWork` to true.
+This avoids scanning empty queues and repeats a request scan when the
+plan changes or a retry is due. Tile fades and chunk coverage still
+update each frame. Without a corridor the option defaults to false.
 See the example client and the glass and light page.
 
 For a fast physics body, terrain may still be loading when a long frame

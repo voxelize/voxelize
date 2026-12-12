@@ -217,6 +217,15 @@ a column needs the result. A small resident disc inside the directional
 shadow range often asks only which sections are reachable. Reading the
 visibility counters can also trigger the deferred test.
 
+The corridor also enables `world.farTerrain.options.deferIdleWork` at
+construction. The far layer skips an exhausted request scan until the
+plan changes or the first retry comes due. The mesh queue wakes for
+new tiles, rebuilds and retries when a worker is available. A finest
+tile spanning a whole number of chunks needs one coverage probe per
+chunk, since its coarser ancestors share the same alignment. Fades,
+eviction checks and local mesh handoffs still run every frame.
+The option defaults to false without a corridor.
+
 ## Keeping baked emitters out of the analytical light registry
 
 When a block gets all of its light from the voxel field, a corresponding

@@ -25,6 +25,7 @@ export type WorldClientOptions = {
    * motion and a disc around the player. First meshes at eye level and
    * one section below get a short lead. Leaves resident columns, edits
    * and retries untouched. The full radius fills back in after slowing.
+   * Also enables FarTerrain's idle queue checks and aligned tile probes.
    * Optional, off by default. Best paired with far terrain as side views
    * and abrupt turns can show lower detail until those chunks arrive.
    *

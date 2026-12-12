@@ -199,6 +199,15 @@ export type FarTerrainOptions = {
    * holes of fog right ahead of anyone flying faster than chunks load.
    */
   pendingGuardRadius: number;
+  /**
+   * Skip repeat scans of exhausted request and build queues. A chunk inside
+   * a single aligned tile also needs just one stand-in probe. Off by default.
+   * The world enables this when constructed with a streaming corridor.
+   *
+   * @example
+   * new World({ farTerrainDistance: 384, streamCorridor: { minSpeed: 18, halfWidth: 3 } });
+   */
+  deferIdleWork?: boolean;
   /** Tile builds in flight at once. */
   maxBuildsInFlight: number;
   /**
@@ -252,6 +261,7 @@ const DEFAULT_OPTIONS: FarTerrainOptions = {
   maxResidentTiles: 640,
   evictAfterMs: 60_000,
   pendingGuardRadius: 1,
+  deferIdleWork: false,
   maxBuildsInFlight: 4,
   buildMesh: null,
   castShadow: null,
@@ -549,6 +559,15 @@ export class FarTerrain extends Group {
   private queuedRequests: MessageProtocol[] = [];
 
   private lastRequestAt = -Infinity;
+
+  /**
+   * Oldest unanswered request in the current plan after scanning it in
+   * full. Infinity if all tiles are resident, null until the scan finishes.
+   */
+  private oldestPlanRequestAt: number | null = null;
+
+  /** A tile arrived, needs a retry or rebuild, or did not get a worker. */
+  private hasBuildCandidates = false;
 
   /**
    * The server's budget for this client mirrored as its token bucket: the
@@ -1000,6 +1019,7 @@ export class FarTerrain extends Group {
         (key) => this.reliefs.get(farTileId(key)) ?? null,
       );
       this.plan = plan;
+      this.oldestPlanRequestAt = null;
       this.plannedVersion = this.planVersion;
       this.plannedAt.set(position.x, position.z);
       this.plannedTime = started;
@@ -1055,6 +1075,7 @@ export class FarTerrain extends Group {
     if (this.depthCenter) this.writeDepth(tile);
     this.reliefs.set(id, reliefOf(tile));
     this.planVersion += 1;
+    this.hasBuildCandidates = true;
     this.resident.set(id, {
       data: tile,
       land: null,
@@ -1091,6 +1112,7 @@ export class FarTerrain extends Group {
   clearTiles() {
     for (const tile of this.resident.values()) this.disposeTile(tile);
     this.resident.clear();
+    this.hasBuildCandidates = false;
     this.reliefs.clear();
     this.planVersion += 1;
     this.pending.clear();
@@ -1130,6 +1152,15 @@ export class FarTerrain extends Group {
       this.budgetAllowance(now),
     );
     if (cap < 1) return;
+    // Keep refilling the token bucket at the usual times. Once every tile
+    // was accounted for, only a new plan or a retry can require another ask.
+    if (
+      this.options.deferIdleWork &&
+      this.oldestPlanRequestAt !== null &&
+      now - this.oldestPlanRequestAt < this.options.retryAfterMs
+    )
+      return;
+    let oldest = Infinity;
     const tiles: [number, number, number][] = [];
     for (const keys of [plan.fallback, plan.wanted]) {
       for (const key of keys) {
@@ -1137,12 +1168,22 @@ export class FarTerrain extends Group {
         const id = farTileId(key);
         if (this.resident.has(id)) continue;
         const askedAt = this.pending.get(id);
-        if (askedAt !== undefined && now - askedAt < this.options.retryAfterMs)
+        if (
+          askedAt !== undefined &&
+          now - askedAt < this.options.retryAfterMs
+        ) {
+          oldest = Math.min(oldest, askedAt);
           continue;
+        }
         tiles.push([key.level, key.tx, key.tz]);
         this.pending.set(id, now);
+        oldest = Math.min(oldest, now);
       }
     }
+    // At the cap the loop may have stopped early, including between the
+    // fallback and wanted lists. Leave the next scan eligible in that case.
+    this.oldestPlanRequestAt =
+      this.options.deferIdleWork && tiles.length < cap ? oldest : null;
     if (tiles.length === 0) return;
     if (this.budgetTokens !== null) this.budgetTokens -= tiles.length;
     this.lastRequestAt = now;
@@ -1471,7 +1512,7 @@ export class FarTerrain extends Group {
     if (sameClasses) return;
     for (const tile of this.resident.values()) {
       tile.isBuilt = false;
-      this.planVersion += 1;
+      this.hasBuildCandidates = true;
       this.planVersion += 1;
       tile.isBuilding = false;
     }
@@ -1481,6 +1522,12 @@ export class FarTerrain extends Group {
   private dispatchBuilds() {
     const table = this.materialTable;
     if (!table) return;
+    if (
+      this.options.deferIdleWork &&
+      (!this.hasBuildCandidates ||
+        this.stats.buildsInFlight >= this.options.maxBuildsInFlight)
+    )
+      return;
     const build = this.options.buildMesh ?? workerBuild;
     const center = this.ringCenter.value;
     const queue = Array.from(this.resident.values())
@@ -1493,8 +1540,12 @@ export class FarTerrain extends Group {
       .sort(
         (a, b) => this.tileDistance(a, center) - this.tileDistance(b, center),
       );
+    this.hasBuildCandidates = false;
     for (const tile of queue) {
-      if (this.stats.buildsInFlight >= this.options.maxBuildsInFlight) break;
+      if (this.stats.buildsInFlight >= this.options.maxBuildsInFlight) {
+        this.hasBuildCandidates = true;
+        break;
+      }
       const { data } = tile;
       const span = (data.size - 1) * data.step;
       const input: FarMeshInput = {
@@ -1533,6 +1584,7 @@ export class FarTerrain extends Group {
               `[far-terrain] tile ${id} failed to build ${tile.failedBuilds} times; its coarser tile stands in for it`,
             );
           } else {
+            this.hasBuildCandidates = true;
             console.warn(
               `[far-terrain] tile ${id} failed to build; trying again`,
             );
@@ -1829,7 +1881,17 @@ export class FarTerrain extends Group {
   private isStoodIn(cx: number, cz: number, chunkSize: number) {
     const descriptor = this.descriptor;
     if (!descriptor || this.standIns.size === 0) return false;
-    const step = Math.min(chunkSize, farTileSpan(descriptor, 0));
+    const span = farTileSpan(descriptor, 0);
+    // Coarser spans double. With chunk-aligned boundaries every sample
+    // below addresses the same tile at every level, even west of zero.
+    if (this.options.deferIdleWork && span % chunkSize === 0) {
+      return this.hasStandInAt(
+        cx * chunkSize + 0.5,
+        cz * chunkSize + 0.5,
+        descriptor,
+      );
+    }
+    const step = Math.min(chunkSize, span);
     const offsets: number[] = [];
     for (let offset = 0.5; offset < chunkSize - 0.5; offset += step) {
       offsets.push(offset);
@@ -1839,21 +1901,27 @@ export class FarTerrain extends Group {
       for (const oz of offsets) {
         const x = cx * chunkSize + ox;
         const z = cz * chunkSize + oz;
-        let isDrawn = false;
-        for (let level = 0; level < descriptor.levels && !isDrawn; level++) {
-          const span = farTileSpan(descriptor, level);
-          isDrawn = this.standIns.has(
-            farTileId({
-              level,
-              tx: Math.floor(x / span),
-              tz: Math.floor(z / span),
-            }),
-          );
-        }
-        if (!isDrawn) return false;
+        if (!this.hasStandInAt(x, z, descriptor)) return false;
       }
     }
     return true;
+  }
+
+  private hasStandInAt(x: number, z: number, descriptor: FarTerrainDescriptor) {
+    for (let level = 0; level < descriptor.levels; level++) {
+      const span = farTileSpan(descriptor, level);
+      if (
+        this.standIns.has(
+          farTileId({
+            level,
+            tx: Math.floor(x / span),
+            tz: Math.floor(z / span),
+          }),
+        )
+      )
+        return true;
+    }
+    return false;
   }
 
   /**

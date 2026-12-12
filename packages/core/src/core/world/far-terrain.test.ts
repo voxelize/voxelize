@@ -48,18 +48,18 @@ const world = {
   isChunkPending: () => false,
 };
 
-const tileReply = (tx = 0, tz = 0) => {
-  const heights = new Uint8Array(9 * 2);
-  for (let i = 0; i < 9; i++) heights[i * 2] = 100;
+const tileReply = (tx = 0, tz = 0, size = 3) => {
+  const heights = new Uint8Array(size * size * 2);
+  for (let i = 0; i < size * size; i++) heights[i * 2] = 100;
   const b64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes));
   return JSON.stringify({
     level: 0,
     tx,
     tz,
     step: 2,
-    size: 3,
+    size,
     heights: b64(heights),
-    colors: b64(new Uint8Array(9)),
+    colors: b64(new Uint8Array(size * size)),
   });
 };
 
@@ -331,6 +331,148 @@ describe("FarTerrain detail", () => {
     far.update(at, world);
     expect(asked()).toEqual([]);
     expect(far.stats.levelCounts).toEqual([1, 0]);
+  });
+});
+
+describe("FarTerrain with deferred idle work", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const create = (options: Partial<FarTerrainOptions> = {}) =>
+    new FarTerrain(shared(), {
+      deferIdleWork: true,
+      distance: 1,
+      buildMesh: syncBuild,
+      fadeMs: 0,
+      requestIntervalMs: 0,
+      pendingGuardRadius: 0,
+      ...options,
+    });
+
+  it("sleeps only after a full scan and preserves budgets, retry order and replans", () => {
+    let now = 1000;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const far = create({ retryAfterMs: 10, budgetHeadroom: 0 });
+    far.configure({
+      ...descriptor,
+      levels: 2,
+      budget: { tilesPerSecond: 1000, burst: 1, maxTilesPerRequest: 2 },
+    });
+    const ask = (ms: number, x = 2) => {
+      now = 1000 + ms;
+      far.update(new Vector3(x, 120, 2), world);
+      return far
+        .takePackets()
+        .flatMap(
+          (packet) =>
+            JSON.parse(
+              (packet as { method: { payload: string } }).method.payload,
+            ).tiles as number[][],
+        );
+    };
+    expect(ask(0)).toEqual([[1, 0, 0]]);
+    expect(ask(0)).toEqual([]);
+    expect(ask(1)).toEqual([[0, 0, 0]]);
+    expect(ask(2)).toEqual([]);
+    const probes = vi.spyOn(far["resident"], "has");
+    expect(ask(9)).toEqual([]);
+    expect(probes).not.toHaveBeenCalled();
+    expect(ask(10)).toEqual([[1, 0, 0]]);
+    expect(ask(11)).toEqual([[0, 0, 0]]);
+    expect(ask(12)).toEqual([]);
+    expect(ask(13, 10)).toEqual([[1, 1, 0]]);
+    far.clearTiles();
+    expect(ask(14, 10)).toEqual([[1, 1, 0]]);
+  });
+
+  it("wakes the build queue on worker release, failure, class changes and arrivals", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    // The last queued tile fails, so no outstanding work wakes its retry.
+    const build = vi
+      .fn(syncBuild)
+      .mockImplementationOnce(syncBuild)
+      .mockResolvedValueOnce(null);
+    const far = create({ maxBuildsInFlight: 1, buildMesh: build });
+    far.configure({ ...descriptor, materials: undefined });
+    const frame = () => far.update(new Vector3(4, 120, 2), world);
+    far.onMethodReply(FAR_TERRAIN_METHOD, tileReply());
+    far.onMethodReply(FAR_TERRAIN_METHOD, tileReply(1));
+    frame();
+    const scans = vi.spyOn(far["resident"], "values");
+    frame();
+    expect(scans).not.toHaveBeenCalled();
+    await flush();
+    frame();
+    await flush();
+    frame();
+    await flush();
+    expect(build).toHaveBeenCalledTimes(3);
+    expect(far.stats.tilesBuilt).toBe(2);
+    scans.mockClear();
+    frame();
+    expect(scans).not.toHaveBeenCalled();
+    far.setPalette([1, 0, 0, 0, 1, 0]);
+    frame();
+    await flush();
+    frame();
+    await flush();
+    expect(far.stats.tilesBuilt).toBe(4);
+    far.onMethodReply(FAR_TERRAIN_METHOD, tileReply());
+    frame();
+    await flush();
+    expect(far.stats.tilesBuilt).toBe(5);
+  });
+
+  it("probes once on aligned negative tiles and requires both sides of a split column", async () => {
+    const far = create();
+    const land = async (at: Vector3, tx: number, tz: number, size: number) => {
+      far.onMethodReply(FAR_TERRAIN_METHOD, tileReply(tx, tz, size));
+      far.update(at, world);
+      await flush();
+      far.update(at, world);
+    };
+    far.configure({ ...descriptor, tileSamples: 17 });
+    await land(new Vector3(-8, 120, -8), -1, -1, 17);
+    const probes = vi.spyOn(far["standIns"], "has");
+    expect(far.drawsColumn(-2, -1)).toBe(true);
+    expect(probes).toHaveBeenCalledTimes(1);
+    expect(far.drawsColumn(-3, -1)).toBe(false);
+
+    // A tile edge at x = 24 bisects the column from 16 to 32.
+    const at = new Vector3(24, 120, 8);
+    far.configure({ ...descriptor, tileSamples: 13 });
+    await land(at, 0, 0, 13);
+    expect(far.drawsColumn(1, 0)).toBe(false);
+    expect(far.hidesChunk(1, 0, () => true)).toBe(false);
+    await land(at, 1, 0, 13);
+    expect(far.drawsColumn(1, 0)).toBe(true);
+    expect(far.hidesChunk(1, 0, () => true)).toBe(true);
+  });
+
+  it("continues idle eviction and requests the lost tile on return", async () => {
+    let now = 1000;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const far = create({ evictAfterMs: 50 });
+    far.configure(descriptor);
+    const home = new Vector3(2, 120, 2);
+    const away = new Vector3(82, 120, 2);
+    far.onMethodReply(FAR_TERRAIN_METHOD, tileReply());
+    far.update(home, world);
+    await flush();
+    far.update(home, world);
+    now += 40;
+    far.update(home, world);
+    far.update(away, world);
+    now += 49;
+    far.update(away, world);
+    expect(far.stats.tilesResident).toBe(1);
+    now += 1;
+    far.update(away, world);
+    expect(far.stats.tilesResident).toBe(0);
+    far.takePackets();
+    far.update(home, world);
+    expect(far.takePackets()).toHaveLength(1);
   });
 });
 

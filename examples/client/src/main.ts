@@ -98,6 +98,7 @@ const world = new VOXELIZE.World({
   blockAnimationCacheBytes: 1024 * 1024,
   farTerrainDistance: 384,
   // Keep the full forward reach and mesh the next steps underfoot first.
+  // This also enables farTerrain.options.deferIdleWork for empty queues.
   streamCorridor: {
     minSpeed: 18,
     halfWidth: 3,
