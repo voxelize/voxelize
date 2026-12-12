@@ -22,3 +22,25 @@ At a radius of 40 horizontally and 24 vertically, centred on x = 0 with
 The order, frame budget and emission clock stay the same. Each run reads a
 fresh chunk reference so the next sweep sees replacements and unloads.
 Block edits still recheck the voxel and its six neighbours immediately.
+
+## Fading soft particles near the camera
+
+To walk through a plume without a single sprite filling the view, set
+`ParticleConfig.nearFade` on its look and prewarm it as usual.
+
+```ts
+import type { ParticleConfig, ParticleSystem } from "@voxelize/particles";
+
+function prepareMist(system: ParticleSystem, smoke: ParticleConfig) {
+  const mist = { ...smoke, isCutout: false, nearFade: { start: 0.5, end: 1.5 } };
+  system.prewarm(mist);
+  return mist;
+}
+```
+
+Distance is the centre's depth along the camera's forward axis in world
+units. Within `start` the particle keeps moving but skips drawing. Opacity
+ramps smoothly up to its ordinary life-based value at `end`. Use finite
+values with `0 <= start < end` and soft particles only. Each distinct
+range owns a separate layer and capacity. Omitting the option retains the
+ordinary layer, with no per-particle depth calculation or shader change.

@@ -13,6 +13,7 @@ import { computeVoxelLightColor } from "./block-light";
 import { pickTextureRegion } from "./block-texture";
 import { ParticleEmitter } from "./emitter";
 import {
+  type LayerSpec,
   PARTICLE_BLOOM_EXEMPT_LAYER,
   ParticleLayer,
   relaunchBody,
@@ -73,6 +74,44 @@ type FlashSlot = {
   peakIntensity: number;
 };
 
+// Only opted-in layers use this writer. Fade the centre in view space:
+// the sides of a wide billboard approach the lens at the same depth.
+// Dropping the draw instead of discarding fragments avoids rasterizing
+// a whole screen of invisible texels as the camera crosses a sprite.
+class NearFadeLayer extends ParticleLayer {
+  constructor(
+    capacity: number,
+    spec: LayerSpec,
+    private readonly view: Matrix4,
+    private readonly start: number,
+    private readonly end: number,
+  ) {
+    super(capacity, spec);
+  }
+
+  override writeInstance(
+    index: number,
+    isWet: boolean,
+    matrix: Matrix4,
+    red: number,
+    green: number,
+    blue: number,
+    alpha: number,
+  ) {
+    const m = this.view.elements;
+    const p = matrix.elements;
+    const depth = -(m[2] * p[12] + m[6] * p[13] + m[10] * p[14] + m[14]);
+    // Keep the zero-opacity warmup instance so its pipeline compiles
+    // even when the parked position lies behind the camera.
+    if (alpha > 0 && depth <= this.start) return;
+    if (depth > this.start && depth < this.end) {
+      const t = (depth - this.start) / (this.end - this.start);
+      alpha *= t * t * (3 - 2 * t);
+    }
+    super.writeInstance(index, isWet, matrix, red, green, blue, alpha);
+  }
+}
+
 /**
  * Pooled particle renderer: one instanced draw call per look family over
  * preallocated SoA buffers, so smoke columns, block fragments, falling leaves
@@ -116,6 +155,7 @@ export class ParticleSystem {
   private readonly scratchAxisB = new Vector3();
   private readonly viewAxis = new Vector3(0, 0, 1);
   private readonly cameraQuaternion = new Quaternion();
+  private fadeView?: Matrix4;
   private readonly scratchLight = new Color();
 
   constructor(
@@ -166,6 +206,7 @@ export class ParticleSystem {
         isCutout: config.isCutout,
         isBloomExempt: config.isBloomExempt,
         layerGroup: config.layerGroup,
+        nearFade: config.nearFade,
       },
       this.scratchPosition,
       { speed: { min: 0, max: 0 } },
@@ -319,6 +360,7 @@ export class ParticleSystem {
     // World space: a player camera is parented under its controls' rig,
     // whose rotation its local quaternion never sees.
     camera.getWorldQuaternion(this.cameraQuaternion);
+    this.fadeView?.copy(camera.matrixWorldInverse);
     this.physicsSpentMs = 0;
     for (const layer of this.layers.values()) this.stepLayer(layer, dt);
     this.stepFlashes(dt);
@@ -351,13 +393,27 @@ export class ParticleSystem {
     const shape = config.shape ?? "cube";
     const isCutout = config.isCutout === true;
     const isBloomExempt = config.isBloomExempt === true;
+    const fade = config.nearFade;
     const key = `${config.blend}|${shape}|${config.texture?.key ?? ""}|${physicsKey(
       config.physics,
-    )}|${isCutout ? "cutout" : "soft"}${isBloomExempt ? "|no-bloom" : ""}${
+    )}|${isCutout ? "cutout" : "soft"}${fade ? `|fade:${fade.start}:${fade.end}` : ""}${isBloomExempt ? "|no-bloom" : ""}${
       config.layerGroup ? `|group:${config.layerGroup}` : ""
     }`;
     const existing = this.layers.get(key);
     if (existing) return existing;
+
+    if (fade) {
+      if (isCutout) {
+        throw new Error("[particles] nearFade requires isCutout: false");
+      }
+      if (
+        !(fade.start >= 0 && fade.end > fade.start && Number.isFinite(fade.end))
+      ) {
+        throw new RangeError(
+          `[particles] nearFade (${fade.start}, ${fade.end}) needs finite 0 <= start < end`,
+        );
+      }
+    }
 
     if (!isPrewarming) {
       console.warn(
@@ -365,7 +421,7 @@ export class ParticleSystem {
           "compiles during play. Prewarm the config in the load phase.",
       );
     }
-    const layer = new ParticleLayer(this.capacityPerLayer, {
+    const spec: LayerSpec = {
       key,
       blend: config.blend,
       shape,
@@ -374,7 +430,16 @@ export class ParticleSystem {
       isCutout,
       bloomExemptLayer: isBloomExempt ? this.bloomExemptLayer : null,
       renderOrder: isCutout ? 0 : this.softLayerRenderOrder,
-    });
+    };
+    const layer = fade
+      ? new NearFadeLayer(
+          this.capacityPerLayer,
+          spec,
+          (this.fadeView ??= new Matrix4()),
+          fade.start,
+          fade.end,
+        )
+      : new ParticleLayer(this.capacityPerLayer, spec);
     this.layers.set(key, layer);
     for (const mesh of layer.meshes) this.group.add(mesh);
     return layer;

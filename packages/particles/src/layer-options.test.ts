@@ -1,4 +1,4 @@
-import type { Object3D } from "three/webgpu";
+import { Group, InstancedMesh, type Object3D, PerspectiveCamera } from "three/webgpu";
 import { describe, expect, it } from "vitest";
 
 import { PARTICLE_BLOOM_EXEMPT_LAYER, TRANSPARENT_MEDIUM_KEY } from "./layer";
@@ -43,6 +43,68 @@ function layerMeshes(system: ParticleSystem) {
   const group = (system as unknown as { group: Object3D }).group;
   return group.children.filter((child) => "isInstancedMesh" in child);
 }
+
+describe("near-camera fade", () => {
+  const mist: ParticleConfig = {
+    ...CUBE,
+    shape: "billboard",
+    alphaOverLife: { from: 0.8, to: 0.8 },
+    nearFade: { start: 0.5, end: 1.5 },
+  };
+
+  it("fades by forward depth and restores hidden particles after backing away", () => {
+    const { world } = stubWorld();
+    const system = new ParticleSystem(world, { maxFlashLights: 0 });
+    const head = new Group();
+    const lens = new PerspectiveCamera();
+    head.add(lens);
+    head.position.set(4, 0, 2);
+    head.rotation.y = -Math.PI / 2;
+    system.prewarm(mist);
+    system.update(1, lens);
+    for (const [x, z] of [[4.25, 0.5], [5, 2], [6, 2]]) {
+      system.burst(mist, { position: { x, y: 0, z }, count: 1, speed: still });
+    }
+    system.update(0, lens);
+    const draw = layerMeshes(system).find(
+      (m): m is InstancedMesh => m instanceof InstancedMesh && m.count > 0,
+    )!;
+    const alpha = draw.geometry.getAttribute("instanceAlpha");
+    expect(draw.count).toBe(2);
+    expect(alpha.getX(0)).toBeCloseTo(0.4);
+    expect(alpha.getX(1)).toBeCloseTo(0.8);
+    head.position.x -= 2;
+    system.update(0, lens);
+    expect(draw.count).toBe(3);
+    expect(alpha.getX(0)).toBeCloseTo(0.8);
+    system.dispose();
+  });
+
+  it("shares identical fades but keeps the unfaded layer and other ranges separate", () => {
+    const { world } = stubWorld();
+    const system = new ParticleSystem(world, { maxFlashLights: 0 });
+    system.prewarm({ ...mist, nearFade: undefined });
+    const base = layerMeshes(system).length;
+    system.prewarm(mist);
+    system.prewarm({ ...mist, nearFade: { start: 0.5, end: 1.5 } });
+    expect(layerMeshes(system).length).toBe(base + 2);
+    system.prewarm({ ...mist, nearFade: { start: 0.5, end: 2 } });
+    expect(layerMeshes(system).length).toBe(base + 4);
+    system.dispose();
+  });
+
+  it("rejects invalid intervals and depth-writing particles during prewarm", () => {
+    const { world } = stubWorld();
+    const system = new ParticleSystem(world, { maxFlashLights: 0 });
+    for (const [start, end] of [[-1, 1], [1, 1], [1, 0], [0, Infinity], [NaN, 2]]) {
+      expect(() => system.prewarm({ ...mist, nearFade: { start, end } })).toThrow(
+        /nearFade/,
+      );
+    }
+    expect(() => system.prewarm({ ...mist, isCutout: true })).toThrow(/isCutout/);
+    system.dispose();
+  });
+});
 
 describe("bloom-exempt particle layers", () => {
   it("join the exempt channel as well as the main one, and say so", () => {
