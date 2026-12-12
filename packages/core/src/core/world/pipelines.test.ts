@@ -681,6 +681,34 @@ describe("MeshPipeline voxel-change remesh", () => {
     ).toEqual(pipeline.nearestDirtyKeys([0, 0], 10, undefined, 0));
   });
 
+  it("opens only first meshes in the travel strip while neighbours are pending", () => {
+    const pipeline = new MeshPipeline();
+    const view = { x: 0, z: 0, level: 2, travel: { x: 0, z: -1 } };
+    pipeline.markFreshFromServer(1, -1, 2);
+    for (const z of [-2, -1, 1]) {
+      for (const level of [0, 1, 2, 3]) pipeline.onVoxelChange(1, z, level);
+    }
+    const blocked = () => false;
+    const centre: Coords2 = [0, 0];
+    expect(pipeline.nearestDirtyKeys(centre, 12, blocked, 1, view)).toEqual([]);
+    const open = { ...view, allowOpenLead: true };
+    // The rebuild, levels above and below and the column behind stay held.
+    expect(pipeline.nearestDirtyKeys(centre, 12, blocked, 1, open)).toEqual([
+      "1,-1:1",
+      "1,-2:1",
+      "1,-2:2",
+    ]);
+    expect(
+      pipeline.nearestDirtyKeys(centre, 12, blocked, 1, {
+        ...open,
+        travel: undefined,
+      }),
+    ).toEqual([]);
+    expect(
+      pipeline.nearestDirtyKeys(centre, 12, () => true, 1, open),
+    ).toHaveLength(12);
+  });
+
   it("turns a short eye and floor lead with travel, even when looking sideways", () => {
     const pipeline = new MeshPipeline();
     const center: Coords2 = [-7, 12];

@@ -6,8 +6,9 @@ export type StreamCorridorOptions = {
   halfWidth: number;
   /**
    * Use unspent streaming time after long frames for decoded arrivals
-   * and first meshes in the path of travel. Defaults to false. No change
-   * to network decode, the frame budget, or the player's edit queue.
+   * and first meshes in the path of travel. These sections may draw
+   * before their neighbours arrive and rebuild the seam on arrival.
+   * Defaults to false. Preserves the frame budget and edit priority.
    */
   betweenFrames?: boolean;
 };

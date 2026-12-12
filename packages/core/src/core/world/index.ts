@@ -7227,6 +7227,14 @@ export class World<T = any> extends Scene implements NetIntercept {
         chunkSize,
       );
       this.meshView.travel = this.streamCorridor.direction;
+      // A single neighbour timeout can last longer than the entire
+      // two-column lead. When frames are slow, expose the edges of new
+      // sections on the path until their neighbours arrive and remesh
+      // the border. Existing geometry still waits for a complete seam.
+      this.meshView.allowOpenLead =
+        this.options.streamCorridor?.betweenFrames === true &&
+        this.options.clientOnlyMeshing &&
+        this.streamPacer.isLongFrame;
       this.meshView.level = Math.max(
         0,
         Math.min(
@@ -7240,6 +7248,9 @@ export class World<T = any> extends Scene implements NetIntercept {
 
     const startProcessChunks = performance.now();
     this.processChunks(center);
+    // A turn may bring a deferred column under the camera even without
+    // a network delivery. Re-evaluate against the new heading now.
+    if (this.meshPipeline.dirtyCount > 0) this.advanceTravelMeshes();
     const processChunksDuration = performance.now() - startProcessChunks;
 
     this.sweepStuckMeshJobs();
@@ -7523,11 +7534,7 @@ export class World<T = any> extends Scene implements NetIntercept {
           // mesh workers overlap the wait for the next animation frame.
           // Replacements of resident chunks stay on their usual tick.
           this.processChunks(this.centerChunk, true);
-          if (this.canAdvanceStream()) {
-            const start = performance.now();
-            this.processDirtyChunks();
-            this.streamPacer.spendRefill(performance.now() - start);
-          }
+          this.advanceTravelMeshes();
         }
 
         break;
@@ -8123,6 +8130,13 @@ export class World<T = any> extends Scene implements NetIntercept {
     console.info(
       `[voxelize] ${count} loaded chunk(s) came back from the server under new ids (a restarted server re-mints ids for chunks it regenerates); replaced their data in place`,
     );
+  }
+
+  private advanceTravelMeshes() {
+    if (!this.canAdvanceStream()) return;
+    const start = performance.now();
+    this.processDirtyChunks();
+    this.streamPacer.spendRefill(performance.now() - start);
   }
 
   private canAdvanceStream() {

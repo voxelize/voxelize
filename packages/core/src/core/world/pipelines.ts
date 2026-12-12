@@ -527,6 +527,8 @@ export type MeshView = {
   /** Fast horizontal motion can be independent of the view direction. */
   travel?: { x: number; z: number };
   level?: number;
+  /** Allow only the first eye/floor strip to outrun the neighbour wait. */
+  allowOpenLead?: boolean;
 };
 
 /**
@@ -903,7 +905,11 @@ export class MeshPipeline {
    * is a rebuild started under `REBUILD_COOLDOWN_MS` ago
    * (`hasCoolingRebuilds` then says a later pass has work). With a `view`,
    * "nearest" weighs columns outside the camera's cone as farther
-   * ({@link meshViewWeight}): what the camera faces is drawn first.
+   * ({@link meshViewWeight}). What the camera faces is drawn first.
+   *
+   * `allowOpenLead` permits first meshes under the path to start before
+   * adjacent columns arrive. Only enable this with a neighbour readiness
+   * predicate, never when the callback checks the source column itself.
    */
   nearestDirtyKeys(
     center: Coords2,
@@ -953,7 +959,15 @@ export class MeshPipeline {
           isColumnReady = isReady(cx, cz);
           readyColumns.set(column, isColumnReady);
         }
-        if (!isColumnReady) continue;
+        if (
+          !isColumnReady &&
+          !(
+            isFresh &&
+            view?.allowOpenLead &&
+            inMeshLead(state.level, dx, dz, view)
+          )
+        )
+          continue;
       }
       // Insertion keeps the kept keys sorted; equal distances keep the
       // dirty set's insertion order, as the full sort does.

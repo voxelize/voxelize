@@ -144,7 +144,11 @@ filling the disc in all directions. Teleports reset the sample.
 With client-side meshing, `betweenFrames: true` also lets decoded
 arrivals reach mesh workers and completed first meshes in that strip
 land between draws. This uses the existing spare streaming time after
-frames longer than 25 ms. At normal frame rates, when stationary, or
+frames longer than 25 ms. A first mesh at eye level or one level below
+in the two columns ahead can start while an adjacent column is still
+on the wire. Its exposed edges are rebuilt when the neighbour arrives.
+Already displayed sections keep their normal wait for complete borders.
+At normal frame rates, when stationary, or
 with the default `false`, draws pace both operations as usual. The
 network worker still decodes packets in order. Edits keep their priority.
 
