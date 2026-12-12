@@ -350,7 +350,7 @@ describe("where the water held by a window ends", () => {
     expect(stand.material).toBe(stand.userData.depthMaterial);
 
     // Growing swaps the buffers. A remesh that loses its last window
-    // retires the exit pass even while the empty bucket is still alive.
+    // retires the exit pass even while the GPU buffers are still allocated.
     windows.geometry = new BoxGeometry();
     draw();
     expect(stand.geometry).toBe(windows.geometry);
