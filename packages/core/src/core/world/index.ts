@@ -11140,28 +11140,19 @@ export class World<T = any> extends Scene implements NetIntercept {
         );
     // The nearest regular keys are picked once a window and taken from as
     // workers free up; a key started or cleaned since is skipped below.
-    if (
-      !isUrgent &&
-      (this.meshCandidates.length === 0 ||
-        now - this.meshCandidatesAt > MESH_DISPATCH_WINDOW_MS)
-    ) {
-      this.meshCandidates = this.meshPipeline.nearestDirtyKeys(
-        this.centerChunk,
-        MESH_CANDIDATES,
-        this.isSectionMeshable,
-        now,
-        this.meshView,
-      );
-      this.meshCandidatesAt = now;
-    }
     let candidates = isUrgent ? urgentKeys : this.meshCandidates;
-    let isRefreshed = false;
+    if (!isUrgent && now - this.meshCandidatesAt > MESH_DISPATCH_WINDOW_MS) {
+      candidates.length = 0;
+    }
+    // One initial pick if the cache is empty, then one refill after
+    // consuming a batch. An empty pick ends the pass immediately: another
+    // scan would probe the same pending neighbours again.
+    let picksLeft = candidates.length === 0 ? 2 : 1;
 
     for (;;) {
       if (candidates.length === 0) {
-        // The picked keys ran out with workers still free: pick again once,
-        // and stop when nothing startable is left.
-        if (isUrgent || isRefreshed) break;
+        if (isUrgent || picksLeft === 0) break;
+        picksLeft -= 1;
         this.meshCandidates = this.meshPipeline.nearestDirtyKeys(
           this.centerChunk,
           MESH_CANDIDATES,
@@ -11171,7 +11162,6 @@ export class World<T = any> extends Scene implements NetIntercept {
         );
         this.meshCandidatesAt = now;
         candidates = this.meshCandidates;
-        isRefreshed = true;
         if (candidates.length === 0) {
           // Rebuilds waiting out their cooldown: nothing announces its
           // end, so the next frame's pass looks again.

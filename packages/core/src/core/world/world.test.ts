@@ -36,6 +36,7 @@ import { Block } from "./block";
 import { Chunk } from "./chunk";
 
 import { BlockEntityUpdateData, World } from "./index";
+import { REBUILD_COOLDOWN_MS } from "./pipelines";
 
 type WorldInternals = {
   maintainChunks: (center: Coords2) => void;
@@ -107,6 +108,47 @@ describe("World light uploads", () => {
 });
 
 describe("World requests during fast travel", () => {
+  it("scans blocked sections once and dispatches at the neighbour deadline", () => {
+    const world = joinedWorld();
+    const retry = vi.fn();
+    world["scheduleDirtyChunkProcessing"] = retry;
+    const dispatch = vi.fn(() => new Promise<never>(() => {}));
+    world["dispatchMeshWorker"] = dispatch;
+    const pick = vi.spyOn(world.meshPipeline, "nearestDirtyKeys");
+    world.chunkPipeline.markRequested([0, 1]);
+    for (let y = 0; y < 3; y++) world.meshPipeline.onVoxelChange(0, 0, y);
+
+    world["processDirtyChunks"]();
+    expect(pick).toHaveBeenCalledTimes(1);
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(retry).not.toHaveBeenCalled();
+    now = 1000;
+    world["sweepStuckMeshJobs"]();
+    expect(retry).toHaveBeenCalledTimes(1);
+    world["processDirtyChunks"]();
+    expect(dispatch).toHaveBeenCalledTimes(3);
+    expect(world.meshPipeline.dirtyCount).toBe(0);
+  });
+
+  it("still requests a later pass when the only rebuild is cooling", () => {
+    const world = joinedWorld();
+    const pipeline = world.meshPipeline;
+    const retry = vi.fn();
+    world["scheduleDirtyChunkProcessing"] = retry;
+    const pick = vi.spyOn(pipeline, "nearestDirtyKeys");
+    pipeline.markFreshFromServer(0, 0, 0);
+    pipeline.onVoxelChange(0, 0, 0);
+    const key = "0,0:0";
+    pipeline.onJobComplete(key, pipeline.startJob(key));
+    pipeline.onVoxelChange(0, 0, 0);
+
+    now = REBUILD_COOLDOWN_MS - 1;
+    world["processDirtyChunks"]();
+    expect(pick).toHaveBeenCalledTimes(1);
+    expect(retry).toHaveBeenCalledTimes(1);
+    expect(pipeline.dirtyCount).toBe(1);
+  });
+
   it("lets a drawn far tile cover the first outer dispatch for a bounded time", () => {
     for (const edgeWaitMs of [undefined, 700, 2000]) {
       const world = new World({
