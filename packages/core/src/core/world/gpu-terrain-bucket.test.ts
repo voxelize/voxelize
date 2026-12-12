@@ -1079,6 +1079,10 @@ describe("GpuTerrainBucket", () => {
       expect(draw()).toBe(1);
       camera.position.y += 0.01;
       expect(draw()).toBe(1);
+      // The interpolated camera is settling in JS doubles. The uniforms
+      // still carry identical f32 normals at this orientation.
+      camera.rotation.y += 1e-12;
+      expect(draw()).toBe(1);
       camera.rotation.y += 0.00001;
       expect(draw()).toBe(2);
       camera.fov += 1;

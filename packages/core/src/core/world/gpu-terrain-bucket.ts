@@ -505,17 +505,18 @@ const GPU_PLANE_EPSILON = 16 * 2 ** -23;
 /**
  * A sphere passes a plane when dot(normal, centre) + w >= -radius.
  * With identical normals a larger w therefore admits every sphere the
- * smaller one admits, even after rounding to GPU floats. Comparing the
- * normals exactly matters at distant coordinates.
+ * smaller one admits. Compare normals exactly at the precision of the
+ * uploaded plane uniforms. Sub-float camera drift cannot change a dot
+ * product on the GPU. A tolerance could hide distant geometry.
  */
 function coversView(outer: Vector4[], inner: Frustum) {
   for (let p = 0; p < 6; p++) {
     const { normal, constant } = inner.planes[p];
     const plane = outer[p];
     if (
-      plane.x !== normal.x ||
-      plane.y !== normal.y ||
-      plane.z !== normal.z ||
+      Math.fround(plane.x) !== Math.fround(normal.x) ||
+      Math.fround(plane.y) !== Math.fround(normal.y) ||
+      Math.fround(plane.z) !== Math.fround(normal.z) ||
       !(plane.w >= constant)
     ) {
       return false;
