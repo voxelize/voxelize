@@ -681,14 +681,26 @@ export class MeshPipeline {
   private coolingRebuilds = 0;
   private freshCandidates = 0;
   private states = new Map<string, MeshState>();
+  // Keep references to the keys that actually entered the pipeline.
+  // Evicting a strip can then visit only its levels, including sparse
+  // columns and jobs that haven't produced any geometry yet.
+  private columns = new Map<string, string[]>();
   private dirty = new Set<string>();
   /** Urgent keys, each with when it went urgent. */
   private urgentDirty = new Map<string, number>();
 
-  private getOrCreate(key: string): MeshState {
+  private getOrCreate(
+    key: string,
+    cx: number,
+    cz: number,
+    level: number,
+  ): MeshState {
     let state = this.states.get(key);
     if (!state) {
-      const { cx, cz, level } = MeshPipeline.parseKey(key);
+      const name = `${cx},${cz}`;
+      const column = this.columns.get(name);
+      if (column) column.push(key);
+      else this.columns.set(name, [key]);
       state = {
         cx,
         cz,
@@ -722,7 +734,7 @@ export class MeshPipeline {
     nowMs: number = performance.now(),
   ): void {
     const key = MeshPipeline.makeKey(cx, cz, level);
-    const state = this.getOrCreate(key);
+    const state = this.getOrCreate(key, cx, cz, level);
     state.generation = ++this.generation;
     this.dirty.add(key);
     if (isUrgent && !this.urgentDirty.has(key)) {
@@ -852,7 +864,7 @@ export class MeshPipeline {
 
   markFreshFromServer(cx: number, cz: number, level: number): void {
     const key = MeshPipeline.makeKey(cx, cz, level);
-    const state = this.getOrCreate(key);
+    const state = this.getOrCreate(key, cx, cz, level);
     state.generation = ++this.generation;
     state.displayedGeneration = state.generation;
     state.inFlightGenerations.clear();
@@ -1037,13 +1049,14 @@ export class MeshPipeline {
   }
 
   remove(cx: number, cz: number): void {
-    const prefix = `${cx},${cz}:`;
-    for (const key of this.states.keys()) {
-      if (key.startsWith(prefix)) {
-        this.states.delete(key);
-        this.dirty.delete(key);
-        this.urgentDirty.delete(key);
-      }
+    const name = `${cx},${cz}`;
+    const column = this.columns.get(name);
+    if (!column) return;
+    this.columns.delete(name);
+    for (const key of column) {
+      this.states.delete(key);
+      this.dirty.delete(key);
+      this.urgentDirty.delete(key);
     }
   }
 

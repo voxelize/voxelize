@@ -429,6 +429,28 @@ describe("MeshPipeline voxel-change remesh", () => {
     expect(pipeline.getDirtyKeys()).toEqual(["1,1:0"]);
   });
 
+  it("evicts sparse levels in all lanes without touching similar coordinates", () => {
+    const pipeline = new MeshPipeline();
+    for (const z of [-2, -21]) {
+      pipeline.markFreshFromServer(-12, z, 5);
+      for (let step = 0; step < 5; step++)
+        pipeline.onVoxelChange(-12, z, 7, true);
+      pipeline.onVoxelChange(-12, z, 2);
+      pipeline.startJob(`-12,${z}:2`);
+    }
+    for (let i = 0; i < 2; i++) pipeline.remove(-12, -2);
+    expect(pipeline.hasDisplayed("-12,-2:5")).toBe(false);
+    expect(pipeline.hasDisplayed("-12,-21:5")).toBe(true);
+    expect(pipeline.getDirtyKeys()).toEqual(["-12,-21:7"]);
+    expect(pipeline.inFlightJobCount()).toBe(1);
+    expect(pipeline.isUrgent("-12,-2:7")).toBe(false);
+    expect(pipeline.isUrgent("-12,-21:7")).toBe(true);
+    pipeline.remove(-12, -21);
+    expect(pipeline.dirtyCount).toBe(0);
+    expect(pipeline.hasAnyInFlightJobs()).toBe(false);
+    expect(pipeline["columns"].size).toBe(0);
+  });
+
   it("rejects a former visit's mesh even after flying back to the same key", () => {
     for (const updates of [1, 3]) {
       const pipeline = new MeshPipeline();

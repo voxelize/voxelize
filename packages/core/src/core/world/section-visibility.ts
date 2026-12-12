@@ -100,7 +100,7 @@ type SectionNode = {
   reachedGen: number;
   /** Generation stamp: reached, inside the frustum, and inside the fog. */
   visibleGen: number;
-  /** Directions traveled on any path that reached this node this BFS. */
+  /** Directions shared by all paths reaching this node this BFS. */
   traveledMask: number;
   /** Faces of this node the BFS entered through this BFS. */
   entryMask: number;
@@ -135,19 +135,11 @@ export class SectionVisibilityGraph {
   private columns = new Map<number, Map<number, (SectionNode | undefined)[]>>();
   private nodeCount = 0;
   /**
-   * The walk's work list. Never truncated between walks: setting an array's
-   * length to zero gives V8 leave to drop its storage, and the next walk then
-   * regrew it push by push, every frame.
-   */
-  private queue: (SectionNode | undefined)[] = [];
-  private queueHighWater = 0;
-  /**
-   * Every section the kept walk reached, once each (the work list repeats a
-   * section whose paths merged). Never truncated, as the work list is not.
+   * Both the FIFO and the list kept for frustum tests. Keep the array's
+   * storage across walks and release only the stale references at its end.
    */
   private reached: (SectionNode | undefined)[] = [];
   private reachedLength = 0;
-  private reachedHighWater = 0;
   /** Stamps a section the kept walk reached. */
   private reachedGeneration = 0;
   /** Stamps a section the last `walk` call found in the frustum and fog. */
@@ -224,11 +216,8 @@ export class SectionVisibilityGraph {
   clear() {
     this.columns.clear();
     this.nodeCount = 0;
-    this.queue.length = 0;
-    this.queueHighWater = 0;
     this.reached.length = 0;
     this.reachedLength = 0;
-    this.reachedHighWater = 0;
     this.walkedFrom = null;
     this.topologyVersion += 1;
     this.isLastWalkComplete = false;
@@ -395,19 +384,16 @@ export class SectionVisibilityGraph {
     this.walkCount += 1;
     this.reachedGeneration += 1;
     const gen = this.reachedGeneration;
-    const queue = this.queue;
     const reached = this.reached;
-    let tail = 0;
     let reachedLength = 0;
 
     start.reachedGen = gen;
     start.traveledMask = 0;
     start.entryMask = ALL_FACES;
-    queue[tail++] = start;
     reached[reachedLength++] = start;
 
-    for (let head = 0; head < tail; head++) {
-      const node = queue[head] as SectionNode;
+    for (let head = 0; head < reachedLength; head++) {
+      const node = reached[head] as SectionNode;
 
       let exitableMask = 0;
       if (node === start || node.connectivity === CONNECTIVITY_FULL) {
@@ -433,41 +419,30 @@ export class SectionVisibilityGraph {
         const neighbor = node.neighbors[face];
         if (!neighbor) continue;
 
-        const traveledMask = node.traveledMask | (1 << face);
         const entryFaceBit = 1 << OPPOSITE_FACE[face];
 
         if (neighbor.reachedGen === gen) {
-          // Paths merge: union the masks, and only re-expand when the union
-          // actually widened what this node can do.
-          const widened =
-            (neighbor.traveledMask | traveledMask) !== neighbor.traveledMask ||
-            (neighbor.entryMask | entryFaceBit) !== neighbor.entryMask;
-          neighbor.traveledMask |= traveledMask;
+          // The opposite-face check forbids reversing along any axis.
+          // Every path to this neighbor therefore has the same traveled
+          // directions and length (Manhattan distance). FIFO visits all
+          // its parents before expanding it, so merge their entry faces
+          // in place. Allowing backtracking would require requeueing.
           neighbor.entryMask |= entryFaceBit;
-          if (widened) {
-            queue[tail++] = neighbor;
-          }
           continue;
         }
 
         neighbor.reachedGen = gen;
-        neighbor.traveledMask = traveledMask;
+        neighbor.traveledMask = node.traveledMask | (1 << face);
         neighbor.entryMask = entryFaceBit;
         reached[reachedLength++] = neighbor;
-        queue[tail++] = neighbor;
       }
     }
 
     // A longer earlier walk left sections past this one's end; let go of
     // them, or a chunk unloaded since would stay reachable from here.
-    for (let i = tail; i < this.queueHighWater; i++) {
-      queue[i] = undefined;
-    }
-    this.queueHighWater = tail;
-    for (let i = reachedLength; i < this.reachedHighWater; i++) {
+    for (let i = reachedLength; i < this.reachedLength; i++) {
       reached[i] = undefined;
     }
-    this.reachedHighWater = reachedLength;
     this.reachedLength = reachedLength;
   }
 
