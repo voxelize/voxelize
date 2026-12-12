@@ -118,6 +118,33 @@ sends more triangles through clipping. Compare compute dispatches and
 triangle counts at a fixed view with camera sway enabled, then check
 the same costs while moving through the scene.
 
+## Requesting detail during fast travel
+
+If a fast camera leaves holes in the loaded terrain while far terrain
+is available, reduce the width of the new frontier along its path.
+
+```ts
+const world = new VOXELIZE.World({
+  farTerrainDistance: 384,
+  streamCorridor: { minSpeed: 18, halfWidth: 3 },
+});
+```
+
+This keeps the full forward reach of the render radius. Above 18 horizontal
+blocks per second the client asks for columns within three chunks of the
+path ahead, including a disc of radius three at the camera. It uses
+horizontal movement, so looking sideways leaves the path unchanged.
+Resident columns, refreshes and lost requests follow the usual rules.
+On slowing below three quarters of the threshold, the client resumes
+filling the disc in all directions. Teleports reset the sample.
+
+Use a positive speed and a half width of at least two chunks. Allow extra
+width for quick turns. A rider looking sideways can see the coarse far
+layer in the distance until the next columns arrive. Keep the default
+(omit `streamCorridor`) for a full disc at all speeds, especially if
+there is no far terrain available. Compare pending columns and terrain
+under the camera both on a straight path and after turning across it.
+
 ## Glass Panes (experimental)
 
 Glass panes are in no preset: a host opts in with `renderEffects: { glass: true }` (or `world.setRenderEffects({ glass: true })`). They are experimental work, compiled and tested but off unless asked for.
@@ -296,6 +323,16 @@ at 255 it keeps its own colour under any lighting. Fog still applies.
 The mask does not cast light. The square repeats every `span` world
 blocks on each axis (default 16), with its upper edge aligned to the
 column top. The regular material array supplies mipmaps and filtering.
+
+For a longer vertical sequence, concatenate panels from the top of the
+column downwards. Each panel still starts with its bottom row. With
+`{ span: 24, panels: 2, maps: { 2: pair } }`, `pair` holds 2,048 bytes.
+The first image covers depths 0 to 24, the second 24 to 48, then both
+repeat. The surface blocks can obscure part of the first image. Every
+mapped class uses the same panel count. Leave room in the array for
+the original block faces plus one layer per panel per class, up to 256
+layers in total. Each fragment samples just one layer. Omitting `panels`
+keeps the original single image per class.
 
 Omit the option to compile the original shader. Maps only affect material
 descriptors and have no effect in a palette-only world. A class with no

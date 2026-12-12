@@ -240,6 +240,41 @@ describe("world-scale wall maps", () => {
     for (const span of [0, NaN, Infinity, -1]) {
       expect(() => farWallSpan({ span, maps: {} })).toThrow(/positive finite/);
     }
+    for (const panels of [0, 1.5, NaN, 257]) {
+      expect(() => farWallSpan({ panels, maps: {} })).toThrow(/panels/);
+    }
+    expect(() =>
+      farWallSpan({ panels: 3, maps: { 0: new Uint8Array(1024) } }),
+    ).toThrow(/3072 RGBA/);
+  });
+  it("appends one vertical sequence per mapped class and preserves the original caps", () => {
+    const art = {
+      panels: 3,
+      maps: {
+        0: Uint8Array.from({ length: 3072 }, (_, i) => 1 + (i >> 10)),
+        2: new Uint8Array(3072).fill(17),
+      },
+    };
+    expect(farWallSpan(art)).toBe(16);
+    const materials = [meadow, meadow, meadow];
+    const base = buildFarMaterialTable(materials, faceLook, trees);
+    const result = buildFarMaterialTable(materials, faceLook, trees, art);
+    expect(result.layerCount).toBe(base.layerCount + 6);
+    const table = base.table.slice();
+    table[10] = FAR_WALL_LAYER + base.layerCount;
+    table[2 * FAR_MATERIAL_TEXELS * 4 + 10] = table[10] + 3;
+    expect(result.table).toEqual(table);
+    expect(result.layers.slice(base.layers.length)).toEqual(
+      Uint8Array.from([...art.maps[0], ...art.maps[2]]),
+    );
+  });
+  it("rejects panel stacks beyond the portable texture layer limit", () => {
+    expect(() =>
+      buildFarMaterialTable([meadow], faceLook, trees, {
+        panels: 256,
+        maps: { 0: new Uint8Array(256 * 1024) },
+      }),
+    ).toThrow(/including block faces/);
   });
   it("paints just one class below its surface without changing the underside, neighbours or trees", () => {
     const art = Uint8Array.from({ length: 1024 }, (_, i) => (i * 19) % 256);

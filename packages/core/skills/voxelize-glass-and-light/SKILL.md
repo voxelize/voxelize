@@ -5,6 +5,7 @@ library: "@voxelize/core"
 library_version: "3.0.0"
 sources:
   - packages/core/src/core/world/world-options.ts
+  - packages/core/src/core/world/stream-corridor.ts
   - packages/core/src/core/world/gpu-terrain-bucket.ts
   - packages/core/src/core/world/order-independent-transparency.ts
   - packages/core/src/core/world/water-depth.ts
@@ -106,6 +107,16 @@ and check the extra triangles near the edges of the view. A turn, an
 edit or a visibility change still triggers a fresh cull. The margin
 does not apply to shadow cameras.
 
+## Stream detail along a fast camera path
+
+For a world with far terrain, `streamCorridor: { minSpeed: 18, halfWidth: 3 }`
+on `new World` concentrates new requests along the actual motion above
+18 horizontal blocks per second. Increase the half width in chunks for
+frequent turns. Use at least two. Measure loaded detail under the camera
+while moving at top speed. Looking sideways can show the distant layer
+until the rider slows. The default uses the full disc at every speed.
+See the example client and the glass and light page.
+
 ## Skip empty water passes
 
 For worlds with long views away from water, set `cullGpuWater: true` in
@@ -206,6 +217,9 @@ carry an image at constant world scale across far terrain levels. Supply
 `{ span: 24, maps: { 2: pixels } }` to repeat every 24 blocks on material
 class 2. `pixels` is a 16 × 16 RGBA8 Uint8Array, bottom row first. Alpha
 is a self-lighting mask. Avoid tiny isolated highlights. Use contiguous
-bands and let the texture array handle mipmaps. Omit this option for plain
+bands and let the texture array handle mipmaps. For a longer vertical
+repeat, set `panels: 2` and concatenate two panels per class, top panel
+first. Count one array layer per panel and include all the block faces
+when checking the 256-layer limit. Omit this option for plain
 block faces. See the mineral vein example in `examples/client/src/main.ts`
 and the glass and light page for the server descriptor prerequisite.

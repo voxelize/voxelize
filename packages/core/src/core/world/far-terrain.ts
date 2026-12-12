@@ -828,7 +828,12 @@ export class FarTerrain extends Group {
     this.waterColor.value.set(this.options.waterColor);
     this.uniforms.waterTexture.value.set(this.options.waterColor);
 
-    this.landMaterial = createFarLandMaterial(shared, this.uniforms, wallSpan);
+    this.landMaterial = createFarLandMaterial(
+      shared,
+      this.uniforms,
+      wallSpan,
+      options.wallMaps?.panels,
+    );
     this.batch = new FarBatch(this.landMaterial);
     this.add(this.batch.root);
     this.waterMaterial = createFarWaterMaterial(

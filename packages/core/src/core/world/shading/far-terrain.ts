@@ -491,6 +491,7 @@ export function createFarLandMaterial(
   shared: FarTerrainSharedUniforms,
   u: FarTerrainUniforms,
   wallSpan = 0,
+  wallPanels = 1,
 ): NodeMaterial {
   const common = farCommon(shared, u);
   const sea = farSea(shared, u, common);
@@ -778,10 +779,14 @@ export function createFarLandMaterial(
           If(code.greaterThanEqual(FAR_WALL_LAYER), () => {
             // Cancel the cell step so the pattern stays the same size
             // across LOD levels. Gradients were taken before branching.
-            const texel = layerTexel(
-              code.sub(FAR_WALL_LAYER),
-              cellStep.div(wallSpan),
-            ).toVar("farWall");
+            const first = code.sub(FAR_WALL_LAYER);
+            const scale = cellStep.div(wallSpan);
+            // Select a panel by depth below the top in world blocks.
+            // The panel boundaries never enter the texture gradients.
+            const layer = wallPanels > 1
+              ? first.add(floor(depth.mul(scale)).mod(wallPanels))
+              : first;
+            const texel = layerTexel(layer, scale).toVar("farWall");
             albedo.assign(texel.rgb);
             selfLight.assign(texel.a);
           }).Else(() => {

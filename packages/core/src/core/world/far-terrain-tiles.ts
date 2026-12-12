@@ -17,8 +17,19 @@
  * const art: FarWallMaps = { span: 32, maps: { 1: new Uint8Array(1024).fill(96) } };
  */
 export type FarWallMaps = {
-  /** Width and height of one repeat in world blocks. Defaults to 16. */
+  /** Width and height of one square panel in world blocks. Defaults to 16. */
   span?: number;
+  /**
+   * Number of panels down the wall before the first repeats (default 1).
+   * Concatenate that many 16×16 images per map, top panel first. Within
+   * each panel the bottom row still comes first. The sequence starts at
+   * the column's surface, including the ordinary cap and side depth.
+   * Each panel costs one texture layer. Keep the full array (block faces
+   * plus panels) within WebGPU's guaranteed 256 layers.
+   * @example
+   * const art: FarWallMaps = { panels: 3, maps: { 1: new Uint8Array(3072) } };
+   */
+  panels?: number;
   /** A missing class keeps its normal deep material. */
   maps: Readonly<Record<number, Uint8Array>>;
 };

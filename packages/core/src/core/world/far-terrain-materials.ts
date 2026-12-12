@@ -40,9 +40,13 @@ export function farWallSpan(art?: FarWallMaps): number {
       `farTerrainWallMaps span ${span} must be a positive finite size in blocks`,
     );
   }
+  const panels = art.panels ?? 1;
+  if (!Number.isInteger(panels) || panels < 1 || panels > 256) {
+    throw new RangeError("farTerrainWallMaps panels must be an integer from 1 to 256");
+  }
   const entries = Object.entries(art.maps);
   for (const [cls, pixels] of entries) {
-    const bytes = FAR_LAYER_SIZE ** 2 * 4;
+    const bytes = FAR_LAYER_SIZE ** 2 * 4 * panels;
     if (!/^(0|[1-9][0-9]*)$/.test(cls) || Number(cls) > 255) {
       throw new RangeError(
         `farTerrainWallMaps class ${cls} must be an integer from 0 to 255`,
@@ -220,7 +224,13 @@ export function buildFarMaterialTable(
   const extra = art
     ? materials.reduce((n, _, cls) => n + Number(!!art.maps[cls]), 0)
     : 0;
-  const layerCount = Math.max(1, faces.length + extra);
+  const panels = art?.panels ?? 1;
+  const layerCount = Math.max(1, faces.length + extra * panels);
+  if (extra && panels > 1 && layerCount > 256) {
+    throw new RangeError(
+      `farTerrainWallMaps needs ${layerCount} layers including block faces. Reduce panels or maps to fit 256.`,
+    );
+  }
   let next = faces.length;
   const layerOf = new Map<string, number>();
   const layers = new Uint8Array(
@@ -267,7 +277,8 @@ export function buildFarMaterialTable(
     const wall = art?.maps[cls];
     if (wall) {
       layers.set(wall, next * FAR_LAYER_SIZE ** 2 * 4);
-      table[at + 10] = next++ + FAR_WALL_LAYER;
+      table[at + 10] = next + FAR_WALL_LAYER;
+      next += panels;
     }
   });
   trees.forEach((tree, slot) => {
