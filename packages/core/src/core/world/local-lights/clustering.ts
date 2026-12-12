@@ -1594,7 +1594,15 @@ export class LightClusterGrid {
       // this frame. Avoid sorting the intermediate overflow as well.
       if (this.gridChanges && this.isCellActive[cell]) continue;
       this.writeCellSlots(cell);
-      this.writeCellOverflow(cell);
+      // Below the cap every offer won a slot. Settled slots carry
+      // full weight, so no part of those lights can spill. The clear
+      // above already dirtied any overflow row vacated this pass.
+      if (
+        !this.gridChanges ||
+        (cellStamps[cell] === stamp && desiredCounts[cell] >= slotCap)
+      ) {
+        this.writeCellOverflow(cell);
+      }
     }
     if (this.isOverflowDirty) {
       this.overflowTexture.needsUpdate = true;
@@ -1989,6 +1997,20 @@ export class LightClusterGrid {
     }
   }
 
+  /** Compact grids wrote the target row and eased weight together just
+   * before resolving spill. Read those same two bytes, including the
+   * new fade weight on frames where the cell did not change members. */
+  private packedWeight(cell: number, row: number): number {
+    const base = this.gridBaseOf(cell);
+    const end = base + this.cellSlotCounts[cell];
+    for (let k = base; k < end; k++) {
+      const slot = this.gridData[k];
+      if ((slot & SLOT_ROW_MASK) === row + 1)
+        return (slot >>> SLOT_WEIGHT_SHIFT) / SLOT_WEIGHT_SCALE;
+    }
+    return 0;
+  }
+
   /** The eased weight a cell's slot list gives light `i`, 0 when absent. */
   private slotWeightOf(cell: number, i: number): number {
     const base = cell * MAX_LIGHTS_PER_CELL;
@@ -2022,11 +2044,14 @@ export class LightClusterGrid {
       e = this.offerNext[e]
     ) {
       const i = this.offerLight[e];
-      const share = this.presenceOf(i) - this.slotWeightOf(cell, i);
-      const shareByte = Math.round(share * SLOT_WEIGHT_SCALE);
-      if (shareByte <= 0) continue;
       const row = this.rowOf[i];
       if (row < 0) continue;
+      const weight = this.gridChanges
+        ? this.packedWeight(cell, row)
+        : this.slotWeightOf(cell, i);
+      const share = this.presenceOf(i) - weight;
+      const shareByte = Math.round(share * SLOT_WEIGHT_SCALE);
+      if (shareByte <= 0) continue;
       if (count === this.overflowRows.length) {
         const rows = new Int32Array(count * 2);
         const shares = new Float32Array(count * 2);

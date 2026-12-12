@@ -149,6 +149,40 @@ const cellSlotIndices = (
 ) => cellSlots(grid, cellX, cellY, cellZ).map((slot) => slot.index);
 
 describe("compact light storage", () => {
+  it("clears old spill without searching settled cells below capacity", () => {
+    const registry = new LightSourceRegistry(12);
+    const lights = Array.from({ length: 5 }, (_, i) =>
+      registry.add(
+        pointLight({ isStatic: true, range: 2, intensity: 8 - i }),
+        4,
+        4,
+        4,
+      ),
+    );
+    const grid = new LightClusterGrid(registry, {
+      ...defaultLocalLightsOptions,
+      compactGrid: true,
+      gridDims: [8, 6, 8],
+      maxLightsPerCell: 3,
+    });
+    const writes = vi.spyOn(
+      grid as unknown as { writeCellOverflow(cell: number): void },
+      "writeCellOverflow",
+    );
+    grid.update(4, 4, 4, makeStats(), 0);
+    expect(writes.mock.calls.length).toBe(1);
+    expect(grid["overflowData"].filter(Boolean)).toHaveLength(2);
+    const version = grid["overflowTexture"].version;
+    for (const h of lights.slice(2)) registry.remove(h);
+    grid.update(4, 4, 4, makeStats(), 400);
+    expect(writes.mock.calls.length).toBe(1);
+    expect(grid["overflowTexture"].version).toBe(version + 1);
+    expect(grid["overflowData"].some(Boolean)).toBe(false);
+    expect(cellSlots(grid, 0, 0, 0)).toHaveLength(2);
+    writes.mockRestore();
+    grid.dispose();
+  });
+
   it("refreshes only entering offers and independent slot fades between packs", () => {
     const registry = new LightSourceRegistry(48);
     const lamp = (x: number, z: number, intensity = 1) =>
