@@ -14,6 +14,7 @@ import {
   Vector4,
 } from "three/webgpu";
 import {
+  attribute,
   cameraPosition,
   dot,
   float,
@@ -25,6 +26,7 @@ import {
   positionWorld,
   select,
   smoothstep,
+  varying,
   vec4,
 } from "three/tsl";
 
@@ -44,6 +46,18 @@ import CloudWorker from "./workers/clouds-worker.ts?worker&inline";
  * Parameters used to create a new {@link Clouds} instance.
  */
 export type CloudsOptions = {
+  /**
+   * Grow rounded banks with thin translucent edges and depth shading in
+   * the meshed deck. Off by default. Uses `noiseScale` for the size of
+   * the billows and `threshold` for the gaps. Lower the threshold for
+   * more cover. The 3D noise options are unused in this mode. Eight or
+   * more vertical cells add drifting wisps above the banks.
+   *
+   * @example
+   * new World({ cloudsOptions: { billows: true, height: 12, dimensions: [6, 3, 6] } });
+   */
+  billows?: boolean;
+
   /**
    * The scale of the noise used to generate the clouds. Defaults to `0.08`.
    */
@@ -338,16 +352,20 @@ export class Clouds extends Group {
       sunColor: this.options.sunColor ?? ownUniform(new Color(1, 0.98, 0.9)),
       sunlightIntensity: this.options.sunlightIntensity ?? ownUniform(1),
     };
-    this.material = createCloudMaterial(this.uniforms, {
-      atmosphere: this.shared.atmosphere,
-      sunDirection: this.shared.sunDirection,
-      endFadeNear:
-        this.options.endFadeNear ??
-        ownUniform(cloudRadius * this.options.endFadeNearRatio),
-      endFadeFar:
-        this.options.endFadeFar ??
-        ownUniform(cloudRadius * this.options.endFadeFarRatio),
-    });
+    this.material = createCloudMaterial(
+      this.uniforms,
+      {
+        atmosphere: this.shared.atmosphere,
+        sunDirection: this.shared.sunDirection,
+        endFadeNear:
+          this.options.endFadeNear ??
+          ownUniform(cloudRadius * this.options.endFadeNearRatio),
+        endFadeFar:
+          this.options.endFadeFar ??
+          ownUniform(cloudRadius * this.options.endFadeFarRatio),
+      },
+      this.options,
+    );
 
     this.material.toneMapped = false;
     this.baseColorHSL = new Color(color).getHSL({ h: 0, s: 0, l: 0 });
@@ -650,6 +668,7 @@ export class Clouds extends Group {
           configs: {
             min,
             max,
+            billows: this.options.billows,
             noiseScale,
             verticalNoiseScale,
             threshold,
@@ -666,8 +685,9 @@ export class Clouds extends Group {
 
     array.data = data;
 
-    const { positions, indices, normals } = await cull(array, {
+    const { positions, indices, normals, values } = await cull(array, {
       dimensions,
+      includeValues: this.options.billows,
       min: [1, 0, 1],
       max: [count + 1, height, count + 1],
       realMin: [0, 0, 0],
@@ -677,6 +697,9 @@ export class Clouds extends Group {
     const geometry = mesh ? mesh.geometry : new BufferGeometry();
     geometry.setAttribute("position", new Float32BufferAttribute(positions, 3));
     geometry.setAttribute("normal", new Int8BufferAttribute(normals, 3));
+    if (values) {
+      geometry.setAttribute("cloudMass", new Float32BufferAttribute(values, 1));
+    }
     geometry.setIndex(Array.from(indices));
     geometry.computeBoundingBox();
 
@@ -760,6 +783,7 @@ function createCloudMaterial(
     endFadeNear: FloatNode;
     endFadeFar: FloatNode;
   },
+  options: CloudsOptions,
 ): NodeMaterial {
   const fog = skyFog(shared.atmosphere);
   const normal = normalWorld;
@@ -778,18 +802,36 @@ function createCloudMaterial(
   // anything scaled above 1 clips flat and erases the shading it was for.
   const towardSun = max(0, dot(normal, normalize(shared.sunDirection)));
   const shade = faceShade.mul(mix(u.sunTint.oneMinus(), 1, towardSun));
+  let lit: Vec3Node = u.cloudColor.mul(shade);
+  let alpha: FloatNode = u.cloudAlpha;
+  if (options.billows) {
+    // Skylight under the bank, sun on the crown. A shallow wisp has a
+    // low optical weight even when it faces the camera squarely.
+    const height = Math.max(1, options.dimensions[1] * options.height);
+    const rise = positionWorld.y.sub(options.cloudHeight).div(height);
+    const high = smoothstep(0.2, 0.8, rise);
+    const shadow = mix(shared.atmosphere.skyFogTopColor, u.cloudColor, 0.44);
+    lit = mix(shadow, u.cloudColor, high).mul(shade);
+    const mass = varying(attribute("cloudMass", "float"));
+    const near = smoothstep(0, 8, length(positionWorld.sub(cameraPosition)));
+    alpha = u.cloudAlpha.mul(mass).mul(near);
+  }
   const flatDistance = length(positionWorld.xz.sub(cameraPosition.xz)).div(
     max(u.fogDistanceScale, 0.001),
   );
   const fogged = fog.apply(
-    u.cloudColor.mul(shade),
+    lit,
     positionWorld,
     float(1),
     false,
     flatDistance,
     false,
   );
-  const endFade = smoothstep(shared.endFadeNear, shared.endFadeFar, flatDistance);
+  const endFade = smoothstep(
+    shared.endFadeNear,
+    shared.endFadeFar,
+    flatDistance,
+  );
   const ray = normalize(positionWorld.sub(cameraPosition));
   const material = new NodeMaterial();
   material.name = "clouds";
@@ -801,7 +843,7 @@ function createCloudMaterial(
   // material's output reaches the order-independent accumulation.
   material.outputNode = vec4(
     fog.haze(fogged, ray, endFade, false),
-    u.cloudAlpha.mul(endFade.oneMinus()),
+    alpha.mul(endFade.oneMinus()),
   );
   return material;
 }
