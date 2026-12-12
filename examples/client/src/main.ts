@@ -89,6 +89,11 @@ const world = new VOXELIZE.World({
   gpuWindowedFluids: true,
   // Let a small camera sway reuse the main view's terrain draw list.
   gpuTerrainCullPadding: 0.125,
+  // Share outer shadow draws on a long flight, leaving the nearest map alone.
+  outerShadowRefresh: [
+    { intervalMs: 32, maxTravel: 1.5 },
+    { intervalMs: 72, maxTravel: 4 },
+  ],
   // Prepare fixed image sequences while the atlas loads.
   blockAnimationCacheBytes: 1024 * 1024,
   farTerrainDistance: 384,

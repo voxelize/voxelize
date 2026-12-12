@@ -397,6 +397,7 @@ export * from "./volumetric-clouds";
 export * from "./coupled-blocks";
 export * from "./crusted-fluid-shader";
 export * from "./csm-renderer";
+export type { ShadowRefresh } from "./outer-shadows";
 export * from "./entity-light";
 export * from "./far-terrain";
 export * from "./far-terrain-tiles";
@@ -9862,7 +9863,7 @@ export class World<T = any> extends Scene implements NetIntercept {
       this.setSectionReveal(cx, cz, level, pendingReveal);
     }
 
-    this.csmRenderer?.markAllCascadesForRender();
+    this.csmRenderer?.markAllCascadesForRender("terrain");
     // Cached local shadow maps that reach into this chunk baked whatever
     // geometry existed when they rendered; a new mesh means new occluders.
     this.localLights.handleChunkMeshed(cx, cz);
@@ -10583,6 +10584,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     // have to be right here, at the only creation site.
     this.csmRenderer = new CSMRenderer({
       cascades: 3,
+      outerShadowRefresh: this.options.outerShadowRefresh,
       shadowMapSize: 2048,
       farShadowMapSize: 2048,
       maxShadowDistance: 128,

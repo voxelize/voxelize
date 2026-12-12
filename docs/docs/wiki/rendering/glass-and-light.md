@@ -118,6 +118,29 @@ sends more triangles through clipping. Compare compute dispatches and
 triangle counts at a fixed view with camera sway enabled, then check
 the same costs while moving through the scene.
 
+## Reusing distant directional shadows
+
+The nearest shadow map follows the camera and nearby actors every frame it needs to.
+With a flying camera moving continuously, outer maps can compete for the same draw.
+Set `outerShadowRefresh` to give that draw to the oldest eligible map.
+
+```ts
+const world = new VOXELIZE.World({
+  outerShadowRefresh: [
+    { intervalMs: 32, maxTravel: 1.5 }, // second map
+    { intervalMs: 72, maxTravel: 4 },   // third map
+  ],
+});
+```
+
+Each pending map becomes eligible after its interval or travel limit, whichever
+comes first. Both limits start at the last actual draw. The frame budget can
+defer a grant. The map and its projection stay paired until the grant, including
+while terrain edits accumulate. Explicit invalidations skip the wait.
+Use positive finite milliseconds and blocks. Missing or invalid entries wait
+zero milliseconds. Omit the option or pass an empty list for the original
+schedule. Longer waits may show lagging shadows on moving objects.
+
 ## Requesting detail during fast travel
 
 If a fast camera leaves holes in the loaded terrain while far terrain

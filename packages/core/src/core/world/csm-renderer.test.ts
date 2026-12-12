@@ -203,6 +203,105 @@ describe("CSMRenderer redraw policy", () => {
   });
 });
 
+describe("CSMRenderer outer shadow refresh", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const fixture = (enabled = true) => {
+    let now = 1000;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const csm = new CSMRenderer({
+      outerShadowRefresh: enabled
+        ? [
+            { intervalMs: 32, maxTravel: 2 },
+            { intervalMs: 80, maxTravel: 5 },
+          ]
+        : undefined,
+    });
+    const counter = makeRenderer();
+    const scene = new Scene();
+    drain(csm, scene, counter);
+    const initial = csm.getDebugState().cascadeDrawCounts;
+    expect(initial.every((count) => count > 0)).toBe(true);
+    const draw = (ms: number, x = 0, sun = SUN) => {
+      now = 1000 + ms;
+      const p = new Vector3(x, 40, 0);
+      csm.update(makeCamera(p, new Vector3(x + 10, 40, 0)), sun, p);
+      csm.render(counter.renderer, scene);
+      return csm
+        .getDebugState()
+        .cascadeDrawCounts.map((n, i) => n - initial[i]);
+    };
+    return { csm, draw };
+  };
+
+  it("counts travel and elapsed time from the last granted draw", () => {
+    const { csm, draw } = fixture();
+    let granted = false;
+    csm.attachShadowLedger({
+      chargeCsmNear: () => {},
+      requestCsmFar: () => granted,
+    });
+    const previous = csm.getCascadeMatrix(1)!.clone();
+    expect(draw(4, 1)).toEqual([1, 0, 0]);
+    expect(draw(8, 2)).toEqual([2, 0, 0]);
+    expect(csm.getCascadeMatrix(1)!.equals(previous)).toBe(true);
+    granted = true;
+    expect(draw(12, 2)).toEqual([2, 1, 0]);
+    expect(csm.getCascadeMatrix(1)!.equals(previous)).toBe(false);
+    expect(draw(43, 3)).toEqual([3, 1, 0]);
+    expect(draw(44, 3)).toEqual([3, 2, 0]);
+    expect(draw(80, 3)).toEqual([3, 2, 1]);
+  });
+
+  it("shares the one outer slot during sustained motion and remeshing", () => {
+    const { csm, draw } = fixture();
+    for (let i = 1; i <= 8; i++) {
+      csm.markAllCascadesForRender("terrain");
+      const counts = draw(i * 8, i * 6);
+      expect(counts[0]).toBe(i);
+      expect(counts[1] + counts[2]).toBe(i);
+      expect(Math.abs(counts[1] - counts[2])).toBeLessThanOrEqual(1);
+    }
+  });
+
+  it("coalesces terrain and finishes both pending maps after stopping", () => {
+    const { csm, draw } = fixture();
+    for (let i = 1; i <= 3; i++) {
+      csm.markAllCascadesForRender("terrain");
+      expect(draw(i * 8)).toEqual([i, 0, 0]);
+    }
+    expect(draw(32)).toEqual([3, 1, 0]);
+    expect(draw(80)).toEqual([3, 1, 1]);
+    expect(draw(160)).toEqual([3, 1, 1]);
+  });
+
+  it("bypasses the wait for warmup, explicit marks and a settled sun", () => {
+    const { csm, draw } = fixture();
+    csm.markAllCascadesForRender("terrain");
+    csm.forceRender();
+    const warm = draw(1);
+    expect(warm[1] + warm[2]).toBe(1);
+    csm.forceRender();
+    expect(draw(2)).toEqual([1, 1, 1]);
+    csm.markAllCascadesForRender();
+    draw(3);
+    expect(draw(4)).toEqual([2, 2, 2]);
+    const moved = new Vector3(-0.3, -1, 0.4).normalize();
+    draw(5, 0, moved);
+    draw(6, 0, moved);
+    expect(draw(7, 0, moved)).toEqual([3, 3, 3]);
+  });
+
+  it.each([true, false])("refreshes moving casters with pacing=%s", (on) => {
+    const { csm, draw } = fixture(on);
+    for (let i = 0; i < 3; i++) csm.markCascadesForEntityRender();
+    expect(draw(8)).toEqual([1, 0, 0]);
+    expect(draw(80)).toEqual([1, on ? 1 : 0, 0]);
+  });
+});
+
 describe("CSMRenderer texel snapping", () => {
   it("keeps the shadow grid locked to the world as the camera moves", () => {
     // The light-space cascade centre snaps to the texel grid, so the grid

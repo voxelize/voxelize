@@ -142,6 +142,15 @@ parallel to the boundary. Handle zero duration. Restore the previous
 hook when dismounting. It defaults to `undefined`. The Player Control
 tutorial shows a horizontal travel limit.
 
+## Share distant directional shadow draws during continuous movement
+
+For a fast camera, try `new World({ outerShadowRefresh: [{ intervalMs: 32, maxTravel: 1.5 }, { intervalMs: 72, maxTravel: 4 }] })`.
+The first entry controls the second map. Either time or travel since its last
+draw makes a pending map eligible. Oldest eligible goes first. Check
+cascade draw counts during a long pan and inspect moving shadows at the
+first split. Reduce the interval if a silhouette lags. Omit for the default
+schedule. The nearest map keeps its usual rate.
+
 ## Reduce WebGPU light table uploads
 
 For native WebGPU, set `localLights: { compactGrid: true }` on the world

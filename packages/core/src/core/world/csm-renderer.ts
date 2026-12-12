@@ -21,6 +21,7 @@ import {
 
 import { renderClearing } from "./clearing-render";
 import { boundsIntersectSphere } from "./dynamic-caster-bounds";
+import { OuterShadowQueue, type ShadowRefresh } from "./outer-shadows";
 import {
   BorrowedCasterScene,
   isMarkedNeverCaster,
@@ -30,6 +31,8 @@ import {
 
 export interface CSMConfig {
   cascades: number;
+  /** Coalesce redraws after the first cascade. Off by default. */
+  outerShadowRefresh?: readonly ShadowRefresh[];
   shadowMapSize: number;
   /**
    * Map size for cascades past the first. The far cascades cover tens of
@@ -271,6 +274,7 @@ export class CSMRenderer {
    */
   private cascadeDrawCounts: number[] = [];
   private cascadeGeometryStale: boolean[] = [];
+  private readonly outerShadows?: OuterShadowQueue;
   private tempMatrix = new Matrix4();
   private tempVec3 = new Vector3();
 
@@ -361,6 +365,12 @@ export class CSMRenderer {
 
   constructor(config: Partial<CSMConfig> = {}) {
     this.config = { ...defaultConfig, ...config };
+    if (config.outerShadowRefresh?.length) {
+      this.outerShadows = new OuterShadowQueue(
+        this.config.cascades,
+        config.outerShadowRefresh,
+      );
+    }
 
     this.depthMaterial = makeCasterDepthMaterial(this.config);
     this.initCascades();
@@ -412,6 +422,7 @@ export class CSMRenderer {
 
   /// Every cascade re-renders on its next shadow pass.
   markAllCascadesDirty() {
+    this.outerShadows?.invalidate();
     for (let i = 0; i < this.cascadeDirty.length; i++) {
       this.cascadeDirty[i] = true;
       this.cascadeNeedsRender[i] = true;
@@ -445,7 +456,9 @@ export class CSMRenderer {
     );
   }
 
-  markAllCascadesForRender() {
+  /** Terrain arrivals can share a redraw. Explicit invalidations never wait on a timer. */
+  markAllCascadesForRender(reason: "immediate" | "terrain" = "immediate") {
+    if (reason === "immediate") this.outerShadows?.invalidate();
     for (let i = 0; i < this.cascadeNeedsRender.length; i++) {
       this.cascadeNeedsRender[i] = true;
     }
@@ -873,6 +886,7 @@ export class CSMRenderer {
 
     // Invisible shadows are not worth a depth pass; marked flags stay put
     // and drain when the strength comes back (unless `forceRender`).
+    const forced = this.isRenderForced;
     const isSkipped = this.isShadowSkipped;
     this.isRenderForced = false;
     if (isSkipped) {
@@ -922,7 +936,18 @@ export class CSMRenderer {
       }
     }
 
-    const anyNeedsRender = this.cascadeNeedsRender.some((v) => v);
+    const outer = this.outerShadows;
+    const now = this.lastUpdateAt ?? 0;
+    const next = outer?.next(
+      this.cascadeNeedsRender,
+      this.lastCameraPosition,
+      now,
+      forced,
+    );
+    const anyNeedsRender =
+      next === undefined
+        ? this.cascadeNeedsRender.some((v) => v)
+        : this.cascadeNeedsRender[0] || next > 0;
     if (!anyNeedsRender) {
       return;
     }
@@ -992,7 +1017,10 @@ export class CSMRenderer {
         continue;
       }
 
-      if (i > 0 && hasRenderedFarCascade) {
+      if (
+        i > 0 &&
+        (hasRenderedFarCascade || (next !== undefined && i !== next))
+      ) {
         continue;
       }
 
@@ -1043,6 +1071,7 @@ export class CSMRenderer {
       this.cascadeDrawCounts[i] += 1;
       this.renderedThisFrame.push(i);
       if (i > 0) {
+        outer?.drew(i, this.lastCameraPosition, now);
         hasRenderedFarCascade = true;
       }
     }
@@ -1417,6 +1446,10 @@ export class CSMRenderer {
       return;
     }
     this.cascadeNeedsRender[0] = true;
+    // A moving caster can lie beyond the first split. Keep the second
+    // map eligible on the same beat even when the camera is still.
+    if (this.outerShadows && this.cascades.length > 1)
+      this.cascadeNeedsRender[1] = true;
   }
 
   getUniforms(): {

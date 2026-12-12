@@ -4,6 +4,7 @@ import type { FarWallMaps } from "./far-terrain-tiles";
 import { LocalLightsOptions } from "./local-lights/types";
 import { MemoryPressureOptions } from "./memory-pressure";
 import type { OrderIndependentTransparencyOptions } from "./order-independent-transparency";
+import type { ShadowRefresh } from "./outer-shadows";
 import type { WorldRenderEffects } from "./render-effects";
 import type { WaterSettingsInput } from "./water-settings";
 import { SkyOptions } from "./sky";
@@ -31,6 +32,18 @@ export type WorldClientOptions = {
    * new World({ streamCorridor: { minSpeed: 18, halfWidth: 3, maxContinuousSpeed: 54, betweenFrames: true } });
    */
   streamCorridor?: StreamCorridorOptions;
+
+  /**
+   * Opt into fair, bounded reuse of directional shadow maps beyond
+   * the nearest cascade. Each entry gives the minimum interval (ms)
+   * until the viewer moves maxTravel blocks. The first entry controls
+   * cascade 1. A missing or invalid entry never waits. Omit the array
+   * for the original schedule. See ShadowRefresh.
+   *
+   * @example
+   * new World({ outerShadowRefresh: [{ intervalMs: 25, maxTravel: 1 }] });
+   */
+  outerShadowRefresh?: readonly ShadowRefresh[];
 
   /**
    * The maximum amount of chunks received from the server that can be processed per world update.
