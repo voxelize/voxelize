@@ -26,6 +26,7 @@ import {
   type Camera,
   Color,
   CustomBlending,
+  DoubleSide,
   HalfFloatType,
   type Material,
   Matrix4,
@@ -64,6 +65,7 @@ import {
   separatorBiasOf,
 } from "./oit-covering";
 import { perspectiveDepthToViewZ } from "./shading/conventions";
+import type { ChunkMaterial } from "./shading/chunk-material";
 import { GLASS_LAYER_ALPHA_BASE } from "./shading/transmittance-blending";
 import type { Vec4Node } from "./shading/types";
 import { passUniform, textureSlot } from "./shading/uniforms";
@@ -127,6 +129,24 @@ export type OrderIndependentTransparencyOptions = {
    * ```
    */
   gpuSectionCullLimit?: number;
+  /**
+   * Submit both sides of a double-sided GPU terrain layer together during
+   * weighted accumulation. Only for side-independent materials without
+   * depth or stencil writes. Sorted rendering, cutouts and water surfaces
+   * keep their usual passes. Half-float sums can round differently.
+   * Defaults to false.
+   *
+   * @example
+   * ```ts
+   * const world = new World({
+   *   orderIndependentTransparency: {
+   *     ...defaultOrderIndependentTransparencyOptions,
+   *     singlePassGpuLayers: true,
+   *   },
+   * });
+   * ```
+   */
+  singlePassGpuLayers?: boolean;
   /**
    * The texel alpha at or above which a see-through block's texel is solid:
    * it draws with the cutouts and writes depth instead of blending.
@@ -352,6 +372,7 @@ export class OrderIndependentTransparency {
   >();
   private frame = 0;
   private readonly gpuSectionCullLimit: number;
+  private readonly singlePassGpuLayers: boolean;
   private readonly terrainView?: Matrix4;
 
   /** The scene pass's kept draws, reused frame to frame. */
@@ -436,6 +457,7 @@ export class OrderIndependentTransparency {
       throw new RangeError("gpuSectionCullLimit must be a nonnegative integer");
     }
     this.gpuSectionCullLimit = limit;
+    this.singlePassGpuLayers = options.singlePassGpuLayers === true;
     if (limit) this.terrainView = new Matrix4();
     this.setWeights(options.weights);
     this.uniforms.separatorBias.value = hooks.separator?.bias ?? 0;
@@ -903,17 +925,37 @@ export class OrderIndependentTransparency {
       if (object !== marker) return;
       for (let i = 0; i < count; i++) {
         const d = list[i];
-        renderer.renderObject(
-          d.object,
-          d.scene,
-          camera,
-          d.geometry,
-          d.material,
-          d.group,
-          d.lightsNode,
-          d.clippingContext,
-          d.passId,
-        );
+        // Three normally emits back and front separately for source-over
+        // blending. Here both sides just add to the same two sums. Scope
+        // the change to the accumulation itself: even the same material
+        // may also appear in a sorted fallback or another scene.
+        const m = d.material as ChunkMaterial;
+        const together =
+          this.singlePassGpuLayers &&
+          list === this.blended &&
+          m.side === DoubleSide &&
+          m.forceSinglePass === false &&
+          m.drawsGpuSections &&
+          m.isSideAgnosticProgram &&
+          !m.stencilWrite &&
+          !m.depthWrite &&
+          !d.scene.overrideMaterial;
+        if (together) m.forceSinglePass = true;
+        try {
+          renderer.renderObject(
+            d.object,
+            d.scene,
+            camera,
+            d.geometry,
+            d.material,
+            d.group,
+            d.lightsNode,
+            d.clippingContext,
+            d.passId,
+          );
+        } finally {
+          if (together) m.forceSinglePass = false;
+        }
       }
     });
     try {

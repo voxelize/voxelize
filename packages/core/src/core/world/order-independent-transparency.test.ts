@@ -85,6 +85,7 @@ describe("blendedKindOf", () => {
 type Draw = {
   object: Object3D;
   material: Material;
+  singlePass?: boolean;
   target: RenderTarget | null;
   mrt: unknown;
   phase: number;
@@ -129,6 +130,7 @@ function fakeRenderer(oit: () => OrderIndependentTransparency) {
       draws.push({
         object,
         material,
+        singlePass: material.forceSinglePass,
         target,
         mrt,
         phase: oit().uniforms.phase.value,
@@ -180,13 +182,18 @@ function sceneTarget(width = 64, height = 32) {
 function harness(
   separatorDepth: DepthTexture | null = null,
   gpuSectionCullLimit?: number,
+  singlePassGpuLayers?: boolean,
 ) {
   const scene = new Scene();
   const opened: RenderTarget[] = [];
   const beforeComposite = vi.fn();
   const oit: OrderIndependentTransparency = new OrderIndependentTransparency(
     scene,
-    { ...defaultOrderIndependentTransparencyOptions, gpuSectionCullLimit },
+    {
+      ...defaultOrderIndependentTransparencyOptions,
+      gpuSectionCullLimit,
+      singlePassGpuLayers,
+    },
     {
       onOpen: (_renderer, target) => opened.push(target),
       beforeComposite,
@@ -429,6 +436,61 @@ describe("OrderIndependentTransparency render", () => {
     const pane = item(blended({ side: DoubleSide }));
     oit.render(fake.renderer, scene, camera, sceneTarget());
     expect(fake.draws.filter((draw) => draw.object === pane)).toHaveLength(1);
+  });
+
+  it("joins both sides only inside an opted-in layer on each side of water", () => {
+    for (const enabled of [undefined, true]) {
+      const { oit, scene, camera, fake, item } = harness(
+        new DepthTexture(64, 32),
+        undefined,
+        enabled,
+      );
+      const layer = (options = {}) =>
+        item(
+          Object.assign(blended({ side: DoubleSide }), {
+            drawsGpuSections: true,
+            isSideAgnosticProgram: true,
+            ...options,
+          }),
+        );
+      const pane = layer();
+      const others = [
+        layer({ depthWrite: true }),
+        layer({ stencilWrite: true }),
+        layer({ drawsGpuSections: false }),
+        layer({ isSideAgnosticProgram: false }),
+        layer({ blending: AdditiveBlending }),
+      ];
+      oit.render(fake.renderer, scene, camera, sceneTarget());
+      const passes = (o: Object3D) =>
+        fake.draws.filter((d) => d.object === o).map((d) => d.singlePass);
+      expect(passes(pane)).toEqual([!!enabled, !!enabled]);
+      expect(pane.material.forceSinglePass).toBe(false);
+      for (const object of others) {
+        expect(passes(object).length).toBeGreaterThan(0);
+        expect(passes(object)).not.toContain(true);
+      }
+    }
+  });
+
+  it("restores the pass count if the renderer fails in a layer", () => {
+    const { oit, scene, camera, fake, item } = harness(null, undefined, true);
+    const pane = item(
+      Object.assign(blended({ side: DoubleSide }), {
+        drawsGpuSections: true,
+        isSideAgnosticProgram: true,
+      }),
+    );
+    const draw = fake.renderer.renderObject;
+    fake.renderer.renderObject = (...args) => {
+      if (args[0] === pane && pane.material.forceSinglePass)
+        throw new Error("layer failed");
+      return draw.apply(fake.renderer, args);
+    };
+    expect(() => oit.render(fake.renderer, scene, camera, sceneTarget())).toThrow(
+      "layer failed",
+    );
+    expect(pane.material.forceSinglePass).toBe(false);
   });
 
   it("keeps the scene's depth texture when the accumulation is rebuilt", () => {
