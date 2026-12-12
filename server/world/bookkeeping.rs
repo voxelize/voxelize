@@ -3,14 +3,12 @@ use std::sync::Arc;
 use hashbrown::HashMap;
 use specs::Entity;
 
-use crate::{EntityInterests, QuantizedMotion, Vec3};
+use crate::{EntityInterests, QuantizedMotion};
 
 #[derive(Default)]
 pub struct Bookkeeping {
     // id -> (etype, entity, serialized_metadata, persisted)
     pub(crate) entities: HashMap<String, (String, Entity, Arc<str>, bool)>,
-    // entity_id -> position, refreshed by the entities-sending system each tick
-    pub(crate) entity_positions: HashMap<String, Vec3<f32>>,
     // entity_id -> last quantized motion sample, the motion lane's change
     // detector: motion below wire resolution never stages an update
     pub(crate) motion: HashMap<String, QuantizedMotion>,

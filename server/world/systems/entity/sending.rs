@@ -1,7 +1,5 @@
 use hashbrown::{HashMap, HashSet};
-use specs::{
-    Entities, Entity, Join, LendJoin, ReadExpect, ReadStorage, System, WriteExpect, WriteStorage,
-};
+use specs::{Entities, Join, LendJoin, ReadExpect, ReadStorage, System, WriteExpect, WriteStorage};
 
 use crate::{
     classify_interest, motion_max_age_for, perf, world::system_profiler::WorldTimingContext,
@@ -16,10 +14,7 @@ use crate::{
 const BLOCK_ENTITY_PREFIX: &str = "block::";
 
 #[derive(Default)]
-pub struct EntitiesSendingSystem {
-    updated_entities_buffer: Vec<(String, Entity)>,
-    new_entity_ids_buffer: HashSet<String>,
-}
+pub struct EntitiesSendingSystem;
 
 /// Per-client output of one tick: lifecycle transitions (reliable events)
 /// plus counters for the state staged into the latest-wins buffer.
@@ -86,9 +81,6 @@ impl<'a> System<'a> for EntitiesSendingSystem {
             mut metadatas,
         ) = data;
 
-        self.updated_entities_buffer.clear();
-        self.new_entity_ids_buffer.clear();
-
         let visible_radius = config.entity_visible_radius;
         let release_radius = config.entity_release_radius;
         let keep_alive_interval = config.entity_keep_alive_interval;
@@ -111,15 +103,14 @@ impl<'a> System<'a> for EntitiesSendingSystem {
             );
         }
 
-        let mut updated_ids: HashSet<&String> = HashSet::new();
-
-        for (id, ent, _) in (&ids, &entities, &flags).join() {
-            updated_ids.insert(&id.0);
-            self.updated_entities_buffer.push((id.0.to_owned(), ent));
-        }
+        // Borrow current IDs for the deletion pass. Last tick's records
+        // already form the exact index we need to identify new entities.
+        let updated_ids: HashSet<&String> = (&ids, &entities, &flags)
+            .join()
+            .map(|(id, _, _)| &id.0)
+            .collect();
 
         let old_entities = std::mem::take(&mut bookkeeping.entities);
-        let old_ids: HashSet<&String> = old_entities.keys().collect();
         let old_motion = std::mem::take(&mut bookkeeping.motion);
 
         let old_entity_handlers = std::mem::take(&mut physics.entity_to_handlers);
@@ -145,17 +136,11 @@ impl<'a> System<'a> for EntitiesSendingSystem {
 
         physics.entity_to_handlers = new_entity_handlers;
 
-        for (id, _) in &self.updated_entities_buffer {
-            if !old_ids.contains(id) {
-                self.new_entity_ids_buffer.insert(id.to_owned());
-            }
-        }
-
-        let mut new_bookkeeping_records = HashMap::new();
+        let mut new_bookkeeping_records = HashMap::with_capacity(updated_ids.len());
         let mut new_motion: HashMap<String, QuantizedMotion> = HashMap::new();
-        let mut entity_positions: HashMap<String, Vec3<f32>> = HashMap::new();
+        let mut entity_positions: HashMap<&str, Vec3<f32>> = HashMap::new();
         // Legacy trigger for block entities: full-map change (or first sight).
-        let mut changed_metadata_ids: HashSet<String> = HashSet::new();
+        let mut changed_blocks: HashSet<&str> = HashSet::new();
         // Borrow subscription sets once per visible block during the existing
         // snapshot pass. No all-blocks scan per client and no copied sets.
         let mut scoped_blocks = HashMap::new();
@@ -203,45 +188,47 @@ impl<'a> System<'a> for EntitiesSendingSystem {
 
             let persisted = do_not_persist.is_none();
 
+            let is_new = !old_entities.contains_key(&id.0);
+            if etype.0.starts_with(BLOCK_ENTITY_PREFIX) {
+                // Both protocols send a block's full snapshot at distance
+                // zero. Avoid a duplicate non-motion payload and position.
+                if config.chunk_scoped_block_entities {
+                    if let Some(subscribers) =
+                        chunk_interests.block_subscribers(metadata, config.chunk_size)
+                    {
+                        scoped_blocks.insert(id.0.as_str(), subscribers);
+                    }
+                }
+                let (json, changed) = metadata.full_snapshot();
+                if is_new || changed {
+                    changed_blocks.insert(id.0.as_str());
+                }
+                new_bookkeeping_records
+                    .insert(id.0.clone(), (etype.0.clone(), ent, json, persisted));
+                continue;
+            }
+
             let pos = position
                 .map(|p| p.0.clone())
                 .or_else(|| voxel.map(|v| Vec3(v.0 .0 as f32, v.0 .1 as f32, v.0 .2 as f32)))
                 .unwrap_or(Vec3(0.0, 0.0, 0.0));
-            entity_positions.insert(id.0.clone(), pos);
-
-            let is_new = self.new_entity_ids_buffer.contains(&id.0);
-            let is_block_entity = etype.0.starts_with(BLOCK_ENTITY_PREFIX);
-
-            if is_block_entity && config.chunk_scoped_block_entities {
-                if let Some(subscribers) =
-                    chunk_interests.block_subscribers(metadata, config.chunk_size)
-                {
-                    scoped_blocks.insert(id.0.as_str(), subscribers);
+            entity_positions.insert(id.0.as_str(), pos);
+            if let Some(position) = position {
+                let sample = MotionSample {
+                    position: [position.0 .0, position.0 .1, position.0 .2],
+                    direction: direction.map(|d| [d.0 .0, d.0 .1, d.0 .2]),
+                    rigid_body: rigid_body.map(|r| (r.0.in_fluid, r.0.ratio_in_fluid)),
+                    target: target.and_then(|t| t.position.as_ref().map(|p| [p.0, p.1, p.2])),
+                };
+                let quantized = QuantizedMotion::from_sample(&sample);
+                let is_motion_changed = old_motion.get(&id.0) != Some(&quantized);
+                if is_motion_changed && !is_new {
+                    changed_motion.insert(id.0.clone(), quantized.encode());
                 }
+                new_motion.insert(id.0.clone(), quantized);
             }
-
-            if !is_block_entity {
-                if let Some(position) = position {
-                    let sample = MotionSample {
-                        position: [position.0 .0, position.0 .1, position.0 .2],
-                        direction: direction.map(|d| [d.0 .0, d.0 .1, d.0 .2]),
-                        rigid_body: rigid_body.map(|r| (r.0.in_fluid, r.0.ratio_in_fluid)),
-                        target: target.and_then(|t| t.position.as_ref().map(|p| [p.0, p.1, p.2])),
-                    };
-                    let quantized = QuantizedMotion::from_sample(&sample);
-                    let is_motion_changed = old_motion.get(&id.0) != Some(&quantized);
-                    if is_motion_changed && !is_new {
-                        changed_motion.insert(id.0.clone(), quantized.encode());
-                    }
-                    new_motion.insert(id.0.clone(), quantized);
-                }
-            }
-
             let snapshot = metadata.snapshot_for_replication(on_request_keys, is_on_request_wanted);
 
-            if is_new || snapshot.is_full_updated {
-                changed_metadata_ids.insert(id.0.clone());
-            }
             if !is_new {
                 if let Some(non_motion) = snapshot.updated_non_motion_json {
                     changed_non_motion.insert(id.0.clone(), non_motion);
@@ -355,7 +342,7 @@ impl<'a> System<'a> for EntitiesSendingSystem {
 
                     // Distance zero gives these rare updates flush priority.
                     if etype.starts_with(BLOCK_ENTITY_PREFIX) {
-                        if changed_metadata_ids.contains(entity_id) {
+                        if changed_blocks.contains(entity_id.as_str()) {
                             replicated_state.stage_metadata(
                                 client_id,
                                 entity_id,
@@ -374,7 +361,7 @@ impl<'a> System<'a> for EntitiesSendingSystem {
                     }
 
                     let distance_sq = entity_positions
-                        .get(entity_id)
+                        .get(entity_id.as_str())
                         .map(|entity_pos| {
                             let dx = entity_pos.0 - client_pos.0;
                             let dy = entity_pos.1 - client_pos.1;
@@ -536,18 +523,15 @@ impl<'a> System<'a> for EntitiesSendingSystem {
             }
         } else {
             // Global block entities stream to everyone at first sight.
-            for entity_id in &changed_metadata_ids {
+            for entity_id in changed_blocks {
                 let (etype, _, json, _) = &new_bookkeeping_records[entity_id];
-                if etype.starts_with(BLOCK_ENTITY_PREFIX) {
-                    for client_id in clients.keys() {
-                        announce(client_id, entity_id, etype, json);
-                    }
+                for client_id in clients.keys() {
+                    announce(client_id, entity_id, etype, json);
                 }
             }
         }
 
         bookkeeping.entities = new_bookkeeping_records;
-        bookkeeping.entity_positions = entity_positions;
         bookkeeping.motion = new_motion;
 
         // Channel routing (see `world::replication`): lifecycle transitions
@@ -665,7 +649,7 @@ mod tests {
     use super::*;
     use crate::{decode_motion, Client, MotionProtocol, WorldConfig, WsSender};
     use serde_json::json;
-    use specs::{Builder, RunNow, World, WorldExt};
+    use specs::{Builder, Entity, RunNow, World, WorldExt};
 
     const CLIENT_ID: &str = "client";
 
@@ -818,6 +802,49 @@ mod tests {
                 .chunk_scoped_block_entities(true)
                 .build();
             make_world_custom(0, MotionProtocol::LegacyJson, config)
+        }
+
+        /// Compare two builds on the same machine. One client has left
+        /// the area. The records are still authoritative on the server.
+        #[test]
+        #[ignore = "local timing comparison"]
+        fn retained_block_tick() {
+            use crate::{CollidersComp, EntitiesMetaSystem, JsonComp};
+            use std::time::Instant;
+
+            let mut world = scoped();
+            world.register::<CollidersComp>();
+            world.register::<JsonComp>();
+            let payload = json!({"data": "a".repeat(512)}).to_string();
+            for i in 0..2048 {
+                world
+                    .create_entity()
+                    .with(EntityFlag)
+                    .with(IDComp::new(&format!("record-{i}")))
+                    .with(ETypeComp::new("block::record", true))
+                    .with(VoxelComp::new(i * 16, 5, -1))
+                    .with(JsonComp::new(&payload))
+                    .with(MetadataComp::new())
+                    .build();
+            }
+            let mut sender = EntitiesSendingSystem::default();
+            let mut samples = Vec::new();
+            for tick in 0..110 {
+                let start = Instant::now();
+                EntitiesMetaSystem.run_now(&world);
+                sender.run_now(&world);
+                if tick >= 10 {
+                    samples.push(start.elapsed());
+                }
+            }
+            assert_eq!(world.read_resource::<Bookkeeping>().entities.len(), 2048);
+            assert!(drain_queued_entity_ops(&world).is_empty());
+            assert!(drain_state(&world).is_empty());
+            samples.sort_unstable();
+            eprintln!(
+                "2048 retained blocks, median {:?}, p95 {:?}",
+                samples[49], samples[94]
+            );
         }
 
         fn snapshot(ops: &[EntityProtocol], operation: EntityOperation) -> serde_json::Value {
