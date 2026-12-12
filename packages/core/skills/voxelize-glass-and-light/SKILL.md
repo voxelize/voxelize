@@ -126,6 +126,11 @@ For client-side meshing, add `betweenFrames: true` inside the corridor
 to spend remaining streaming time after long frames on decoded arrivals
 and first meshes along the path. The latter can draw before their
 neighbours arrive, then rebuild on arrival. It defaults to false.
+For a camera placed between ticks call `world.prefetchPosition(position)`
+after moving it. Or set `prefetchExactMoves: true` inside the corridor
+to do that automatically on `RigidControls.teleportToExact`. This takes
+at most one batch of nine columns after a long frame. Verify that
+`betweenFrames` and client-side meshing are both on.
 Set `maxContinuousSpeed` to a plausible upper speed in blocks per second
 to keep a third column ahead during long steps. With a drawn far layer,
 `edgeWaitMs: 750` can avoid meshing the outer ring twice while the next

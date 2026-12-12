@@ -153,6 +153,7 @@ const world = new VOXELIZE.World({
     minSpeed: 18,
     halfWidth: 3,
     betweenFrames: true,
+    prefetchExactMoves: true,
     maxContinuousSpeed: 48,
     edgeWaitMs: 750,
   },
@@ -180,6 +181,24 @@ Already displayed sections keep their normal wait for complete borders.
 At normal frame rates, when stationary, or
 with the default `false`, draws pace both operations as usual. The
 network worker still decodes packets in order. Edits keep their priority.
+
+When a camera moves between ticks, hint its new position as soon as it
+is known. With the options above, `RigidControls.teleportToExact` does
+this automatically. For a custom camera call it yourself.
+
+```ts
+camera.position.copy(nextPose);
+world.prefetchPosition(camera.position);
+```
+
+The first crossing after a long frame can request up to nine columns,
+within the usual batch size, and start the first eye and floor meshes
+around the new position. This spends remaining streaming time even if a
+jump cleared the heading. The last draw keeps its centre and the next
+update takes over normally. The hint never moves the camera or waits for
+network data. It has no effect during join, on short frames or without
+both client-side meshing and `betweenFrames`. The automatic hint is off
+by default.
 
 Set `maxContinuousSpeed` to the fastest expected horizontal velocity
 in blocks per second, including a margin for corrections. A plausible

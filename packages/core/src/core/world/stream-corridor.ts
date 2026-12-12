@@ -12,6 +12,13 @@ export type StreamCorridorOptions = {
    */
   betweenFrames?: boolean;
   /**
+   * Have RigidControls hint exact camera moves to World.prefetchPosition.
+   * With betweenFrames and client-side meshing, a slow frame can then
+   * start the destination's immediate columns before the next draw.
+   * Defaults to false.
+   */
+  prefetchExactMoves?: boolean;
+  /**
    * Upper bound on sustained horizontal speed in blocks/second. Supply
    * this when a traveller can cover an entire column in one slow frame.
    * Keep a third column in reach during such strides, including the

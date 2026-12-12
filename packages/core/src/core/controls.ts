@@ -1176,6 +1176,9 @@ export class RigidControls extends EventEmitter implements NetIntercept {
   teleportToExact = (x: number, y: number, z: number) => {
     this.newPosition.set(x, y, z);
     this.object.position.set(x, y, z);
+    if (this.world.options.streamCorridor?.prefetchExactMoves) {
+      this.world.prefetchPosition(this.newPosition);
+    }
     this.stepSmoother.reset();
     this.teleportCount += 1;
 

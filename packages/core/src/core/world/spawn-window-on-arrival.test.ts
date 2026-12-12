@@ -1,4 +1,5 @@
 import { ChunkProtocol, MessageProtocol } from "@voxelize/protocol";
+import { Vector3 } from "three";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { Coords2 } from "../../types";
@@ -225,6 +226,70 @@ describe("travel work charged between frames", () => {
       world.onMessage(load([1, 0]));
       expect(world.chunkPipeline.processingCount).toBe(1);
       expect(world["processDirtyChunks"]).not.toHaveBeenCalled();
+    }
+  });
+
+  it("prepares one exact crossing without changing draw or physics state", () => {
+    const world = flight();
+    world["isTicking"] = true;
+    world["meshView"].travel = undefined;
+    world.chunkPipeline.markRequested([-6, 2]);
+    world.prefetchPosition(new Vector3(-10.5, 1, 6.5));
+    expect(world["centerChunk"]).toEqual([0, 0]);
+    expect(world["streamDestination"]).toEqual([-6, 3]);
+    expect(world.packets).toHaveLength(1);
+    expect(world.packets[0].json).toMatchObject({ center: [-6, 3] });
+    const { chunks } = world.packets[0].json as { chunks: Coords2[] };
+    expect(chunks).toHaveLength(8);
+    expect(chunks[0]).toEqual([-6, 3]);
+    expect(chunks).not.toContainEqual([-6, 2]);
+    world.prefetchPosition(new Vector3(24, 1, 18));
+    expect(world.packets).toHaveLength(1);
+    world.onMessage(load([-6, 3]));
+    expect(world.getChunkByCoords(-6, 3)?.isReady).toBe(true);
+    expect(world["processDirtyChunks"]).toHaveBeenCalledTimes(1);
+  });
+
+  it("only advances the destination's first meshes and respects world edges", () => {
+    const world = flight();
+    world["isTicking"] = true;
+    world["applyMeshResult"] = vi.fn();
+    const result = {
+      cx: 99,
+      cz: 99,
+      level: 0,
+      generation: 1,
+      connectivity: 0,
+      geometries: [],
+    };
+    const distant = { ...result, cx: 98 };
+    world["pendingFreshMeshResults"].push(distant, result);
+    world["pendingMeshResults"].push(result);
+    world.prefetchPosition(new Vector3(200, 1, 200));
+    expect(world.chunkPipeline.requestedCount).toBe(4);
+    expect(world["pendingFreshMeshResults"]).toEqual([distant]);
+    expect(world["pendingMeshResults"]).toEqual([result]);
+    expect(world["applyMeshResult"]).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores previews during join, after short frames and past the cap", () => {
+    const fast = flight();
+    fast["streamPacer"].startFrame(8);
+    const spent = flight();
+    spent["streamPacer"].spendPastCap(38);
+    for (const world of [flight(false), fast, spent, flight()]) {
+      world.prefetchPosition(new Vector3(-5, 1, 6));
+      world["isTicking"] = true;
+      world.prefetchPosition(new Vector3(0, 1, 1));
+      world.prefetchPosition(new Vector3(-250, 1, 6));
+      if (
+        world === fast ||
+        world === spent ||
+        !world.options.streamCorridor?.betweenFrames
+      )
+        world.prefetchPosition(new Vector3(-5, 1, 6));
+      expect(world.packets).toHaveLength(0);
+      expect(world["streamDestination"]).toBeUndefined();
     }
   });
 

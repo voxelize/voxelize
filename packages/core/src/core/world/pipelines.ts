@@ -531,6 +531,8 @@ export type MeshView = {
   allowOpenLead?: boolean;
   /** Cover another stride on frames spanning an entire column. */
   thirdColumn?: boolean;
+  /** A newly known destination with no reliable incoming heading. */
+  arrival?: boolean;
 };
 
 /**
@@ -562,6 +564,9 @@ export function inMeshLead(
 ) {
   const distanceSq = dx * dx + dz * dz;
   const { level, travel } = view;
+  if (view.arrival && level !== undefined && distanceSq <= 2) {
+    return section === level || section === level - 1;
+  }
   return (
     travel !== undefined &&
     level !== undefined &&
@@ -961,7 +966,7 @@ export class MeshPipeline {
       const dx = state.cx - centerX;
       const dz = state.cz - centerZ;
       const distance =
-        isFresh && view?.travel
+        isFresh && (view?.travel || view?.arrival)
           ? firstMeshDistanceSq(state, dx, dz, view)
           : (dx * dx + dz * dz) * meshViewWeight(dx, dz, view);
       if (keys.length >= limit && distance >= distances[limit - 1]) continue;

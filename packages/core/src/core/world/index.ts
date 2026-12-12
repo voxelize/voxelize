@@ -512,6 +512,18 @@ type PendingMeshResult = {
 };
 /** A mesh dispatch window (`maxMeshesPerUpdate` sections), about a frame. */
 const MESH_DISPATCH_WINDOW_MS = 16;
+/** Request the centre and its shared edges before the corners. */
+const DESTINATION_OFFSETS: Coords2[] = [
+  [0, 0],
+  [-1, 0],
+  [1, 0],
+  [0, -1],
+  [0, 1],
+  [-1, -1],
+  [-1, 1],
+  [1, -1],
+  [1, 1],
+];
 /**
  * How long a player's own edit holds its remesh for the light it just
  * changed (see `World.processDirtyChunks`). The light of one edit is back in
@@ -952,6 +964,8 @@ export class World<T = any> extends Scene implements NetIntercept {
   /** How much of a long frame the streaming may take while terrain is missing (`stream-pacing.ts`). */
   private streamPacer = new StreamPacer();
   private readonly streamCorridor?: StreamCorridor;
+  /** Temporary dispatch origin only. The last draw still owns centerChunk. */
+  private streamDestination?: Coords2;
   private edgeWaiting = false;
 
   /** Which way the camera faced at the last {@link update}: its sections mesh first. */
@@ -7214,6 +7228,7 @@ export class World<T = any> extends Scene implements NetIntercept {
 
     this.isTicking = true;
     const previousCenter = this.centerChunk;
+    this.streamDestination = undefined;
     this.centerChunk = center;
     this.centerY = position.y;
     this.updateDistantCullState();
@@ -7251,6 +7266,12 @@ export class World<T = any> extends Scene implements NetIntercept {
         this.options.streamCorridor?.betweenFrames === true &&
         this.options.clientOnlyMeshing &&
         this.streamPacer.isLongFrame;
+      // A discontinuity resets travel. Work on the new centre instead
+      // of waiting a second frame to discover a reliable heading.
+      this.meshView.arrival =
+        this.meshView.allowOpenLead &&
+        !this.meshView.travel &&
+        (previousCenter[0] !== center[0] || previousCenter[1] !== center[1]);
       this.meshView.level = Math.max(
         0,
         Math.min(
@@ -7264,6 +7285,7 @@ export class World<T = any> extends Scene implements NetIntercept {
 
     const startProcessChunks = performance.now();
     this.processChunks(center);
+    if (this.meshView.allowOpenLead) this.applyReadyLead(center);
     // A turn may bring a deferred column under the camera even without
     // a network delivery. Re-evaluate against the new heading now.
     if (this.meshPipeline.dirtyCount > 0) this.advanceTravelMeshes();
@@ -7549,7 +7571,7 @@ export class World<T = any> extends Scene implements NetIntercept {
           // A decode worker has already handed the packet back. Let
           // mesh workers overlap the wait for the next animation frame.
           // Replacements of resident chunks stay on their usual tick.
-          this.processChunks(this.centerChunk, true);
+          this.processChunks(this.streamDestination ?? this.centerChunk, true);
           this.advanceTravelMeshes();
         }
 
@@ -8074,6 +8096,16 @@ export class World<T = any> extends Scene implements NetIntercept {
       refreshBudget -= 1;
     }
 
+    this.queueColumnRequests(center, direction, toRequest, refreshBatch);
+    this.reportOverdueChunkRequests();
+  }
+
+  private queueColumnRequests(
+    center: Coords2,
+    direction: Vector3,
+    toRequest: number[][],
+    refreshBatch: number[][],
+  ) {
     if (toRequest.length || refreshBatch.length) {
       this.packets.push({
         type: "LOAD",
@@ -8097,8 +8129,105 @@ export class World<T = any> extends Scene implements NetIntercept {
         }
       });
     }
+  }
 
-    this.reportOverdueChunkRequests();
+  /**
+   * Hint the next camera position between draws. Only active after a
+   * long frame in a client-meshed world with streamCorridor.betweenFrames.
+   * The first crossing per tick can start up to one batch of nine columns
+   * (centre first). No eviction, physics, camera move or extra time budget.
+   * The next update takes precedence even if it goes somewhere else.
+   *
+   * @example
+   * world.prefetchPosition(camera.position);
+   */
+  prefetchPosition(position: Vector3) {
+    if (
+      !this.isTicking ||
+      !this.isInitialized ||
+      this.isDisposed ||
+      this.streamDestination ||
+      !this.options.streamCorridor?.betweenFrames ||
+      !this.options.clientOnlyMeshing ||
+      !this.streamPacer.canGoPastCap()
+    )
+      return;
+    const { chunkSize, subChunks, maxHeight, maxChunkRequestsPerUpdate } =
+      this.options;
+    const x = Math.floor(position.x / chunkSize);
+    const z = Math.floor(position.z / chunkSize);
+    if (
+      (x === this.centerChunk[0] && z === this.centerChunk[1]) ||
+      !Number.isFinite(position.y) ||
+      !this.isWithinWorld(x, z)
+    )
+      return;
+
+    const start = performance.now();
+    const center: Coords2 = [x, z];
+    this.streamDestination = center;
+    this.meshView.arrival = true;
+    this.meshView.travel = undefined;
+    this.meshView.thirdColumn = false;
+    this.meshView.allowOpenLead = true;
+    this.meshView.level = Math.max(
+      0,
+      Math.min(
+        subChunks - 1,
+        Math.floor(position.y / Math.floor(maxHeight / subChunks)),
+      ),
+    );
+    this.meshCandidates.length = 0;
+    const batch: Coords2[] = [];
+    for (const [dx, dz] of DESTINATION_OFFSETS) {
+      if (batch.length >= maxChunkRequestsPerUpdate) break;
+      if (dx * dx + dz * dz > this.renderRadius ** 2) continue;
+      const coords: Coords2 = [x + dx, z + dz];
+      if (!this.isWithinWorld(...coords)) continue;
+      if (
+        this.chunkPipeline.getStage(ChunkUtils.getChunkName(coords)) === null
+      ) {
+        batch.push(coords);
+      }
+    }
+    this.queueColumnRequests(
+      center,
+      new Vector3(x - this.centerChunk[0], 0, z - this.centerChunk[1]),
+      batch,
+      [],
+    );
+    this.streamPacer.spendPastCap(performance.now() - start);
+    this.applyReadyLead(center);
+    if (this.chunkPipeline.processingCount && this.canAdvanceStream()) {
+      this.processChunks(center, true);
+    }
+    if (this.meshPipeline.dirtyCount) this.advanceTravelMeshes();
+  }
+
+  // The usual RAF drain may run after the next draw. Pull forward only
+  // completed first meshes that have come under the camera in the meantime.
+  private applyReadyLead([x, z]: Coords2) {
+    const fresh = this.pendingFreshMeshResults;
+    if (!fresh.length || !this.canAdvanceStream()) return;
+    let start = performance.now();
+    for (let i = 0; i < fresh.length; i++) {
+      const r = fresh[i];
+      if (!inMeshLead(r.level, r.cx - x, r.cz - z, this.meshView)) continue;
+      fresh.splice(i--, 1);
+      this.applyMeshResult(
+        r.cx,
+        r.cz,
+        r.level,
+        r.geometries,
+        r.connectivity,
+        r.generation,
+      );
+      const now = performance.now();
+      this.streamPacer.spendPastCap(now - start);
+      if (!this.streamPacer.canGoPastCap()) return;
+      start = now;
+    }
+    this.streamPacer.spendPastCap(performance.now() - start);
   }
 
   /**
@@ -8157,7 +8286,7 @@ export class World<T = any> extends Scene implements NetIntercept {
   private canAdvanceStream() {
     return (
       this.options.streamCorridor?.betweenFrames &&
-      this.meshView.travel !== undefined &&
+      (this.meshView.travel !== undefined || this.meshView.arrival) &&
       this.options.clientOnlyMeshing &&
       this.streamPacer.canGoPastCap()
     );
@@ -11159,7 +11288,7 @@ export class World<T = any> extends Scene implements NetIntercept {
         if (isUrgent || picksLeft === 0) break;
         picksLeft -= 1;
         this.meshCandidates = this.meshPipeline.nearestDirtyKeys(
-          this.centerChunk,
+          this.streamDestination ?? this.centerChunk,
           MESH_CANDIDATES,
           this.isSectionMeshable,
           now,
@@ -11331,17 +11460,13 @@ export class World<T = any> extends Scene implements NetIntercept {
       this.scheduleDirtyChunkProcessing();
       return;
     }
+    const center = this.streamDestination ?? this.centerChunk;
     const ahead =
       !isPriority &&
       this.isTicking &&
       this.canAdvanceStream() &&
       !this.meshPipeline.hasDisplayed(key) &&
-      inMeshLead(
-        level,
-        cx - this.centerChunk[0],
-        cz - this.centerChunk[1],
-        this.meshView,
-      );
+      inMeshLead(level, cx - center[0], cz - center[1], this.meshView);
     if (isPriority || !this.isTicking || ahead) {
       const start = ahead ? performance.now() : 0;
       this.applyMeshResult(

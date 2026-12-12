@@ -106,6 +106,7 @@ const world = new VOXELIZE.World({
     minSpeed: 18,
     halfWidth: 3,
     betweenFrames: true,
+    prefetchExactMoves: true,
     maxContinuousSpeed: 48,
     edgeWaitMs: 750,
   },
