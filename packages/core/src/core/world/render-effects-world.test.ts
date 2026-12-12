@@ -217,6 +217,81 @@ describe("gpuTerrainCullPadding", () => {
   });
 });
 
+function stoneSection(world: World) {
+  const chunk = new Chunk("test", [0, 0], {
+    size: SHORT.chunkSize,
+    maxHeight: SHORT.maxHeight,
+    maxLightLevel: 15,
+    subChunks: SHORT.subChunks,
+  });
+  world.chunkPipeline.markLoaded([0, 0], chunk);
+  const quad = {
+    voxel: 1,
+    positions: new Float32Array([0, 1, 0, 1, 1, 0, 1, 1, 1, 0, 1, 1]),
+    uvs: new Float32Array(8),
+    lights: new Uint32Array(4),
+    indices: new Uint32Array([0, 2, 1, 2, 0, 3]),
+  };
+  return { chunk, quad };
+}
+
+describe("reuseSectionVisibility", () => {
+  it("keeps replacement meshes hidden until the covering tile leaves", async () => {
+    for (const enabled of [false, true]) {
+      const world = new World({
+        regionArenas: null,
+        reuseSectionVisibility: enabled,
+      });
+      world.onMessage(init(registry(), SHORT) as never);
+      await world.initialize();
+      const { chunk, quad } = stoneSection(world);
+      const replace = () =>
+        world["buildChunkMesh"](0, 0, { level: 1, geometries: [quad] });
+      replace();
+      world["applySectionVisibility"](chunk, 0);
+      chunk.plantsShown = chunk.tuftsShown = false;
+      replace();
+      const mesh = chunk.meshes.get(1)![0];
+      expect(mesh.visible).toBe(!enabled);
+      expect(chunk.sectionVisibleMask).toBe(enabled ? 0 : null);
+      expect(chunk.plantsShown).toBe(enabled ? false : null);
+      expect(chunk.tuftsShown).toBe(enabled ? false : null);
+      world["applySectionVisibility"](chunk, 0);
+      expect(mesh.visible).toBe(false);
+      world["applySectionVisibility"](chunk, 2);
+      expect(mesh.visible).toBe(true);
+    }
+  });
+
+  it("installs the last mask on a fresh GPU slot and updates only the changed level", async () => {
+    const world = new World({
+      gpuOpaqueBlocks: ["Stone"],
+      reuseSectionVisibility: true,
+    });
+    world.onMessage(init(registry(), SHORT) as never);
+    await world.initialize();
+    world.customizeMaterial("Stone", null, { hooks: { key: "test" } });
+    const { chunk, quad } = stoneSection(world);
+    const add = (level: number) =>
+      world["buildChunkMesh"](0, 0, { level, geometries: [quad] });
+    add(0);
+    world["applySectionVisibility"](chunk, 1);
+    const arenas = world["arenaSets"].get("1");
+    if (!(arenas instanceof GpuTerrainArenas)) throw new Error("no GPU draw");
+    const shown = vi.spyOn(arenas, "setSectionVisible");
+    add(1);
+    expect(shown.mock.calls).toEqual([[0, 0, 1, false]]);
+    shown.mockClear();
+    world["applySectionVisibility"](chunk, 3);
+    expect(shown.mock.calls).toEqual([[0, 0, 1, true]]);
+    shown.mockClear();
+    world["buildChunkMesh"](0, 0, { level: 0, geometries: [] });
+    world["applySectionVisibility"](chunk, 2);
+    add(0);
+    expect(shown.mock.calls).toEqual([[0, 0, 0, false]]);
+  });
+});
+
 describe("gpuOpaqueBlocks", () => {
   it("keeps custom solids per section by default and when arenas are off", async () => {
     for (const world of [
@@ -263,20 +338,7 @@ describe("gpuOpaqueBlocks", () => {
     const base = world.customizeMaterial("Stone", null, {
       hooks: { key: "unlit", lit: ({ albedo }) => albedo },
     });
-    const chunk = new Chunk("test", [0, 0], {
-      size: SHORT.chunkSize,
-      maxHeight: SHORT.maxHeight,
-      maxLightLevel: 15,
-      subChunks: SHORT.subChunks,
-    });
-    world.chunkPipeline.markLoaded([0, 0], chunk);
-    const quad = {
-      voxel: 1,
-      positions: new Float32Array([0, 1, 0, 1, 1, 0, 1, 1, 1, 0, 1, 1]),
-      uvs: new Float32Array(8),
-      lights: new Uint32Array(4),
-      indices: new Uint32Array([0, 2, 1, 2, 0, 3]),
-    };
+    const { chunk, quad } = stoneSection(world);
     for (const level of [0, 1]) {
       world["buildChunkMesh"](0, 0, { level, geometries: [quad] });
       expect(chunk.meshes.get(level)).toEqual([]);

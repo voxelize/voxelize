@@ -599,6 +599,18 @@ export type WorldClientOptions = {
   reuseGpuTerrainSweep?: boolean;
 
   /**
+   * Give a replacement section the column's last visibility and foliage
+   * decisions immediately, including while a distant tile covers the
+   * column. Subsequent walks only touch levels whose visibility changed.
+   * Useful for tall columns streaming a few sections at a time. Off by
+   * default, which asks the next visibility walk to update every level.
+   * Requires frustum culling.
+   * @example
+   * const world = new World({ reuseSectionVisibility: true });
+   */
+  reuseSectionVisibility?: boolean;
+
+  /**
    * Static opaque blocks with a block-wide `customizeMaterial` shader to
    * batch on the GPU. Each named material gets its own buffers and one
    * indirect draw per pass across all its sections. Choose frequently

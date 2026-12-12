@@ -9813,9 +9813,13 @@ export class World<T = any> extends Scene implements NetIntercept {
       level,
       data.connectivity ?? CONNECTIVITY_FULL,
     );
-    // Fresh meshes and arena slots default to visible; force the occlusion
-    // walk to reapply this chunk's answer instead of trusting a stale mask.
-    chunk.sectionVisibleMask = null;
+    // A replacement can land between the visibility walk and the draw.
+    // While using the previous answer, applyArenaSectionGeometry installs
+    // it on new slots and we do the same for individual meshes below.
+    const inherit =
+      this.options.reuseSectionVisibility &&
+      this.options.isCullingChunksByFrustum;
+    if (!inherit) chunk.sectionVisibleMask = null;
 
     const oldMeshes = chunk.meshes.get(level);
     if (oldMeshes) {
@@ -10004,10 +10008,16 @@ export class World<T = any> extends Scene implements NetIntercept {
     // and a mesh whose `matrixWorld` was never composed renders at the origin.
     chunk.group.updateMatrixWorld(true);
 
-    // Fresh meshes default to visible, so a chunk beyond the plant radius has
-    // to be re-asked rather than left believing it is already hidden.
-    chunk.plantsShown = null;
-    chunk.tuftsShown = null;
+    if (inherit) {
+      const visible =
+        chunk.sectionVisibleMask === null ||
+        ((chunk.sectionVisibleMask >> level) & 1) === 1;
+      this.applyMeshVisibility(chunk, meshes, visible);
+    } else {
+      // Fresh meshes default to visible. Recheck distant foliage.
+      chunk.plantsShown = null;
+      chunk.tuftsShown = null;
+    }
 
     if (!chunk.meshes.has(level)) {
       chunk.meshes.set(level, []);
@@ -12571,26 +12581,35 @@ export class World<T = any> extends Scene implements NetIntercept {
     );
   }
 
+  private applyMeshVisibility(chunk: Chunk, meshes: Mesh[], visible: boolean) {
+    const isPlantShown = chunk.plantsShown !== false;
+    const isTuftShown = chunk.tuftsShown !== false;
+    for (const mesh of meshes) {
+      mesh.visible =
+        visible &&
+        (isPlantShown || mesh.userData?.isPlant !== true) &&
+        (isTuftShown || mesh.userData?.isTufts !== true);
+    }
+  }
+
   /**
    * Writes one section-visibility answer onto a chunk's meshes and arena
    * slots, skipping chunks whose answer has not changed since the last walk.
    */
   private applySectionVisibility(chunk: Chunk, sectionMask: number) {
-    if (chunk.sectionVisibleMask === sectionMask) return;
+    const previous = chunk.sectionVisibleMask;
+    if (previous === sectionMask) return;
     chunk.sectionVisibleMask = sectionMask;
-
+    const changed =
+      this.options.reuseSectionVisibility && previous !== null
+        ? previous ^ sectionMask
+        : -1;
     const [cx, cz] = chunk.coords;
-    const isPlantShown = chunk.plantsShown !== false;
-    const isTuftShown = chunk.tuftsShown !== false;
 
     for (const [level, meshes] of chunk.meshes) {
+      if (((changed >> level) & 1) === 0) continue;
       const isLevelVisible = ((sectionMask >> level) & 1) === 1;
-      for (const mesh of meshes) {
-        mesh.visible =
-          isLevelVisible &&
-          (isPlantShown || mesh.userData?.isPlant !== true) &&
-          (isTuftShown || mesh.userData?.isTufts !== true);
-      }
+      this.applyMeshVisibility(chunk, meshes, isLevelVisible);
       for (const [bucket, arenas] of this.arenaSets) {
         arenas.setSectionVisible(
           cx,
