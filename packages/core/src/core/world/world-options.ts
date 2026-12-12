@@ -7,6 +7,7 @@ import type { OrderIndependentTransparencyOptions } from "./order-independent-tr
 import type { WorldRenderEffects } from "./render-effects";
 import type { WaterSettingsInput } from "./water-settings";
 import { SkyOptions } from "./sky";
+import type { StreamCorridorOptions } from "./stream-corridor";
 import type { VolumetricCloudsOptions } from "./volumetric-clouds";
 
 /**
@@ -17,6 +18,18 @@ export type WorldClientOptions = {
    * The maximum chunk requests this world can request from the server per world update. Defaults to `12` chunks.
    */
   maxChunkRequestsPerUpdate: number;
+
+  /**
+   * Limit new requests during fast travel to a swath along horizontal
+   * motion and a disc around the player. Leaves resident columns, edits
+   * and retries untouched. The full radius fills back in after slowing.
+   * Optional, off by default. Best paired with far terrain as side views
+   * and abrupt turns can show lower detail until those chunks arrive.
+   *
+   * @example
+   * new World({ streamCorridor: { minSpeed: 18, halfWidth: 3 } });
+   */
+  streamCorridor?: StreamCorridorOptions;
 
   /**
    * The maximum amount of chunks received from the server that can be processed per world update.

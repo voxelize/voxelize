@@ -1,0 +1,63 @@
+import { describe, expect, it } from "vitest";
+import { StreamCorridor } from "./stream-corridor";
+
+const corridor = () => new StreamCorridor({ minSpeed: 20, halfWidth: 2.5 });
+
+describe("stream corridor", () => {
+  it("keeps the initial disc, then limits a new frontier without shortening it", () => {
+    const c = corridor();
+    c.sample(-4, 1, 40, 16);
+    expect(c.includes(0, 9)).toBe(true);
+    c.sample(4, 1, 240, 16);
+    expect(c.includes(9, 0)).toBe(true);
+    expect(c.includes(8, 2)).toBe(true);
+    expect(c.includes(-2, -1)).toBe(true);
+    expect(c.includes(8, -3)).toBe(false);
+    expect(c.includes(-4, 0)).toBe(false);
+    expect(c.includes(0, 3)).toBe(false);
+  });
+  it("tracks diagonal travel and reversals", () => {
+    const c = corridor();
+    c.sample(0, 0, 0, 16);
+    c.sample(-3, 3, 200, 16);
+    expect(c.includes(-5, 6)).toBe(true);
+    expect(c.includes(-6, 1)).toBe(false);
+    expect(c.includes(6, -6)).toBe(false);
+    c.sample(1, -1, 400, 16);
+    expect(c.includes(-5, 6)).toBe(false);
+    expect(c.includes(6, -6)).toBe(true);
+  });
+  it("smooths small steps and restores side fill when slowing", () => {
+    const c = corridor();
+    c.sample(0, 0, 0, 16);
+    for (let i = 1; i <= 10; i++) c.sample(i * 0.36, 0, i * 20, 16);
+    expect(c.includes(0, 8)).toBe(true);
+    c.sample(9, 0, 400, 16);
+    expect(c.includes(0, 8)).toBe(false);
+    c.sample(12.6, 0, 600, 16);
+    expect(c.includes(0, 8)).toBe(false);
+    c.sample(12.6, 0, 800, 16);
+    expect(c.includes(0, 8)).toBe(true);
+  });
+  it("starts over after a jump or a long pause", () => {
+    const c = corridor();
+    c.sample(0, 0, 0, 16);
+    c.sample(6, 0, 200, 16);
+    c.sample(46, 0, 203, 16);
+    expect(c.includes(0, -5)).toBe(true);
+    c.sample(52, 0, 403, 16);
+    expect(c.includes(0, -5)).toBe(false);
+    c.sample(78, 0, 1503, 16);
+    expect(c.includes(0, -5)).toBe(true);
+  });
+  it("rejects nonfinite values, nonpositive speed and too narrow a swath", () => {
+    for (const minSpeed of [0, -1, NaN, Infinity])
+      expect(() => new StreamCorridor({ minSpeed, halfWidth: 2 })).toThrow(
+        /minSpeed/,
+      );
+    for (const halfWidth of [1.5, NaN, Infinity])
+      expect(() => new StreamCorridor({ minSpeed: 1, halfWidth })).toThrow(
+        /halfWidth/,
+      );
+  });
+});

@@ -374,6 +374,8 @@ import {
   isClockDriftBeyond,
 } from "./world-clock";
 import { WorldOptions, defaultWorldClientOptions } from "./world-options";
+import { StreamCorridor } from "./stream-corridor";
+export type { StreamCorridorOptions } from "./stream-corridor";
 
 export * from "./biome-tint";
 export * from "./block";
@@ -943,6 +945,7 @@ export class World<T = any> extends Scene implements NetIntercept {
 
   /** How much of a long frame the streaming may take while terrain is missing (`stream-pacing.ts`). */
   private streamPacer = new StreamPacer();
+  private readonly streamCorridor?: StreamCorridor;
 
   /** Which way the camera faced at the last {@link update}: its sections mesh first. */
   private meshView: MeshView = { x: 0, z: 0 };
@@ -2769,6 +2772,10 @@ export class World<T = any> extends Scene implements NetIntercept {
    */
   constructor(options: Partial<WorldOptions> = {}) {
     super();
+
+    if (options.streamCorridor) {
+      this.streamCorridor = new StreamCorridor(options.streamCorridor);
+    }
 
     const padding = options.gpuTerrainCullPadding ?? 0;
     const bytes = options.blockAnimationCacheBytes ?? 0;
@@ -7201,6 +7208,12 @@ export class World<T = any> extends Scene implements NetIntercept {
     const maintainChunksDuration = performance.now() - startMaintainChunks;
 
     const startRequestChunks = performance.now();
+    this.streamCorridor?.sample(
+      position.x,
+      position.z,
+      startRequestChunks,
+      this.options.chunkSize,
+    );
     this.requestChunks(center, direction);
     const requestChunksDuration = performance.now() - startRequestChunks;
 
@@ -7941,6 +7954,15 @@ export class World<T = any> extends Scene implements NetIntercept {
         const chunkName = ChunkUtils.getChunkName([cx, cz]);
 
         const stage = this.chunkPipeline.getStage(chunkName);
+
+        // Always service retries. Only untouched columns can wait.
+        if (
+          stage === null &&
+          this.streamCorridor &&
+          !this.streamCorridor.includes(ox, oz)
+        ) {
+          continue;
+        }
 
         if (stage === "loaded" || stage === "processing") {
           continue;

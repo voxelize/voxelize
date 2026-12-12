@@ -1,4 +1,5 @@
 import { EntityProtocol, MessageProtocol } from "@voxelize/protocol";
+import { Vector3 } from "three";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { Coords2 } from "../../types";
@@ -82,6 +83,35 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+describe("World requests during fast travel", () => {
+  it("defers new side columns, retries lost ones and fills the disc on stop", () => {
+    const world = new World({
+      streamCorridor: { minSpeed: 20, halfWidth: 2 },
+      maxChunkRequestsPerUpdate: 200,
+      minChunk: [-20, -20],
+      maxChunk: [20, 20],
+    });
+    world.isInitialized = true;
+    world.renderRadius = 6;
+    world.chunkPipeline.markRequested([0, 4]);
+    now = 6000;
+    const corridor = world["streamCorridor"]!;
+    corridor.sample(0, 0, now, 16);
+    corridor.sample(6, 0, (now += 200), 16);
+    const request = () => world["requestChunks"]([0, 0], new Vector3(0, 0, -1));
+    request();
+    const pending = (x: number, z: number) =>
+      world.chunkPipeline.getStage(ChunkUtils.getChunkName([x, z]));
+    expect(pending(6, 0)).toBe("requested");
+    expect(pending(0, -6)).toBeNull();
+    expect(pending(0, -2)).toBe("requested");
+    expect(world.chunkPipeline.getTiming("0|4")?.requestedAt).toBe(now);
+    corridor.sample(6, 0, (now += 200), 16);
+    request();
+    expect(pending(0, -6)).toBe("requested");
+  });
 });
 
 describe("World requests past the render radius", () => {
