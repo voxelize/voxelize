@@ -66,6 +66,11 @@ const isFixtureShadowsOn =
 
 const world = new VOXELIZE.World({
   textureUnitDimension: 8,
+  // For floating worlds, keep only islands and their trees. Use
+  // farTerrainSkyCanopy instead to keep ground and sea beneath the islands.
+  // Worlds without a tile sampler draw no far terrain.
+  farTerrainDistance: 384,
+  farTerrainFloatingOnly: true,
   renderEffects: {
     ...VOXELIZE.WORLD_QUALITY_PRESETS[graphicsQuality],
     glass: isGlassOn,

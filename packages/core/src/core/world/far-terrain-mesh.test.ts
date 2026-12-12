@@ -243,6 +243,91 @@ describe("buildFarLandMesh", () => {
     ).toBe(false);
   });
 
+  it("anchors crowns, seams and trunks to floating land without changing the ground", () => {
+    const sky = new Uint16Array(4 * 4 * 2);
+    // The two adjoining cells span a chunk line at local x = 4.
+    sky.set([200, 180, 200, 180], (4 + 1) * 2);
+    const input = inputOf(4, () => 43, {
+      step: 2,
+      seamEvery: 4,
+      sky,
+      skyCanopy: true,
+      canopy: canopyOf(4, () => [12, 7, 255, 0x81]),
+    });
+    const quads = quadsOf(must(buildFarLandMesh(input)));
+    const trees = (q: Quad) =>
+      q.kind === FAR_FACE_KIND.crown ||
+      q.kind === FAR_FACE_KIND.crownSeam ||
+      q.kind === FAR_FACE_KIND.trunk;
+    expect(quads.filter((q) => !trees(q))).toEqual(
+      quadsOf(must(buildFarLandMesh({ ...input, canopy: null }))),
+    );
+    expect(quads.filter((q) => q.kind === FAR_FACE_KIND.trunk)).toHaveLength(8);
+    expect(
+      quads.filter((q) => q.kind === FAR_FACE_KIND.crownSeam),
+    ).toHaveLength(1);
+    for (const q of quads.filter(trees)) {
+      expect(q.ground).toBe(200);
+      expect(q.cls).toBe(TREE_CLASS + 1);
+      const trunk = q.kind === FAR_FACE_KIND.trunk;
+      expect(q.top).toBe(trunk ? 207 : 212);
+      const ys = q.corners.map(([, y]) => y);
+      expect(Math.min(...ys)).toBeGreaterThanOrEqual(trunk ? 200 : 207);
+      expect(Math.max(...ys)).toBeLessThanOrEqual(trunk ? 207 : 212);
+    }
+    // A submerged terrain bed must not cull trees on the islands above it.
+    const wet = buildFarLandMesh({ ...input, waterSurface: 80 });
+    expect(quadsOf(must(wet)).filter(trees)).toEqual(quads.filter(trees));
+    expect(
+      buildFarLandMesh({ ...input, sky: null, waterSurface: 80 }),
+    ).toBeNull();
+  });
+
+  it("builds only trees in the land pass for a world of floating slabs", () => {
+    const sky = new Uint16Array(4 * 4 * 2);
+    sky.set([200, 180, 200, 180], 10);
+    const input = inputOf(4, (i, j) => 260 + i + j, {
+      step: 2,
+      seamEvery: 4,
+      sky,
+      floatingOnly: true,
+      // These would produce ground quads, water, risers and skirts.
+      smooth: [1],
+      waterSurface: 250,
+      waterTops: new Uint16Array(16).fill(270),
+      afloat: new Uint8Array(16).fill(1),
+      canopy: canopyOf(4, () => [12, 7, 255, 0x80]),
+    });
+    const mesh = must(buildFarLandMesh(input));
+    expect(mesh.counts.crowns).toBeGreaterThan(0);
+    expect(mesh.counts.seams).toBe(1);
+    expect(mesh.counts.crowns + mesh.counts.seams).toBe(mesh.quads);
+    expect([mesh.minY, mesh.maxY]).toEqual([200, 212]);
+    expect(buildFarLandMesh({ ...input, sky: null })).toBeNull();
+    expect(buildFarLandMesh({ ...input, sky: new Uint16Array(32) })).toBeNull();
+    expect(buildFarLandMesh({ ...input, canopy: null })).toBeNull();
+    expect(buildFarSkyMesh(input)).toEqual(
+      buildFarSkyMesh({ ...input, floatingOnly: false }),
+    );
+  });
+
+  it("keeps trees on the terrain by default even under floating land", () => {
+    const input = inputOf(3, () => 75, {
+      step: 2,
+      canopy: canopyOf(3, () => [10, 3, 255, 0x80]),
+    });
+    const sky = new Uint16Array(3 * 3 * 2);
+    sky.set([200, 180]);
+    const plain = must(buildFarLandMesh(input));
+    expect(buildFarLandMesh({ ...input, sky })).toEqual(plain);
+    expect(buildFarLandMesh({ ...input, sky, skyCanopy: false })).toEqual(
+      plain,
+    );
+    const trunks = quadsOf(plain).filter((q) => q.kind === FAR_FACE_KIND.trunk);
+    expect(trunks).toHaveLength(16);
+    expect(trunks.every((q) => q.ground === 75)).toBe(true);
+  });
+
   it("keeps a crown in a cell trees cover only partly at that share", () => {
     const crowned = (cover: number) => {
       const canopy = canopyOf(33, () => [14, 9, cover, 0]);
@@ -702,5 +787,75 @@ describe("buildFarSkyMesh", () => {
         Math.max(...q.corners.map(([, y]) => y)) === 180,
     );
     expect(step).toHaveLength(1);
+  });
+
+  // The wall keeps its owner's top for shading. Check both directions
+  // on both axes, even where two separate slabs occupy one shared edge.
+  const expectEdge = (
+    a: [top: number, bottom: number],
+    b: [top: number, bottom: number],
+    spans: [low: number, high: number, ownerTop: number][],
+  ) => {
+    for (const axis of [0, 2]) {
+      for (const reversed of [false, true]) {
+        const sky = new Uint16Array(16 * 2);
+        const here = 4 + 1;
+        const next = here + (axis === 0 ? 1 : 4);
+        sky.set(reversed ? b : a, 2 * here);
+        sky.set(reversed ? a : b, 2 * next);
+        const input = inputOf(4, () => 0, { sky });
+        const edge = walls(must(buildFarSkyMesh(input)))
+          .filter((q) => q.corners.every((p) => p[axis] === 2 * input.step))
+          .map((q) => {
+            const ys = q.corners.map(([, y]) => y);
+            return [Math.min(...ys), Math.max(...ys), q.ground];
+          })
+          .sort((left, right) => left[0] - right[0]);
+        expect(edge).toEqual(spans);
+      }
+    }
+  };
+
+  it("leaves air between disjoint slabs", () => {
+    expectEdge(
+      [110, 90],
+      [190, 160],
+      [
+        [90, 110, 110],
+        [160, 190, 190],
+      ],
+    );
+  });
+
+  it("keeps each full side next to air or a touching slab", () => {
+    expectEdge([110, 90], [0, 0], [[90, 110, 110]]);
+    expectEdge(
+      [110, 90],
+      [160, 110],
+      [
+        [90, 110, 110],
+        [110, 160, 160],
+      ],
+    );
+  });
+
+  it("exposes only the steps outside the overlap", () => {
+    expectEdge(
+      [110, 90],
+      [150, 100],
+      [
+        [90, 100, 110],
+        [110, 150, 150],
+      ],
+    );
+    expectEdge(
+      [110, 90],
+      [105, 95],
+      [
+        [90, 95, 110],
+        [105, 110, 110],
+      ],
+    );
+    expectEdge([110, 90], [110, 90], []);
   });
 });

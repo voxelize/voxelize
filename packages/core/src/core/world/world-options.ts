@@ -399,6 +399,24 @@ export type WorldClientOptions = {
   farTerrainSkySideColor: string;
 
   /**
+   * Set to `true` when the server measures distant tree crowns from the
+   * top of floating land. Samples without floating land then have no trees.
+   * Defaults to `false`, measuring every tree from the terrain height.
+   * @example
+   * new World({ farTerrainDistance: 384, farTerrainSkyCanopy: true });
+   */
+  farTerrainSkyCanopy?: boolean;
+
+  /**
+   * Draw only floating land and its trees in the far layer. Omits terrain,
+   * the sea and its bed, and implies `farTerrainSkyCanopy`. Defaults to
+   * `false`. Detailed chunks and their water are unaffected.
+   * @example
+   * new World({ farTerrainDistance: 384, farTerrainFloatingOnly: true });
+   */
+  farTerrainFloatingOnly?: boolean;
+
+  /**
    * With the far layer on, fog starts at this fraction of the render
    * distance and closes at the far layer's edge, so loaded terrain stays
    * nearly clear and the far layer fades into haze. Defaults to `0.6`.
@@ -638,6 +656,8 @@ export const defaultWorldClientOptions: WorldClientOptions = {
   farTerrainWaterColor: "#2d6a9a",
   farTerrainSkyTopColor: "#6f9d4e",
   farTerrainSkySideColor: "#6e665c",
+  farTerrainSkyCanopy: false,
+  farTerrainFloatingOnly: false,
   farTerrainFogNearRatio: 0.6,
   farTerrainFogFarRatio: 1,
   farTerrainEdgeBand: 0.1,

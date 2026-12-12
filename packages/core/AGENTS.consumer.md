@@ -11,6 +11,7 @@ Before writing Voxelize code, read the skill that matches the task in `node_modu
 | Walks that skate, head look, strike, hurt and death animation, IK feet on terrain | `voxelize-entity-motion` |
 | Proximity voice chat: a talk key, who hears whom, a speaking indicator, voice settings | `voxelize-voice-chat` |
 | Glass and stained glass, coloured light through windows, a sun flare, HDR and tone mapping, a graphics quality setting | `voxelize-glass-and-light` |
+| Distant terrain, floating land, forest silhouettes and canopy heights | `voxelize-far-terrain` |
 
 Then read the APIs it names in `node_modules/@voxelize/core/dist/**/*.d.ts` (JSDoc has `@example`s).
 
