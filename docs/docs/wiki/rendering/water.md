@@ -58,6 +58,28 @@ console.log(world.water.waterline.enabled); // read the settings in force
 
 Every switch is a uniform the water shading branches on: changing a setting rebuilds no program and takes effect from the next frame. All of it is client-side looks; the server's water, light and gameplay are unchanged.
 
+## Batching fluid behind windows
+
+For a scene full of tanks or glass channels, batch the fluid touching
+glass separately from open water. Each fluid uses an extra GPU buffer
+set so those sections can share a draw in each pass. Their back faces
+still supply the exit depth used to measure the thickness of the water.
+
+```ts
+const world = new VOXELIZE.World({
+  orderIndependentTransparency: VOXELIZE.defaultOrderIndependentTransparencyOptions,
+  gpuWindowedFluids: true,
+});
+```
+
+The option defaults to false. It has no effect with sorted transparency
+or `regionArenas: null`. In a loading warmup, call
+`world.prepareSharedGpuTerrain(renderer)` before
+`world.compileWaterDepthPrograms(renderer, camera)` so the depth shaders
+can compile against the GPU vertex layout. The `windowed:<block id>`
+entries in `world.regionArenaStats.buckets` count the sections drawing
+this way.
+
 ## Interactions
 
 ```ts title="A body falls in"

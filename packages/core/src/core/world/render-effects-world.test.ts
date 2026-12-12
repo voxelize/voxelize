@@ -286,6 +286,88 @@ describe("gpuOpaqueBlocks", () => {
   });
 });
 
+describe("gpuWindowedFluids", () => {
+  const blocks = () => ({
+    ...registry(),
+    Pool: block(6, "Pool", {
+      isFluid: true,
+      isSeeThrough: true,
+      isOpaque: false,
+      isTransparent: [true, true, true, true, true, true],
+    }),
+  });
+  const surface = (pane: boolean) => ({
+    voxel: 6,
+    positions: new Float32Array([0, 1, 0, 1, 1, 0, 1, 1, 1, 0, 1, 1]),
+    uvs: new Float32Array(8),
+    lights: new Uint32Array(4).fill((1 << 18) | (pane ? 1 << 19 : 0)),
+    indices: new Uint32Array([0, 2, 1, 2, 0, 3]),
+  });
+
+  it("keeps windows on individual meshes by default and with sorted water", async () => {
+    const ordinary = new World({
+      orderIndependentTransparency: defaultOrderIndependentTransparencyOptions,
+    });
+    const sorted = new World({ gpuWindowedFluids: true });
+    for (const world of [ordinary, sorted]) {
+      world.onMessage(init(blocks(), SHORT) as never);
+      await world.initialize();
+      expect(world["arenaBucketOf"](surface(true), [])).toBeNull();
+    }
+    expect(ordinary["arenaBucketOf"](surface(false), [])).toBe("6");
+    expect(sorted["arenaBucketOf"](surface(false), [])).toBeNull();
+  });
+
+  it("moves edited sections between separate GPU draws with the same fluid shader", async () => {
+    const world = new World({
+      orderIndependentTransparency: defaultOrderIndependentTransparencyOptions,
+      gpuWindowedFluids: true,
+    });
+    world.onMessage(init(blocks(), SHORT) as never);
+    await world.initialize();
+    const chunk = new Chunk("pool", [0, 0], {
+      size: SHORT.chunkSize,
+      maxHeight: SHORT.maxHeight,
+      maxLightLevel: 15,
+      subChunks: SHORT.subChunks,
+    });
+    world.chunkPipeline.markLoaded([0, 0], chunk);
+    const apply = (level: number, pane: boolean) =>
+      world["buildChunkMesh"](0, 0, { level, geometries: [surface(pane)] });
+    apply(0, false);
+    apply(1, true);
+    const open = world["arenaSets"].get("6");
+    const windows = world["arenaSets"].get("windowed:6");
+    if (
+      !(open instanceof GpuTerrainArenas && windows instanceof GpuTerrainArenas)
+    )
+      throw new Error("missing GPU fluid draw");
+    const material = windows.bucket.mesh.material as ChunkMaterial;
+    const source = open.bucket.mesh.material as ChunkMaterial;
+    expect(material.kind).toBe("fluid");
+    expect(material.variantKey).toBe(source.variantKey);
+    expect(material.map).toBe(source.map);
+    expect(material.drawsGpuSections).toBe(true);
+    expect(world["waterDepth"]["windowBuckets"].has(windows.bucket.mesh)).toBe(
+      true,
+    );
+    expect(chunk.meshes.get(1)).toEqual([]);
+    expect(windows.stats.sections).toBe(1);
+    expect(open.stats.sections).toBe(1);
+    apply(1, false);
+    expect(windows.stats.sections).toBe(0);
+    expect(open.stats.sections).toBe(2);
+    apply(0, true);
+    apply(1, true);
+    expect(open.stats.sections).toBe(0);
+    expect(windows.stats.sections).toBe(2);
+    windows.clearChunk(0, 0);
+    expect(windows.stats.sections).toBe(0);
+    windows.dispose();
+    expect(world["waterDepth"]["windowBuckets"].size).toBe(0);
+  });
+});
+
 describe("the sun's coloured light through see-through blocks", () => {
   it("casts each see-through face's mean transmittance, not its texels, and shares the mean with the block's material", async () => {
     const world = new World({ renderEffects: { translucentShadows: true } });

@@ -1627,14 +1627,17 @@ export class World<T = any> extends Scene implements NetIntercept {
         block.isFluid,
       ].join("/");
     const drawn = new Set<string>();
+    const compiles: Promise<void>[] = [];
     for (const [bucket, arenas] of this.arenaSets) {
-      const material = this.chunkRenderer.materials.get(bucket);
-      const block = this.getBlockByIdSafe(Number(bucket));
+      const source = this.windowedFluidBuckets.get(bucket) ?? bucket;
+      const material = this.chunkRenderer.materials.get(source);
+      const block = this.getBlockByIdSafe(Number(source));
       if (arenas instanceof GpuTerrainArenas && material && block) {
         drawn.add(stateOf(material, block));
+        if (source !== bucket)
+          compiles.push(arenas.bucket.compileCulls(renderer));
       }
     }
-    const compiles: Promise<void>[] = [];
     for (const [bucket, material] of this.chunkRenderer.materials) {
       if (this.arenaSets.has(bucket)) continue;
       const voxel = Number(bucket);
@@ -1673,7 +1676,12 @@ export class World<T = any> extends Scene implements NetIntercept {
     for (const material of this.chunkRenderer.materials.values()) {
       if (material.userData.isFluid === true) fluids.push(material);
     }
-    return this.waterDepth.compileFor(renderer, camera, fluids);
+    return this.waterDepth.compileFor(
+      renderer,
+      camera,
+      fluids,
+      this.options.gpuWindowedFluids === true,
+    );
   }
 
   /**
@@ -9846,10 +9854,13 @@ export class World<T = any> extends Scene implements NetIntercept {
     );
     if (batched.includes(bucket)) return bucket;
     if (!this.isBlockGpuBucket(bucket, geo.voxel)) return null;
-    // Water against a window keeps its own mesh: the exit pass finds the
-    // panes' sections by it.
+    // The exit pass must draw only the water near a window. Keep the
+    // sections it needs separate even when they draw from the GPU.
     if (this.fluidBuckets.has(bucket) && lightsHoldPaneFaces(geo.lights)) {
-      return null;
+      if (!this.options.gpuWindowedFluids) return null;
+      const windowed = `windowed:${bucket}`;
+      this.windowedFluidBuckets.set(windowed, bucket);
+      return windowed;
     }
     return bucket;
   }
@@ -9925,6 +9936,9 @@ export class World<T = any> extends Scene implements NetIntercept {
 
   /** The GPU buckets of fluids (`registerArenaRegionMesh` gives them the water's passes). */
   private readonly fluidBuckets = new Set<string>();
+
+  /** A windowed draw resolves to the same fluid material as open water. */
+  private readonly windowedFluidBuckets = new Map<string, string>();
 
   /**
    * The buckets whose sections are plants: hidden past the plant detail
@@ -10159,7 +10173,9 @@ export class World<T = any> extends Scene implements NetIntercept {
     // for the load warmup is compiled with the scene, so it shows.
     compilesAhead = this.gpuTerrainRenderer !== null,
   ) {
-    const base = this.chunkRenderer.materials.get(bucket);
+    const base = this.chunkRenderer.materials.get(
+      this.windowedFluidBuckets.get(bucket) ?? bucket,
+    );
     if (!base) {
       throw new Error(
         "GPU terrain bucket created before chunk materials loaded.",
@@ -10238,14 +10254,21 @@ export class World<T = any> extends Scene implements NetIntercept {
     const material = mesh.material as ChunkMaterial;
     mesh.userData.materialBucket = bucket;
     const gpu = mesh.userData.gpuTerrain as GpuTerrainBucket | undefined;
-    if (gpu && this.fluidBuckets.has(bucket) && this.orderIndependent) {
+    const windowed = this.windowedFluidBuckets.has(bucket);
+    if (
+      gpu &&
+      (windowed || this.fluidBuckets.has(bucket)) &&
+      this.orderIndependent
+    ) {
       // A fluid drawn from the GPU: blended with the water's render order,
       // its depth drawn by the water-depth pass through a stand-in that
       // culls for itself, and the frame copied for refraction when it
       // draws outside the accumulation (which hands it the scene itself).
       mesh.renderOrder = transparentChunkRenderOrder(true, material.depthWrite);
-      this.waterDepth.addGpuWater(mesh, (renderer, camera) =>
-        gpu.cullFor(renderer, camera),
+      this.waterDepth.addGpuWater(
+        mesh,
+        (renderer, camera) => gpu.cullFor(renderer, camera),
+        windowed ? gpu : undefined,
       );
       const cull = mesh.onBeforeRender;
       mesh.onBeforeRender = (...args) => {

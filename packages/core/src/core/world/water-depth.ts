@@ -27,6 +27,7 @@ import { type ChunkMaterial, forkChunkMaterial } from "./chunk-materials";
 import { makeChunkStandInGeometry } from "./chunk-stand-in";
 import { renderClearing } from "./clearing-render";
 import { forwardDraws } from "./forward-draws";
+import type { GpuTerrainBucket } from "./gpu-terrain-bucket";
 import { shareBuffers } from "./see-through-texels";
 import {
   WATER_DEPTH_DRAWN,
@@ -150,12 +151,14 @@ export class WaterDepthPass {
   private readonly water = new Map<string, Map<Mesh, Mesh>>();
   private readonly panes = new Map<Mesh, Pane>();
   /**
-   * GPU-drawn water (`gpu-terrain-bucket.ts`): every section of a fluid in
-   * one mesh, whose stand-in shares its geometry and culls it for this
-   * pass's camera before drawing. Its sections hold no pane faces (those
-   * keep their own meshes, and the exit pass with them).
+   * A GPU fluid draw's stand-in shares its geometry and culls it for this
+   * pass's camera. Only a bucket dedicated to windows draws exits too.
    */
   private readonly buckets = new Map<Mesh, Mesh>();
+  private readonly windowBuckets = new Map<
+    Mesh,
+    Pick<GpuTerrainBucket, "hasSection" | "stats">
+  >();
   private readonly depthMaterials = new WeakMap<Material, ChunkMaterial>();
   private readonly exitMaterials = new WeakMap<Material, ChunkMaterial>();
   /** Per section, how many of its water meshes have a face against a window. */
@@ -231,7 +234,11 @@ export class WaterDepthPass {
   }
 
   /** A GPU-drawn fluid's mesh; `cull` packs its sections for a camera. */
-  addGpuWater(mesh: Mesh, cull: (renderer: Renderer, camera: Camera) => void) {
+  addGpuWater(
+    mesh: Mesh,
+    cull: (renderer: Renderer, camera: Camera) => void,
+    windows?: Pick<GpuTerrainBucket, "hasSection" | "stats">,
+  ) {
     const water = mesh.material as ChunkMaterial;
     const standIn = new Mesh(mesh.geometry, this.depthMaterialFor(water));
     standIn.matrixAutoUpdate = false;
@@ -240,6 +247,11 @@ export class WaterDepthPass {
     standIn.visible = false;
     // Its depth material places vertices by the bucket's section records.
     standIn.userData.gpuTerrain = mesh.userData.gpuTerrain;
+    if (windows) {
+      standIn.userData.depthMaterial = standIn.material;
+      standIn.userData.exitMaterial = this.exitMaterialFor(water);
+      this.windowBuckets.set(mesh, windows);
+    }
     standIn.onBeforeRender = (renderer, _scene, camera) =>
       cull(renderer as unknown as Renderer, camera);
     this.scene.add(standIn);
@@ -251,6 +263,7 @@ export class WaterDepthPass {
     if (!standIn) return;
     this.scene.remove(standIn);
     this.buckets.delete(mesh);
+    this.windowBuckets.delete(mesh);
   }
 
   /**
@@ -387,6 +400,26 @@ export class WaterDepthPass {
   }
 
   /**
+   * An individual water mesh can border a GPU window. Query the bucket's
+   * live slots for these rare mixed sections, so edits and chunk unloads
+   * need no second copy of the membership list. Water-depth section keys
+   * use x,level,z while GPU slots use x,z,level.
+   */
+  private bordersGpuWindow(key: string) {
+    const [cx, level, cz] = key.split(",").map(Number);
+    for (const bucket of this.windowBuckets.values()) {
+      for (let x = cx - 1; x <= cx + 1; x++) {
+        for (let z = cz - 1; z <= cz + 1; z++) {
+          for (let y = level - 1; y <= level + 1; y++) {
+            if (bucket.hasSection(`${x},${z},${y}`)) return true;
+          }
+        }
+      }
+    }
+    return false;
+  }
+
+  /**
    * Where the water held by the windows in view ends behind each pixel: the
    * nearest back face of the water around every section with a pane face.
    * A ray in through a window leaves through one of them (the far wall,
@@ -395,7 +428,8 @@ export class WaterDepthPass {
    * nothing here, so an open sea costs no second pass.
    */
   private renderExit(renderer: Renderer, camera: Camera, size: Vector2) {
-    if (this.windowed.size === 0) return;
+    const hasBuckets = this.windowBuckets.size > 0;
+    if (this.windowed.size === 0 && !hasBuckets) return;
     if (!this.exitSections) {
       this.exitSections = new Set();
       for (const key of this.windowed.keys()) {
@@ -405,20 +439,35 @@ export class WaterDepthPass {
         }
       }
     }
-    for (const standIn of this.shown) standIn.visible = false;
     const exits: Mesh[] = [];
-    for (const key of this.exitSections) {
+    // The depth draw already synchronized geometry, transform, visibility
+    // and this camera's packed indices, including a bucket that just grew.
+    for (const [mesh, windows] of this.windowBuckets) {
+      const standIn = this.buckets.get(mesh);
+      if (standIn?.visible && windows.stats.sections > 0) exits.push(standIn);
+    }
+    const keys = hasBuckets ? this.water.keys() : this.exitSections;
+    for (const key of keys) {
+      if (
+        hasBuckets &&
+        !this.exitSections.has(key) &&
+        !this.bordersGpuWindow(key)
+      )
+        continue;
       const section = this.water.get(key);
       if (!section) continue;
       for (const [mesh, standIn] of section) {
         if (!isShown(mesh) || !this.frustum.intersectsObject(mesh)) continue;
         standIn.matrixWorld.copy(mesh.matrixWorld);
-        standIn.material = standIn.userData.exitMaterial as Material;
-        standIn.visible = true;
         exits.push(standIn);
       }
     }
     if (exits.length > 0) {
+      for (const standIn of this.shown) standIn.visible = false;
+      for (const standIn of exits) {
+        standIn.material = standIn.userData.exitMaterial as Material;
+        standIn.visible = true;
+      }
       const target = this.exitTargetOfSize(
         Math.floor(size.x),
         Math.floor(size.y),
@@ -448,23 +497,39 @@ export class WaterDepthPass {
     renderer: Renderer,
     camera: Camera,
     fluids: Iterable<ChunkMaterial>,
+    warmWindowBuckets = false,
   ) {
     const warm = new Scene();
     warm.matrixWorldAutoUpdate = false;
     const geometries: BufferGeometry[] = [];
-    for (const water of fluids) {
-      // The water's own vertex layout: a pipeline is keyed by it.
-      const geometry = makeChunkStandInGeometry({
-        isQuantized: water.userData.isQuantized === true,
-      });
-      geometries.push(geometry);
+    const add = (
+      water: ChunkMaterial,
+      geometry: BufferGeometry,
+      gpu?: Mesh,
+    ) => {
       for (const material of [
         this.depthMaterialFor(water),
         this.exitMaterialFor(water),
       ]) {
         const stand = new Mesh(geometry, material);
         stand.frustumCulled = false;
+        if (gpu) stand.userData.gpuTerrain = gpu.userData.gpuTerrain;
         warm.add(stand);
+      }
+    };
+    for (const water of fluids) {
+      // The water's own vertex layout: a pipeline is keyed by it.
+      const geometry = makeChunkStandInGeometry({
+        isQuantized: water.userData.isQuantized === true,
+      });
+      geometries.push(geometry);
+      add(water, geometry);
+    }
+    if (warmWindowBuckets) {
+      // Open water has the same layout and shader as a windowed bucket
+      // first encountered later. Borrow the live geometry, never dispose it.
+      for (const mesh of this.buckets.keys()) {
+        add(mesh.material as ChunkMaterial, mesh.geometry, mesh);
       }
     }
     if (warm.children.length === 0) return;

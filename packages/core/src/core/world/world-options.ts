@@ -531,6 +531,20 @@ export type WorldClientOptions = {
   gpuOpaqueBlocks?: readonly string[];
 
   /**
+   * Batch fluid touching see-through solids in its own GPU draw per
+   * fluid. Useful for worlds with many windows into water. The separate
+   * bucket also draws the back faces that measure the water's thickness.
+   * Defaults to false. Requires region arenas and order-independent
+   * transparency. Sorted water keeps its individual meshes.
+   * @example
+   * const world = new World({
+   *   orderIndependentTransparency: defaultOrderIndependentTransparencyOptions,
+   *   gpuWindowedFluids: true,
+   * });
+   */
+  gpuWindowedFluids?: boolean;
+
+  /**
    * Slots in the shared cutout buckets' sway-profile uniform table (one
    * vec4 pair each). Slot 0 is reserved for "no sway", so a world can
    * register one fewer distinct profile than this. Defaults to `16`.

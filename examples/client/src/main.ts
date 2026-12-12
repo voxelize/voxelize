@@ -81,6 +81,8 @@ for (let y = 0; y < 16; y++) {
 const world = new VOXELIZE.World({
   // setupWorld gives this light-emitting solid its own shader.
   gpuOpaqueBlocks: ["Andesite"],
+  // Pool walls share their own draw while transparency accumulates.
+  gpuWindowedFluids: true,
   farTerrainDistance: 384,
   farTerrainWallMaps: { span: 24, maps: { 2: veinWall } },
   textureUnitDimension: 8,
