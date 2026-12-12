@@ -6,6 +6,9 @@ library_version: "3.0.0"
 sources:
   - packages/core/src/core/world/world-options.ts
   - packages/core/src/core/world/stream-corridor.ts
+  - packages/physics-engine/src/rigid-body.ts
+  - packages/physics-engine/src/index.ts
+  - docs/docs/tutorials/basics/10-player-control.md
   - packages/core/src/core/world/local-lights/clustering.ts
   - packages/core/src/core/world/gpu-terrain-bucket.ts
   - packages/core/src/core/world/order-independent-transparency.ts
@@ -122,6 +125,15 @@ to spend remaining streaming time after long frames on decoded arrivals
 and first meshes along the path. The latter can draw before their
 neighbours arrive, then rebuild on arrival. It defaults to false.
 See the example client and the glass and light page.
+
+For a fast physics body, terrain may still be loading when a long frame
+arrives. `controls.body.constrainVelocity = (body, dt) => { ... }` lets
+you limit the step after drag and before the collision sweep. Project
+the hull using `body.velocity` and the actual `dt` in seconds. Reduce
+the component heading into missing terrain in place and keep motion
+parallel to the boundary. Handle zero duration. Restore the previous
+hook when dismounting. It defaults to `undefined`. The Player Control
+tutorial shows a horizontal travel limit.
 
 ## Reduce WebGPU light table uploads
 

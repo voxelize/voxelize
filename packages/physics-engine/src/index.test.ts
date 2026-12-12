@@ -263,6 +263,32 @@ function simulatePlateauApproach({
 }
 
 describe("Engine", () => {
+  it("limits the integrated velocity of one body before its sweep", () => {
+    const engine = createWorldEngine(() => []);
+    engine.options.airDrag = 0.5;
+    const limited = engine.addBody({
+      gravityMultiplier: 0,
+      constrainVelocity: (body, dt) => {
+        expect(dt).toBe(0.5);
+        expect(body.velocity[0]).toBe(7.5);
+        body.velocity[0] = 1 / dt;
+      },
+    });
+    const free = engine.addBody({ gravityMultiplier: 0 });
+    for (const body of [limited, free]) {
+      body.velocity[0] = 6;
+      body.applyImpulse([2, 0, 0]);
+      body.applyForce([4, 0, 0]);
+    }
+    engine.update(0.5);
+    expect(limited.aabb.minX).toBeCloseTo(1);
+    expect(free.aabb.minX).toBeCloseTo(3.75);
+
+    limited.constrainVelocity = undefined;
+    engine.update(0.5);
+    expect(limited.aabb.minX).toBeCloseTo(1.75);
+  });
+
   it("does not add extra wall-slide movement through auto-step", () => {
     const withoutAutoStep = simulateWallSlide(0);
     const withAutoStep = simulateWallSlide(STEP_HEIGHT);

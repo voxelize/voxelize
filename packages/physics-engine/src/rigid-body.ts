@@ -39,6 +39,23 @@ class RigidBody {
    */
   public stepGrazeRatio = 0;
 
+  /**
+   * Optional velocity limit for this body. Called once per active step
+   * after forces, impulses, friction and drag, before the collision sweep.
+   * `dt` is the step duration in seconds and can be zero. Change only
+   * `body.velocity` in place. The sweep resolves the resulting movement
+   * against solids as usual. Clear the hook to restore free movement.
+   *
+   * @example
+   * ```ts
+   * // Limit forward motion to two blocks even after a long pause.
+   * body.constrainVelocity = ({ velocity }, dt) => {
+   *   if (velocity[2] * dt > 2) velocity[2] = 2 / dt;
+   * };
+   * ```
+   */
+  public constrainVelocity?: (body: RigidBody, dt: number) => void;
+
   constructor(
     public aabb: AABB,
     public mass: number,

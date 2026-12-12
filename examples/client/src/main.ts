@@ -248,6 +248,17 @@ const controls = new VOXELIZE.RigidControls(
   },
 );
 
+// Limit any one step after resuming a background tab to a column.
+// Normal movement still uses the full force, drag and collision model.
+controls.body.constrainVelocity = ({ velocity }, dt) => {
+  const travel = Math.hypot(velocity[0], velocity[2]) * dt;
+  if (travel > world.options.chunkSize) {
+    const fraction = world.options.chunkSize / travel;
+    velocity[0] *= fraction;
+    velocity[2] *= fraction;
+  }
+};
+
 controls.connect(inputs, "in-game");
 
 inputs.bind(
