@@ -149,6 +149,75 @@ const cellSlotIndices = (
 ) => cellSlots(grid, cellX, cellY, cellZ).map((slot) => slot.index);
 
 describe("compact light storage", () => {
+  it("updates moving light records without resending identical slots", () => {
+    const registry = new LightSourceRegistry(8);
+    // The only occupied cell is 31, the high bit of a touched word.
+    const lamp = registry.add(
+      pointLight({ intensity: 9, range: 1 }),
+      -4,
+      12,
+      4,
+    );
+    const spill = registry.add(pointLight({ range: 1 }), -4, 12, 4);
+    const grid = new LightClusterGrid(registry, {
+      ...defaultLocalLightsOptions,
+      gridDims: [16, 12, 16],
+      maxLightsPerCell: 1,
+      compactGrid: true,
+    });
+    const stats = makeStats();
+    const versions = () => [
+      grid["gridTexture"].version,
+      grid["overflowTexture"].version,
+    ];
+    const [empty, dry] = versions();
+    grid.update(-4, 12, 4, stats, 0);
+    expect(versions()).toEqual([empty + 1, dry + 1]);
+    expect(stats.gridTextureUploads).toBe(1);
+    registry.setPosition(lamp, -4.25, 12, 4);
+    grid.update(-4, 12, 4, stats, 16);
+    registry.setColor(lamp, [1, 1, 1]);
+    grid.update(-4, 12, 4, stats, 32);
+    expect(stats.dataTextureUploads).toBe(3);
+    expect(stats.gridTextureUploads).toBe(1);
+    expect(versions()).toEqual([empty + 1, dry + 1]);
+    registry.remove(spill);
+    grid.update(-4, 12, 4, stats, 48);
+    expect(versions()).toEqual([empty + 1, dry + 2]);
+    registry.remove(lamp);
+    grid.update(-4, 12, 4, stats, 64);
+    expect(versions()).toEqual([empty + 2, dry + 2]);
+    expect(stats.gridTextureUploads).toBe(2);
+    grid.dispose();
+  });
+
+  it("resends both tables after an immediate off and on", () => {
+    const registry = new LightSourceRegistry(8);
+    registry.add(pointLight(), 0, 0, 0);
+    registry.add(pointLight(), 0, 0, 0);
+    const caps = {
+      maxClusteredLights: 8,
+      maxLightsPerCell: 1,
+      analyticRadius: 64,
+      fluidSpecularStrength: 1,
+      blockLightOwnership: 1,
+    };
+    const grid = new LightClusterGrid(registry, {
+      ...defaultLocalLightsOptions,
+      ...caps,
+      compactGrid: true,
+    });
+    grid.update(0, 0, 0, makeStats(), 0);
+    grid.setTierCaps({ ...caps, maxClusteredLights: 0 });
+    const slots = grid["gridTexture"].version;
+    const overflow = grid["overflowTexture"].version;
+    grid.setTierCaps(caps);
+    grid.update(0, 0, 0, makeStats(), 1);
+    expect(grid["gridTexture"].version).toBe(slots + 1);
+    expect(grid["overflowTexture"].version).toBe(overflow + 1);
+    grid.dispose();
+  });
+
   it("preserves every slot across overflow, removals, fades and cell shifts", () => {
     const registry = new LightSourceRegistry(320);
     const lights = Array.from({ length: 255 }, (_, i) =>
@@ -184,12 +253,21 @@ describe("compact light storage", () => {
     ]) {
       if (t === 410)
         for (const handle of lights.slice(0, 80)) registry.remove(handle);
+      const prior = [
+        narrow["gridData"].slice(),
+        narrow["overflowData"].slice(),
+      ];
+      const textures = [narrow["gridTexture"], narrow["overflowTexture"]];
+      const versions = textures.map((texture) => texture.version);
       for (const grid of [wide, narrow]) grid.update(x, 2, 1, makeStats(), t);
-      for (const key of ["gridData", "overflowData"] as const) {
+      const keys = ["gridData", "overflowData"] as const;
+      for (const [index, key] of keys.entries()) {
         const original = wide[key],
           compact = narrow[key];
         expect(compact.length).toBe(original.length);
         expect(original.every((slot, i) => slot === compact[i])).toBe(true);
+        const changed = compact.some((slot, i) => prior[index][i] !== slot);
+        expect(textures[index].version).toBe(versions[index] + Number(changed));
       }
       overflow ||= wide["overflowData"].some((slot) => slot > 255);
     }

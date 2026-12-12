@@ -162,6 +162,9 @@ use `r16uint` storage, sampled as unsigned integers with the usual
 shader. This affects the main grid and the overflow table. It preserves
 the light budget, cell size, fades and shadows. At the default grid
 dimensions a full upload of both tables drops from 648 to 324 KiB.
+The compact path keeps a CPU copy of those 324 KiB and a pair of
+one-bit-per-cell masks. When lights move, only tables whose final slots
+or fade weights changed need another upload.
 Measure the queue time during movement on the target device. Leave the
 option off (the default) if the renderer can fall back to WebGL.
 

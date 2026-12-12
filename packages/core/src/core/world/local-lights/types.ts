@@ -119,7 +119,8 @@ export interface LocalLightsOptions {
   /**
    * Use WebGPU r16uint storage for the grid and overflow tables. Halves
    * their upload size without changing light selection, grid resolution
-   * or fade precision. Set at construction on native WebGPU only.
+   * or fade precision. Keeps a CPU copy to skip identical uploads.
+   * Set at construction on native WebGPU only.
    * Omit for the default 32-bit format, including WebGL fallbacks.
    * @example
    * new World({ localLights: { compactGrid: true } });
