@@ -1726,7 +1726,12 @@ export class World<T = any> extends Scene implements NetIntercept {
     // asked for by the first bucket to draw runs in the middle of that
     // pass: the renderer ends it, computes, and opens it again, and a pass
     // the size of the frame was stored and loaded back for nothing.
-    this.gpuTerrainCulls.cullFor(renderer, camera);
+    this.gpuTerrainCulls.cullFor(
+      renderer,
+      camera,
+      undefined,
+      this.orderIndependent?.terrainCullLimit(renderer, camera, target),
+    );
     if (!this.orderIndependent) {
       this.waterDepth.render(renderer, camera);
       renderer.setRenderTarget(target);

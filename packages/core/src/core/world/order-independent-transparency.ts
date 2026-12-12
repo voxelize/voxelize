@@ -112,7 +112,8 @@ export type OrderIndependentTransparencyOptions = {
   cullGpuWater?: boolean;
   /**
    * Skip transparent GPU terrain draws whose live sections all miss
-   * the current view. Maximum sections to test per draw on the CPU.
+   * the current view, including their index packing in the main view's
+   * prepass. Maximum sections per CPU test at preparation and draw.
    * Larger buckets always take the usual GPU path. Default 0 (off).
    *
    * @example
@@ -528,6 +529,21 @@ export class OrderIndependentTransparency {
       : OIT_AFTER_RENDER_ORDER;
   }
 
+  /** No speculative skips on views that might fall back to sorted draws. */
+  terrainCullLimit(
+    renderer: Renderer,
+    camera: Camera,
+    target: RenderTarget | null,
+  ) {
+    return this.terrainView &&
+      !(camera as { isArrayCamera?: boolean }).isArrayCamera &&
+      !renderer.xr?.isPresenting &&
+      renderer.coordinateSystem === camera.coordinateSystem &&
+      !skipReasonOf(renderer, target, camera)
+      ? this.gpuSectionCullLimit
+      : 0;
+  }
+
   /**
    * Draws `scene` from `camera` into `target` (which must hold a depth
    * texture), its blended layers order-independent. A target that cannot
@@ -558,14 +574,9 @@ export class OrderIndependentTransparency {
       this.blendedCount = 0;
       this.afterCount = 0;
       const frame = this.frame;
-      const view =
-        this.terrainView &&
-        !(camera as { isArrayCamera?: boolean }).isArrayCamera &&
-        !renderer.xr?.isPresenting &&
-        !renderer.reversedDepthBuffer &&
-        renderer.coordinateSystem === camera.coordinateSystem
-          ? this.terrainView
-          : undefined;
+      const view = this.terrainCullLimit(renderer, camera, target)
+        ? this.terrainView
+        : undefined;
       const draw: RenderObjectFunction = (
         object,
         drawScene,

@@ -323,6 +323,18 @@ describe("OrderIndependentTransparency render", () => {
     ]);
   });
 
+  it("retains terrain preparation on the canvas and sorted fallback paths", () => {
+    const { oit, camera, fake } = harness(null, 21);
+    Object.assign(fake.renderer, { coordinateSystem: camera.coordinateSystem });
+    const target = sceneTarget();
+    expect(oit.terrainCullLimit(fake.renderer, camera, target)).toBe(21);
+    expect(oit.terrainCullLimit(fake.renderer, camera, null)).toBe(0);
+    target.samples = 4;
+    expect(oit.terrainCullLimit(fake.renderer, camera, target)).toBe(0);
+    Object.assign(fake.renderer, { logarithmicDepthBuffer: true });
+    expect(oit.terrainCullLimit(fake.renderer, camera, sceneTarget())).toBe(0);
+  });
+
   it("keeps ordinary submission by default and for views the renderer can replace", () => {
     for (const kind of ["off", "array", "xr", "projection"]) {
       const { oit, scene, camera, fake, item } = harness(
@@ -337,6 +349,9 @@ describe("OrderIndependentTransparency render", () => {
       const glass = item(blended());
       const hasDrawnSection = vi.fn(() => false);
       glass.userData.gpuTerrain = { hasDrawnSection };
+      expect(oit.terrainCullLimit(fake.renderer, camera, sceneTarget())).toBe(
+        0,
+      );
       oit.render(fake.renderer, scene, camera, sceneTarget());
       expect(hasDrawnSection).not.toHaveBeenCalled();
       expect(fake.draws.some((d) => d.object === glass)).toBe(true);

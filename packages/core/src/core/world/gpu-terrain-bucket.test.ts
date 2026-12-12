@@ -1371,6 +1371,59 @@ describe("GpuTerrainBucket", () => {
       expect(frame(true)).toBe(40);
     });
 
+    it("defers packing empty transparent groups only on a bounded prepass", () => {
+      const bias = POSITION_BLOCK_BIAS;
+      for (const reuseSweep of [true, false]) {
+        const culls = new GpuTerrainCulls({ reuseSweep });
+        const { renderer, submissions } = recorder();
+        const member = (transparent: boolean, x: number) => {
+          const m = new MeshBasicNodeMaterial();
+          m.transparent = transparent;
+          const b = new GpuTerrainBucket(m, {
+            vertexCapacity: 1024,
+            sectionCapacity: 4,
+            positionUnits: UNITS,
+            cullPadding: 0.25,
+            culls,
+          });
+          b.setSectionGeometry("a", section(4), bias + x, bias, bias - 4);
+          return b;
+        };
+        const pane = member(true, 4);
+        member(false, 4);
+        member(true, 1.2); // Near enough to land inside the padded list.
+        member(true, 4).setSectionGeometry(
+          "b",
+          section(4),
+          bias + 5,
+          bias,
+          bias - 4,
+        );
+        const camera = new OrthographicCamera(-1, 1, 1, -1, 0.1, 10);
+        const prepare = () => culls.cullFor(renderer, camera, undefined, 1);
+        prepare();
+        // Opaque, within the margin, over the CPU limit.
+        expect(submissions.map((s) => s.length)).toEqual([12]);
+        expect(pane.hasDrawnSection(camera, viewOf(camera))).toBe(false);
+        // A stand-in may still explicitly request that same empty group.
+        pane.cullFor(renderer, camera);
+        expect(submissions[1]).toHaveLength(4);
+        pane.setSectionGeometry("a", section(4), bias, bias, bias - 4);
+        prepare();
+        expect(submissions[2]).toHaveLength(4);
+        expect(pane.hasDrawnSection(camera, viewOf(camera))).toBe(true);
+        pane.setSectionVisible("a", false);
+        prepare();
+        expect(submissions).toHaveLength(3);
+        // A normal sweep must clear the old list, even for the same view.
+        culls.cullFor(renderer, camera);
+        expect(submissions[3]).toHaveLength(4);
+        const shadow = markShadowView(new OrthographicCamera());
+        culls.cullFor(renderer, shadow, undefined, 1);
+        expect(submissions[4]).toHaveLength(16);
+      }
+    });
+
     it("refreshes siblings on edits, view changes and an explicit frame", () => {
       const culls = new GpuTerrainCulls({ reuseSweep: true });
       const { renderer, submissions } = recorder();

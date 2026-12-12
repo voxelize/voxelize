@@ -940,6 +940,7 @@ export class GpuTerrainBucket {
     renderer: Renderer,
     camera: Camera,
     viewProjection: Matrix4,
+    transparentPrepassLimit = 0,
   ): CullKernel[] | null {
     this.options.beforeDraw?.();
     this.renderer = renderer;
@@ -969,6 +970,20 @@ export class GpuTerrainBucket {
       // Depth, colour and transparency ask again for this matrix. Remember
       // it without moving the margin from where the GPU actually culled.
       culled.viewProjection.copy(viewProjection);
+      return null;
+    }
+    // If the transparent pass will omit the draw, omit its four compute
+    // kernels too. Only the explicit main-view prepass may defer work.
+    // Leave the packed view and its version untouched. A real draw
+    // (including a stand-in or a changed camera) can still request it.
+    if (
+      transparentPrepassLimit > 0 &&
+      this.slots.size <= transparentPrepassLimit &&
+      view === this.views.main &&
+      !Array.isArray(this.mesh.material) &&
+      this.mesh.material.transparent &&
+      this.intersectingIndices(true, padding) === 0
+    ) {
       return null;
     }
     // Another camera's list, or new buffers: repack whole. The same camera
@@ -1185,6 +1200,12 @@ export class GpuTerrainBucket {
         plane.constant = reuse ? packed[p].w : plane.constant + padding;
       }
     }
+    return this.intersectingIndices(firstOnly);
+  }
+
+  // During preparation the camera planes are still unpadded. Expanding
+  // each sphere instead keeps those planes intact for the compute pass.
+  private intersectingIndices(firstOnly: boolean, margin = 0) {
     const records = this.records.array as Float32Array;
     const flags = this.flags.array as Uint32Array;
     let indices = 0;
@@ -1193,7 +1214,7 @@ export class GpuTerrainBucket {
       if ((flags[at + 2] & DRAWN_BITS) !== DRAWN_BITS) continue;
       const r = slot.id * 8 + 4;
       _sphere.center.set(records[r], records[r + 1], records[r + 2]);
-      _sphere.radius = records[r + 3];
+      _sphere.radius = records[r + 3] + margin;
       if (firstOnly) {
         // The shader evaluates the six plane distances at f32 precision.
         // Allow for rounded planes and dot products at the sphere's world
@@ -1808,7 +1829,12 @@ export class GpuTerrainCulls {
    * hides (fluids and glass from the shadow passes) is culled when it
    * draws, so it never makes a shadow list.
    */
-  cullFor(renderer: Renderer, camera: Camera, requester?: GpuTerrainBucket) {
+  cullFor(
+    renderer: Renderer,
+    camera: Camera,
+    requester?: GpuTerrainBucket,
+    transparentPrepassLimit = 0,
+  ) {
     _matrix.multiplyMatrices(
       camera.projectionMatrix,
       camera.matrixWorldInverse,
@@ -1835,7 +1861,12 @@ export class GpuTerrainCulls {
     kernels.length = 0;
     for (const bucket of this.buckets) {
       if (bucket !== requester && !bucket.mesh.visible) continue;
-      const prepared = bucket.prepareCull(renderer, camera, _matrix);
+      const prepared = bucket.prepareCull(
+        renderer,
+        camera,
+        _matrix,
+        requester ? 0 : transparentPrepassLimit,
+      );
       if (prepared) kernels.push(...prepared);
     }
     if (kernels.length > 0)
