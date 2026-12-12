@@ -13,6 +13,7 @@ const world = new VOXELIZE.World({
   farTerrainDistance: 384,
   farTerrainFloatingOnly: true,
   farTerrainSkyClasses: true,
+  farTerrainDetailVoxels: true,
   farTerrainStrata: { period: 20, thickness: 4, contrast: 0.24 },
 });
 ```
@@ -36,6 +37,38 @@ By default the descriptor's `skyMaterial` selects one material for all floating 
 The server writes the zero-based index into the descriptor's `materials` table at `tile.colors[j * size + i]`. Each slab uses that material on its top, sides and underside. The final row and column supply the neighbouring slab's exposed steps, so their indices must match the adjacent tile. An index above the last material selects the last one.
 
 This option shares the existing sample with the ground. In floating-only mode the byte is free for the slab. With both layers visible, they use the same index at a given x and z. Tree species still use the separate canopy record.
+
+## Sparse details at block resolution
+
+Set `farTerrainDetailVoxels: true` on the world or `detailVoxels: true` on a standalone `FarTerrain`. Both default to false. This keeps gaps in thin outlines such as latticework even when the terrain samples are four blocks apart. The renderer reuses the terrain batch, fog and loaded-column mask. The details do not add collision, emit light or contribute height samples to the distant shadow map.
+
+The server supplies an empty slice by default. Build a table for each level from the final occupied positions in your generator. Cull internal faces in world space so the masks agree at tile edges. A tile spans `(size - 1) * step` blocks. Its neighbour owns a voxel exactly on its upper boundary.
+
+```rust
+use std::collections::BTreeMap;
+use voxelize::FarTerrainVoxel;
+
+fn details(
+    blocks: &BTreeMap<[i32; 3], u8>,
+    span: i32,
+) -> BTreeMap<[i32; 2], Vec<FarTerrainVoxel>> {
+    let mut tiles = BTreeMap::<_, Vec<_>>::new();
+    for (&point, &material) in blocks {
+        let faces = FarTerrainVoxel::visible_faces(point, |p| blocks.contains_key(&p));
+        if faces == 0 {
+            continue;
+        }
+        let (tile, voxel) = FarTerrainVoxel::from_world(point, span, material, faces)
+            .expect("invalid detail position or tile width");
+        tiles.entry(tile).or_default().push(voxel);
+    }
+    tiles
+}
+```
+
+Return the slice at `[tx, tz]` for the requested level from `FarTerrainSampler::detail_voxels`. Return `&[]` elsewhere. The worker asks for this slice even on cache hits. Each record costs eight bytes before base64. The material byte indexes the same classes as the terrain. Use a single opaque material without covers to keep the same appearance from all directions.
+
+Each tile accepts up to 8,192 records. The local x and z offsets and absolute y must fit in 0 through 32,766. An invalid batch logs a warning and the server still sends the underlying terrain. Only static geometry belongs in these records. Changes a player makes in a loaded chunk can disappear from view when the distant layer takes over again.
 
 ## Layered cliffs
 

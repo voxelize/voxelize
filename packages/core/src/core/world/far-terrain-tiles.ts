@@ -121,6 +121,8 @@ export type FarTileData = {
   colors: Uint8Array;
   /** `(top, bottom)` per sample of floating land, 0 where none; or null. */
   sky: Uint16Array | null;
+  /** Packed one-block details. Offsets use world units, independent of step. */
+  detailVoxels?: Uint8Array | null;
   /**
    * RGB tint per sample for the faces that take one, 128 meaning
    * unchanged (a chunk's `biomeTints` encoding); or null for none.
@@ -172,12 +174,58 @@ const toU16 = (base64: string): Uint16Array => {
   return out;
 };
 
+// Matches FarTerrainVoxel on the server. The worker consumes the same bytes
+// without expanding the sparse list into a volume or a list of objects.
+const DETAIL_BYTES = 8;
+const MAX_DETAIL_BYTES = 8192 * DETAIL_BYTES;
+
+function readDetails(field: unknown, span: number, classes: number) {
+  if (
+    typeof field !== "string" ||
+    field.length > 4 * Math.ceil(MAX_DETAIL_BYTES / 3) ||
+    !Number.isSafeInteger(span)
+  )
+    return null;
+  let data: Uint8Array;
+  try {
+    data = toU8(field);
+  } catch {
+    return null;
+  }
+  if (
+    !data.length ||
+    data.length % DETAIL_BYTES ||
+    data.length > MAX_DETAIL_BYTES
+  )
+    return null;
+  // Positive faces add one to a signed 16-bit vertex coordinate. Shared
+  // edge samples live in both tiles, but an exact voxel has only one owner.
+  const edge = Math.min(span, 32767);
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  for (let i = 0; i < data.length; i += DETAIL_BYTES) {
+    if (
+      view.getUint16(i, true) >= edge ||
+      view.getUint16(i + 2, true) >= 32767 ||
+      view.getUint16(i + 4, true) >= edge ||
+      data[i + 6] >= classes ||
+      !data[i + 7] ||
+      data[i + 7] > 63
+    )
+      return null;
+  }
+  return data;
+}
+
 /**
  * A reply payload (already parsed from JSON, or the JSON string) to a tile,
- * or null when it is not one: every array must hold exactly `size * size`
- * samples.
+ * or null for malformed samples. Pass `detailVoxels: false` to skip
+ * decoding the optional sparse layer. A material count, when supplied,
+ * also bounds its class indices.
  */
-export function decodeFarTerrainReply(payload: unknown): FarTileData | null {
+export function decodeFarTerrainReply(
+  payload: unknown,
+  options?: { detailVoxels?: boolean; materialCount?: number },
+): FarTileData | null {
   let bytes = 0;
   let reply = payload;
   if (typeof reply === "string") {
@@ -213,6 +261,15 @@ export function decodeFarTerrainReply(payload: unknown): FarTileData | null {
     sky = toU16(r.sky);
     if (sky.length !== count * 2) return null;
   }
+  let detailVoxels: Uint8Array | null = null;
+  if (r.detailVoxels !== undefined && options?.detailVoxels !== false) {
+    detailVoxels = readDetails(
+      r.detailVoxels,
+      (size - 1) * step,
+      options?.materialCount ?? 256,
+    );
+    if (!detailVoxels) return null;
+  }
   let tints: Uint8Array | null = null;
   if (typeof r.tints === "string") {
     tints = toU8(r.tints);
@@ -246,6 +303,7 @@ export function decodeFarTerrainReply(payload: unknown): FarTileData | null {
       r.heights.length +
       r.colors.length +
       length(r.sky) +
+      length(r.detailVoxels) +
       length(r.tints) +
       length(r.canopy) +
       length(r.waters) +
@@ -260,6 +318,7 @@ export function decodeFarTerrainReply(payload: unknown): FarTileData | null {
     heights,
     colors,
     sky,
+    detailVoxels,
     tints,
     canopy,
     waters,

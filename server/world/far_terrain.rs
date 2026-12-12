@@ -182,12 +182,116 @@ pub struct FarTerrainTile {
     pub afloat: Option<Vec<u8>>,
 }
 
+/// One full-size, opaque voxel over the coarse surface. Use these for
+/// sparse shapes whose openings and overhangs disappear at the tile's
+/// sample spacing. They are visual detail only. Loaded chunks take over
+/// the same columns, including any player edits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FarTerrainVoxel {
+    /// Local block offset in `0..(size - 1) * step`. The next tile owns
+    /// the shared edge, even though both tiles sample its heights.
+    pub x: u16,
+    /// World height of the bottom of the voxel. All three coordinates
+    /// must leave room for the opposite corner in a signed 16-bit mesh.
+    pub y: u16,
+    /// Local block offset along Z, with the same bounds as X.
+    pub z: u16,
+    /// Index into the descriptor's materials or the client's palette.
+    pub material: u8,
+    /// Exposed faces, bits 0 to 5 in order −X, +X, −Y, +Y, −Z, +Z.
+    /// Leave voxels with no exposed face out of the tile.
+    pub faces: u8,
+}
+
+impl FarTerrainVoxel {
+    /// A voxel with no neighbours.
+    pub const ALL_FACES: u8 = 0b11_1111;
+    /// Wire limit per tile. Each record takes eight bytes before base64.
+    pub const MAX_PER_TILE: usize = 8192;
+
+    /// Build the face mask from occupied world positions. Look across
+    /// tile boundaries so neighbours on either side hide the shared face.
+    pub fn visible_faces(pos: [i32; 3], mut occupied: impl FnMut([i32; 3]) -> bool) -> u8 {
+        let mut faces = Self::ALL_FACES;
+        for axis in 0..3 {
+            for (side, delta) in [-1, 1].into_iter().enumerate() {
+                if let Some(coord) = pos[axis].checked_add(delta) {
+                    let mut neighbour = pos;
+                    neighbour[axis] = coord;
+                    if occupied(neighbour) {
+                        faces &= !(1 << (2 * axis + side));
+                    }
+                }
+            }
+        }
+        faces
+    }
+
+    /// Convert a world position into its owning `[tx, tz]` and local
+    /// voxel. `span` is the tile width in blocks, `(size - 1) * step`.
+    /// Returns `None` for a nonpositive span, an unrepresentable position,
+    /// an empty face mask or a mask with unknown bits.
+    ///
+    /// ```
+    /// use voxelize::FarTerrainVoxel;
+    /// let (tile, voxel) = FarTerrainVoxel::from_world(
+    ///     [-1, 81, 64], 64, 0, FarTerrainVoxel::ALL_FACES,
+    /// ).unwrap();
+    /// assert_eq!(tile, [-1, 1]);
+    /// assert_eq!([voxel.x, voxel.y, voxel.z], [63, 81, 0]);
+    /// ```
+    pub fn from_world(
+        [x, y, z]: [i32; 3],
+        span: i32,
+        material: u8,
+        faces: u8,
+    ) -> Option<([i32; 2], Self)> {
+        if span <= 0 {
+            return None;
+        }
+        let voxel = Self {
+            x: x.rem_euclid(span).try_into().ok()?,
+            y: y.try_into().ok()?,
+            z: z.rem_euclid(span).try_into().ok()?,
+            material,
+            faces,
+        };
+        voxel
+            .representable()
+            .then_some(([x.div_euclid(span), z.div_euclid(span)], voxel))
+    }
+
+    fn representable(&self) -> bool {
+        self.x.max(self.y).max(self.z) < i16::MAX as u16
+            && (1..=Self::ALL_FACES).contains(&self.faces)
+    }
+}
+
 /// The game's coarse generator query.
 pub trait FarTerrainSampler: Send + Sync {
     /// The tile `(tx, tz)` of `level`, with `step` blocks between its `size`
     /// samples per side. Tile `(tx, tz)` starts at world
     /// `(tx * (size - 1) * step, tz * (size - 1) * step)`.
     fn sample_tile(&self, level: u8, tx: i32, tz: i32, step: i32, size: usize) -> FarTerrainTile;
+
+    /// Optionally add sparse, block-resolution geometry to this tile.
+    /// The default sends no extra data. For each level, group your
+    /// [`FarTerrainVoxel::from_world`] results by tile and return the
+    /// matching slice here. The worker borrows this slice on every reply,
+    /// including hits in the coarse tile cache. Emit at most
+    /// [`FarTerrainVoxel::MAX_PER_TILE`] unique positions per tile.
+    /// The worker warns and omits invalid detail batches while still
+    /// delivering the underlying terrain.
+    fn detail_voxels(
+        &self,
+        _level: u8,
+        _tx: i32,
+        _tz: i32,
+        _step: i32,
+        _size: usize,
+    ) -> &[FarTerrainVoxel] {
+        &[]
+    }
 }
 
 /// How much a client may ask for, and how much the server keeps.
@@ -265,6 +369,10 @@ pub struct FarTerrainReply {
     /// u8 per sample, or absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub afloat: Option<String>,
+    /// Eight bytes per [`FarTerrainVoxel`]. Three little-endian u16s
+    /// (local X, world Y, local Z), material byte and visible face byte.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail_voxels: Option<String>,
 }
 
 impl FarTerrainReply {
@@ -291,7 +399,40 @@ impl FarTerrainReply {
             waters: tile.waters.as_deref().map(|waters| engine.encode(waters)),
             water: tile.water.as_deref().map(u16s),
             afloat: tile.afloat.as_deref().map(|afloat| engine.encode(afloat)),
+            detail_voxels: None,
         }
+    }
+
+    fn encode_details(
+        &self,
+        voxels: &[FarTerrainVoxel],
+        materials: usize,
+    ) -> Result<Option<String>, String> {
+        if voxels.is_empty() {
+            return Ok(None);
+        }
+        if voxels.len() > FarTerrainVoxel::MAX_PER_TILE {
+            return Err(format!("{} voxels exceed the tile limit", voxels.len()));
+        }
+        let span = u32::from(self.size.saturating_sub(1)) * u32::from(self.step);
+        let mut bytes = Vec::with_capacity(voxels.len() * 8);
+        for v in voxels {
+            if !v.representable()
+                || u32::from(v.x.max(v.z)) >= span
+                || (materials > 0 && usize::from(v.material) >= materials)
+            {
+                return Err(format!(
+                    "invalid detail {v:?} for span {span} and {materials} materials"
+                ));
+            }
+            bytes.extend_from_slice(&v.x.to_le_bytes());
+            bytes.extend_from_slice(&v.y.to_le_bytes());
+            bytes.extend_from_slice(&v.z.to_le_bytes());
+            bytes.extend_from_slice(&[v.material, v.faces]);
+        }
+        Ok(Some(
+            base64::engine::general_purpose::STANDARD.encode(bytes),
+        ))
     }
 
     /// The reply as the method message the client receives.
@@ -406,6 +547,7 @@ impl FarTerrain {
                 sampler: Arc::clone(&sampler),
                 base_step: descriptor.base_step,
                 tile_samples: descriptor.tile_samples,
+                materials: descriptor.materials.len(),
                 cache: Arc::clone(&cache),
                 receiver: receiver.clone(),
             };
@@ -510,6 +652,7 @@ struct TileWorker {
     sampler: Arc<dyn FarTerrainSampler>,
     base_step: u16,
     tile_samples: u16,
+    materials: usize,
     cache: Arc<Mutex<FarTileCache>>,
     receiver: Receiver<Job>,
 }
@@ -519,7 +662,18 @@ impl TileWorker {
         while let Ok(job) = self.receiver.recv() {
             let tile = self.tile(job.key);
             let step = self.base_step << job.key.level;
-            let reply = FarTerrainReply::new(job.key, step, self.tile_samples, &tile);
+            let mut reply = FarTerrainReply::new(job.key, step, self.tile_samples, &tile);
+            let voxels = self.sampler.detail_voxels(
+                job.key.level,
+                job.key.tx,
+                job.key.tz,
+                i32::from(step),
+                usize::from(self.tile_samples),
+            );
+            match reply.encode_details(voxels, self.materials) {
+                Ok(encoded) => reply.detail_voxels = encoded,
+                Err(reason) => warn!("far terrain: omitted details for {:?}: {reason}", job.key),
+            }
             // A closed socket is a client that left; nothing to report.
             let _ = job.sender.send_bulk(encode_message(&reply.message()));
         }
@@ -667,7 +821,9 @@ mod tests {
         };
         let reply = FarTerrainReply::new(key, 16, 33, &tile);
         let json = serde_json::to_string(&reply).unwrap();
+        assert!(!json.contains("detailVoxels"));
         let back: FarTerrainReply = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.detail_voxels, None);
         assert_eq!(
             (back.level, back.tx, back.tz, back.step, back.size),
             (1, 2, -3, 16, 33)
@@ -741,6 +897,63 @@ mod tests {
             !json.contains("\"water\"") && !json.contains("afloat"),
             "a tile with no lake sends no water tops and nothing afloat"
         );
+    }
+
+    #[test]
+    fn detail_voxels_own_half_open_tiles_and_hide_neighbours_across_seams() {
+        let west = [-65, 0, 64];
+        let east = [-64, 0, 64];
+        for (pos, tx, x, hidden) in [(west, -2, 63, 2), (east, -1, 0, 1)] {
+            let faces = FarTerrainVoxel::visible_faces(pos, |p| [west, east].contains(&p));
+            assert_eq!(faces, FarTerrainVoxel::ALL_FACES ^ hidden);
+            let (tile, voxel) = FarTerrainVoxel::from_world(pos, 64, 5, faces).unwrap();
+            assert_eq!(tile, [tx, 1]);
+            assert_eq!((voxel.x, voxel.y, voxel.z), (x, 0, 0));
+        }
+        let faces = FarTerrainVoxel::visible_faces([1, 2, 3], |[_, y, z]| y == 3 || z == 2);
+        assert_eq!(faces, 0b10_0111);
+        let buried = FarTerrainVoxel::visible_faces(west, |_| true);
+        assert_eq!(buried, 0);
+        assert!(FarTerrainVoxel::from_world(west, 64, 0, buried).is_none());
+        assert!(FarTerrainVoxel::from_world(west, 0, 0, 1).is_none());
+        assert!(FarTerrainVoxel::from_world([0, -1, 0], 64, 0, 1).is_none());
+        assert!(FarTerrainVoxel::from_world([0, 32767, 0], 64, 0, 1).is_none());
+    }
+
+    #[test]
+    fn details_reject_invalid_batches_without_truncating_or_wrapping() {
+        let key = FarTileKey {
+            level: 0,
+            tx: 0,
+            tz: 0,
+        };
+        let reply = FarTerrainReply::new(key, 2, 33, &Ramp.sample_tile(0, 0, 0, 2, 33));
+        let v = FarTerrainVoxel {
+            x: 63,
+            y: 32766,
+            z: 63,
+            material: 1,
+            faces: 63,
+        };
+        assert_eq!(reply.encode_details(&[], 2), Ok(None));
+        for bad in [
+            FarTerrainVoxel { x: 64, ..v },
+            FarTerrainVoxel { z: 64, ..v },
+            FarTerrainVoxel { y: 32767, ..v },
+            FarTerrainVoxel { material: 2, ..v },
+            FarTerrainVoxel { faces: 0, ..v },
+            FarTerrainVoxel { faces: 65, ..v },
+        ] {
+            assert!(reply.encode_details(&[v, bad], 2).is_err(), "{bad:?}");
+        }
+        // A palette-only host leaves the interpretation of the class to the client.
+        assert!(reply.encode_details(&[v], 0).is_ok());
+        let mut batch: Vec<_> = (0..FarTerrainVoxel::MAX_PER_TILE)
+            .map(|i| FarTerrainVoxel { y: i as u16, ..v })
+            .collect();
+        assert!(reply.encode_details(&batch, 2).unwrap().is_some());
+        batch.push(v);
+        assert!(reply.encode_details(&batch, 2).is_err());
     }
 
     #[test]
@@ -844,7 +1057,41 @@ mod tests {
 
     #[test]
     fn worker_answers_on_the_bulk_lane_and_caches_the_tile() {
-        let mut far = FarTerrain::new(Arc::new(Ramp), descriptor(), FarTerrainLimits::default());
+        struct Detailed;
+        impl FarTerrainSampler for Detailed {
+            fn sample_tile(
+                &self,
+                level: u8,
+                tx: i32,
+                tz: i32,
+                step: i32,
+                size: usize,
+            ) -> FarTerrainTile {
+                Ramp.sample_tile(level, tx, tz, step, size)
+            }
+            fn detail_voxels(
+                &self,
+                level: u8,
+                tx: i32,
+                tz: i32,
+                step: i32,
+                size: usize,
+            ) -> &[FarTerrainVoxel] {
+                assert_eq!((level, tx, tz, step, size), (0, 1, 1, 8, 33));
+                &[FarTerrainVoxel {
+                    x: 250,
+                    y: 513,
+                    z: 8,
+                    material: 4,
+                    faces: 33,
+                }]
+            }
+        }
+        let mut far = FarTerrain::new(
+            Arc::new(Detailed),
+            descriptor(),
+            FarTerrainLimits::default(),
+        );
         let (control_tx, _control_rx) = tokio::sync::mpsc::unbounded_channel();
         let (bulk_tx, mut bulk_rx) = tokio::sync::mpsc::unbounded_channel();
         let sender = WsSender::new(control_tx, bulk_tx);
@@ -853,16 +1100,23 @@ mod tests {
             tx: 1,
             tz: 1,
         };
-        far.enqueue(vec![key, key], &sender);
+        far.enqueue(vec![key], &sender);
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut replies = Vec::new();
         while replies.len() < 2 && Instant::now() < deadline {
             match bulk_rx.try_recv() {
-                Ok(frame) => replies.push(frame.data),
+                Ok(frame) => {
+                    replies.push(frame.data);
+                    if replies.len() == 1 {
+                        // Request again after the first reply is already cached.
+                        far.enqueue(vec![key], &sender);
+                    }
+                }
                 Err(_) => std::thread::sleep(Duration::from_millis(5)),
             }
         }
         assert_eq!(replies.len(), 2, "both requests are answered");
+        assert_eq!(replies[0], replies[1]);
         // A 33x33 reply is past the LZ4 threshold and arrives framed.
         let bytes = {
             use std::io::Read;
@@ -876,6 +1130,13 @@ mod tests {
         let method = message.method.expect("a method reply");
         assert_eq!(method.name, FAR_TERRAIN_METHOD);
         let reply: FarTerrainReply = serde_json::from_str(&method.payload).unwrap();
+        assert!(method.payload.contains("\"detailVoxels\""));
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD
+                .decode(reply.detail_voxels.unwrap())
+                .unwrap(),
+            vec![250, 0, 1, 2, 8, 0, 4, 33],
+        );
         assert_eq!((reply.level, reply.tx, reply.tz, reply.step), (0, 1, 1, 8));
         assert_eq!(
             decode_u16(&reply.heights),

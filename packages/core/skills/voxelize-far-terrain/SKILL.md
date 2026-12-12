@@ -7,6 +7,7 @@ sources:
   - packages/core/src/core/world/world-options.ts
   - packages/core/src/core/world/far-terrain.ts
   - packages/core/src/core/world/far-terrain-mesh.ts
+  - packages/core/src/core/world/far-terrain-tiles.ts
   - packages/core/src/core/world/shading/far-strata.ts
   - server/world/far_terrain.rs
   - examples/client/src/main.ts
@@ -24,6 +25,7 @@ const world = new VOXELIZE.World({
   farTerrainDistance: 384,
   farTerrainFloatingOnly: true,
   farTerrainSkyClasses: true,
+  farTerrainDetailVoxels: true,
   farTerrainStrata: { period: 20, thickness: 4, contrast: 0.24 },
 });
 ```
@@ -40,5 +42,7 @@ With either switch, canopy offsets start at the upper face in the tile's `sky` p
 For trunks at the finest detail, set bit 7 of the canopy kind only in the trunk cell and use a base step of one or two blocks. The lower seven bits index the server's tree materials. Check that crowns meet the detailed blocks at the transition, especially above water.
 
 To echo layered geology beyond the chunks, set `farTerrainStrata` at construction. It defaults to false. Use `true` for gently sloping beds every 24 blocks. To match your sampler, supply a whole-block `period`, a smaller positive whole-block `thickness`, a `contrast` from 0 to 1 and an optional `rise` in blocks per step along x and z. Set `rise: [0, 0]` for level beds. Only the deep wall colour changes. The server still determines every voxel.
+
+For thin, opaque features, implement `FarTerrainSampler::detail_voxels` and enable `farTerrainDetailVoxels`. The sampler returns an empty slice by default and the client switch defaults to false. Use `FarTerrainVoxel::visible_faces` on the original world coordinates before clipping. Use `FarTerrainVoxel::from_world` to group the results by tile at each level. Keep material indices in the descriptor's table. The worker draws these faces at one-block resolution, including on tiles with no underlying slab. Check from both sides of the loaded edge. The distant layer is visual only and loaded chunks take over for live edits.
 
 See the client settings in `examples/client/src/main.ts` and the worked sample in `docs/docs/wiki/rendering/far-terrain.md`.

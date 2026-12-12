@@ -195,6 +195,36 @@ describe("FarTerrain materials", () => {
 });
 
 describe("FarTerrain detail", () => {
+  it("opts in to detail-only geometry through the existing floating batch", async () => {
+    const bytes = Uint8Array.from([2, 0, 8, 1, 1, 0, 0, 63]);
+    for (const enabled of [false, true]) {
+      const inputs: FarMeshInput[] = [];
+      const far = new FarTerrain(shared(), {
+        distance: 256,
+        floatingOnly: true,
+        ...(enabled ? { detailVoxels: true } : {}),
+        faceLook: () => grass,
+        buildMesh: (input) => {
+          inputs.push(input);
+          return syncBuild(input);
+        },
+      });
+      far.configure(descriptor);
+      far.onMethodReply(FAR_TERRAIN_METHOD, {
+        ...JSON.parse(tileReply(-1)),
+        detailVoxels: btoa(String.fromCharCode(...bytes)),
+      });
+      await settle(far, () => far.stats.tilesBuilt === 1);
+      expect(inputs).toHaveLength(1);
+      expect(inputs[0].originX).toBe(-4);
+      expect(inputs[0].detailVoxels).toEqual(enabled ? bytes : null);
+      const slots = far.tileSlots();
+      expect(slots).toHaveLength(enabled ? 1 : 0);
+      if (enabled) expect(slots[0].name).toBe("far-terrain-sky-0:-1:0");
+      far.dispose();
+    }
+  });
+
   it("passes independent canopy and slab material options to the tile builder", async () => {
     for (const options of [{}, { skyCanopy: true }, { skyClasses: true }]) {
       const inputs: FarMeshInput[] = [];

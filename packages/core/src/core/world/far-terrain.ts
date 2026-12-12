@@ -187,6 +187,14 @@ export type FarTerrainOptions = {
    */
   skyClasses?: boolean;
   /**
+   * Include sparse unit voxels supplied by the server alongside the coarse
+   * samples. Uses the existing tile batch and chunk coverage mask. Off by
+   * default. Does not add collision geometry.
+   * @example
+   * new FarTerrain(shared, { distance: 384, detailVoxels: true });
+   */
+  detailVoxels?: boolean;
+  /**
    * Layer the deep material on distant cliffs. Off by default.
    * @example
    * new FarTerrain(shared, { distance: 384, strata: true });
@@ -274,6 +282,7 @@ const DEFAULT_OPTIONS: FarTerrainOptions = {
   skySideColor: "#6e665c",
   skyCanopy: false,
   skyClasses: false,
+  detailVoxels: false,
   strata: false,
   floatingOnly: false,
   edgeBand: 0.1,
@@ -1068,7 +1077,10 @@ export class FarTerrain extends Group {
   /** A method reply to hand over; ignored unless it is a far-terrain tile. */
   onMethodReply(name: string, payload: unknown) {
     if (name !== FAR_TERRAIN_METHOD) return;
-    const tile = decodeFarTerrainReply(payload);
+    const tile = decodeFarTerrainReply(payload, {
+      detailVoxels: this.options.detailVoxels === true,
+      materialCount: this.descriptor?.materials?.length || undefined,
+    });
     if (!tile) {
       this.stats.tilesRejected += 1;
       return;
@@ -1533,6 +1545,7 @@ export class FarTerrain extends Group {
         classes: data.colors,
         tints: data.tints,
         sky: data.sky,
+        detailVoxels: data.detailVoxels,
         canopy: data.canopy,
         skyCanopy: this.options.skyCanopy,
         skyClasses: this.options.skyClasses,

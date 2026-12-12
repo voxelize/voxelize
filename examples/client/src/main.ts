@@ -73,6 +73,8 @@ const world = new VOXELIZE.World({
   farTerrainFloatingOnly: true,
   // Use the sampler's material index at each floating column.
   farTerrainSkyClasses: true,
+  // Preserve thin features if the sampler supplies full-size voxels.
+  farTerrainDetailVoxels: true,
   // Carry the broad rock beds across tile edges at every detail level.
   farTerrainStrata: { period: 20, thickness: 4, contrast: 0.24 },
   renderEffects: {

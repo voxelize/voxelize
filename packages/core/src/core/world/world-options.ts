@@ -416,6 +416,14 @@ export type WorldClientOptions = {
    * new World({ farTerrainDistance: 384, farTerrainSkyClasses: true });
    */
   farTerrainSkyClasses?: boolean;
+  /**
+   * Preserve sparse, one-block features supplied by the server's far
+   * sampler beyond the loaded chunks. Uses the terrain materials and
+   * coverage mask. Off by default. Has no effect on physics or edits.
+   * @example
+   * new World({ farTerrainDistance: 384, farTerrainDetailVoxels: true });
+   */
+  farTerrainDetailVoxels?: boolean;
 
   /**
    * Add stepped beds to the deep material of distant cliffs. Off by
@@ -676,6 +684,7 @@ export const defaultWorldClientOptions: WorldClientOptions = {
   farTerrainSkySideColor: "#6e665c",
   farTerrainSkyCanopy: false,
   farTerrainSkyClasses: false,
+  farTerrainDetailVoxels: false,
   farTerrainStrata: false,
   farTerrainFloatingOnly: false,
   farTerrainFogNearRatio: 0.6,

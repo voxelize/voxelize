@@ -752,6 +752,80 @@ describe("buildFarSkyMesh", () => {
     expect(buildFarSkyMesh(empty)).toBeNull();
   });
 
+  it("winds the six unit faces of a detail-only tile outward at full resolution", () => {
+    // An unaligned slice exercises byte order and each high byte. The
+    // positive Y and Z faces reach the height and tile limits exactly.
+    const detailVoxels = new Uint8Array([
+      99, 5, 1, 254, 127, 255, 1, 1, 63, 99,
+    ]).subarray(1, 9);
+    const input = inputOf(33, () => 0, {
+      step: 16,
+      originX: -512,
+      originZ: 512,
+      floatingOnly: true,
+      detailVoxels,
+    });
+    const mesh = must(buildFarSkyMesh(input));
+    expect(mesh.quads).toBe(6);
+    expect([mesh.minY, mesh.maxY]).toEqual([32766, 32767]);
+    const origin = [261, 32766, 511];
+    const { wall, bottom, top } = FAR_FACE_KIND;
+    const faces = quadsOf(mesh);
+    expect(faces.map((q) => q.kind)).toEqual([
+      wall,
+      wall,
+      bottom,
+      top,
+      wall,
+      wall,
+    ]);
+    for (const [side, q] of faces.entries()) {
+      expect([q.cls, q.ground, q.top]).toEqual([1, 32767, FAR_NO_WATER]);
+      const axis = side >> 1;
+      const u = (axis + 1) % 3;
+      const v = (axis + 2) % 3;
+      const offset = side & 1;
+      const [a, b, c, d] = q.corners;
+      for (const p of q.corners) {
+        expect(p[axis]).toBe(origin[axis] + offset);
+        expect([0, 1]).toContain(p[u] - origin[u]);
+        expect([0, 1]).toContain(p[v] - origin[v]);
+      }
+      // The projected signed area of each triangle gives the normal.
+      for (const [p, r] of [
+        [b, c],
+        [c, d],
+      ]) {
+        const area =
+          (p[u] - a[u]) * (r[v] - a[v]) - (p[v] - a[v]) * (r[u] - a[u]);
+        expect(area).toBe(offset ? 1 : -1);
+      }
+    }
+  });
+
+  it("honours exposed face masks and keeps the sampled slab unchanged", () => {
+    const sky = new Uint16Array(18);
+    sky.set([200, 180], 8);
+    const input = inputOf(3, () => 0, { sky });
+    const slab = must(buildFarSkyMesh(input));
+    for (const detailVoxels of [null, new Uint8Array()])
+      expect(buildFarSkyMesh({ ...input, detailVoxels })).toEqual(slab);
+    // Two blocks on opposite edges. Only their outward walls show.
+    const detailVoxels = new Uint8Array([
+      0, 0, 210, 0, 3, 0, 1, 1, 7, 0, 215, 0, 4, 0, 255, 2,
+    ]);
+    const mesh = must(buildFarSkyMesh({ ...input, detailVoxels }));
+    expect(mesh.quads).toBe(slab.quads + 2);
+    const [west, east, ...rest] = quadsOf(mesh);
+    expect(rest).toEqual(quadsOf(slab));
+    expect([west.cls, east.cls]).toEqual([1, TREE_CLASS - 1]);
+    expect(west.corners.every(([x]) => x === 0)).toBe(true);
+    expect(east.corners.every(([x]) => x === 8)).toBe(true);
+    expect([mesh.minY, mesh.maxY]).toEqual([180, 216]);
+    for (let v = 0; v < mesh.quads * FAR_QUAD_VERTICES; v++)
+      expect(mesh.tint[4 * v + 3]).toBe(v < 2 * FAR_QUAD_VERTICES ? 1 : 4);
+  });
+
   it("opts into the sampled material on all six faces without changing geometry", () => {
     const sky = new Uint16Array(18);
     sky.set([200, 180], 4 * 2);

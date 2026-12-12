@@ -65,6 +65,12 @@ export type FarMeshInput = {
   /** `(top, bottom)` per sample of floating land, or null. */
   sky: ArrayLike<number> | null;
   /**
+   * Optional full-resolution faces in the floating batch. Each eight-byte
+   * record holds tile-local x, absolute y, tile-local z (u16 LE), a material
+   * class and visible face bits in -X, +X, -Y, +Y, -Z, +Z order.
+   */
+  detailVoxels?: Uint8Array | null;
+  /**
    * The tree crowns over each cell as `(top, bottom, cover, kind)`, the
    * tile's own (`FarTileData.canopy`), or null for none.
    */
@@ -142,7 +148,8 @@ export const FAR_POSITION_SIZE = 4;
  * it (which its leaves are shaded below), for any other face the top of
  * the fresh water standing over it ({@link FAR_NO_WATER} for none); `material` is class, kind,
  * occlusion (255 open) and an unused byte; `tint` is RGB plus the tile's
- * cell size in blocks, which the shader scales its texels to.
+ * cell size in blocks (one for sparse detail), which the shader scales its
+ * texels to.
  */
 export type FarMeshData = {
   position: Int16Array;
@@ -222,6 +229,7 @@ class QuadWriter {
     kind: number,
     slot: number,
     tint: readonly number[],
+    step = this.step,
   ) {
     const next = (this.quads + 1) * FAR_QUAD_VERTICES;
     if (next * FAR_POSITION_SIZE > this.position.length) this.grow();
@@ -241,7 +249,7 @@ class QuadWriter {
       this.tint[v * 4] = tint[0];
       this.tint[v * 4 + 1] = tint[1];
       this.tint[v * 4 + 2] = tint[2];
-      this.tint[v * 4 + 3] = Math.min(255, this.step);
+      this.tint[v * 4 + 3] = Math.min(255, step);
       if (y < this.minY) this.minY = y;
       if (y > this.maxY) this.maxY = y;
     }
@@ -251,11 +259,16 @@ class QuadWriter {
   finish(): FarMeshData | null {
     if (this.quads === 0) return null;
     const vertices = this.quads * FAR_QUAD_VERTICES;
+    // A detail-only tile is sized exactly. Transfer its buffers straight
+    // to the renderer, trimming only writers with spare capacity.
+    const full = this.position.length === vertices * FAR_POSITION_SIZE;
     return {
-      position: this.position.slice(0, vertices * FAR_POSITION_SIZE),
-      column: this.column.slice(0, vertices * 2),
-      material: this.material.slice(0, vertices * 4),
-      tint: this.tint.slice(0, vertices * 4),
+      position: full
+        ? this.position
+        : this.position.slice(0, vertices * FAR_POSITION_SIZE),
+      column: full ? this.column : this.column.slice(0, vertices * 2),
+      material: full ? this.material : this.material.slice(0, vertices * 4),
+      tint: full ? this.tint : this.tint.slice(0, vertices * 4),
       quads: this.quads,
       counts: this.counts,
       minY: this.minY,
@@ -1216,6 +1229,75 @@ export function buildFarLandMesh(input: FarMeshInput): FarMeshData | null {
   return writer.finish();
 }
 
+// A corner's low three bits are its x, y and z offsets. The order around
+// each face is also used by the shader to find its owning chunk column.
+const DETAIL_FACES = [
+  [4, 6, 2, 0], // -X
+  [1, 3, 7, 5], // +X
+  [1, 5, 4, 0], // -Y
+  [2, 6, 7, 3], // +Y
+  [2, 3, 1, 0], // -Z
+  [4, 5, 7, 6], // +Z
+];
+
+function detailFaceCount(records: Uint8Array) {
+  let count = 0;
+  for (let i = 7; i < records.length; i += 8) {
+    for (let bits = records[i]; bits; bits &= bits - 1) count++;
+  }
+  return count;
+}
+
+function writeDetail(
+  writer: QuadWriter,
+  records: Uint8Array,
+  lastClass: number,
+) {
+  // Translate the same eight corners for every record. The sampler
+  // already culled shared faces, including across tile boundaries.
+  const points = Array.from({ length: 8 }, (): [number, number, number] => [
+    0, 0, 0,
+  ]);
+  const faces = DETAIL_FACES.map((indices) => indices.map((i) => points[i]));
+  const data = new DataView(
+    records.buffer,
+    records.byteOffset,
+    records.byteLength,
+  );
+  for (let at = 0; at < records.length; at += 8) {
+    const x = data.getUint16(at, true);
+    const y = data.getUint16(at + 2, true);
+    const z = data.getUint16(at + 4, true);
+    const cls = Math.min(records[at + 6], lastClass);
+    const mask = records[at + 7];
+    for (let i = 0; i < 8; i++) {
+      points[i][0] = x + (i & 1);
+      points[i][1] = y + ((i >> 1) & 1);
+      points[i][2] = z + (i >> 2);
+    }
+    for (let side = 0; side < 6; side++) {
+      if (!(mask & (1 << side))) continue;
+      const kind =
+        side === 2
+          ? FAR_FACE_KIND.bottom
+          : side === 3
+            ? FAR_FACE_KIND.top
+            : FAR_FACE_KIND.wall;
+      writer.quad(
+        faces[side],
+        OPEN,
+        y + 1,
+        FAR_NO_WATER,
+        cls,
+        kind,
+        0,
+        NEUTRAL_TINT,
+        1,
+      );
+    }
+  }
+}
+
 /**
  * Floating land of a tile as boxy slabs, as buildFarSkyArrays lays them out:
  * a top and an underside per cell that carries sky land, a full wall where
@@ -1225,18 +1307,25 @@ export function buildFarLandMesh(input: FarMeshInput): FarMeshData | null {
  * then both sides are fully exposed with open air between them.
  * By default all faces wear `skyClass`. With `skyClasses`, the column
  * owning each face supplies its class, including across a tile edge.
+ * Optional detail voxels can also stand alone in an otherwise empty tile.
  */
 export function buildFarSkyMesh(input: FarMeshInput): FarMeshData | null {
-  const { sky, size, step, skyClass } = input;
-  if (!sky) return null;
-  const classes = input.skyClasses ? input.classes : null;
+  const { sky, size, step, skyClass, detailVoxels } = input;
+  if (!sky && !detailVoxels?.length) return null;
   const lastClass = Math.max(0, input.classCount - 1);
   const cells = size - 1;
+  const writer = new QuadWriter(
+    (sky ? cells * cells * 2 : 0) +
+      (detailVoxels ? detailFaceCount(detailVoxels) : 0),
+    step,
+  );
+  if (detailVoxels?.length) writeDetail(writer, detailVoxels, lastClass);
+  if (!sky) return writer.finish();
+  const classes = input.skyClasses ? input.classes : null;
   const has = (i: number, j: number) => sky[(j * size + i) * 2] > 0;
   const topOf = (i: number, j: number) => Math.round(sky[(j * size + i) * 2]);
   const bottomOf = (i: number, j: number) =>
     Math.round(sky[(j * size + i) * 2 + 1]);
-  const writer = new QuadWriter(cells * cells * 2, input.step);
   const s = step;
   const wall = (corners: [number, number, number][], i: number, j: number) =>
     writer.quad(
