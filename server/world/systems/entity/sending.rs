@@ -5,11 +5,12 @@ use specs::{
 
 use crate::{
     classify_interest, motion_max_age_for, perf, world::system_profiler::WorldTimingContext,
-    BackgroundEntitiesSaver, Bookkeeping, ClientFilter, Clients, DirectionComp, DoNotPersistComp,
-    ETypeComp, EntityFlag, EntityIDs, EntityOperation, EntityProtocol, IDComp, InteractorComp,
-    InterestTransition, KdTree, Message, MessageQueues, MessageType, MetadataComp, MotionSample,
-    OnRequestMetadataClients, Physics, PositionComp, QuantizedMotion, ReplicatedStateBuffer,
-    RigidBodyComp, Stats, TargetComp, Vec3, VoxelComp, WorldConfig, METADATA_MAX_AGE_MS,
+    BackgroundEntitiesSaver, Bookkeeping, ChunkInterests, ClientFilter, Clients, DirectionComp,
+    DoNotPersistComp, ETypeComp, EntityFlag, EntityIDs, EntityOperation, EntityProtocol, IDComp,
+    InteractorComp, InterestTransition, KdTree, Message, MessageQueues, MessageType, MetadataComp,
+    MotionSample, OnRequestMetadataClients, Physics, PositionComp, QuantizedMotion,
+    ReplicatedStateBuffer, RigidBodyComp, Stats, TargetComp, Vec3, VoxelComp, WorldConfig,
+    METADATA_MAX_AGE_MS,
 };
 
 const BLOCK_ENTITY_PREFIX: &str = "block::";
@@ -36,7 +37,7 @@ impl<'a> System<'a> for EntitiesSendingSystem {
         ReadExpect<'a, KdTree>,
         ReadExpect<'a, Clients>,
         ReadExpect<'a, OnRequestMetadataClients>,
-        ReadExpect<'a, WorldConfig>,
+        (ReadExpect<'a, WorldConfig>, ReadExpect<'a, ChunkInterests>),
         ReadExpect<'a, WorldTimingContext>,
         ReadExpect<'a, Stats>,
         WriteExpect<'a, MessageQueues>,
@@ -64,7 +65,7 @@ impl<'a> System<'a> for EntitiesSendingSystem {
             kdtree,
             clients,
             on_request_clients,
-            config,
+            (config, chunk_interests),
             timing,
             stats,
             mut queue,
@@ -155,6 +156,9 @@ impl<'a> System<'a> for EntitiesSendingSystem {
         let mut entity_positions: HashMap<String, Vec3<f32>> = HashMap::new();
         // Legacy trigger for block entities: full-map change (or first sight).
         let mut changed_metadata_ids: HashSet<String> = HashSet::new();
+        // Borrow subscription sets once per visible block during the existing
+        // snapshot pass. No all-blocks scan per client and no copied sets.
+        let mut scoped_blocks = HashMap::new();
         // Motion lane: entity id -> encoded motion.v1 payload, present when
         // the QUANTIZED motion changed — sub-resolution jitter stages nothing.
         let mut changed_motion: HashMap<String, Vec<u8>> = HashMap::new();
@@ -207,6 +211,14 @@ impl<'a> System<'a> for EntitiesSendingSystem {
 
             let is_new = self.new_entity_ids_buffer.contains(&id.0);
             let is_block_entity = etype.0.starts_with(BLOCK_ENTITY_PREFIX);
+
+            if is_block_entity && config.chunk_scoped_block_entities {
+                if let Some(subscribers) =
+                    chunk_interests.block_subscribers(metadata, config.chunk_size)
+                {
+                    scoped_blocks.insert(id.0.as_str(), subscribers);
+                }
+            }
 
             if !is_block_entity {
                 if let Some(position) = position {
@@ -286,8 +298,44 @@ impl<'a> System<'a> for EntitiesSendingSystem {
 
             if let Some(tracked) = bookkeeping.interests.tracked_mut(client_id) {
                 tracked.retain(|entity_id, last_sent_tick| {
-                    let Some((etype, _, json_str, _)) = new_bookkeeping_records.get(entity_id)
-                    else {
+                    let record = new_bookkeeping_records.get(entity_id);
+                    if config.chunk_scoped_block_entities {
+                        // Block ledgers release by voxel on DELETE. This goes
+                        // only to the departing client and never enters the
+                        // authoritative despawn path above.
+                        if let Some((etype, entity, json, _)) = record
+                            .or_else(|| old_entities.get(entity_id))
+                            .filter(|(etype, ..)| etype.starts_with(BLOCK_ENTITY_PREFIX))
+                        {
+                            if !scoped_blocks
+                                .get(entity_id.as_str())
+                                .is_some_and(|subscribers| subscribers.contains(client_id))
+                            {
+                                // Avoid shipping the block's payload again.
+                                // Metadata-only entities can instead release
+                                // with their last complete snapshot.
+                                let address = match voxels.get(*entity) {
+                                    Some(VoxelComp(Vec3(x, y, z))) => {
+                                        format!(r#"{{"voxel":[{x},{y},{z}]}}"#)
+                                    }
+                                    None => old_entities
+                                        .get(entity_id)
+                                        .map(|(_, _, previous, _)| previous)
+                                        .unwrap_or(json)
+                                        .to_string(),
+                                };
+                                updates.lifecycle.push(EntityProtocol {
+                                    operation: EntityOperation::Delete,
+                                    id: entity_id.clone(),
+                                    r#type: etype.clone(),
+                                    metadata: Some(address),
+                                    motion: None,
+                                });
+                                return false;
+                            }
+                        }
+                    }
+                    let Some((etype, _, json_str, _)) = record else {
                         // Despawned ids were already untracked and notified, so
                         // a missing record means the entity has no streamable
                         // state left; release it on the client as well.
@@ -305,9 +353,7 @@ impl<'a> System<'a> for EntitiesSendingSystem {
                         return false;
                     };
 
-                    // Block entities are chunk-bound: every client keeps them
-                    // for as long as they exist, with change-driven updates.
-                    // Distance zero gives their rare updates flush priority.
+                    // Distance zero gives these rare updates flush priority.
                     if etype.starts_with(BLOCK_ENTITY_PREFIX) {
                         if changed_metadata_ids.contains(entity_id) {
                             replicated_state.stage_metadata(
@@ -461,35 +507,42 @@ impl<'a> System<'a> for EntitiesSendingSystem {
             }
         }
 
-        // Block entities created after a client joined stream to everyone the
-        // moment they first produce metadata.
-        for entity_id in &changed_metadata_ids {
-            let Some((etype, _, json_str, _)) = new_bookkeeping_records.get(entity_id) else {
-                continue;
-            };
-
-            if !etype.starts_with(BLOCK_ENTITY_PREFIX) {
-                continue;
+        let mut announce = |client_id: &String, entity_id: &str, etype: &str, json: &str| {
+            if bookkeeping.interests.is_tracked(client_id, entity_id) {
+                return;
             }
-
-            for client_id in clients.keys() {
-                if bookkeeping.interests.is_tracked(client_id, entity_id) {
-                    continue;
+            client_updates
+                .entry(client_id.clone())
+                .or_default()
+                .lifecycle
+                .push(EntityProtocol {
+                    operation: EntityOperation::Create,
+                    id: entity_id.to_owned(),
+                    r#type: etype.to_owned(),
+                    metadata: Some(json.to_owned()),
+                    motion: None,
+                });
+            bookkeeping.interests.track(client_id, entity_id, tick);
+        };
+        if config.chunk_scoped_block_entities {
+            // A client can enter an unchanged block's chunk at any time.
+            for (entity_id, subscribers) in scoped_blocks {
+                let (etype, _, json, _) = &new_bookkeeping_records[entity_id];
+                for client_id in subscribers {
+                    if clients.contains_key(client_id) {
+                        announce(client_id, entity_id, etype, json);
+                    }
                 }
-
-                client_updates
-                    .entry(client_id.clone())
-                    .or_default()
-                    .lifecycle
-                    .push(EntityProtocol {
-                        operation: EntityOperation::Create,
-                        id: entity_id.clone(),
-                        r#type: etype.clone(),
-                        metadata: Some(json_str.to_string()),
-                        motion: None,
-                    });
-
-                bookkeeping.interests.track(client_id, entity_id, tick);
+            }
+        } else {
+            // Global block entities stream to everyone at first sight.
+            for entity_id in &changed_metadata_ids {
+                let (etype, _, json, _) = &new_bookkeeping_records[entity_id];
+                if etype.starts_with(BLOCK_ENTITY_PREFIX) {
+                    for client_id in clients.keys() {
+                        announce(client_id, entity_id, etype, json);
+                    }
+                }
             }
         }
 
@@ -649,6 +702,7 @@ mod tests {
         world.insert(MessageQueues::new());
         world.insert(ReplicatedStateBuffer::new());
         world.insert(Bookkeeping::new());
+        world.insert(ChunkInterests::new());
         world.insert(Physics::new());
         world.insert(EntityIDs::new());
         world.insert(config);
@@ -735,6 +789,225 @@ mod tests {
             .drain_client(CLIENT_ID, u64::MAX / 2, usize::MAX)
             .map(|flush| flush.entities)
             .unwrap_or_default()
+    }
+
+    mod chunk_scoped_block_entities {
+        use super::*;
+        use crate::{Registry, Vec2};
+
+        const CHUNK: Vec2<i32> = Vec2(-1, 2);
+
+        fn marker(world: &mut World) -> Entity {
+            let address = VoxelComp::new(-1, 5, 32);
+            let mut metadata = MetadataComp::new();
+            metadata.set("voxel", &address);
+            metadata.set_value("json", json!({"value": 1}));
+            world
+                .create_entity()
+                .with(EntityFlag)
+                .with(IDComp::new("marker"))
+                .with(ETypeComp::new("block::marker", true))
+                .with(address)
+                .with(metadata)
+                .build()
+        }
+
+        fn scoped() -> World {
+            let config = WorldConfig::new()
+                .chunk_size(16)
+                .chunk_scoped_block_entities(true)
+                .build();
+            make_world_custom(0, MotionProtocol::LegacyJson, config)
+        }
+
+        fn snapshot(ops: &[EntityProtocol], operation: EntityOperation) -> serde_json::Value {
+            assert_eq!(ops.len(), 1);
+            assert_eq!(ops[0].operation, operation);
+            assert_eq!(ops[0].id, "marker");
+            serde_json::from_str(ops[0].metadata.as_deref().unwrap()).unwrap()
+        }
+
+        #[test]
+        fn default_remains_global() {
+            let mut world = make_world(0);
+            assert!(
+                !world
+                    .read_resource::<WorldConfig>()
+                    .chunk_scoped_block_entities
+            );
+            marker(&mut world);
+            run_tick(&mut world, 1);
+            snapshot(&drain_queued_entity_ops(&world), EntityOperation::Create);
+            run_tick(&mut world, 2);
+            assert!(drain_queued_entity_ops(&world).is_empty());
+            assert!(drain_state(&world).is_empty());
+        }
+
+        #[test]
+        fn enter_update_leave_and_reenter_with_latest_snapshot() {
+            let mut world = scoped();
+            let ent = marker(&mut world);
+            let change = |world: &World, value: usize| {
+                world
+                    .write_storage::<MetadataComp>()
+                    .get_mut(ent)
+                    .unwrap()
+                    .set_value("json", json!({"value": value}));
+            };
+            run_tick(&mut world, 1);
+            assert!(drain_queued_entity_ops(&world).is_empty());
+            world
+                .write_resource::<ChunkInterests>()
+                .add(CLIENT_ID, &CHUNK);
+            run_tick(&mut world, 2);
+            let first = snapshot(&drain_queued_entity_ops(&world), EntityOperation::Create);
+            assert_eq!(first["json"]["value"], 1);
+
+            change(&world, 2);
+            run_tick(&mut world, 3);
+            assert!(drain_queued_entity_ops(&world).is_empty());
+            let update = snapshot(&drain_state(&world), EntityOperation::Update);
+            assert_eq!(update["json"]["value"], 2);
+            change(&world, 3);
+            run_tick(&mut world, 4);
+            assert_eq!(
+                world
+                    .read_resource::<ReplicatedStateBuffer>()
+                    .pending_entities(CLIENT_ID),
+                1
+            );
+            world
+                .write_resource::<ChunkInterests>()
+                .remove(CLIENT_ID, &CHUNK);
+            run_tick(&mut world, 5);
+            let leave = snapshot(&drain_queued_entity_ops(&world), EntityOperation::Delete);
+            assert_eq!(leave["voxel"], json!([-1, 5, 32]));
+            assert!(leave.get("json").is_none());
+            assert!(
+                drain_state(&world).is_empty(),
+                "a stale update would resurrect the view"
+            );
+            assert!(world.entities().is_alive(ent));
+            assert!(world.read_resource::<Bookkeeping>().entities["marker"].3);
+
+            change(&world, 4);
+            run_tick(&mut world, 6);
+            assert!(drain_queued_entity_ops(&world).is_empty());
+            assert!(drain_state(&world).is_empty());
+            world
+                .write_resource::<ChunkInterests>()
+                .add(CLIENT_ID, &CHUNK);
+            run_tick(&mut world, 7);
+            let latest = snapshot(&drain_queued_entity_ops(&world), EntityOperation::Create);
+            assert_eq!(latest["json"]["value"], 4);
+            world.delete_entity(ent).unwrap();
+            world.maintain();
+            run_tick(&mut world, 8);
+            snapshot(&drain_queued_entity_ops(&world), EntityOperation::Delete);
+            assert!(!world
+                .read_resource::<Bookkeeping>()
+                .entities
+                .contains_key("marker"));
+        }
+
+        #[test]
+        fn one_subscriber_leaving_does_not_remove_anothers_view() {
+            let mut world = scoped();
+            let mut other = world.read_resource::<Clients>()[CLIENT_ID].clone();
+            other.id = "other".to_owned();
+            world
+                .write_resource::<Clients>()
+                .insert(other.id.clone(), other);
+            for id in [CLIENT_ID, "other"] {
+                world.write_resource::<ChunkInterests>().add(id, &CHUNK);
+            }
+            let ent = marker(&mut world);
+            run_tick(&mut world, 1);
+            assert_eq!(drain_queued_entity_ops(&world).len(), 2);
+            world
+                .write_resource::<ChunkInterests>()
+                .remove("other", &CHUNK);
+            world
+                .write_storage::<MetadataComp>()
+                .get_mut(ent)
+                .unwrap()
+                .set_value("json", json!({"value": 8}));
+            run_tick(&mut world, 2);
+            let mut messages = world.write_resource::<MessageQueues>().drain_prioritized();
+            assert_eq!(messages.len(), 1);
+            let (message, filter) = messages.pop().unwrap();
+            assert!(matches!(filter, ClientFilter::Direct(id) if id == "other"));
+            assert_eq!(
+                message.entities[0].operation,
+                EntityOperation::Delete as i32
+            );
+            let update = snapshot(&drain_state(&world), EntityOperation::Update);
+            assert_eq!(update["json"]["value"], 8);
+            assert_eq!(
+                world
+                    .read_resource::<ReplicatedStateBuffer>()
+                    .pending_entities("other"),
+                0
+            );
+        }
+
+        #[test]
+        fn unavailable_voxel_waits_and_releases_with_the_previous_address() {
+            let mut world = scoped();
+            world
+                .write_resource::<ChunkInterests>()
+                .add_many(CLIENT_ID, &[CHUNK, Vec2(0, 0)]);
+            let ent = marker(&mut world);
+            world.write_storage::<VoxelComp>().remove(ent);
+            let address = world
+                .write_storage::<MetadataComp>()
+                .get_mut(ent)
+                .unwrap()
+                .map
+                .remove("voxel")
+                .unwrap();
+            run_tick(&mut world, 1);
+            assert!(drain_queued_entity_ops(&world).is_empty());
+            world
+                .write_storage::<MetadataComp>()
+                .get_mut(ent)
+                .unwrap()
+                .set_value("voxel", address.clone());
+            run_tick(&mut world, 2);
+            snapshot(&drain_queued_entity_ops(&world), EntityOperation::Create);
+            world
+                .write_storage::<MetadataComp>()
+                .get_mut(ent)
+                .unwrap()
+                .set_value("voxel", json!([0, 0]));
+            run_tick(&mut world, 3);
+            let leave = snapshot(&drain_queued_entity_ops(&world), EntityOperation::Delete);
+            assert_eq!(leave["voxel"], address);
+        }
+
+        #[test]
+        fn init_replays_held_chunks_and_transports_keep_the_whole_world() {
+            for enabled in [true, false] {
+                let config = WorldConfig::new()
+                    .chunk_size(16)
+                    .chunk_scoped_block_entities(enabled)
+                    .build();
+                let mut world = crate::World::new("test", &config);
+                world.ecs_mut().insert(Registry::new());
+                marker(world.ecs_mut());
+                let init_ids = |world: &crate::World, transport| {
+                    let (init, ids) = world.generate_init_message(
+                        CLIENT_ID, None, None, None, None, None, transport, None,
+                    );
+                    assert_eq!(init.entities.len(), ids.len());
+                    ids
+                };
+                assert_eq!(init_ids(&world, false).is_empty(), enabled);
+                assert_eq!(init_ids(&world, true), ["marker"]);
+                world.chunk_interest_mut().add(CLIENT_ID, &CHUNK);
+                assert_eq!(init_ids(&world, false), ["marker"]);
+            }
+        }
     }
 
     fn move_entity(world: &mut World, entity_id: &str, position: [f32; 3]) {

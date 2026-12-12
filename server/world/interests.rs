@@ -2,7 +2,7 @@ use std::cmp::Ordering;
 
 use hashbrown::{HashMap, HashSet};
 
-use crate::Vec2;
+use crate::{ChunkUtils, MetadataComp, Vec2};
 
 #[derive(Debug, Default)]
 pub struct ChunkInterests {
@@ -26,6 +26,26 @@ impl ChunkInterests {
 
     pub fn get_interests(&self, coords: &Vec2<i32>) -> Option<&HashSet<String>> {
         self.map.get(coords)
+    }
+
+    /// Use the address the client actually indexes. Some entities have no
+    /// voxel metadata on their first tick. Never publish them at the origin
+    /// or fan them out globally while their address is unknown.
+    pub(crate) fn block_subscribers(
+        &self,
+        metadata: &MetadataComp,
+        chunk_size: usize,
+    ) -> Option<&HashSet<String>> {
+        let [x, y, z] = metadata.map.get("voxel")?.as_array()?.as_slice() else {
+            return None;
+        };
+        let chunk = ChunkUtils::map_voxel_to_chunk(
+            x.as_i64()?.try_into().ok()?,
+            y.as_i64()?.try_into().ok()?,
+            z.as_i64()?.try_into().ok()?,
+            chunk_size,
+        );
+        self.get_interests(&chunk)
     }
 
     pub fn set_weight(&mut self, coords: &Vec2<i32>, weight: f32) {
