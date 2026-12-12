@@ -15,6 +15,7 @@ sources:
   - packages/core/src/core/world/water-depth.ts
   - packages/core/src/core/world/render-effects.ts
   - packages/core/src/core/world/far-terrain.ts
+  - packages/core/src/core/world/far-terrain-materials.ts
   - packages/core/src/core/world/far-terrain-mesh.ts
   - packages/core/src/core/world/far-terrain-tiles.ts
   - packages/core/src/core/world/shading/far-terrain.ts
@@ -313,11 +314,16 @@ may need to grow. See `examples/client/src/main.ts`.
 Use `farTerrainWallMaps` on `new World` if a material's deep wall should
 carry an image at constant world scale across far terrain levels. Supply
 `{ span: 24, maps: { 2: pixels } }` to repeat every 24 blocks on material
-class 2. `pixels` is a 16 × 16 RGBA8 Uint8Array, bottom row first. Alpha
+class 2. By default `pixels` is a 16 × 16 RGBA8 Uint8Array, bottom row first. Alpha
 is a self-lighting mask. Avoid tiny isolated highlights. Use contiguous
 bands and let the texture array handle mipmaps. For a longer vertical
 repeat, set `panels: 2` and concatenate two panels per class, top panel
 first. Count one array layer per panel and include all the block faces
-when checking the 256-layer limit. Omit this option for plain
+when checking the 256-layer limit.
+
+For two texels per block, use `{ span: 16, texelsPerSide: 32, panels: 2, maps: { 2: pair } }`.
+Supply 4,096 bytes per panel (8,192 bytes in `pair`). Each mapped class uses
+the same resolution. This quadruples the shared array's base storage and
+keeps one sample per wall fragment. Omit `farTerrainWallMaps` for plain
 block faces. See the mineral vein example in `examples/client/src/main.ts`
 and the glass and light page for the server descriptor prerequisite.

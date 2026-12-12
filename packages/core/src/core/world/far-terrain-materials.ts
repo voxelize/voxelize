@@ -13,7 +13,7 @@ import type {
   FarWallMaps,
 } from "./far-terrain-tiles";
 
-/** Texels per side of every layer: one block face of pixel art. */
+/** Texels per side of a regular block face, also the default panel size. */
 export const FAR_LAYER_SIZE = 16;
 
 /** Texels of the class table per class row (see FarMaterialTable). */
@@ -44,9 +44,15 @@ export function farWallSpan(art?: FarWallMaps): number {
   if (!Number.isInteger(panels) || panels < 1 || panels > 256) {
     throw new RangeError("farTerrainWallMaps panels must be an integer from 1 to 256");
   }
+  const side = art.texelsPerSide ?? FAR_LAYER_SIZE;
+  if (side !== 16 && side !== 32) {
+    throw new RangeError(
+      `farTerrainWallMaps texelsPerSide ${side} must be 16 or 32`,
+    );
+  }
+  const bytes = side ** 2 * 4 * panels;
   const entries = Object.entries(art.maps);
   for (const [cls, pixels] of entries) {
-    const bytes = FAR_LAYER_SIZE ** 2 * 4 * panels;
     if (!/^(0|[1-9][0-9]*)$/.test(cls) || Number(cls) > 255) {
       throw new RangeError(
         `farTerrainWallMaps class ${cls} must be an integer from 0 to 255`,
@@ -82,8 +88,9 @@ export type FarMaterialTable = {
   treeClass: number;
   /** RGBA float texels, `FAR_MATERIAL_TEXELS` per class. */
   table: Float32Array;
-  /** `FAR_LAYER_SIZE`² RGBA8 sRGB texels per layer, bottom row first. */
+  /** `layerSize`² RGBA8 sRGB texels per layer, bottom row first. */
   layers: Uint8Array;
+  layerSize: 16 | 32;
   layerCount: number;
 };
 
@@ -209,6 +216,23 @@ export function farLayerTexels(
   }
 }
 
+// When panels need a 32² array, preserve each regular face's original
+// 16² grid. Replicate each RGBA word into a 2×2 square so the first mip
+// recovers the original face. Work backwards to expand in place.
+function doubleFace(texels: Uint32Array, start: number) {
+  const stride = FAR_LAYER_SIZE * 2;
+  for (let y = FAR_LAYER_SIZE - 1; y >= 0; y--) {
+    for (let x = FAR_LAYER_SIZE - 1; x >= 0; x--) {
+      const rgba = texels[start + y * FAR_LAYER_SIZE + x];
+      const at = start + 2 * (y * stride + x);
+      texels[at] = rgba;
+      texels[at + 1] = rgba;
+      texels[at + stride] = rgba;
+      texels[at + stride + 1] = rgba;
+    }
+  }
+}
+
 /**
  * The table and layers for `materials` and the tree species, with `look`
  * resolving each face farMaterialFaces names. A material's covers are flat
@@ -233,16 +257,14 @@ export function buildFarMaterialTable(
   }
   let next = faces.length;
   const layerOf = new Map<string, number>();
-  const layers = new Uint8Array(
-    layerCount * FAR_LAYER_SIZE * FAR_LAYER_SIZE * 4,
-  );
+  const layerSize = extra && art?.texelsPerSide === 32 ? 32 : FAR_LAYER_SIZE;
+  const area = layerSize ** 2;
+  const layers = new Uint8Array(layerCount * area * 4);
+  const texels = layerSize === 32 ? new Uint32Array(layers.buffer) : null;
   faces.forEach(([block, side, stage], index) => {
     layerOf.set(farFaceKey(block, side, stage), index);
-    farLayerTexels(
-      look(block, side, stage),
-      layers,
-      index * FAR_LAYER_SIZE * FAR_LAYER_SIZE * 4,
-    );
+    farLayerTexels(look(block, side, stage), layers, index * area * 4);
+    if (texels) doubleFace(texels, index * area);
   });
   const code = (block: number, side: FarFaceSide, stage = 0) => {
     const layer = layerOf.get(farFaceKey(block, side, stage)) ?? 0;
@@ -276,7 +298,7 @@ export function buildFarMaterialTable(
     table[at + 11] = code(deep, "side");
     const wall = art?.maps[cls];
     if (wall) {
-      layers.set(wall, next * FAR_LAYER_SIZE ** 2 * 4);
+      layers.set(wall, next * area * 4);
       table[at + 10] = next + FAR_WALL_LAYER;
       next += panels;
     }
@@ -296,6 +318,7 @@ export function buildFarMaterialTable(
     treeClass,
     table,
     layers,
+    layerSize,
     layerCount,
   };
 }

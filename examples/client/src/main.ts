@@ -65,19 +65,19 @@ const isFixtureShadowsOn =
   new URLSearchParams(window.location.search).get("fixtureshadows") === "1";
 
 // For a server that streams a far-terrain materials descriptor. A deep
-// wall of class 2 alternates two different seams over 48 blocks.
+// wall of class 2 alternates two seams over 32 blocks at two texels per block.
 // This option is inert when the server sends no far terrain.
-const veinWall = new Uint8Array(2 * 16 * 16 * 4);
-for (let y = 0; y < 16; y++) {
-  for (let x = 0; x < 16; x++) {
-    const vein = y === 5 + (x >> 3) && x > 2 && x < 13;
+const veinWall = new Uint8Array(2 * 32 * 32 * 4);
+for (let y = 0; y < 32; y++) {
+  for (let x = 0; x < 32; x++) {
+    const vein = y === 10 + (x >> 3) && x > 4 && x < 26;
     veinWall.set(
       vein ? [84, 229, 193, 180] : [61, 68, 81, 0],
-      4 * (16 * y + x),
+      4 * (32 * y + x),
     );
     veinWall.set(
-      y === 12 - (x >> 2) ? [163, 135, 88, 64] : [61, 68, 81, 0],
-      4 * (256 + 16 * y + x),
+      y === 24 - (x >> 2) ? [163, 135, 88, 64] : [61, 68, 81, 0],
+      4 * (1024 + 32 * y + x),
     );
   }
 }
@@ -112,7 +112,12 @@ const world = new VOXELIZE.World({
     maxContinuousSpeed: 48,
     edgeWaitMs: 750,
   },
-  farTerrainWallMaps: { span: 24, panels: 2, maps: { 2: veinWall } },
+  farTerrainWallMaps: {
+    span: 16,
+    texelsPerSide: 32,
+    panels: 2,
+    maps: { 2: veinWall },
+  },
   textureUnitDimension: 8,
   renderEffects: {
     ...VOXELIZE.WORLD_QUALITY_PRESETS[graphicsQuality],

@@ -76,6 +76,9 @@ const landMeshes = (far: FarTerrain) =>
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
+const uniformsOf = (far: FarTerrain) =>
+  (far as unknown as { uniforms: FarTerrainUniforms }).uniforms;
+
 const must = <T>(value: T | null | undefined): T => {
   if (value === null || value === undefined)
     throw new Error("expected a value");
@@ -119,6 +122,26 @@ describe("a far face's tint", () => {
 describe("FarTerrain materials", () => {
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it("uploads one mipmapped array for three block faces and two dense panels", async () => {
+    const far = new FarTerrain(shared(), {
+      distance: 256,
+      buildMesh: syncBuild,
+      faceLook: () => grass,
+      wallMaps: {
+        texelsPerSide: 32,
+        panels: 2,
+        maps: { 0: new Uint8Array(8192) },
+      },
+    });
+    far.configure(descriptor);
+    await far.warmLooks();
+    expect(uniformsOf(far).layers.value).toMatchObject({
+      image: { width: 32, height: 32, depth: 5 },
+      generateMipmaps: true,
+    });
+    far.dispose();
   });
 
   it("builds no tile until every face its materials name is readable", async () => {
@@ -825,9 +848,6 @@ describe("FarTerrain floating land", () => {
 });
 
 describe("FarTerrain water", () => {
-  const uniformsOf = (far: FarTerrain) =>
-    (far as unknown as { uniforms: FarTerrainUniforms }).uniforms;
-
   it("retains low land, fog reach and shadow heights without a sea", async () => {
     const inputs: FarMeshInput[] = [];
     let hasHeight = false;

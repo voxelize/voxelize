@@ -537,7 +537,7 @@ const world = new World({
 });
 ```
 
-The image runs bottom row first, 16 × 16 sRGB texels. Its fourth byte
+The image runs bottom row first, 16 × 16 sRGB texels by default. Its fourth byte
 controls self-lighting. At 0 the surface takes ambient light and shadows,
 at 255 it keeps its own colour under any lighting. Fog still applies.
 The mask does not cast light. The square repeats every `span` world
@@ -553,6 +553,17 @@ mapped class uses the same panel count. Leave room in the array for
 the original block faces plus one layer per panel per class, up to 256
 layers in total. Each fragment samples just one layer. Omitting `panels`
 keeps the original single image per class.
+
+Choose `texelsPerSide: 32` for finer strokes within the same span.
+With `{ span: 16, texelsPerSide: 32, panels: 2, maps: { 2: pair } }`
+the wall carries two texels per block and repeats every 32 blocks
+vertically. Supply 4,096 RGBA bytes per panel (8,192 bytes in `pair`).
+This setting applies to all mapped classes. When a descriptor uses a
+mapped class, the whole material array grows from 16 × 16 to 32 × 32
+per layer, four times the base storage. Ordinary block faces keep
+their original grid with one 2 × 2 square per texel. The shader samples
+the same array once per wall fragment and builds its gradients from
+world coordinates across panel and tile boundaries.
 
 Omit the option to compile the original shader. Maps only affect material
 descriptors and have no effect in a palette-only world. A class with no

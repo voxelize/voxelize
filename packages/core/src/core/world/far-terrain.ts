@@ -1508,8 +1508,8 @@ export class FarTerrain extends Group {
     this.layersTexture.dispose();
     const layers = new DataArrayTexture(
       table.layers,
-      FAR_LAYER_SIZE,
-      FAR_LAYER_SIZE,
+      table.layerSize,
+      table.layerSize,
       table.layerCount,
     );
     layers.format = RGBAFormat;
