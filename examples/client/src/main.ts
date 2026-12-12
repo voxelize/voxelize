@@ -85,6 +85,8 @@ const world = new VOXELIZE.World({
   gpuWindowedFluids: true,
   // Let a small camera sway reuse the main view's terrain draw list.
   gpuTerrainCullPadding: 0.125,
+  // Prepare fixed image sequences while the atlas loads.
+  blockAnimationCacheBytes: 1024 * 1024,
   farTerrainDistance: 384,
   farTerrainWallMaps: { span: 24, maps: { 2: veinWall } },
   textureUnitDimension: 8,

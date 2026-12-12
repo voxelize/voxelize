@@ -12,7 +12,7 @@ import type { Texture } from "three/webgpu";
  * and the next bind uploads it whole.
  */
 
-type GpuTextureLike = object;
+type GpuTextureLike = { format?: string };
 
 type GpuQueue = {
   writeTexture(
@@ -74,6 +74,33 @@ export function writeTextureRows(
       rowsPerImage: rowCount,
     },
     { width, height: rowCount },
+  );
+  return true;
+}
+
+/** A tile of straight-alpha RGBA8, already in GPU row order. The canvas
+ * mirror handles other formats and renderers via the next full upload. */
+export function writeTextureTile(
+  renderer: unknown,
+  texture: Texture,
+  data: Uint8Array,
+  x: number,
+  y: number,
+  size: number,
+): boolean {
+  const resident = residentTexture(renderer, texture);
+  if (!resident) return false;
+  const { gpuTexture, queue } = resident;
+  if (
+    gpuTexture.format !== "rgba8unorm" &&
+    gpuTexture.format !== "rgba8unorm-srgb"
+  )
+    return false;
+  queue.writeTexture(
+    { texture: gpuTexture, origin: { x, y } },
+    data as BufferSource,
+    { offset: 0, bytesPerRow: size * 4 },
+    { width: size, height: size },
   );
   return true;
 }

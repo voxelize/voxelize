@@ -13,6 +13,7 @@ import {
 import {
   regenerateMipmaps,
   writeTextureImage,
+  writeTextureTile,
 } from "../../utils/gpu-texture-writes";
 
 import { ThreeUtils } from "../../utils";
@@ -31,8 +32,15 @@ import {
 } from "./see-through-texels";
 import { UV } from "./uv";
 
+type BakedFrame = {
+  /** Top row first for the atlas canvas, bottom row first for the GPU. */
+  canvas: ImageData;
+  gpu: Uint8Array;
+};
+
 type AtlasAnimationPatch = {
   scratch: HTMLCanvasElement;
+  baked?: BakedFrame;
   x: number;
   y: number;
   size: number;
@@ -125,7 +133,13 @@ export class AtlasTexture extends CanvasTexture {
     durationsMs: number[];
     /** The frame last drawn, as index * (fades + 1) + step; -1 for none. */
     drawnFrame: number;
+    frames?: (BakedFrame | undefined)[];
   }[] = [];
+
+  // An image can appear on several faces at once. All the slots in one
+  // atlas have identical dimensions and padding.
+  private readonly bakedImages = new WeakMap<HTMLImageElement, BakedFrame>();
+  private bakedBytes = 0;
 
   /**
    * Seconds the animated faces read their frame from. The world points it
@@ -545,6 +559,7 @@ export class AtlasTexture extends CanvasTexture {
     range: UV,
     keyframes: [number, Color | HTMLImageElement][],
     fadeFrames = 0,
+    cacheBytes = 0,
   ) {
     const animation = new FaceAnimation(range, keyframes, fadeFrames);
 
@@ -555,16 +570,66 @@ export class AtlasTexture extends CanvasTexture {
     // scratch canvas instead, mirrored onto the atlas canvas (so full
     // uploads stay coherent), and queued as a small sub-rectangle GPU patch
     // that the world flushes before rendering.
+    const bake =
+      Number.isFinite(cacheBytes) &&
+      cacheBytes > 0 &&
+      this.countPerSide > 1 &&
+      fadeFrames === 0 &&
+      this.flipY &&
+      !this.premultiplyAlpha;
+    const patch = this.makeAnimationPatch(animation, bake);
     const entry = {
       animation,
       timer: null as null,
-      patch: this.makeAnimationPatch(animation),
+      patch,
+      frames: bake
+        ? keyframes.map(([, source]) =>
+            this.bakeFrame(patch, source, cacheBytes),
+          )
+        : undefined,
       durationsMs: animation.keyframes.map(([duration]) => duration),
       drawnFrame: -1,
     };
     this.animations.push(entry);
     this.forgetTexelClasses(range);
     this.tickAnimation(entry, this.animationClock());
+  }
+
+  /** Bake only immutable, decoded frames at registration. The scratch
+   * surface is a single cell. Never read back the full atlas. */
+  private bakeFrame(
+    patch: AtlasAnimationPatch,
+    source: Color | HTMLImageElement,
+    budget: number,
+  ): BakedFrame | undefined {
+    if ("isColor" in source || !source.complete || !source.naturalWidth) return;
+    const found = this.bakedImages.get(source);
+    if (found) return found;
+    const { size, scratch } = patch;
+    const stride = 4 * size;
+    const bytes = size * stride;
+    if (this.bakedBytes + bytes * 2 > budget) return;
+    this.drawAnimationKeyframe(patch, source, true, 1);
+    let canvas: ImageData;
+    try {
+      canvas = scratch.getContext("2d").getImageData(0, 0, size, size);
+    } catch (error) {
+      if (!(error instanceof DOMException && error.name === "SecurityError"))
+        throw error;
+      // A cross-origin image can be drawn but not read. Reset the
+      // scratch surface so a later readable frame can still be baked.
+      scratch.width = size;
+      scratch.getContext("2d").imageSmoothingEnabled = false;
+      return;
+    }
+    const gpu = new Uint8Array(bytes);
+    for (let i = 0; i < bytes; i += stride) {
+      gpu.set(canvas.data.subarray(i, i + stride), bytes - stride - i);
+    }
+    const frame = { canvas, gpu };
+    this.bakedBytes += 2 * bytes;
+    this.bakedImages.set(source, frame);
+    return frame;
   }
 
   /**
@@ -593,6 +658,14 @@ export class AtlasTexture extends CanvasTexture {
     entry.drawnFrame = drawn;
 
     const current = animation.keyframes[frame.index][1];
+    patch.baked =
+      this.flipY && !this.premultiplyAlpha
+        ? entry.frames?.[frame.index]
+        : undefined;
+    if (patch.baked) {
+      this.commitAnimationPatch(animation, patch);
+      return;
+    }
     if (frame.fadeStep === 0) {
       this.drawAnimationKeyframe(patch, current, this.countPerSide !== 1, 1);
     } else {
@@ -608,7 +681,10 @@ export class AtlasTexture extends CanvasTexture {
     this.commitAnimationPatch(animation, patch);
   }
 
-  private makeAnimationPatch(animation: FaceAnimation): AtlasAnimationPatch {
+  private makeAnimationPatch(
+    animation: FaceAnimation,
+    bake: boolean,
+  ): AtlasAnimationPatch {
     const { startU, endV } = animation.range;
     const canvasWidth = this.canvas.width;
     const canvasHeight = this.canvas.height;
@@ -621,7 +697,9 @@ export class AtlasTexture extends CanvasTexture {
     const scratch = document.createElement("canvas");
     scratch.width = size;
     scratch.height = size;
-    scratch.getContext("2d").imageSmoothingEnabled = false;
+    scratch.getContext("2d", {
+      willReadFrequently: bake,
+    }).imageSmoothingEnabled = false;
 
     return {
       scratch,
@@ -670,8 +748,12 @@ export class AtlasTexture extends CanvasTexture {
     // Keep the CPU-side atlas canvas coherent so any later full upload
     // (context loss, needsUpdate from static texture edits) stays correct.
     const context = this.canvas.getContext("2d");
-    context.clearRect(patch.x, patch.y, patch.size, patch.size);
-    context.drawImage(patch.scratch, patch.x, patch.y);
+    if (patch.baked) {
+      context.putImageData(patch.baked.canvas, patch.x, patch.y);
+    } else {
+      context.clearRect(patch.x, patch.y, patch.size, patch.size);
+      context.drawImage(patch.scratch, patch.x, patch.y);
+    }
 
     // An animated slot is painted by its keyframes, never by
     // drawImageToRange; the census must count it as dressed all the same.
@@ -689,15 +771,24 @@ export class AtlasTexture extends CanvasTexture {
     if (this.pendingAnimationPatches.size === 0) return;
 
     for (const patch of this.pendingAnimationPatches.values()) {
-      const isWritten = writeTextureImage(
-        renderer,
-        this,
-        patch.scratch,
-        patch.dstPosition.x,
-        patch.dstPosition.y,
-        patch.size,
-        patch.size,
-      );
+      const isWritten = patch.baked
+        ? writeTextureTile(
+            renderer,
+            this,
+            patch.baked.gpu,
+            patch.dstPosition.x,
+            patch.dstPosition.y,
+            patch.size,
+          )
+        : writeTextureImage(
+            renderer,
+            this,
+            patch.scratch,
+            patch.dstPosition.x,
+            patch.dstPosition.y,
+            patch.size,
+            patch.size,
+          );
       if (!isWritten) {
         // Not GPU-resident yet (or the WebGL 2 fallback): the atlas canvas
         // already mirrors every patch, so a full upload covers them.

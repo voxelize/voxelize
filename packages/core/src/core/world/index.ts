@@ -2771,6 +2771,10 @@ export class World<T = any> extends Scene implements NetIntercept {
     super();
 
     const padding = options.gpuTerrainCullPadding ?? 0;
+    const bytes = options.blockAnimationCacheBytes ?? 0;
+    if (!Number.isSafeInteger(bytes) || bytes < 0) {
+      throw new RangeError("blockAnimationCacheBytes must be a nonnegative integer.");
+    }
     if (!Number.isFinite(padding) || padding < 0) {
       throw new RangeError(
         `gpuTerrainCullPadding must be a finite, nonnegative distance in blocks, got ${padding}.`,
@@ -4422,7 +4426,12 @@ export class World<T = any> extends Scene implements NetIntercept {
       // so every client shows the same frame at the same moment.
       const atlas = mat.map as AtlasTexture;
       atlas.animationClock = () => this.shaderClock.seconds;
-      atlas.registerAnimation(face.range, realKeyframes, fadeFrames);
+      atlas.registerAnimation(
+        face.range,
+        realKeyframes,
+        fadeFrames,
+        this.options.blockAnimationCacheBytes,
+      );
       this.animatedAtlasTextures.add(atlas);
     });
 

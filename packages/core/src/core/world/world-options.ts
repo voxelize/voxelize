@@ -338,6 +338,17 @@ export type WorldClientOptions = {
   blockTextureFiltering: "nearest" | "mip-aniso";
 
   /**
+   * Pixel storage per shared atlas for decoded, immutable image keyframes
+   * passed to `applyBlockFrames`. Defaults to 0 (compose on demand). Set
+   * a byte budget to prepare padded frames once during registration and
+   * reuse them until the atlas is released. Leave off for mutable images.
+   * Uncached frames, crossfades and single-cell textures still play live.
+   * @example
+   * const world = new World({ blockAnimationCacheBytes: 1024 * 1024 });
+   */
+  blockAnimationCacheBytes?: number;
+
+  /**
    * The default dimension to a single unit of a block face texture. If any texture loaded is greater, it will be downscaled to this resolution.
    * Defaults to `8` pixels.
    */
