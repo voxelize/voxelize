@@ -149,6 +149,55 @@ const cellSlotIndices = (
 ) => cellSlots(grid, cellX, cellY, cellZ).map((slot) => slot.index);
 
 describe("compact light storage", () => {
+  it("refreshes only entering offers and independent slot fades between packs", () => {
+    const registry = new LightSourceRegistry(48);
+    const lamp = (x: number, z: number, intensity = 1) =>
+      registry.add(pointLight({ isStatic: true, range: 2, intensity }), x, 4, z);
+    // One steady lamp per cell. A stronger one holds the sole slot at -4.
+    for (let z = -20; z <= 20; z += 8)
+      for (let x = -20; x <= 20; x += 8) lamp(x, z);
+    const stronger = lamp(-4, 4, 5);
+    const make = (compactGrid: boolean) =>
+      new LightClusterGrid(registry, {
+        ...defaultLocalLightsOptions,
+        compactGrid,
+        gridDims: [8, 6, 8],
+        maxLightsPerCell: 1,
+        slotFadeMs: 320,
+      });
+    const reference = make(false);
+    const compact = make(true);
+    const writes = vi.spyOn(
+      compact as unknown as { writeCellOverflow(cell: number): void },
+      "writeCellOverflow",
+    );
+    const tick = (now: number) => {
+      writes.mockClear();
+      for (const grid of [reference, compact])
+        grid.update(0, 4, 0, makeStats(), now);
+      for (const table of ["gridData", "overflowData"] as const) {
+        const original = reference[table];
+        expect(compact[table].every((v, j) => v === original[j])).toBe(true);
+      }
+      return writes.mock.calls.length;
+    };
+    tick(0);
+    tick(400);
+    // The new lamp at +4 fades in entirely in overflow. At -4 an already
+    // selected lamp wins a slot and its overflow share fades out instead.
+    lamp(4, 4, 0.25);
+    registry.remove(stronger);
+    expect(tick(416)).toBe(36);
+    expect(tick(432)).toBe(2);
+    expect(tick(576)).toBe(2);
+    expect(tick(728)).toBe(2);
+    expect(tick(736)).toBe(1);
+    expect(tick(752)).toBe(0);
+    writes.mockRestore();
+    reference.dispose();
+    compact.dispose();
+  });
+
   it("ranks each fading cell's overflow only once per update", () => {
     const registry = new LightSourceRegistry(160);
     const handles = Array.from({ length: 120 }, (_, i) =>

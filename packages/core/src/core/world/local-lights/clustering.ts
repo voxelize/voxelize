@@ -325,8 +325,10 @@ export class LightClusterGrid {
   /** sampleFlicker's [scale, dx, dy, dz], reused per sample. */
   private readonly flickerScratch = new Float32Array(4);
   private nowMs = 0;
-  /** Cells the last pass offered lights to (`touchedCells[0..n)`). */
-  private lastTouchedCount = 0;
+  /** Cells whose overflow must follow entry fades (`touchedCells[0..n)`). */
+  private entryRefreshCount = 0;
+  /** Compact grids track which cells received an offer from an entering light. */
+  private readonly entryOfferStamps?: Uint32Array;
   /** Packed row per registry slot for the current pass; -1 unpacked. */
   private readonly rowOf: Int16Array;
   /** Where each light stood when last packed, to tell motion from rivalry. */
@@ -508,6 +510,7 @@ export class LightClusterGrid {
         this.overflowData,
         OVERFLOW_SLOTS_PER_CELL,
       );
+      this.entryOfferStamps = new Uint32Array(this.cellCount);
       // Both formats bind as texture_2d<u32>. Keep the unsigned texture
       // type for the shader. Three's WebGPU backend takes the *storage*
       // format verbatim, though its TS declaration lists only GL names.
@@ -719,6 +722,7 @@ export class LightClusterGrid {
         this.cellStamps.fill(0);
         this.cellVisits.fill(0);
         this.entryStamps.fill(0);
+        this.entryOfferStamps?.fill(0);
         this.passStamp = 1;
       }
 
@@ -1388,6 +1392,7 @@ export class LightClusterGrid {
     const stamp = this.passStamp;
     const slotCap = this.slotCap();
     const cellStamps = this.cellStamps;
+    const entryOfferStamps = this.entryOfferStamps;
     const desiredCounts = this.desiredCounts;
     const reservedLights = this.reservedLights;
     const reservedImportances = this.reservedImportances;
@@ -1453,6 +1458,7 @@ export class LightClusterGrid {
       const isReachTested = !isCapsule;
       const isMasked = (registry.flags[i] & LIGHT_FLAG_MASKED) !== 0;
       const isDynamic = (registry.flags[i] & LIGHT_FLAG_STATIC) === 0;
+      const entering = this.isEntering[i] ? entryOfferStamps : undefined;
       const rangeSq = range * range;
 
       for (let cz = cellMinZ; cz <= cellMaxZ; cz++) {
@@ -1481,6 +1487,7 @@ export class LightClusterGrid {
             const importance =
               energy * localLightFalloff(windowDist, range, d2);
             this.recordOffer(cell, i, importance);
+            if (entering) entering[cell] = stamp;
             overflowed += this.offerToCell(cell, i, importance, slotCap);
             if (isDynamic) {
               const held = reservedLights[cell];
@@ -1500,17 +1507,22 @@ export class LightClusterGrid {
     }
 
     if (slotCap > 0) overflowed -= this.reserveDynamicSlots(touchedCount);
-    this.lastTouchedCount = touchedCount;
 
     // 2. Reconcile every cell touched this pass or holding slots from the
     // last one against its desired membership.
     const cellVisits = this.cellVisits;
     let visitedCount = 0;
+    let refreshCount = 0;
     for (let t = 0; t < touchedCount; t++) {
       const cell = this.touchedCells[t];
       cellVisits[cell] = stamp;
       this.visitedCells[visitedCount++] = cell;
+      // Every cell still gets its full pack. Keep only those that need
+      // entry updates between packs, including offers that won no slot.
+      if (entryOfferStamps?.[cell] === stamp)
+        this.touchedCells[refreshCount++] = cell;
     }
+    this.entryRefreshCount = entryOfferStamps ? refreshCount : touchedCount;
     for (let o = 0; o < this.occupiedCount; o++) {
       const cell = this.occupiedCells[o];
       if (cellVisits[cell] === stamp) continue;
@@ -1886,14 +1898,13 @@ export class LightClusterGrid {
       }
       this.cellSlotCounts[cell] = kept;
       this.writeCellSlots(cell);
-      // On a frame without a pack, stepEntries below will refresh the
-      // overflow for every cell offered a light. A cell losing the last
-      // of its old lights can still be active outside that set.
+      // On a frame without a pack, stepEntries refreshes overflow for
+      // cells offered an entering light. Other slots can fade separately.
       if (
-        !this.gridChanges ||
+        !this.entryOfferStamps ||
         hasUploaded ||
         !this.enteringCount ||
-        this.cellStamps[cell] !== this.passStamp
+        this.entryOfferStamps[cell] !== this.passStamp
       ) {
         this.writeCellOverflow(cell);
       }
@@ -1953,12 +1964,12 @@ export class LightClusterGrid {
 
   /**
    * While lights are still fading into the selection, their share of each
-   * cell's overflow grows every frame: rebuild the overflow of the cells the
-   * last pass offered lights to, then retire the lights whose fade is done.
+   * cell's overflow grows every frame. Refresh those cells before retiring
+   * lights so the final frame still writes their full weight.
    */
   private stepEntries(hasPacked: boolean) {
     if (!hasPacked) {
-      for (let t = 0; t < this.lastTouchedCount; t++) {
+      for (let t = 0; t < this.entryRefreshCount; t++) {
         this.writeCellOverflow(this.touchedCells[t]);
       }
       if (this.isOverflowDirty) {
