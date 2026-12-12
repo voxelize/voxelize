@@ -14,6 +14,7 @@ import {
 import {
   buildFarLandMesh,
   buildFarSkyMesh,
+  FAR_QUAD_VERTICES,
   FarMeshInput,
 } from "./far-terrain-mesh";
 import { FarFaceLook, FarTerrainDescriptor } from "./far-terrain-tiles";
@@ -796,6 +797,30 @@ describe("FarTerrain coverage", () => {
     far.update(away, world);
     expect(far.stats.tilesResident).toBe(0);
     vi.restoreAllMocks();
+  });
+});
+
+describe("FarTerrain floating land", () => {
+  it("submits one pair of horizontal quads per row only when requested", async () => {
+    for (const merge of [false, true]) {
+      const far = new FarTerrain(shared(), {
+        distance: 256,
+        buildMesh: syncBuild,
+        faceLook: () => grass,
+        ...(merge ? { mergeSkyFaces: true } : {}),
+      });
+      far.configure({ ...descriptor, skyMaterial: 0 });
+      far.onMethodReply(FAR_TERRAIN_METHOD, {
+        ...JSON.parse(tileReply()),
+        sky: btoa("\xc8\x00\xb4\x00".repeat(9)),
+      });
+      await settle(far, () => far.stats.tilesBuilt === 1);
+      const sky = far
+        .tileSlots()
+        .find((slot) => slot.name.startsWith("far-terrain-sky-"));
+      expect(must(sky).vertexCount).toBe((merge ? 4 : 8) * FAR_QUAD_VERTICES);
+      far.dispose();
+    }
   });
 });
 

@@ -15,6 +15,7 @@ sources:
   - packages/core/src/core/world/water-depth.ts
   - packages/core/src/core/world/render-effects.ts
   - packages/core/src/core/world/far-terrain.ts
+  - packages/core/src/core/world/far-terrain-mesh.ts
   - packages/core/src/core/world/far-terrain-tiles.ts
   - packages/core/src/core/world/shading/far-terrain.ts
   - packages/core/src/core/world/shading/glass.ts
@@ -297,6 +298,15 @@ the sampler supplies the ground everywhere, including beneath lakes.
 This omits the global sea plane, seabed and sea-depth updates. A tile's
 water heights and regional colours still work. Omit the option for a
 world with an ocean. See `examples/client/src/main.ts`.
+
+### Flat spans on distant floating land
+
+Use `new World({ farTerrainDistance: 384, farTerrainMergeSkyFaces: true })`
+for a sampler that supplies long rows of equal `sky` top and bottom pairs.
+The worker emits a top and underside per matching row segment. Walls,
+texel scale and lighting stay the same. Leave this off (the default) for
+heavily fragmented surfaces where little can merge and scratch buffers
+may need to grow. See `examples/client/src/main.ts`.
 
 ### A luminous pattern beyond loaded chunks
 

@@ -487,6 +487,29 @@ level. Individual tiles can still carry water heights and regional
 colours. The first tile with a water colour starts the colour map.
 Loaded chunk water, the fog range and terrain shadows stay the same.
 
+## Packing flat spans on distant floating land
+
+For a server that sends long, flat stretches in `FarTerrainTile.sky`,
+enable row merging when constructing the world.
+
+```ts
+import { World } from "@voxelize/core";
+
+const world = new World({ farTerrainDistance: 384, farTerrainMergeSkyFaces: true });
+```
+
+The worker draws one top and one underside for each run along X of
+matching top and bottom heights. Gaps, height changes and tile edges end
+a run. A flat row of 32 cells takes two horizontal quads instead of 64.
+Walls keep their original steps. Textures and cover patterns still use
+world coordinates at the tile's cell scale.
+
+This reduces vertex data for flat spans within the existing draw batches.
+The worker starts with smaller scratch buffers and doubles them as needed.
+On irregular floating land the extra comparisons and buffer growth may
+outweigh the savings. The default is `false`, with a pair of horizontal
+faces per occupied cell. Ground terrain is unaffected.
+
 ## Keeping detail on distant walls
 
 A far terrain column normally repeats its block face once per sampling cell.

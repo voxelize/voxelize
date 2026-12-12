@@ -173,6 +173,14 @@ export type FarTerrainOptions = {
    * new World({ farTerrainDistance: 384, farTerrainSea: false });
    */
   sea?: boolean;
+  /**
+   * Merge horizontal faces along rows of identical floating land cells.
+   * Set at construction. Defaults to false.
+   *
+   * @example
+   * new World({ farTerrainDistance: 384, farTerrainMergeSkyFaces: true });
+   */
+  mergeSkyFaces?: boolean;
   /** The far water plane's colour. */
   waterColor: Color | string | number;
   /**
@@ -261,6 +269,7 @@ const DEFAULT_OPTIONS: FarTerrainOptions = {
   faceLook: null,
   faceLookTimeoutMs: 10000,
   sea: true,
+  mergeSkyFaces: false,
   waterColor: "#2d6a9a",
   skyTopColor: "#6f9d4e",
   skySideColor: "#6e665c",
@@ -1581,6 +1590,7 @@ export class FarTerrain extends Group {
         classes: data.colors,
         tints: data.tints,
         sky: data.sky,
+        mergeSkyFaces: this.options.mergeSkyFaces,
         canopy: data.canopy,
         waterTops: data.water,
         afloat: data.afloat,

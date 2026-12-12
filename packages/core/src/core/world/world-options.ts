@@ -448,6 +448,15 @@ export type WorldClientOptions = {
    */
   farTerrainSea?: boolean;
 
+  /**
+   * Join adjacent floating land cells of equal top and bottom into rows
+   * for smaller far meshes. Useful for long, flat spans. Defaults to false.
+   *
+   * @example
+   * new World({ farTerrainDistance: 384, farTerrainMergeSkyFaces: true });
+   */
+  farTerrainMergeSkyFaces?: boolean;
+
   /** The far water plane's colour. Defaults to a deep sea blue. */
   farTerrainWaterColor: string;
 
@@ -734,6 +743,7 @@ export const defaultWorldClientOptions: WorldClientOptions = {
   farTerrainDistance: 0,
   farTerrainPalette: [],
   farTerrainSea: true,
+  farTerrainMergeSkyFaces: false,
   farTerrainWaterColor: "#2d6a9a",
   farTerrainSkyTopColor: "#6f9d4e",
   farTerrainSkySideColor: "#6e665c",

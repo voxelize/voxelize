@@ -99,6 +99,8 @@ const world = new VOXELIZE.World({
   farTerrainDistance: 384,
   // For a sampler with inland lakes and no global sea.
   farTerrainSea: false,
+  // Pack flat rows together when a tile carries floating land.
+  farTerrainMergeSkyFaces: true,
   // Keep the full forward reach and mesh the next steps underfoot first.
   // Also enables farTerrain.options.deferIdleWork and mergeUploadRanges
   // for streamed GPU terrain.
