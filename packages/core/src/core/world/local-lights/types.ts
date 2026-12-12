@@ -128,7 +128,8 @@ export interface LocalLightsOptions {
   /**
    * Use WebGPU r16uint storage for the grid and overflow tables. Halves
    * their upload size without changing light selection, grid resolution
-   * or fade precision. Keeps a CPU copy to skip identical uploads.
+   * or fade precision. Resolves each fading cell once per update, then
+   * compares the final rows with a CPU copy to skip identical uploads.
    * Set at construction on native WebGPU only.
    * Omit for the default 32-bit format, including WebGL fallbacks.
    * @example

@@ -1576,8 +1576,13 @@ export class LightClusterGrid {
     // lights.
     this.clearOverflow();
     for (let v = 0; v < visitedCount; v++) {
-      this.writeCellSlots(this.visitedCells[v]);
-      this.writeCellOverflow(this.visitedCells[v]);
+      const cell = this.visitedCells[v];
+      // Compact tables upload only at the end of update. stepFades will
+      // write both rows for every active cell, including fades ending on
+      // this frame. Avoid sorting the intermediate overflow as well.
+      if (this.gridChanges && this.isCellActive[cell]) continue;
+      this.writeCellSlots(cell);
+      this.writeCellOverflow(cell);
     }
     if (this.isOverflowDirty) {
       this.overflowTexture.needsUpdate = true;
@@ -1881,8 +1886,17 @@ export class LightClusterGrid {
       }
       this.cellSlotCounts[cell] = kept;
       this.writeCellSlots(cell);
-      // What a slot's fade hands back, the cell's overflow takes up.
-      this.writeCellOverflow(cell);
+      // On a frame without a pack, stepEntries below will refresh the
+      // overflow for every cell offered a light. A cell losing the last
+      // of its old lights can still be active outside that set.
+      if (
+        !this.gridChanges ||
+        hasUploaded ||
+        !this.enteringCount ||
+        this.cellStamps[cell] !== this.passStamp
+      ) {
+        this.writeCellOverflow(cell);
+      }
       let isFading = false;
       for (let k = 0; k < kept; k++) {
         if (this.slotWeights[base + k] !== this.slotTargets[base + k]) {

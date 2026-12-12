@@ -149,6 +149,60 @@ const cellSlotIndices = (
 ) => cellSlots(grid, cellX, cellY, cellZ).map((slot) => slot.index);
 
 describe("compact light storage", () => {
+  it("ranks each fading cell's overflow only once per update", () => {
+    const registry = new LightSourceRegistry(160);
+    const handles = Array.from({ length: 120 }, (_, i) =>
+      registry.add(
+        pointLight({ range: 10 + (i % 3), isStatic: i >= 6 }),
+        (i % 20) * 3 - 29,
+        i % 5,
+        Math.floor(i / 20),
+      ),
+    );
+    const make = (compactGrid: boolean) =>
+      new LightClusterGrid(registry, {
+        ...defaultLocalLightsOptions,
+        compactGrid,
+        gridDims: [8, 6, 8],
+        maxLightsPerCell: 2,
+        maxClusteredLights: 32,
+        fadingRowReserve: 0,
+        slotFadeMs: 240,
+      });
+    const reference = make(false);
+    const compact = make(true);
+    const count = (grid: LightClusterGrid) =>
+      vi.spyOn(
+        grid as unknown as { writeCellOverflow(cell: number): void },
+        "writeCellOverflow",
+      );
+    const before = count(reference);
+    const after = count(compact);
+    let duplicated = 0;
+    for (let i = 0; i < 72; i++) {
+      before.mockClear();
+      after.mockClear();
+      if (i === 26) for (const h of handles.slice(6, 32)) registry.remove(h);
+      if (i % 7 === 0) registry.setPosition(handles[0], i - 30, 2, 0);
+      // Include packs, frames with only fades and an abrupt window shift.
+      const x = i < 50 ? Math.floor(i / 4) * 4 - 24 : -25;
+      for (const grid of [reference, compact])
+        grid.update(x, 2, 0, makeStats(), i * 17);
+      const writes = after.mock.calls.map(([cell]) => cell);
+      expect(new Set(writes).size).toBe(writes.length);
+      duplicated += before.mock.calls.length - writes.length;
+      for (const table of ["gridData", "overflowData"] as const) {
+        const original = reference[table];
+        expect(compact[table].every((v, j) => v === original[j])).toBe(true);
+      }
+    }
+    expect(duplicated).toBeGreaterThan(0);
+    before.mockRestore();
+    after.mockRestore();
+    reference.dispose();
+    compact.dispose();
+  });
+
   it("patches resident rows in place across scrolling, fading and removals", () => {
     const registry = new LightSourceRegistry(48);
     const handles = Array.from({ length: 32 }, (_, i) =>
