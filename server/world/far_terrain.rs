@@ -369,10 +369,19 @@ pub struct FarTerrainReply {
     /// u8 per sample, or absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub afloat: Option<String>,
-    /// Eight bytes per [`FarTerrainVoxel`]. Three little-endian u16s
+}
+
+// Keep the optional channel off the public struct so existing struct
+// literals and exhaustive patterns still compile. Borrow the base tile
+// during serialization without copying its encoded sample arrays.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DetailedReply<'a> {
+    #[serde(flatten)]
+    tile: &'a FarTerrainReply,
+    /// Eight bytes per FarTerrainVoxel. Three little-endian u16s
     /// (local X, world Y, local Z), material byte and visible face byte.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub detail_voxels: Option<String>,
+    detail_voxels: &'a str,
 }
 
 impl FarTerrainReply {
@@ -399,7 +408,6 @@ impl FarTerrainReply {
             waters: tile.waters.as_deref().map(|waters| engine.encode(waters)),
             water: tile.water.as_deref().map(u16s),
             afloat: tile.afloat.as_deref().map(|afloat| engine.encode(afloat)),
-            detail_voxels: None,
         }
     }
 
@@ -437,10 +445,21 @@ impl FarTerrainReply {
 
     /// The reply as the method message the client receives.
     pub fn message(&self) -> Message {
+        self.message_with_details(None)
+    }
+
+    fn message_with_details(&self, details: Option<&str>) -> Message {
+        let payload = match details {
+            None => serde_json::to_string(self),
+            Some(detail_voxels) => serde_json::to_string(&DetailedReply {
+                tile: self,
+                detail_voxels,
+            }),
+        };
         Message::new(&MessageType::Method)
             .method(MethodProtocol {
                 name: FAR_TERRAIN_METHOD.to_owned(),
-                payload: serde_json::to_string(self).unwrap_or_default(),
+                payload: payload.unwrap_or_default(),
             })
             .build()
     }
@@ -662,7 +681,7 @@ impl TileWorker {
         while let Ok(job) = self.receiver.recv() {
             let tile = self.tile(job.key);
             let step = self.base_step << job.key.level;
-            let mut reply = FarTerrainReply::new(job.key, step, self.tile_samples, &tile);
+            let reply = FarTerrainReply::new(job.key, step, self.tile_samples, &tile);
             let voxels = self.sampler.detail_voxels(
                 job.key.level,
                 job.key.tx,
@@ -670,12 +689,15 @@ impl TileWorker {
                 i32::from(step),
                 usize::from(self.tile_samples),
             );
-            match reply.encode_details(voxels, self.materials) {
-                Ok(encoded) => reply.detail_voxels = encoded,
-                Err(reason) => warn!("far terrain: omitted details for {:?}: {reason}", job.key),
-            }
+            let details = reply
+                .encode_details(voxels, self.materials)
+                .unwrap_or_else(|reason| {
+                    warn!("far terrain: omitted details for {:?}: {reason}", job.key);
+                    None
+                });
+            let message = reply.message_with_details(details.as_deref());
             // A closed socket is a client that left; nothing to report.
-            let _ = job.sender.send_bulk(encode_message(&reply.message()));
+            let _ = job.sender.send_bulk(encode_message(&message));
         }
     }
 
@@ -823,7 +845,7 @@ mod tests {
         let json = serde_json::to_string(&reply).unwrap();
         assert!(!json.contains("detailVoxels"));
         let back: FarTerrainReply = serde_json::from_str(&json).unwrap();
-        assert_eq!(back.detail_voxels, None);
+        assert_eq!(reply.message().method.unwrap().payload, json);
         assert_eq!(
             (back.level, back.tx, back.tz, back.step, back.size),
             (1, 2, -3, 16, 33)
@@ -1130,10 +1152,16 @@ mod tests {
         let method = message.method.expect("a method reply");
         assert_eq!(method.name, FAR_TERRAIN_METHOD);
         let reply: FarTerrainReply = serde_json::from_str(&method.payload).unwrap();
-        assert!(method.payload.contains("\"detailVoxels\""));
+        let mut extended: serde_json::Value = serde_json::from_str(&method.payload).unwrap();
+        let details = extended
+            .as_object_mut()
+            .unwrap()
+            .remove("detailVoxels")
+            .unwrap();
+        assert_eq!(extended, serde_json::to_value(&reply).unwrap());
         assert_eq!(
             base64::engine::general_purpose::STANDARD
-                .decode(reply.detail_voxels.unwrap())
+                .decode(details.as_str().unwrap())
                 .unwrap(),
             vec![250, 0, 1, 2, 8, 0, 4, 33],
         );
