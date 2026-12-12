@@ -618,11 +618,12 @@ describe("GpuTerrainBucket", () => {
       nextGrowth: { sourceIndex: BufferAttribute } | null;
     };
 
-    const small = () =>
+    const small = (mergeUploadRanges?: boolean) =>
       new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
         vertexCapacity: 1024,
         sectionCapacity: 64,
         positionUnits: UNITS,
+        mergeUploadRanges,
       });
 
     /** What a frame that draws the bucket does to its buffers. */
@@ -636,6 +637,146 @@ describe("GpuTerrainBucket", () => {
       }
       update(state.sourceIndex as Ranged);
     };
+
+    it("reduces upload ranges for an identical sequence of arrivals, remeshes and fades", () => {
+      // Three's WebGPU backend submits one write per aligned range. Count
+      // those ranges and their bytes, independent of timing or a real GPU.
+      const measure = (mergeUploadRanges?: boolean) => {
+        const bucket = new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
+          vertexCapacity: 8192,
+          sectionCapacity: 64,
+          positionUnits: UNITS,
+          mergeUploadRanges,
+        });
+        const state = bucket as unknown as State;
+        const { renderer, events, update } = gpu();
+        const camera = new PerspectiveCamera();
+        const matrix = new Matrix4();
+        const frame = () => {
+          bucket.prepareCull(renderer, camera, matrix);
+          draw(bucket, update);
+          update(state.records);
+          update(state.flags);
+          let writes = 0;
+          let bytes = 0;
+          for (const event of events) {
+            if (event.kind !== "upload") continue;
+            for (const range of event.ranges) {
+              writes += 1;
+              bytes += range.count * event.attribute.array.BYTES_PER_ELEMENT;
+            }
+          }
+          events.length = 0;
+          return { writes, bytes };
+        };
+        const mesh = section(64);
+        bucket.adoptLayout(mesh);
+        frame(); // Initialize empty GPU buffers before counting writes.
+        const put = (i: number) =>
+          bucket.setSectionGeometry(String(i), mesh, i * 16, 0, 0);
+        for (let i = 0; i < 16; i++) put(i);
+        const arrivals = frame();
+        for (let i = 0; i < 16; i++) put(i);
+        for (let i = 15; i >= 0; i--) put(i);
+        const remeshes = frame();
+        for (let i = 15; i >= 0; i--) {
+          bucket.setSectionVisible(String(i), false);
+          bucket.setSectionReveal(String(i), 0.5);
+        }
+        return [arrivals, remeshes, frame()];
+      };
+      expect(measure()).toEqual([
+        { writes: 144, bytes: 35584 },
+        { writes: 288, bytes: 71168 },
+        { writes: 32, bytes: 128 },
+      ]);
+      expect(measure(true)).toEqual([
+        { writes: 114, bytes: 35584 },
+        { writes: 114, bytes: 35584 },
+        { writes: 2, bytes: 728 },
+      ]);
+    });
+
+    it("merges nearby reveal edits on a reused cull and leaves distant ranges apart", () => {
+      const bucket = small(true);
+      const { renderer } = gpu();
+      const state = bucket as unknown as State;
+      const camera = new PerspectiveCamera();
+      const matrix = new Matrix4();
+      for (let i = 0; i < 4; i++) {
+        bucket.setSectionGeometry(String(i), section(8), i * 16, 0, 0);
+      }
+      bucket.prepareCull(renderer, camera, matrix);
+      state.records.clearUpdateRanges();
+      for (const id of ["3", "1", "0"]) bucket.setSectionReveal(id, 0.5);
+      expect(bucket.prepareCull(renderer, camera, matrix)).toBeNull();
+      expect(state.records.updateRanges).toEqual([
+        { start: 3, count: 9 },
+        { start: 27, count: 1 },
+      ]);
+      expect(state.records.array[2 * 8 + 3]).toBe(1);
+    });
+
+    it("joins a prepared index buffer's CPU copy to the section that triggered growth", async () => {
+      const bucket = small(true);
+      const { renderer } = gpu();
+      await bucket.compileCulls(renderer);
+      // No draw yet. The old index data must upload from the array.
+      for (let i = 0; i < 5; i++) {
+        bucket.setSectionGeometry(String(i), section(128), i * 16, 0, 0);
+      }
+      bucket.prepareCull(renderer, new PerspectiveCamera(), new Matrix4());
+      const state = bucket as unknown as State;
+      const last = state.slots.get("4")!;
+      expect(state.sourceIndex.updateRanges).toEqual([
+        { start: 0, count: last.indexStart + 192 },
+      ]);
+      for (const slot of state.slots.values()) {
+        expect(state.sourceIndex.array[slot.indexStart + 1]).toBe(
+          slot.vertexStart + 1,
+        );
+      }
+    });
+
+    it("folds pending writes before GPU growth and never uploads gaps over copied sections", async () => {
+      const bucket = small(true);
+      const { renderer, events, update } = gpu();
+      await bucket.compileCulls(renderer);
+      const mesh = section(128);
+      bucket.adoptLayout(mesh);
+      draw(bucket, update);
+      const put = (i: number) =>
+        bucket.setSectionGeometry(String(i), mesh, i * 16, 0, 0);
+      for (let i = 0; i < 4; i++) put(i);
+      for (let i = 3; i >= 0; i--) put(i);
+      events.length = 0;
+      put(4);
+      // Five vertex attributes, the ids and the indices land first.
+      expect(events.findIndex((event) => event.kind === "copy")).toBe(7);
+      for (const event of events) {
+        if (event.kind === "upload") expect(event.ranges).toHaveLength(4);
+      }
+      put(1);
+      bucket.setSectionGeometry("1", section(8), 16, 0, 0);
+      bucket.prepareCull(renderer, new PerspectiveCamera(), new Matrix4());
+      const state = bucket as unknown as State;
+      const light = state.attributes.get("light")!;
+      const held = state.slots.get("2")!;
+      // The array has zeroes where the GPU still has live geometry.
+      expect(light.array[held.vertexStart]).toBe(0);
+      expect(state.sectionIds.array[held.vertexStart]).toBe(0);
+      expect(state.sourceIndex.array[held.indexStart]).toBe(0);
+      for (const attribute of [light, state.sectionIds]) {
+        expect(attribute.updateRanges).toEqual([
+          { start: 256, count: 128 },
+          { start: 1024, count: 128 },
+        ]);
+      }
+      expect(state.sourceIndex.updateRanges).toEqual([
+        { start: 384, count: 192 },
+        { start: 1536, count: 192 },
+      ]);
+    });
 
     it("makes a list only the GPU fills as an empty buffer, copying nothing in", async () => {
       const bucket = small();

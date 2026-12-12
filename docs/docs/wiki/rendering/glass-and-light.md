@@ -226,6 +226,15 @@ chunk, since its coarser ancestors share the same alignment. Fades,
 eviction checks and local mesh handoffs still run every frame.
 The option defaults to false without a corridor.
 
+The same opt-in sets `GpuTerrainBucketOptions.mergeUploadRanges` for
+terrain drawn from GPU buffers. Before a cull or a buffer resize, each
+bucket combines overlapping and adjacent pending edits. Visibility flags
+and section records may include up to 32 unchanged bytes between edits
+to reduce the number of queue writes. Vertex data, section IDs and
+indices keep every gap because a resize can leave their previous values
+only on the GPU. Compare both the number and size of buffer writes for
+the same flight path. A direct bucket defaults to separate writes.
+
 ## Keeping baked emitters out of the analytical light registry
 
 When a block gets all of its light from the voxel field, a corresponding

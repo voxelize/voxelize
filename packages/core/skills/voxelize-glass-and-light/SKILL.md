@@ -133,6 +133,11 @@ The corridor sets `world.farTerrain.options.deferIdleWork` to true.
 This avoids scanning empty queues and repeats a request scan when the
 plan changes or a retry is due. Tile fades and chunk coverage still
 update each frame. Without a corridor the option defaults to false.
+The corridor also enables `mergeUploadRanges` for GPU terrain buckets,
+combining overlapping and adjacent edits before upload. To assess it
+compare both WebGPU write counts and bytes during streaming. Edits to
+nearby visibility flags and reveal values can trade a few extra bytes
+for fewer writes.
 See the example client and the glass and light page.
 
 For a fast physics body, terrain may still be loading when a long frame

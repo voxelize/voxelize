@@ -10311,6 +10311,7 @@ export class World<T = any> extends Scene implements NetIntercept {
         positionUnits: this.chunkPositionUnits,
         culls: this.gpuTerrainCulls,
         cullPadding: this.options.gpuTerrainCullPadding,
+        mergeUploadRanges: !!this.streamCorridor,
         beforeDraw: () => {
           if (base.version === seenVersion && base.map === seenMap) return;
           seenVersion = base.version;

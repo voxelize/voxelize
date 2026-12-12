@@ -284,6 +284,32 @@ const SHOWN_BIT = 1;
 const LIVE_BIT = 2;
 const DRAWN_BITS = SHOWN_BIT | LIVE_BIT;
 
+/** Bridge up to 32 bytes between edits of CPU-owned section metadata. */
+const METADATA_GAP_WORDS = 8;
+
+/**
+ * WebGPU submits each update range separately. Fold a batch in place,
+ * keeping the final array contents for overlapping edits. Attribute ranges
+ * count components, not bytes. A zero gap preserves their exact union.
+ */
+function mergeRanges(attribute: BufferAttribute, gap = 0) {
+  const ranges = attribute.updateRanges;
+  if (ranges.length < 2) return;
+  ranges.sort((a, b) => a.start - b.start);
+  let last = ranges[0];
+  let kept = 1;
+  for (let i = 1; i < ranges.length; i++) {
+    const next = ranges[i];
+    if (next.start <= last.start + last.count + gap) {
+      last.count = Math.max(last.count, next.start + next.count - last.start);
+    } else {
+      ranges[kept++] = next;
+      last = next;
+    }
+  }
+  ranges.length = kept;
+}
+
 const slotSize = (vertices: number) =>
   Math.ceil((vertices * SLOT_SLACK) / SLOT_STEP) * SLOT_STEP;
 
@@ -538,6 +564,14 @@ export type GpuTerrainBucketOptions = {
   culls?: GpuTerrainCulls;
   /** Extra distance in blocks for main views. Zero keeps exact culling. */
   cullPadding?: number;
+  /**
+   * Combine pending writes before culling or growing a bucket. Off by
+   * default. A world with a streaming corridor enables it for all buckets.
+   *
+   * @example
+   * new World({ streamCorridor: { minSpeed: 18, halfWidth: 3 } });
+   */
+  mergeUploadRanges?: boolean;
 };
 
 /**
@@ -568,6 +602,7 @@ export class GpuTerrainBucket {
   private records: StorageBufferAttribute;
   /** Per section: see {@link SHOWN_BIT}. */
   private flags: StorageBufferAttribute;
+  private hasPendingUploads = false;
 
   private readonly slots = new Map<string, Slot>();
   /**
@@ -666,6 +701,30 @@ export class GpuTerrainBucket {
     };
   }
 
+  private queueUpload(
+    attribute: BufferAttribute,
+    start: number,
+    count: number,
+  ) {
+    attribute.addUpdateRange(start, count);
+    attribute.needsUpdate = true;
+    this.hasPendingUploads = true;
+  }
+
+  private mergePendingUploads() {
+    if (!this.options.mergeUploadRanges || !this.hasPendingUploads) return;
+    this.hasPendingUploads = false;
+    // A grow can carry vertices, ids and indices on the GPU alone. Even
+    // one unwritten component between ranges may be zero in the new array
+    // while holding live geometry on the GPU. Only the two fixed metadata
+    // arrays keep every word on the CPU throughout the bucket's lifetime.
+    for (const attribute of this.attributes.values()) mergeRanges(attribute);
+    mergeRanges(this.sectionIds);
+    mergeRanges(this.sourceIndex);
+    mergeRanges(this.records, METADATA_GAP_WORDS);
+    mergeRanges(this.flags, METADATA_GAP_WORDS);
+  }
+
   setSectionGeometry(
     key: string,
     geometry: BufferGeometry,
@@ -710,16 +769,14 @@ export class GpuTerrainBucket {
       } else {
         target.array.fill(0, start, start + length);
       }
-      target.addUpdateRange(start, length);
-      target.needsUpdate = true;
+      this.queueUpload(target, start, length);
     }
     this.sectionIds.array.fill(
       slot.id,
       slot.vertexStart,
       slot.vertexStart + vertexCount,
     );
-    this.sectionIds.addUpdateRange(slot.vertexStart, vertexCount);
-    this.sectionIds.needsUpdate = true;
+    this.queueUpload(this.sectionIds, slot.vertexStart, vertexCount);
 
     // Indices into the bucket's vertices.
     const indices = this.sourceIndex.array as Uint32Array;
@@ -727,8 +784,7 @@ export class GpuTerrainBucket {
     for (let i = 0; i < index.count; i++) {
       indices[slot.indexStart + i] = source[i] + slot.vertexStart;
     }
-    this.sourceIndex.addUpdateRange(slot.indexStart, index.count);
-    this.sourceIndex.needsUpdate = true;
+    this.queueUpload(this.sourceIndex, slot.indexStart, index.count);
     slot.indexCount = index.count;
 
     // The record: origin (as the arenas' section transform), reveal kept,
@@ -759,8 +815,7 @@ export class GpuTerrainBucket {
     records[at + 5] = records[at + 1] + ((box.min.y + box.max.y) * 0.5) / units;
     records[at + 6] = records[at + 2] + ((box.min.z + box.max.z) * 0.5) / units;
     records[at + 7] = half.length();
-    this.records.addUpdateRange(at, 8);
-    this.records.needsUpdate = true;
+    this.queueUpload(this.records, at, 8);
 
     const flags = this.flags.array as Uint32Array;
     const flagAt = slot.id * 4;
@@ -772,8 +827,7 @@ export class GpuTerrainBucket {
     flags[flagAt + 2] =
       (bits & LIVE_BIT ? bits & SHOWN_BIT : SHOWN_BIT) | LIVE_BIT;
     flags[flagAt + 3] = (flags[flagAt + 3] + 1) >>> 0;
-    this.flags.addUpdateRange(flagAt, 4);
-    this.flags.needsUpdate = true;
+    this.queueUpload(this.flags, flagAt, 4);
     this.version += 1;
   }
 
@@ -785,8 +839,7 @@ export class GpuTerrainBucket {
     const bits = flags[slot.id * 4 + 2];
     if (Boolean(bits & SHOWN_BIT) === isVisible) return;
     flags[slot.id * 4 + 2] = isVisible ? bits | SHOWN_BIT : bits & ~SHOWN_BIT;
-    this.flags.addUpdateRange(slot.id * 4 + 2, 1);
-    this.flags.needsUpdate = true;
+    this.queueUpload(this.flags, slot.id * 4 + 2, 1);
     this.version += 1;
   }
 
@@ -798,8 +851,7 @@ export class GpuTerrainBucket {
     const value = Math.min(1, Math.max(0.0001, reveal));
     if (records[slot.id * 8 + 3] !== value) {
       records[slot.id * 8 + 3] = value;
-      this.records.addUpdateRange(slot.id * 8 + 3, 1);
-      this.records.needsUpdate = true;
+      this.queueUpload(this.records, slot.id * 8 + 3, 1);
     }
     return true;
   }
@@ -892,6 +944,8 @@ export class GpuTerrainBucket {
     this.options.beforeDraw?.();
     this.renderer = renderer;
     if (this.nextId === 0) return null;
+    // Reveal-only writes still reach the draw when the cull is reused.
+    this.mergePendingUploads();
     const view = this.viewFor(camera);
     // A cull still compiling ahead is not dispatched (see `aheadOf`): the
     // view keeps the list it has, none yet for a bucket made in a load or in
@@ -1547,6 +1601,8 @@ export class GpuTerrainBucket {
    * the frame after, each time a traveller's bucket filled.
    */
   private grow(vertices: number) {
+    // carryOnGpu uploads edits to the old buffers before copying them.
+    this.mergePendingUploads();
     // The size made ahead, when it holds what is asked for.
     const prepared =
       this.nextGrowth && this.nextGrowth.vertexCapacity >= vertices
@@ -1619,8 +1675,7 @@ export class GpuTerrainBucket {
         // zeros on the GPU and drew as degenerate triangles (water vanished
         // as an ocean's bucket grew).
         indices.set(held);
-        prepared.sourceIndex.addUpdateRange(0, held.length);
-        prepared.sourceIndex.needsUpdate = true;
+        this.queueUpload(prepared.sourceIndex, 0, held.length);
       }
       this.sourceIndex = prepared.sourceIndex;
     } else {
@@ -1672,8 +1727,7 @@ export class GpuTerrainBucket {
   private release(slot: Slot) {
     const flags = this.flags.array as Uint32Array;
     flags[slot.id * 4 + 2] &= ~LIVE_BIT;
-    this.flags.addUpdateRange(slot.id * 4 + 2, 1);
-    this.flags.needsUpdate = true;
+    this.queueUpload(this.flags, slot.id * 4 + 2, 1);
     this.version += 1;
     this.freeIds.push(slot.id);
     this.free.give(slot.vertexStart, slot.capacity);
