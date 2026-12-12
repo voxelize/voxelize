@@ -334,8 +334,8 @@ export function buildFarLandMesh(input: FarMeshInput): FarMeshData | null {
   const ground = new Int16Array(groundSamples);
   // Only the trees move. Keep the terrain heights, water beds, skirts
   // and ambient occlusion independent of any floating land above them.
-  const treeGround = (at: number) =>
-    skyCanopy ? Math.round(input.sky?.[at * 2] ?? 0) : ground[at];
+  // Reuse the ground buffer unless tree offsets refer to a second surface.
+  const roots = skyCanopy ? new Int16Array(size * size) : ground;
   let crowns = 0;
   const crownBase = new Int16Array(size * size);
   const crownTop = new Int16Array(size * size);
@@ -358,7 +358,8 @@ export function buildFarLandMesh(input: FarMeshInput): FarMeshData | null {
       if (!canopy) continue;
       const top = canopy[at * 4];
       if (top <= 0) continue;
-      const g = treeGround(at);
+      if (skyCanopy) roots[at] = Math.round(input.sky?.[at * 2] ?? 0);
+      const g = roots[at];
       if (g <= water || (skyCanopy && g <= 0)) continue;
       // A cell crowns cover only in part (one coarser than its trees) keeps
       // a crown at that chance, so a forest keeps its density from afar.
@@ -375,29 +376,6 @@ export function buildFarLandMesh(input: FarMeshInput): FarMeshData | null {
     }
   }
   if (floatingOnly && !crowns) return null;
-
-  // The canopy over each crowned cell: the highest crown within
-  // CANOPY_SHADE_REACH blocks, the leaves whose shade a crown's own leaves
-  // stand in. A dome's rim is low only for being the rim.
-  const canopyTop = new Int16Array(size * size);
-  const reach = Math.max(1, Math.round(CANOPY_SHADE_REACH / step));
-  for (let j = 0; j < size; j++) {
-    for (let i = 0; i < size; i++) {
-      const at = j * size + i;
-      if (crownTop[at] <= 0) continue;
-      let highest = crownTop[at];
-      for (let dj = -reach; dj <= reach; dj++) {
-        const nj = j + dj;
-        if (nj < 0 || nj >= size) continue;
-        for (let di = -reach; di <= reach; di++) {
-          const ni = i + di;
-          if (ni < 0 || ni >= size) continue;
-          highest = Math.max(highest, crownTop[nj * size + ni]);
-        }
-      }
-      canopyTop[at] = highest;
-    }
-  }
 
   const tintOf = (at: number) =>
     tints
@@ -944,6 +922,32 @@ export function buildFarLandMesh(input: FarMeshInput): FarMeshData | null {
     );
   }
 
+  // Bare tiles have no crown sides, seams or trunks to scan.
+  if (!crowns) return writer.finish();
+
+  // The canopy over each crowned cell: the highest crown within
+  // CANOPY_SHADE_REACH blocks, the leaves whose shade a crown's own leaves
+  // stand in. A dome's rim is low only for being the rim.
+  const canopyTop = new Int16Array(size * size);
+  const reach = Math.max(1, Math.round(CANOPY_SHADE_REACH / step));
+  for (let j = 0; j < size; j++) {
+    for (let i = 0; i < size; i++) {
+      const at = j * size + i;
+      if (crownTop[at] <= 0) continue;
+      let highest = crownTop[at];
+      const first = Math.max(0, i - reach);
+      const last = Math.min(size - 1, i + reach);
+      const end = Math.min(size - 1, j + reach);
+      for (let nj = Math.max(0, j - reach); nj <= end; nj++) {
+        const row = nj * size;
+        for (let k = row + first; k <= row + last; k++) {
+          highest = Math.max(highest, crownTop[k]);
+        }
+      }
+      canopyTop[at] = highest;
+    }
+  }
+
   // Crowns: a box per crowned cell, sides only where it stands out past the
   // neighbouring crown (a neighbour outside the tile counts as open).
   const crownOf = (i: number, j: number): [number, number] | null => {
@@ -960,7 +964,7 @@ export function buildFarLandMesh(input: FarMeshInput): FarMeshData | null {
     writer.quad(
       corners,
       OPEN,
-      treeGround(at),
+      roots[at],
       Math.max(tip, canopyTop[at]),
       treeClass + slot[at],
       FAR_FACE_KIND.crown,
@@ -1114,7 +1118,7 @@ export function buildFarLandMesh(input: FarMeshInput): FarMeshData | null {
     writer.quad(
       corners,
       OPEN,
-      treeGround(r.owner),
+      roots[r.owner],
       Math.max(r.tip, canopyTop[r.owner]),
       treeClass + slot[r.owner],
       FAR_FACE_KIND.crownSeam,
@@ -1162,7 +1166,7 @@ export function buildFarLandMesh(input: FarMeshInput): FarMeshData | null {
       for (let i = 0; i < cells; i++) {
         const at = j * size + i;
         if (!trunk[at] || crownTop[at] <= 0) continue;
-        const g = treeGround(at);
+        const g = roots[at];
         const up = crownBase[at];
         if (up <= g) continue;
         const x0 = i * s;
