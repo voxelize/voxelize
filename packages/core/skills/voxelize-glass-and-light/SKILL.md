@@ -133,7 +133,10 @@ See the example client and the glass and light page.
 For a fast physics body, terrain may still be loading when a long frame
 arrives. `controls.body.constrainVelocity = (body, dt) => { ... }` lets
 you limit the step after drag and before the collision sweep. Project
-the hull using `body.velocity` and the actual `dt` in seconds. Reduce
+the hull using `body.velocity` and the actual `dt` in seconds. Check
+`world.farTerrain.isHeld(cx, cz, "upcoming")` for a chunk whose local
+meshes will be hidden by a far tile in the next draw. The two-argument
+form reports the last completed coverage during physics. Reduce
 the component heading into missing terrain in place and keep motion
 parallel to the boundary. Handle zero duration. Restore the previous
 hook when dismounting. It defaults to `undefined`. The Player Control

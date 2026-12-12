@@ -173,6 +173,15 @@ expires (at most one second after load). Long strides bypass it. Zero
 or omission disables it. Set a value near the time to travel one column
 and measure rebuilds and coverage during turns.
 
+When steering a fast body, check which layer will draw the terrain
+beneath it. In a `constrainVelocity` callback use
+`world.farTerrain.isHeld(cx, cz, "upcoming")` with chunk coordinates.
+It returns true if the visibility pass chose a coarse replacement for
+a partially meshed chunk. The default `isHeld(cx, cz)` reports the last
+completed coverage until the far layer updates later in the frame.
+Check voxel and section availability separately. A column that has yet
+to arrive has no local geometry to hold back.
+
 Use a positive speed and a half width of at least two chunks. Allow extra
 width for quick turns. A rider looking sideways can see the coarse far
 layer in the distance until the next columns arrive. Keep the default

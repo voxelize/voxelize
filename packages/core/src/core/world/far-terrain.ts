@@ -1724,10 +1724,20 @@ export class FarTerrain extends Group {
   /**
    * Whether a loaded chunk is still being held back for the far layer:
    * landed where the far layer draws and not every section meshed yet, as
-   * of the last `update`.
+   * of the last `update`. During a physics step pass "upcoming" to use
+   * this frame's visibility decisions, which precede the coverage upload.
+   * Outside that interval both phases use the last completed coverage.
    */
-  isHeld(cx: number, cz: number) {
-    return this.visible && this.heldColumns.has(`${cx},${cz}`);
+  isHeld(
+    cx: number,
+    cz: number,
+    phase: "presented" | "upcoming" = "presented",
+  ) {
+    const columns =
+      phase === "upcoming" && this.hiddenChunks
+        ? this.hiddenChunks
+        : this.heldColumns;
+    return this.visible && columns.has(`${cx},${cz}`);
   }
 
   /**

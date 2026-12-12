@@ -443,6 +443,34 @@ describe("FarTerrain coverage", () => {
     };
   };
 
+  it("lets physics check both sides of a handoff before coverage uploads", async () => {
+    const { far, at, reply, run, landPart, update } = coverage({
+      pendingGuardRadius: 1,
+    });
+    at.x = 24;
+    reply(1);
+    await run(() => far.stats.pendingStoodIn === 1);
+    landPart();
+    expect(far.isHeld(0, 0, "upcoming")).toBe(true);
+
+    at.x = 8;
+    far.hidesChunk(0, 0, () => true, [0, 0]);
+    expect(far.isHeld(0, 0)).toBe(true);
+    expect(far.isHeld(0, 0, "upcoming")).toBe(false);
+    update();
+    expect(far.isHeld(0, 0)).toBe(false);
+
+    at.x = 24;
+    far.hidesChunk(0, 0, () => true, [1, 0]);
+    expect(far.isHeld(0, 0)).toBe(false);
+    expect(far.isHeld(0, 0, "upcoming")).toBe(true);
+    update();
+    expect(far.isHeld(0, 0)).toBe(true);
+    far.distance = 0;
+    update();
+    expect(far.isHeld(0, 0, "upcoming")).toBe(false);
+  });
+
   it("shows a partial column on the very frame the viewer flies into it", async () => {
     const { far, at, reply, run, landPart, frame, isShown, coveredAt } =
       coverage({
