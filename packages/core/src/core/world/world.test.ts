@@ -106,6 +106,57 @@ describe("World light uploads", () => {
 });
 
 describe("World requests during fast travel", () => {
+  it("reschedules the last changed section when a deferred result lets go", () => {
+    const world = joinedWorld();
+    const retry = vi.fn();
+    world["scheduleDirtyChunkProcessing"] = retry;
+    const pipeline = world.meshPipeline;
+    const key = "0,0:1";
+    pipeline.onVoxelChange(0, 0, 1);
+    const first = pipeline.startJob(key);
+    pipeline.onVoxelChange(0, 0, 1);
+    expect(pipeline.shouldStartJob(key)).toBe(false);
+    world["applyMeshResult"](0, 0, 1, [], 0, first);
+    expect(pipeline.hasDisplayed(key)).toBe(false);
+    expect(pipeline.shouldStartJob(key)).toBe(true);
+    expect(retry).toHaveBeenCalledTimes(1);
+    pipeline.remove(0, 0);
+    world["applyMeshResult"](0, 0, 1, [], 0, first);
+    expect(retry).toHaveBeenCalledTimes(1);
+  });
+
+  it("wakes a deferred mesh once if its neighbour never answers", () => {
+    for (const requested of [true, false]) {
+      const world = joinedWorld();
+      const retry = vi.fn();
+      world["scheduleDirtyChunkProcessing"] = retry;
+      now = 0;
+      if (requested) world.chunkPipeline.markRequested([0, 1]);
+      else
+        world.chunkPipeline.markProcessing([0, 1], "load", {
+          x: 0,
+          z: 1,
+          id: "north",
+          meshes: [],
+          voxels: new Uint32Array(),
+          lights: new Uint32Array(),
+        });
+      world.meshPipeline.onVoxelChange(0, 0, 1);
+      const ready = () => world["isSectionMeshable"](0, 0);
+      expect(ready()).toBe(false);
+      now = 999;
+      world["sweepStuckMeshJobs"]();
+      expect(ready()).toBe(false);
+      expect(retry).not.toHaveBeenCalled();
+      now = 1000;
+      world["sweepStuckMeshJobs"]();
+      expect(ready()).toBe(true);
+      now = 2000;
+      world["sweepStuckMeshJobs"]();
+      expect(retry).toHaveBeenCalledTimes(1);
+    }
+  });
+
   it("defers new side columns, retries lost ones and fills the disc on stop", () => {
     const world = new World({
       streamCorridor: { minSpeed: 20, halfWidth: 2 },

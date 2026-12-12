@@ -429,6 +429,37 @@ describe("MeshPipeline voxel-change remesh", () => {
     expect(pipeline.getDirtyKeys()).toEqual(["1,1:0"]);
   });
 
+  it("rejects a former visit's mesh even after flying back to the same key", () => {
+    for (const updates of [1, 3]) {
+      const pipeline = new MeshPipeline();
+      const key = "1,-2:0";
+      for (let i = 0; i < updates; i++) pipeline.onVoxelChange(1, -2, 0);
+      const old = pipeline.startJob(key);
+      pipeline.remove(1, -2);
+      pipeline.onVoxelChange(1, -2, 0);
+      const current = pipeline.startJob(key);
+      expect(pipeline.onJobComplete(key, old)).toBe(false);
+      expect(pipeline.hasDisplayed(key)).toBe(false);
+      expect(pipeline.hasInFlightJob(key)).toBe(true);
+      expect(pipeline.onJobComplete(key, current)).toBe(true);
+      pipeline.failJob(key, old);
+      expect(pipeline.onJobComplete(key, old)).toBe(false);
+      expect(pipeline.dirtyCount).toBe(0);
+    }
+  });
+
+  it("keeps a server mesh when an older local job arrives", () => {
+    const pipeline = new MeshPipeline();
+    const key = "0,0:0";
+    pipeline.markFreshFromServer(0, 0, 0);
+    expect(pipeline.hasDisplayed(key)).toBe(true);
+    pipeline.onVoxelChange(0, 0, 0);
+    const old = pipeline.startJob(key);
+    pipeline.markFreshFromServer(0, 0, 0);
+    expect(pipeline.onJobComplete(key, old)).toBe(false);
+    expect(pipeline.dirtyCount).toBe(0);
+  });
+
   it("knows whether a section has ever shown a mesh", () => {
     const pipeline = new MeshPipeline();
     expect(pipeline.hasDisplayed("0,0:0")).toBe(false);

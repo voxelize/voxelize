@@ -659,6 +659,10 @@ const REBUILD_QUOTA = 2;
 export const REBUILD_COOLDOWN_MS = 200;
 
 export class MeshPipeline {
+  // Worker jobs and budgeted uploads can outlive an unload. Never reuse a
+  // generation when the same coordinates come back into view. This avoids
+  // keeping a counter per unloaded section in an unbounded world.
+  private generation = 0;
   private coolingRebuilds = 0;
   private freshCandidates = 0;
   private states = new Map<string, MeshState>();
@@ -704,7 +708,7 @@ export class MeshPipeline {
   ): void {
     const key = MeshPipeline.makeKey(cx, cz, level);
     const state = this.getOrCreate(key);
-    state.generation++;
+    state.generation = ++this.generation;
     this.dirty.add(key);
     if (isUrgent && !this.urgentDirty.has(key)) {
       this.urgentDirty.set(key, nowMs);
@@ -756,17 +760,10 @@ export class MeshPipeline {
     state.inFlightGenerations.delete(jobGeneration);
     state.inFlightStartedAt.delete(jobGeneration);
 
-    if (
-      jobGeneration < state.displayedGeneration ||
-      jobGeneration < state.generation
-    ) {
-      // The voxel data moved on while this job was in flight. With
-      // single-flight dispatch there is no newer job already running, so
-      // the key must re-enter the dirty set or the chunk would stall on
-      // stale geometry forever.
-      if (jobGeneration < state.generation) {
-        this.dirty.add(key);
-      }
+    if (jobGeneration !== state.generation) {
+      // A changed section needs another pass, unless a subsequent visit
+      // already owns the key or the server supplied the latest mesh.
+      if (this.shouldStartJob(key)) this.dirty.add(key);
       return false;
     }
 
@@ -777,10 +774,8 @@ export class MeshPipeline {
     // land before the key is dispatched again. Only a dispatch takes a key
     // out of the dirty set, and none would start for a key that is current,
     // so it would hold the dirty count up for the rest of the session.
-    if (jobGeneration === state.generation) {
-      this.dirty.delete(key);
-      this.urgentDirty.delete(key);
-    }
+    this.dirty.delete(key);
+    this.urgentDirty.delete(key);
     return true;
   }
 
@@ -794,7 +789,7 @@ export class MeshPipeline {
     if (!state) return;
     state.inFlightGenerations.delete(jobGeneration);
     state.inFlightStartedAt.delete(jobGeneration);
-    this.dirty.add(key);
+    if (this.shouldStartJob(key)) this.dirty.add(key);
   }
 
   /**
@@ -843,6 +838,7 @@ export class MeshPipeline {
   markFreshFromServer(cx: number, cz: number, level: number): void {
     const key = MeshPipeline.makeKey(cx, cz, level);
     const state = this.getOrCreate(key);
+    state.generation = ++this.generation;
     state.displayedGeneration = state.generation;
     state.inFlightGenerations.clear();
     state.inFlightStartedAt.clear();

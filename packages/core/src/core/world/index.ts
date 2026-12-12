@@ -3803,6 +3803,11 @@ export class World<T = any> extends Scene implements NetIntercept {
       generation === undefined ||
       this.meshPipeline.onJobComplete(key, generation);
     if (generation !== undefined && !accepted) {
+      // A queued upload or held border may have outlived the last dirty
+      // pass. Only now can that pass reserve the replacement job.
+      if (this.meshPipeline.shouldStartJob(key)) {
+        this.scheduleDirtyChunkProcessing();
+      }
       return;
     }
 
@@ -10954,6 +10959,7 @@ export class World<T = any> extends Scene implements NetIntercept {
   };
 
   private lastStuckMeshSweepMs = 0;
+  private nextNeighbourRetryMs = Infinity;
 
   /**
    * The mesh pipeline's leak watchdog, run from the per-frame update on a
@@ -10966,6 +10972,12 @@ export class World<T = any> extends Scene implements NetIntercept {
    */
   private sweepStuckMeshJobs() {
     const nowMs = performance.now();
+    // A pending neighbour can go silent. Wake the queue at the first
+    // deadline without walking deferred sections on every idle frame.
+    if (nowMs >= this.nextNeighbourRetryMs) {
+      this.nextNeighbourRetryMs = Infinity;
+      if (this.meshPipeline.dirtyCount) this.scheduleDirtyChunkProcessing();
+    }
     if (nowMs - this.lastStuckMeshSweepMs < 5_000) return;
     this.lastStuckMeshSweepMs = nowMs;
 
@@ -11180,18 +11192,23 @@ export class World<T = any> extends Scene implements NetIntercept {
         const name = ChunkUtils.getChunkName([cx + dx, cz + dz]);
         const stage = this.chunkPipeline.getStage(name);
         if (stage === null) continue;
-        if (stage === "loaded") {
-          if (this.chunkPipeline.getLoadedChunk(name)?.isReady !== false) {
-            continue;
-          }
-          const loadedAt = this.chunkPipeline.getTiming(name)?.loadedAt;
-          if (loadedAt != null && now - loadedAt < MESH_NEIGHBOUR_WAIT_MS) {
-            return false;
-          }
+        if (
+          stage === "loaded" &&
+          this.chunkPipeline.getLoadedChunk(name)?.isReady !== false
+        ) {
           continue;
         }
-        const askedAt = this.chunkPipeline.getTiming(name)?.requestedAt;
-        if (askedAt == null || now - askedAt < MESH_NEIGHBOUR_WAIT_MS) {
+        const timing = this.chunkPipeline.getTiming(name);
+        // Server-pushed payloads have a receipt time but no request time.
+        const since =
+          stage === "loaded"
+            ? timing?.loadedAt
+            : timing?.requestedAt ?? timing?.receivedAt;
+        if (since != null && now - since < MESH_NEIGHBOUR_WAIT_MS) {
+          this.nextNeighbourRetryMs = Math.min(
+            this.nextNeighbourRetryMs,
+            since + MESH_NEIGHBOUR_WAIT_MS,
+          );
           return false;
         }
       }

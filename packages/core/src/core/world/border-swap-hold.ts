@@ -30,10 +30,10 @@ export class BorderSwapHold<G> {
 
   /** Holds `result`; a newer result for the same section replaces it. */
   hold(result: HeldMeshResult<G>) {
-    this.held.set(
-      BorderSwapHold.keyOf(result.cx, result.cz, result.level),
-      result,
-    );
+    const key = BorderSwapHold.keyOf(result.cx, result.cz, result.level);
+    // A worker from a previous visit can finish after the new upload.
+    const held = this.held.get(key);
+    if (!held || result.generation > held.generation) this.held.set(key, result);
   }
 
   /** Takes every held result of the eight chunks around (cx, cz). */
