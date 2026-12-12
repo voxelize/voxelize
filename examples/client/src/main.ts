@@ -73,6 +73,8 @@ const world = new VOXELIZE.World({
   farTerrainFloatingOnly: true,
   // Use the sampler's material index at each floating column.
   farTerrainSkyClasses: true,
+  // Carry the broad rock beds across tile edges at every detail level.
+  farTerrainStrata: { period: 20, thickness: 4, contrast: 0.24 },
   renderEffects: {
     ...VOXELIZE.WORLD_QUALITY_PRESETS[graphicsQuality],
     glass: isGlassOn,

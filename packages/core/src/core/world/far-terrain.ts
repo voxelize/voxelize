@@ -66,6 +66,7 @@ import {
   meanLinearRgb,
   pendingChunksWithin,
 } from "./far-terrain-tiles";
+import { resolveFarStrata, type FarTerrainStrata } from "./shading/far-strata";
 import {
   createFarLandMaterial,
   createFarSeabedMaterial,
@@ -124,6 +125,7 @@ const PLAN_MAX_AGE_MS = 500;
 const EDGE_MAX_LEVEL = 1;
 
 export type { FarTerrainSharedUniforms };
+export type { FarTerrainStrata };
 export {
   CHUNK_DAYLIGHT,
   CHUNK_WATER_FRESNEL,
@@ -184,6 +186,12 @@ export type FarTerrainOptions = {
    * new FarTerrain(shared, { distance: 384, skyClasses: true });
    */
   skyClasses?: boolean;
+  /**
+   * Layer the deep material on distant cliffs. Off by default.
+   * @example
+   * new FarTerrain(shared, { distance: 384, strata: true });
+   */
+  strata?: boolean | FarTerrainStrata;
   /**
    * Draw only floating land and its canopy, omitting the ground and far
    * water plane including the seabed. Implies `skyCanopy`. Defaults to false.
@@ -266,6 +274,7 @@ const DEFAULT_OPTIONS: FarTerrainOptions = {
   skySideColor: "#6e665c",
   skyCanopy: false,
   skyClasses: false,
+  strata: false,
   floatingOnly: false,
   edgeBand: 0.1,
   lod: DEFAULT_FAR_LOD,
@@ -761,6 +770,7 @@ export class FarTerrain extends Group {
     super();
     this.name = "far-terrain";
     this.options = { ...DEFAULT_OPTIONS, ...options };
+    const strata = resolveFarStrata(this.options.strata);
     if (this.options.floatingOnly) this.options.skyCanopy = true;
     this.shared = shared;
     this.palette = Float32Array.from(this.options.palette);
@@ -849,7 +859,7 @@ export class FarTerrain extends Group {
     this.waterColor.value.set(this.options.waterColor);
     this.uniforms.waterTexture.value.set(this.options.waterColor);
 
-    this.landMaterial = createFarLandMaterial(shared, this.uniforms);
+    this.landMaterial = createFarLandMaterial(shared, this.uniforms, strata);
     this.batch = new FarBatch(this.landMaterial);
     this.add(this.batch.root);
     this.waterMaterial = createFarWaterMaterial(

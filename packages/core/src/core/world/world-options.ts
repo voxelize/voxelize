@@ -1,5 +1,6 @@
 import { ChunkRenderer } from "./chunk-renderer";
 import { CloudsOptions } from "./clouds";
+import type { FarTerrainStrata } from "./far-terrain";
 import { LocalLightsOptions } from "./local-lights/types";
 import { MemoryPressureOptions } from "./memory-pressure";
 import type { OrderIndependentTransparencyOptions } from "./order-independent-transparency";
@@ -417,6 +418,14 @@ export type WorldClientOptions = {
   farTerrainSkyClasses?: boolean;
 
   /**
+   * Add stepped beds to the deep material of distant cliffs. Off by
+   * default. Pass true for a bed every 24 blocks or set the dimensions.
+   * @example
+   * new World({ farTerrainDistance: 384, farTerrainStrata: true });
+   */
+  farTerrainStrata?: boolean | FarTerrainStrata;
+
+  /**
    * Draw only floating land and its trees in the far layer. Omits terrain,
    * the sea and its bed, and implies `farTerrainSkyCanopy`. Defaults to
    * `false`. Detailed chunks and their water are unaffected.
@@ -667,6 +676,7 @@ export const defaultWorldClientOptions: WorldClientOptions = {
   farTerrainSkySideColor: "#6e665c",
   farTerrainSkyCanopy: false,
   farTerrainSkyClasses: false,
+  farTerrainStrata: false,
   farTerrainFloatingOnly: false,
   farTerrainFogNearRatio: 0.6,
   farTerrainFogFarRatio: 1,

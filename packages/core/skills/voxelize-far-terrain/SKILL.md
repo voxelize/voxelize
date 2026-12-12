@@ -7,6 +7,7 @@ sources:
   - packages/core/src/core/world/world-options.ts
   - packages/core/src/core/world/far-terrain.ts
   - packages/core/src/core/world/far-terrain-mesh.ts
+  - packages/core/src/core/world/shading/far-strata.ts
   - server/world/far_terrain.rs
   - examples/client/src/main.ts
   - docs/docs/wiki/rendering/far-terrain.md
@@ -23,6 +24,7 @@ const world = new VOXELIZE.World({
   farTerrainDistance: 384,
   farTerrainFloatingOnly: true,
   farTerrainSkyClasses: true,
+  farTerrainStrata: { period: 20, thickness: 4, contrast: 0.24 },
 });
 ```
 
@@ -36,5 +38,7 @@ By default the descriptor's `skyMaterial` selects one material for every island.
 With either switch, canopy offsets start at the upper face in the tile's `sky` pair. A missing slab skips the tree. With both off, tree offsets start at `heights` even under a slab. Each world uses one anchor for all tree species.
 
 For trunks at the finest detail, set bit 7 of the canopy kind only in the trunk cell and use a base step of one or two blocks. The lower seven bits index the server's tree materials. Check that crowns meet the detailed blocks at the transition, especially above water.
+
+To echo layered geology beyond the chunks, set `farTerrainStrata` at construction. It defaults to false. Use `true` for gently sloping beds every 24 blocks. To match your sampler, supply a whole-block `period`, a smaller positive whole-block `thickness`, a `contrast` from 0 to 1 and an optional `rise` in blocks per step along x and z. Set `rise: [0, 0]` for level beds. Only the deep wall colour changes. The server still determines every voxel.
 
 See the client settings in `examples/client/src/main.ts` and the worked sample in `docs/docs/wiki/rendering/far-terrain.md`.

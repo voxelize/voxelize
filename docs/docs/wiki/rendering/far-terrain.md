@@ -13,6 +13,7 @@ const world = new VOXELIZE.World({
   farTerrainDistance: 384,
   farTerrainFloatingOnly: true,
   farTerrainSkyClasses: true,
+  farTerrainStrata: { period: 20, thickness: 4, contrast: 0.24 },
 });
 ```
 
@@ -35,6 +36,21 @@ By default the descriptor's `skyMaterial` selects one material for all floating 
 The server writes the zero-based index into the descriptor's `materials` table at `tile.colors[j * size + i]`. Each slab uses that material on its top, sides and underside. The final row and column supply the neighbouring slab's exposed steps, so their indices must match the adjacent tile. An index above the last material selects the last one.
 
 This option shares the existing sample with the ground. In floating-only mode the byte is free for the slab. With both layers visible, they use the same index at a given x and z. Tree species still use the separate canopy record.
+
+## Layered cliffs
+
+Set `farTerrainStrata: true` at construction for gently sloping beds in the deep material of distant walls. This works with ground and floating land. When constructing `FarTerrain` directly, use `strata`. Both default to false, which omits the shading work.
+
+Pass an object to match the scale and slope of your generator's layers. All fields are optional.
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `period` | 24 | Whole blocks between beds, at least 2 |
+| `thickness` | 5 at the default period | A fifth of the period rounded to the nearest block, at least 1. Set any positive whole number below the period. |
+| `contrast` | 0.2 | Fraction of linear colour removed inside a bed, from 0 to 1 |
+| `rise` | `[1 / 16, -1 / 32]` | Vertical change per block along x and z. Use `[0, 0]` for horizontal beds. |
+
+The shader counts whole voxels from the world origin across tile boundaries and detail levels. Layers lose contrast as their width approaches a pixel. They need no extra tile data or draw calls. Nearby chunks keep their actual blocks, so match the settings to their generation.
 
 ## Where trees stand
 
