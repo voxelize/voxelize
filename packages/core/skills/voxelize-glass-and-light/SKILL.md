@@ -282,6 +282,14 @@ Pinned on both meshers (`crates/mesher/src/mesher/transparency_tests.rs`, `worke
 - Measure before you ship a default: frame time and GPU frame time at the game's default quality, the same scene, camera and render radius, with and without the change. A default that costs frames is a regression, whatever it looks like.
 - Look at it in the running game at golden hour: a stained pane's light on a pale floor, the sun through glass and over water, the sun in view for the flare, and once with the effects off (`world.setRenderEffects(VOXELIZE.WORLD_QUALITY_PRESETS.low)`) from the same pose.
 
+### Distant terrain with inland water only
+
+Use `new World({ farTerrainDistance: 384, farTerrainSea: false })` when
+the sampler supplies the ground everywhere, including beneath lakes.
+This omits the global sea plane, seabed and sea-depth updates. A tile's
+water heights and regional colours still work. Omit the option for a
+world with an ocean. See `examples/client/src/main.ts`.
+
 ### A luminous pattern beyond loaded chunks
 
 Use `farTerrainWallMaps` on `new World` if a material's deep wall should

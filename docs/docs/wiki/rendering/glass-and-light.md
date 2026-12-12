@@ -446,6 +446,24 @@ Nothing in the engine's transparency is screen-door or dithered: blended surface
 | Block-sized squares on water, ice or leaves where the light varies | see-through blocks are flat-lit (each face in its own voxel's light) | `BlockBuilder::smooth_light(true)` or a world's `BlockOverride::smooth_light`: light averaged at each corner |
 | Glints repeated on every block of a joined glass wall | drawing a joined sheet's inside draws the texture's glints too | `ConnectedFrame::clear_texel` (or `BlockOverride::connected_clear_texel`): the clear inside drawn sampling one clear texel |
 
+## Distant terrain without an ocean
+
+By default the far layer draws a global sea at the server descriptor's
+`waterSurface`. A sampler that supplies terrain everywhere, with only
+local lakes and rivers, can omit the sea at construction.
+
+```ts
+import { World } from "@voxelize/core";
+
+const world = new World({ farTerrainDistance: 384, farTerrainSea: false });
+```
+
+This skips the two sea and seabed meshes and the sea-depth raster.
+The far layer meshes land all the way down, even below the nominal sea
+level. Individual tiles can still carry water heights and regional
+colours. The first tile with a water colour starts the colour map.
+Loaded chunk water, the fog range and terrain shadows stay the same.
+
 ## Keeping detail on distant walls
 
 A far terrain column normally repeats its block face once per sampling cell.

@@ -438,6 +438,16 @@ export type WorldClientOptions = {
    */
   farTerrainWallMaps?: FarWallMaps;
 
+  /**
+   * Draw the far terrain's global sea and seabed. Defaults to true. Set
+   * this to false at construction on a world with only local bodies of
+   * water. The layer still draws lakes and rivers from its tile samples.
+   *
+   * @example
+   * new World({ farTerrainDistance: 384, farTerrainSea: false });
+   */
+  farTerrainSea?: boolean;
+
   /** The far water plane's colour. Defaults to a deep sea blue. */
   farTerrainWaterColor: string;
 
@@ -723,6 +733,7 @@ export const defaultWorldClientOptions: WorldClientOptions = {
   volumetricCloudsOptions: null,
   farTerrainDistance: 0,
   farTerrainPalette: [],
+  farTerrainSea: true,
   farTerrainWaterColor: "#2d6a9a",
   farTerrainSkyTopColor: "#6f9d4e",
   farTerrainSkySideColor: "#6e665c",

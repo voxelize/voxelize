@@ -2,7 +2,7 @@ import { DataTexture, Vector3 } from "three/webgpu";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ChunkRenderer } from "./chunk-renderer";
-import type { FarTerrainUniforms } from "./shading/far-terrain";
+import { FAR_NO_SEA, type FarTerrainUniforms } from "./shading/far-terrain";
 import {
   FAR_TERRAIN_METHOD,
   FarBuiltTile,
@@ -800,6 +800,92 @@ describe("FarTerrain coverage", () => {
 });
 
 describe("FarTerrain water", () => {
+  const uniformsOf = (far: FarTerrain) =>
+    (far as unknown as { uniforms: FarTerrainUniforms }).uniforms;
+
+  it("retains low land, fog reach and shadow heights without a sea", async () => {
+    const inputs: FarMeshInput[] = [];
+    let hasHeight = false;
+    const far = new FarTerrain(shared(), {
+      distance: 256,
+      sea: false,
+      buildMesh: (input) => {
+        inputs.push(input);
+        return syncBuild(input);
+      },
+      castShadow: async ({ heights }) => {
+        hasHeight = heights.includes(100);
+        return null;
+      },
+      faceLook: () => grass,
+    });
+    // The sampler's entire surface would lie below the deep sea floor.
+    far.configure({ ...descriptor, waterSurface: 180.625 });
+    const u = uniformsOf(far);
+    const depth = u.depthMap.value as DataTexture;
+    const look = u.lookMap.value as DataTexture;
+    const versions = [depth.version, look.version];
+    far.onMethodReply(FAR_TERRAIN_METHOD, tileReply());
+    await settle(far, () => far.stats.tilesDrawn === 1);
+    expect(far.getObjectByName("far-terrain-water")).toBeUndefined();
+    expect(far.getObjectByName("far-terrain-seabed")).toBeUndefined();
+    expect(u.seaLevel.value).toBe(FAR_NO_SEA);
+    expect(u.waterDip.value).toBe(0.375);
+    expect(far.reach).toBe(256);
+    expect(inputs[0].waterSurface).toBeNull();
+    expect(landMeshes(far)).toHaveLength(1);
+    expect(hasHeight).toBe(true);
+    // A later arrival and a move far enough to recenter both maps.
+    far.onMethodReply(FAR_TERRAIN_METHOD, tileReply(1));
+    far.update(new Vector3(300, 120, 2), world);
+    expect(depth.image.width).toBe(1);
+    expect([depth.version, look.version]).toEqual(versions);
+    far.dispose();
+  });
+
+  it("keeps local water heights and regional colour with the sea off", async () => {
+    const inputs: FarMeshInput[] = [];
+    const far = new FarTerrain(shared(), {
+      distance: 256,
+      sea: false,
+      buildMesh: (input) => {
+        inputs.push(input);
+        return syncBuild(input);
+      },
+      faceLook: () => grass,
+    });
+    far.configure({ ...descriptor, levels: 2 });
+    far.update(new Vector3(2, 120, 2), world);
+    const u = uniformsOf(far);
+    const depth = u.depthMap.value as DataTexture;
+    const before = depth.version;
+    // The first tile has no regional colour. A coarser patch covers
+    // it and its neighbour. Only the neighbour should take the tint.
+    far.onMethodReply(FAR_TERRAIN_METHOD, tileReply());
+    for (const tx of [0, 1]) {
+      far.onMethodReply(FAR_TERRAIN_METHOD, {
+        ...JSON.parse(tileReply(tx)),
+        level: 1,
+        step: 4,
+        water: btoa("\x69\x00".repeat(9)),
+        waters: btoa("\x55".repeat(9 * 4)),
+      });
+    }
+    await settle(far, () => far.stats.tilesBuilt === 3);
+    const lake = must(inputs.find((input) => input.originX === 8));
+    expect(lake.waterTops?.[0]).toBe(105);
+    const look = (u.lookMap.value as DataTexture).image.data as Uint8Array;
+    const w = u.depthWindow.value;
+    const at = (x: number) =>
+      4 * (Math.floor(-w.y / w.z) * w.w + Math.floor((x - w.x) / w.z));
+    expect(look[at(0)]).toBe(0);
+    expect(look[at(8)]).toBe(85);
+    expect(depth.version).toBe(before);
+    far.clearTiles();
+    expect(look[at(8)]).toBe(0);
+    far.dispose();
+  });
+
   it("knows how deep the sea is wherever a tile has said", async () => {
     const far = new FarTerrain(shared(), {
       distance: 256,
@@ -827,11 +913,10 @@ describe("FarTerrain water", () => {
     // Tiles here are 4 blocks wide and a texel 8: the dry one well away.
     far.onMethodReply(FAR_TERRAIN_METHOD, tileReply(10, 0));
     // What the far water reads: the depth map and its window.
-    const uniforms = (
-      far as unknown as {
-        uniforms: FarTerrainUniforms;
-      }
-    ).uniforms;
+    const uniforms = uniformsOf(far);
+    expect(far.getObjectByName("far-terrain-water")?.visible).toBe(true);
+    expect(far.getObjectByName("far-terrain-seabed")?.visible).toBe(true);
+    expect(uniforms.seaLevel.value).toBe(descriptor.waterSurface);
     const window = uniforms.depthWindow.value;
     const map = uniforms.depthMap.value as DataTexture;
     const depth = map.image.data as Uint8Array;

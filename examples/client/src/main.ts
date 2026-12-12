@@ -97,6 +97,8 @@ const world = new VOXELIZE.World({
   // Prepare fixed image sequences while the atlas loads.
   blockAnimationCacheBytes: 1024 * 1024,
   farTerrainDistance: 384,
+  // For a sampler with inland lakes and no global sea.
+  farTerrainSea: false,
   // Keep the full forward reach and mesh the next steps underfoot first.
   // Also enables farTerrain.options.deferIdleWork and mergeUploadRanges
   // for streamed GPU terrain.

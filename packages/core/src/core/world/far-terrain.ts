@@ -165,6 +165,14 @@ export type FarTerrainOptions = {
    * says so, rather than never drawing.
    */
   faceLookTimeoutMs: number;
+  /**
+   * Build the global sea plane and seabed. Defaults to true. Set false
+   * at construction to keep only water described by individual tiles.
+   *
+   * @example
+   * new World({ farTerrainDistance: 384, farTerrainSea: false });
+   */
+  sea?: boolean;
   /** The far water plane's colour. */
   waterColor: Color | string | number;
   /**
@@ -252,6 +260,7 @@ const DEFAULT_OPTIONS: FarTerrainOptions = {
   palette: [],
   faceLook: null,
   faceLookTimeoutMs: 10000,
+  sea: true,
   waterColor: "#2d6a9a",
   skyTopColor: "#6f9d4e",
   skySideColor: "#6e665c",
@@ -612,13 +621,9 @@ export class FarTerrain extends Group {
 
   private landMaterial: NodeMaterial;
 
-  private waterMaterial: NodeMaterial;
+  private water: Mesh<PlaneGeometry, NodeMaterial> | null = null;
 
-  private water: Mesh;
-
-  private seabedMaterial: NodeMaterial;
-
-  private seabed: Mesh;
+  private seabed: Mesh<PlaneGeometry, NodeMaterial> | null = null;
 
   private waterSpan = 0;
 
@@ -672,7 +677,7 @@ export class FarTerrain extends Group {
   private isHoldChanged = false;
 
   /** Sea depth per texel (0 dry, 255 at DEPTH_RANGE or deeper), around the viewer. */
-  private depth = new Uint8Array(DEPTH_TEXELS * DEPTH_TEXELS).fill(255);
+  private depth: Uint8Array;
 
   /** The level of the tile each depth texel came from (255 none), so a coarser one never overwrites a finer. */
   private depthLevel = new Uint8Array(DEPTH_TEXELS * DEPTH_TEXELS).fill(255);
@@ -684,6 +689,8 @@ export class FarTerrain extends Group {
    */
   private look = new Uint8Array(DEPTH_TEXELS * DEPTH_TEXELS * 4);
   private lookTexture: DataTexture;
+  /** A sea-free layer only needs the regional map once a tile supplies it. */
+  private hasWaterLook = false;
 
   /**
    * The highest surface per depth-map texel, ground or canopy, from the
@@ -782,10 +789,14 @@ export class FarTerrain extends Group {
     shared.farCover.value.set(0, 0, this.chunkSize, COVERAGE_SIZE);
     shared.farSeam.value = 0;
 
+    // The land shader can read a lake's regional colour. Only the sea
+    // reads its depth, so a single texel fills that slot without a sea.
+    const depthSize = options.sea === false ? 1 : DEPTH_TEXELS;
+    this.depth = new Uint8Array(depthSize * depthSize).fill(255);
     this.depthTexture = new DataTexture(
       this.depth,
-      DEPTH_TEXELS,
-      DEPTH_TEXELS,
+      depthSize,
+      depthSize,
       RedFormat,
       UnsignedByteType,
     );
@@ -855,12 +866,11 @@ export class FarTerrain extends Group {
     );
     this.batch = new FarBatch(this.landMaterial);
     this.add(this.batch.root);
-    this.waterMaterial = createFarWaterMaterial(
-      shared,
-      this.uniforms,
-      DEPTH_RANGE,
+    if (options.sea === false) return;
+    this.water = new Mesh(
+      new PlaneGeometry(1, 1),
+      createFarWaterMaterial(shared, this.uniforms, DEPTH_RANGE),
     );
-    this.water = new Mesh(new PlaneGeometry(1, 1), this.waterMaterial);
     this.water.name = "far-terrain-water";
     this.water.rotation.x = -Math.PI / 2;
     this.water.castShadow = false;
@@ -868,10 +878,12 @@ export class FarTerrain extends Group {
     this.water.frustumCulled = false;
     this.water.visible = false;
     this.add(this.water);
-    this.seabedMaterial = createFarSeabedMaterial(shared, this.uniforms);
     // Rides the water plane, `FAR_SEABED_DROP` below it (the plane's local
     // z is world up).
-    this.seabed = new Mesh(this.water.geometry, this.seabedMaterial);
+    this.seabed = new Mesh(
+      this.water.geometry,
+      createFarSeabedMaterial(shared, this.uniforms),
+    );
     this.seabed.name = "far-terrain-seabed";
     this.seabed.position.z = -FAR_SEABED_DROP;
     this.seabed.castShadow = false;
@@ -1072,6 +1084,12 @@ export class FarTerrain extends Group {
     if (!this.descriptor) return;
     const existing = this.resident.get(id);
     if (existing) this.disposeTile(existing);
+    if (!this.water && !this.hasWaterLook && tile.waters) {
+      // Rebuild once from all tiles. An earlier, finer tile with plain
+      // water must still win over this tile's coarser coloured sample.
+      this.hasWaterLook = true;
+      this.depthCenter = null;
+    }
     if (this.depthCenter) this.writeDepth(tile);
     this.reliefs.set(id, reliefOf(tile));
     this.planVersion += 1;
@@ -1124,7 +1142,13 @@ export class FarTerrain extends Group {
     this.stats.triangles = 0;
     this.stats.meshBytes = 0;
     this.stats.buildsInFlight = 0;
-    this.water.visible = false;
+    if (this.water) this.water.visible = false;
+    if (this.hasWaterLook) {
+      this.hasWaterLook = false;
+      this.look.fill(0);
+      this.lookTexture.needsUpdate = true;
+      this.depthCenter = null;
+    }
     this.uniforms.seaLevel.value = FAR_NO_SEA;
   }
 
@@ -1132,9 +1156,9 @@ export class FarTerrain extends Group {
     this.clearTiles();
     this.batch.dispose();
     this.landMaterial.dispose();
-    this.waterMaterial.dispose();
-    this.seabedMaterial.dispose();
-    this.water.geometry.dispose();
+    this.water?.material.dispose();
+    this.seabed?.material.dispose();
+    this.water?.geometry.dispose();
     this.coverageTexture.dispose();
     this.layersTexture.dispose();
     this.materialsTexture.dispose();
@@ -1564,7 +1588,7 @@ export class FarTerrain extends Group {
         smooth: this.smoothClasses,
         treeClass: table.treeClass,
         skyClass: this.skyClass,
-        waterSurface: this.descriptor?.waterSurface ?? null,
+        waterSurface: this.water ? (this.descriptor?.waterSurface ?? null) : null,
         seamEvery: data.key.level <= EDGE_MAX_LEVEL ? this.chunkSize : null,
         submergedDepth: FAR_SEABED_DROP,
       };
@@ -1951,9 +1975,11 @@ export class FarTerrain extends Group {
       DEPTH_BLOCKS_PER_TEXEL,
       DEPTH_TEXELS,
     );
-    this.depth.fill(255);
-    this.depthLevel.fill(255);
-    this.look.fill(0);
+    if (this.water || this.hasWaterLook) {
+      this.depth.fill(255);
+      this.depthLevel.fill(255);
+      this.look.fill(0);
+    }
     this.heights.fill(FAR_SHADOW_NONE);
     this.heightLevel.fill(255);
     this.heightsVersion += 1;
@@ -2004,6 +2030,7 @@ export class FarTerrain extends Group {
   /** A tile's sea depths and heights into the maps, over each sample's own cell. */
   private writeDepth(tile: FarTileData) {
     this.writeHeights(tile);
+    if (!this.water && !this.hasWaterLook) return;
     const surface = this.descriptor?.waterSurface;
     if (surface === undefined) return;
     const { x: originX, y: originZ } = this.depthWindow.value;
@@ -2046,7 +2073,7 @@ export class FarTerrain extends Group {
           for (let tx = tx0; tx < tx1; tx++) {
             const at = tz * DEPTH_TEXELS + tx;
             if (this.depthLevel[at] < tile.key.level) continue;
-            this.depth[at] = value;
+            if (this.water) this.depth[at] = value;
             this.depthLevel[at] = tile.key.level;
             if (isLookSample) {
               for (let c = 0; c < 4; c++) {
@@ -2059,7 +2086,7 @@ export class FarTerrain extends Group {
       }
     }
     if (touched) {
-      this.depthTexture.needsUpdate = true;
+      if (this.water) this.depthTexture.needsUpdate = true;
       this.lookTexture.needsUpdate = true;
     }
   }
@@ -2118,6 +2145,10 @@ export class FarTerrain extends Group {
   }
 
   private updateWater(position: Vector3, descriptor: FarTerrainDescriptor) {
+    // Per-column fresh water also uses the descriptor's sub-block dip.
+    this.uniforms.waterDip.value =
+      Math.ceil(descriptor.waterSurface) - descriptor.waterSurface || 0.125;
+    if (!this.water || !this.seabed) return;
     const span =
       (this.options.distance + farTileSpan(descriptor, descriptor.levels - 1)) *
       2;
@@ -2130,8 +2161,6 @@ export class FarTerrain extends Group {
     this.water.position.set(position.x, descriptor.waterSurface, position.z);
     this.water.visible = true;
     this.uniforms.seaLevel.value = descriptor.waterSurface;
-    this.uniforms.waterDip.value =
-      Math.ceil(descriptor.waterSurface) - descriptor.waterSurface || 0.125;
   }
 
   private disposeTile(tile: ResidentTile) {
