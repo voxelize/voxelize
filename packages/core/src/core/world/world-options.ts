@@ -21,7 +21,8 @@ export type WorldClientOptions = {
 
   /**
    * Limit new requests during fast travel to a swath along horizontal
-   * motion and a disc around the player. Leaves resident columns, edits
+   * motion and a disc around the player. First meshes at eye level and
+   * one section below get a short lead. Leaves resident columns, edits
    * and retries untouched. The full radius fills back in after slowing.
    * Optional, off by default. Best paired with far terrain as side views
    * and abrupt turns can show lower detail until those chunks arrive.

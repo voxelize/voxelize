@@ -92,7 +92,7 @@ const world = new VOXELIZE.World({
   // Prepare fixed image sequences while the atlas loads.
   blockAnimationCacheBytes: 1024 * 1024,
   farTerrainDistance: 384,
-  // Keep the full forward reach while travelling quickly over the far layer.
+  // Keep the full forward reach and mesh the next steps underfoot first.
   streamCorridor: { minSpeed: 18, halfWidth: 3 },
   farTerrainWallMaps: { span: 24, panels: 2, maps: { 2: veinWall } },
   textureUnitDimension: 8,

@@ -521,7 +521,41 @@ const CHAR_COLON = 58;
  * Which way the camera faces on the ground plane (any length; zero for no
  * way in particular). The remesh order draws what is ahead of it first.
  */
-export type MeshView = { x: number; z: number };
+export type MeshView = {
+  x: number;
+  z: number;
+  /** Fast horizontal motion can be independent of the view direction. */
+  travel?: { x: number; z: number };
+  level?: number;
+};
+
+/**
+ * A column might have many vertical sections waiting for their first
+ * mesh. At speed, finish the eye and floor sections in a short strip
+ * ahead first. Negative ranks put these before even the other levels of
+ * the current column. Bound the strip to at most two steps ahead, one
+ * either side. No extra worker slots, and the edit lane always goes first.
+ */
+function firstMeshDistanceSq(
+  state: MeshState,
+  dx: number,
+  dz: number,
+  view: MeshView,
+) {
+  const distanceSq = dx * dx + dz * dz;
+  const { level, travel } = view;
+  if (
+    travel &&
+    level !== undefined &&
+    (state.level === level || state.level === level - 1) &&
+    distanceSq <= 5 &&
+    dx * travel.x + dz * travel.z >= -0.5 &&
+    Math.abs(dx * travel.z - dz * travel.x) <= 1.25
+  ) {
+    return distanceSq - 6;
+  }
+  return distanceSq * meshViewWeight(dx, dz, view);
+}
 
 /** Columns this near the centre mesh by distance alone, whichever way the camera faces. */
 export const MESH_VIEW_NEAR_COLUMNS = 2;
@@ -885,23 +919,29 @@ export class MeshPipeline {
     this.coolingRebuilds = 0;
     for (const key of this.dirty) {
       if (this.urgentDirty.has(key)) continue;
-      const isFresh = !this.hasDisplayed(key);
+      const state = this.states.get(key);
+      if (!state) continue;
+      const isFresh = state.displayedGeneration === 0;
       if (
         !isFresh &&
-        nowMs - (this.states.get(key)?.rebuildStartedAt ?? -Infinity) <
-          REBUILD_COOLDOWN_MS
+        nowMs - (state.rebuildStartedAt ?? -Infinity) < REBUILD_COOLDOWN_MS
       ) {
         if (this.shouldStartJob(key)) this.coolingRebuilds += 1;
         continue;
       }
       const keys = isFresh ? fresh : rebuilt;
       const distances = isFresh ? freshDistances : rebuiltDistances;
-      const distance = keyColumnDistanceSq(key, centerX, centerZ, view);
+      const dx = state.cx - centerX;
+      const dz = state.cz - centerZ;
+      const distance =
+        isFresh && view?.travel
+          ? firstMeshDistanceSq(state, dx, dz, view)
+          : (dx * dx + dz * dz) * meshViewWeight(dx, dz, view);
       if (keys.length >= limit && distance >= distances[limit - 1]) continue;
       if (!this.shouldStartJob(key)) continue;
       if (isReady) {
         // Asked once per column: its sections share the answer.
-        const { cx, cz } = this.states.get(key) ?? MeshPipeline.parseKey(key);
+        const { cx, cz } = state;
         const column = columnKey(cx, cz);
         let isColumnReady = readyColumns.get(column);
         if (isColumnReady === undefined) {

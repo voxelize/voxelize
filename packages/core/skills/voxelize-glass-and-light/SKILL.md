@@ -112,7 +112,8 @@ does not apply to shadow cameras.
 
 For a world with far terrain, `streamCorridor: { minSpeed: 18, halfWidth: 3 }`
 on `new World` concentrates new requests along the actual motion above
-18 horizontal blocks per second. Increase the half width in chunks for
+18 horizontal blocks per second. Workers prioritize first meshes at eye
+and floor level up to two columns ahead. Increase the half width in chunks for
 frequent turns. Use at least two. Measure loaded detail under the camera
 while moving at top speed. Looking sideways can show the distant layer
 until the rider slows. The default uses the full disc at every speed.

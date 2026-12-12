@@ -134,6 +134,9 @@ This keeps the full forward reach of the render radius. Above 18 horizontal
 blocks per second the client asks for columns within three chunks of the
 path ahead, including a disc of radius three at the camera. It uses
 horizontal movement, so looking sideways leaves the path unchanged.
+When workers fall behind, first meshes in the next two columns at eye
+level and one section below have priority over other heights. The
+strip includes one column on each side to cover a path along a seam.
 Resident columns, refreshes and lost requests follow the usual rules.
 On slowing below three quarters of the threshold, the client resumes
 filling the disc in all directions. Teleports reset the sample.

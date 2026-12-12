@@ -650,6 +650,69 @@ describe("MeshPipeline voxel-change remesh", () => {
     ).toEqual(pipeline.nearestDirtyKeys([0, 0], 10, undefined, 0));
   });
 
+  it("turns a short eye and floor lead with travel, even when looking sideways", () => {
+    const pipeline = new MeshPipeline();
+    const center: Coords2 = [-7, 12];
+    for (let x = -3; x <= 3; x++)
+      for (let z = -3; z <= 3; z++)
+        for (let level = 0; level < 7; level++)
+          pipeline.onVoxelChange(center[0] + x, center[1] + z, level);
+    pipeline.onVoxelChange(9, 9, 5, true);
+
+    const pick = (travel?: { x: number; z: number }) =>
+      pipeline.nearestDirtyKeys(center, 19, undefined, 0, {
+        x: 0,
+        z: 1,
+        level: 2,
+        travel,
+      });
+    // A 7x7x7 queue. Neither a change of direction nor an edit can
+    // leave the previous heading at the front of the next selection.
+    for (const [x, z] of [
+      [1, 0],
+      [0, -1],
+      [-1, 0],
+      [0, 1],
+    ]) {
+      const keys = pick({ x, z });
+      expect(keys.shift()).toBe("9,9:5");
+      const strip = [];
+      for (let along = 0; along <= 2; along++)
+        for (let side = -1; side <= 1; side++)
+          for (const level of [1, 2])
+            strip.push(
+              MeshPipeline.makeKey(
+                center[0] + x * along + z * side,
+                center[1] + z * along - x * side,
+                level,
+              ),
+            );
+      // Other heights still follow this short strip, including unseen ones.
+      expect(keys.pop()).toBe("-7,12:0");
+      expect(keys.sort()).toEqual(strip.sort());
+    }
+    // Restore the ordinary order at rest, without losing any work.
+    expect(pick()).toEqual(
+      pipeline.nearestDirtyKeys(center, 19, undefined, 0, { x: 0, z: 1 }),
+    );
+    expect(pick()[1]).toBe("-7,12:0");
+    expect(pipeline.dirtyCount).toBe(344);
+  });
+
+  it("keeps the travel strip ahead of rebuilds and respects neighbouring data", () => {
+    const p = new MeshPipeline();
+    p.onVoxelChange(0, 0, 3);
+    p.onJobComplete("0,0:3", p.startJob("0,0:3"));
+    p.onVoxelChange(0, 0, 3);
+    for (let x = 1; x <= 3; x++) p.onVoxelChange(x, 0, 0);
+    const view = { x: -1, z: 0, travel: { x: 1, z: 0 }, level: 0 };
+    expect(p.nearestDirtyKeys([0, 0], 3, (x) => x !== 1, 100, view)).toEqual([
+      "2,0:0",
+      "0,0:3",
+      "3,0:0",
+    ]);
+  });
+
   it("weighs a column by the camera's cone: ahead within 60 degrees, the rest as twice as far", () => {
     const ahead = { x: 1, z: 0 };
     expect(meshViewWeight(5, 0, ahead)).toBe(1);

@@ -33,10 +33,12 @@ describe("stream corridor", () => {
     for (let i = 1; i <= 10; i++) c.sample(i * 0.36, 0, i * 20, 16);
     expect(c.includes(0, 8)).toBe(true);
     c.sample(9, 0, 400, 16);
+    expect(c.direction).toEqual({ x: 1, z: 0 });
     expect(c.includes(0, 8)).toBe(false);
     c.sample(12.6, 0, 600, 16);
     expect(c.includes(0, 8)).toBe(false);
     c.sample(12.6, 0, 800, 16);
+    expect(c.direction).toBeUndefined();
     expect(c.includes(0, 8)).toBe(true);
   });
   it("starts over after a jump or a long pause", () => {

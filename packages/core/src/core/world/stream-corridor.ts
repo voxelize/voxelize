@@ -15,8 +15,7 @@ export class StreamCorridor {
   private lastX = 0;
   private lastZ = 0;
   private lastAt = -Infinity;
-  private x = 0;
-  private z = 0;
+  private readonly heading = { x: 0, z: 0 };
   private moving = false;
 
   constructor(private readonly options: StreamCorridorOptions) {
@@ -46,8 +45,8 @@ export class StreamCorridor {
       const threshold = this.options.minSpeed * (this.moving ? 0.75 : 1);
       this.moving = distance * 1000 >= elapsed * threshold;
       if (this.moving) {
-        this.x = dx / distance;
-        this.z = dz / distance;
+        this.heading.x = dx / distance;
+        this.heading.z = dz / distance;
       }
     }
     this.lastAt = nowMs;
@@ -55,13 +54,16 @@ export class StreamCorridor {
     this.lastZ = z;
   }
 
+  /** Unit displacement on the ground plane. Stops and jumps clear it. */
+  get direction() {
+    return this.moving ? this.heading : undefined;
+  }
+
   includes(dx: number, dz: number) {
     if (!this.moving) return true;
     const width = this.options.halfWidth;
     if (dx * dx + dz * dz <= width * width) return true;
-    return (
-      this.x * dx + this.z * dz > 0 &&
-      Math.abs(dx * this.z - dz * this.x) <= width
-    );
+    const { x, z } = this.heading;
+    return x * dx + z * dz > 0 && Math.abs(dx * z - dz * x) <= width;
   }
 }

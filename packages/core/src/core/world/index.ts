@@ -7208,12 +7208,23 @@ export class World<T = any> extends Scene implements NetIntercept {
     const maintainChunksDuration = performance.now() - startMaintainChunks;
 
     const startRequestChunks = performance.now();
-    this.streamCorridor?.sample(
-      position.x,
-      position.z,
-      startRequestChunks,
-      this.options.chunkSize,
-    );
+    if (this.streamCorridor) {
+      const { chunkSize, maxHeight, subChunks } = this.options;
+      this.streamCorridor.sample(
+        position.x,
+        position.z,
+        startRequestChunks,
+        chunkSize,
+      );
+      this.meshView.travel = this.streamCorridor.direction;
+      this.meshView.level = Math.max(
+        0,
+        Math.min(
+          subChunks - 1,
+          Math.floor(position.y / Math.floor(maxHeight / subChunks)),
+        ),
+      );
+    }
     this.requestChunks(center, direction);
     const requestChunksDuration = performance.now() - startRequestChunks;
 
