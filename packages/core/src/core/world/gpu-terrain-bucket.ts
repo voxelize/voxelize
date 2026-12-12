@@ -1150,10 +1150,14 @@ export class GpuTerrainBucket {
   /**
    * Whether this pass might draw any sections. A CPU check over the
    * current section records, without reading the GPU's packed list back.
-   * A false result lets a depth pass skip the bucket altogether.
+   * A false result lets a pass skip the bucket altogether. With a
+   * section limit, conservatively keep larger buckets without a scan.
    */
-  hasDrawnSection(camera: Camera, viewProjection: Matrix4) {
-    return this.drawnIndices(camera, viewProjection, true) > 0;
+  hasDrawnSection(camera: Camera, viewProjection: Matrix4, limit = Infinity) {
+    return (
+      this.slots.size > limit ||
+      this.drawnIndices(camera, viewProjection, true) > 0
+    );
   }
 
   private drawnIndices(

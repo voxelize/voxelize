@@ -1205,6 +1205,21 @@ describe("GpuTerrainBucket", () => {
       expect(bucket.hasDrawnSection(camera, viewOf(camera))).toBe(false);
     });
 
+    it("retains a large offscreen bucket without testing a partial list", () => {
+      const bucket = make();
+      const camera = new OrthographicCamera(-1, 1, 1, -1, 0.1, 10);
+      const bias = POSITION_BLOCK_BIAS;
+      bucket.setSectionGeometry("left", section(4), bias - 30, bias, bias - 4);
+      bucket.setSectionGeometry("right", section(4), bias + 30, bias, bias - 4);
+      expect(bucket.hasDrawnSection(camera, viewOf(camera), 1)).toBe(true);
+      expect(bucket.hasDrawnSection(camera, viewOf(camera), 2)).toBe(false);
+      bucket.clearSection("left");
+      expect(bucket.hasDrawnSection(camera, viewOf(camera), 1)).toBe(false);
+      camera.position.x = 30;
+      camera.updateMatrixWorld();
+      expect(bucket.hasDrawnSection(camera, viewOf(camera), 1)).toBe(true);
+    });
+
     it("rechecks turns, projection changes and edits even within a padded view", () => {
       const bucket = make(0.125);
       bucket.setSectionGeometry("a", section(8), 0, 0, 0);

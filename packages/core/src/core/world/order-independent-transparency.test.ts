@@ -177,13 +177,16 @@ function sceneTarget(width = 64, height = 32) {
   });
 }
 
-function harness(separatorDepth: DepthTexture | null = null) {
+function harness(
+  separatorDepth: DepthTexture | null = null,
+  gpuSectionCullLimit?: number,
+) {
   const scene = new Scene();
   const opened: RenderTarget[] = [];
   const beforeComposite = vi.fn();
   const oit: OrderIndependentTransparency = new OrderIndependentTransparency(
     scene,
-    defaultOrderIndependentTransparencyOptions,
+    { ...defaultOrderIndependentTransparencyOptions, gpuSectionCullLimit },
     {
       onOpen: (_renderer, target) => opened.push(target),
       beforeComposite,
@@ -280,6 +283,69 @@ describe("OrderIndependentTransparency adoption", () => {
 });
 
 describe("OrderIndependentTransparency render", () => {
+  it("skips empty terrain before cutouts and both replays, then draws it on re-entry", () => {
+    const { oit, scene, camera, fake, item } = harness(
+      new DepthTexture(64, 32),
+      8,
+    );
+    const target = sceneTarget();
+    const renderer = fake.renderer;
+    Object.assign(renderer, { coordinateSystem: camera.coordinateSystem });
+    const cutout = item(blended({ depthWrite: true }));
+    const glass = item(blended({ side: DoubleSide }));
+    const ground = item(new MeshBasicNodeMaterial());
+    const pane = item(blended());
+    const hasDrawnSection = vi.fn(() => false);
+    for (const mesh of [cutout, glass, ground])
+      mesh.userData.gpuTerrain = { hasDrawnSection };
+    const count = (mesh: Mesh) =>
+      fake.draws.filter((d) => d.object === mesh).length;
+    oit.render(renderer, scene, camera, target);
+    expect([count(ground), count(cutout), count(glass), count(pane)]).toEqual([
+      1, 0, 0, 2,
+    ]);
+    expect(hasDrawnSection).toHaveBeenCalledWith(
+      camera,
+      camera.projectionMatrix,
+      8,
+    );
+    camera.position.x = 12;
+    camera.updateMatrixWorld();
+    hasDrawnSection.mockReturnValue(true);
+    oit.render(renderer, scene, camera, target);
+    expect(hasDrawnSection).toHaveBeenLastCalledWith(
+      camera,
+      camera.projectionMatrix.clone().multiply(camera.matrixWorldInverse),
+      8,
+    );
+    expect([count(ground), count(cutout), count(glass), count(pane)]).toEqual([
+      2, 1, 2, 4,
+    ]);
+  });
+
+  it("keeps ordinary submission by default and for views the renderer can replace", () => {
+    for (const kind of ["off", "array", "xr", "projection"]) {
+      const { oit, scene, camera, fake, item } = harness(
+        null,
+        kind === "off" ? undefined : 64,
+      );
+      Object.assign(fake.renderer, {
+        coordinateSystem: kind === "projection" ? -1 : camera.coordinateSystem,
+        xr: { isPresenting: kind === "xr" },
+      });
+      Object.assign(camera, { isArrayCamera: kind === "array" });
+      const glass = item(blended());
+      const hasDrawnSection = vi.fn(() => false);
+      glass.userData.gpuTerrain = { hasDrawnSection };
+      oit.render(fake.renderer, scene, camera, sceneTarget());
+      expect(hasDrawnSection).not.toHaveBeenCalled();
+      expect(fake.draws.some((d) => d.object === glass)).toBe(true);
+    }
+    for (const limit of [NaN, -1, Infinity, 0.5]) {
+      expect(() => harness(null, limit)).toThrow(/gpuSectionCullLimit/);
+    }
+  });
+
   it("keeps the blended band out of the scene pass and accumulates it against the scene's depth", () => {
     const { oit, scene, camera, fake, opened, ground, cutout, glass, spark } =
       populated();

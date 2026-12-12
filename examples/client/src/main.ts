@@ -138,6 +138,7 @@ const world = new VOXELIZE.World({
       : {
           ...VOXELIZE.defaultOrderIndependentTransparencyOptions,
           cullGpuWater: true,
+          gpuSectionCullLimit: 64,
         },
 });
 // Glass panes (experimental): refracted, mirrored, sunlit, while the

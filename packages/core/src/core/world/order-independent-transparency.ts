@@ -28,6 +28,7 @@ import {
   CustomBlending,
   HalfFloatType,
   type Material,
+  Matrix4,
   Mesh,
   MeshBasicNodeMaterial,
   NearestFilter,
@@ -54,6 +55,7 @@ import {
   type PassClears,
   renderClearing,
 } from "./clearing-render";
+import type { GpuTerrainBucket } from "./gpu-terrain-bucket";
 import { exemptFromLightCones } from "./light-cones";
 import {
   OIT_COVERING_ALPHA,
@@ -108,6 +110,22 @@ export type OrderIndependentTransparencyOptions = {
    * ```
    */
   cullGpuWater?: boolean;
+  /**
+   * Skip transparent GPU terrain draws whose live sections all miss
+   * the current view. Maximum sections to test per draw on the CPU.
+   * Larger buckets always take the usual GPU path. Default 0 (off).
+   *
+   * @example
+   * ```ts
+   * const world = new World({
+   *   orderIndependentTransparency: {
+   *     ...defaultOrderIndependentTransparencyOptions,
+   *     gpuSectionCullLimit: 64,
+   *   },
+   * });
+   * ```
+   */
+  gpuSectionCullLimit?: number;
   /**
    * The texel alpha at or above which a see-through block's texel is solid:
    * it draws with the cutouts and writes depth instead of blending.
@@ -332,6 +350,8 @@ export class OrderIndependentTransparency {
     { frame: number; isMember: boolean }
   >();
   private frame = 0;
+  private readonly gpuSectionCullLimit: number;
+  private readonly terrainView?: Matrix4;
 
   /** The scene pass's kept draws, reused frame to frame. */
   private readonly blended: RecordedDraw[] = [];
@@ -410,6 +430,12 @@ export class OrderIndependentTransparency {
       onVolumeThickness?: (isDrawn: boolean) => void;
     } = {},
   ) {
+    const limit = options.gpuSectionCullLimit ?? 0;
+    if (!Number.isSafeInteger(limit) || limit < 0) {
+      throw new RangeError("gpuSectionCullLimit must be a nonnegative integer");
+    }
+    this.gpuSectionCullLimit = limit;
+    if (limit) this.terrainView = new Matrix4();
     this.setWeights(options.weights);
     this.uniforms.separatorBias.value = hooks.separator?.bias ?? 0;
     this.encoder = this.createEncoder();
@@ -532,6 +558,14 @@ export class OrderIndependentTransparency {
       this.blendedCount = 0;
       this.afterCount = 0;
       const frame = this.frame;
+      const view =
+        this.terrainView &&
+        !(camera as { isArrayCamera?: boolean }).isArrayCamera &&
+        !renderer.xr?.isPresenting &&
+        !renderer.reversedDepthBuffer &&
+        renderer.coordinateSystem === camera.coordinateSystem
+          ? this.terrainView
+          : undefined;
       const draw: RenderObjectFunction = (
         object,
         drawScene,
@@ -543,6 +577,26 @@ export class OrderIndependentTransparency {
         clippingContext,
         passId,
       ) => {
+        // Check at recording time so neither a depth-writing cutout nor
+        // a replay (including both sides of a separator) draws an empty
+        // bucket. Use the camera matrices after renderer.render updates
+        // them. Other views and ordinary transparent meshes are untouched.
+        if (
+          view &&
+          material.transparent &&
+          drawScene === scene &&
+          drawCamera === camera
+        ) {
+          const gpu: GpuTerrainBucket | undefined = object.userData.gpuTerrain;
+          if (gpu?.hasDrawnSection) {
+            view.multiplyMatrices(
+              camera.projectionMatrix,
+              camera.matrixWorldInverse,
+            );
+            if (!gpu.hasDrawnSection(camera, view, this.gpuSectionCullLimit))
+              return;
+          }
+        }
         const band = material.transparent
           ? this.bandOf(object, material)
           : undefined;

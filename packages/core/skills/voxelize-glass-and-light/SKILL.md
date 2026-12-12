@@ -66,6 +66,7 @@ const world = new VOXELIZE.World({
   orderIndependentTransparency: {
     ...VOXELIZE.defaultOrderIndependentTransparencyOptions,
     cullGpuWater: true,
+    gpuSectionCullLimit: 64,
   },
   renderEffects: VOXELIZE.WORLD_QUALITY_PRESETS[quality],
 });
@@ -208,6 +209,22 @@ engine skips the water depth and exit passes and blends the layers once.
 The default is off. Compare frame times both facing and looking away from
 the water. This checks the frustum and section visibility, so a pool fully
 hidden behind a wall can still cost a pass.
+
+## Skip empty transparent terrain draws
+
+For sparse GPU terrain materials, try `gpuSectionCullLimit: 64` in
+`orderIndependentTransparency`. Zero disables the extra work by default.
+Use a nonnegative integer. It limits how many live sections a draw can
+have before the CPU leaves it entirely to the GPU. The test stops at the
+first potentially visible section. It includes the packed view margin
+and keeps borderline sections through turns.
+
+The check runs before recording transparent cutouts and blended layers.
+An empty draw can disappear from both sides of a water pass. The water
+depth check above is independent. Opaque draws, shadow passes, XR and
+camera arrays keep their usual path. Measure CPU time and draw counts
+as small groups enter and leave view. A scene with every material visible
+can spend more time checking than it saves.
 
 ## Glass (experimental)
 
