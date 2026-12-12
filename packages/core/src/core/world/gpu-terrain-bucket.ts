@@ -828,7 +828,7 @@ export class GpuTerrainBucket {
       (bits & LIVE_BIT ? bits & SHOWN_BIT : SHOWN_BIT) | LIVE_BIT;
     flags[flagAt + 3] = (flags[flagAt + 3] + 1) >>> 0;
     this.queueUpload(this.flags, flagAt, 4);
-    this.version += 1;
+    this.sectionsChanged();
   }
 
   /** Whether a section draws (plants beyond their radius, held chunks). */
@@ -840,7 +840,7 @@ export class GpuTerrainBucket {
     if (Boolean(bits & SHOWN_BIT) === isVisible) return;
     flags[slot.id * 4 + 2] = isVisible ? bits | SHOWN_BIT : bits & ~SHOWN_BIT;
     this.queueUpload(this.flags, slot.id * 4 + 2, 1);
-    this.version += 1;
+    this.sectionsChanged();
   }
 
   /** How much of a section shows through its fog tint, 0 to 1. */
@@ -1720,11 +1720,16 @@ export class GpuTerrainBucket {
     this.mesh.geometry = geometry;
     this.show(this.views.main);
     old.dispose();
-    this.version += 1;
+    this.sectionsChanged();
     this.layout += 1;
     console.info(
       `[gpu-terrain] ${this.mesh.name}: grew to ${vertexCapacity} vertices`,
     );
+  }
+
+  private sectionsChanged() {
+    this.version += 1;
+    this.options.culls?.invalidateSweep();
   }
 
   /** Hides a slot and keeps its room (and id) for the next section of its size. */
@@ -1732,17 +1737,13 @@ export class GpuTerrainBucket {
     const flags = this.flags.array as Uint32Array;
     flags[slot.id * 4 + 2] &= ~LIVE_BIT;
     this.queueUpload(this.flags, slot.id * 4 + 2, 1);
-    this.version += 1;
+    this.sectionsChanged();
     this.freeIds.push(slot.id);
     this.free.give(slot.vertexStart, slot.capacity);
     this.pullEndBack();
   }
 }
 
-/**
- * A bucket's sections by chunk and level, with the surface the world feeds
- * its region arenas through, so a bucket can be drawn either way.
- */
 /**
  * A world's GPU buckets, culled together: when one is about to draw for a
  * view, every bucket that does not already hold that view is culled in one
@@ -1755,6 +1756,23 @@ export class GpuTerrainBucket {
 export class GpuTerrainCulls {
   private readonly buckets = new Set<GpuTerrainBucket>();
 
+  // The sweep is only a hint about siblings. A requester always runs
+  // prepareCull for itself, including material changes, queued reveals,
+  // compilation completing between passes and draws by hidden stand-ins.
+  private readonly sweep?: Matrix4;
+  private lastRenderer?: Renderer;
+  private lastCamera?: Camera;
+
+  constructor(options: { reuseSweep?: boolean } = {}) {
+    if (options.reuseSweep) this.sweep = new Matrix4();
+  }
+
+  /** The next draw must prepare every visible bucket together again. */
+  invalidateSweep() {
+    this.lastCamera = undefined;
+    this.lastRenderer = undefined;
+  }
+
   /** The buckets culled together. */
   get members(): ReadonlySet<GpuTerrainBucket> {
     return this.buckets;
@@ -1763,10 +1781,12 @@ export class GpuTerrainCulls {
 
   add(bucket: GpuTerrainBucket) {
     this.buckets.add(bucket);
+    this.invalidateSweep();
   }
 
   delete(bucket: GpuTerrainBucket) {
     this.buckets.delete(bucket);
+    this.invalidateSweep();
   }
 
   /** Triangles every bucket draws for `camera` (stats; see the bucket's). */
@@ -1793,6 +1813,24 @@ export class GpuTerrainCulls {
       camera.projectionMatrix,
       camera.matrixWorldInverse,
     );
+    // An explicit pre-pass always walks the set. Within the pass, avoid
+    // doing the same walk once per depth, colour and blended draw.
+    if (
+      requester &&
+      this.lastCamera === camera &&
+      this.lastRenderer === renderer &&
+      this.sweep?.equals(_matrix) &&
+      this.buckets.has(requester)
+    ) {
+      const own = requester.prepareCull(renderer, camera, _matrix);
+      if (own) renderer.compute(own as unknown as ComputeNode[]);
+      return;
+    }
+    if (this.sweep) {
+      this.lastCamera = camera;
+      this.lastRenderer = renderer;
+      this.sweep.copy(_matrix);
+    }
     const kernels = this.kernels;
     kernels.length = 0;
     for (const bucket of this.buckets) {
@@ -1806,6 +1844,10 @@ export class GpuTerrainCulls {
   }
 }
 
+/**
+ * A bucket's sections by chunk and level, with the surface the world feeds
+ * its region arenas through, so a bucket can be drawn either way.
+ */
 export class GpuTerrainArenas {
   private readonly levelsOf = new Map<string, Set<number>>();
 

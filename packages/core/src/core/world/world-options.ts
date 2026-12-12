@@ -587,6 +587,17 @@ export type WorldClientOptions = {
   gpuTerrainCullPadding?: number;
 
   /**
+   * Avoid rechecking sibling GPU terrain buckets for each draw in a
+   * prepared view. A new frame, camera or view matrix, a changed section
+   * or a bucket entering or leaving the group forces a fresh sweep.
+   * Every draw still prepares its own bucket. Useful with many materials
+   * or transparency passes. Off by default.
+   * @example
+   * const world = new World({ reuseGpuTerrainSweep: true });
+   */
+  reuseGpuTerrainSweep?: boolean;
+
+  /**
    * Static opaque blocks with a block-wide `customizeMaterial` shader to
    * batch on the GPU. Each named material gets its own buffers and one
    * indirect draw per pass across all its sections. Choose frequently

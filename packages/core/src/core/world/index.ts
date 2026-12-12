@@ -848,7 +848,7 @@ export class World<T = any> extends Scene implements NetIntercept {
    * batching.
    */
   /** Every GPU bucket's cull, one dispatch a view (`GpuTerrainCulls`). */
-  private readonly gpuTerrainCulls = new GpuTerrainCulls();
+  private readonly gpuTerrainCulls: GpuTerrainCulls;
   /** Set once the host compiles the torch-shadow programs (see
    *  `compileLocalShadowPrograms`). */
   private localShadowProgramRenderer: Renderer | null = null;
@@ -2794,6 +2794,9 @@ export class World<T = any> extends Scene implements NetIntercept {
   constructor(options: Partial<WorldOptions> = {}) {
     super();
 
+    this.gpuTerrainCulls = new GpuTerrainCulls({
+      reuseSweep: options.reuseGpuTerrainSweep,
+    });
     if (options.streamCorridor) {
       this.streamCorridor = new StreamCorridor(options.streamCorridor);
     }

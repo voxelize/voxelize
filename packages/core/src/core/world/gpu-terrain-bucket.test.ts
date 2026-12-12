@@ -1343,6 +1343,95 @@ describe("GpuTerrainBucket", () => {
       expect(bucket.prepareCull(renderer, camera, viewOf(camera))).toBeNull();
     });
 
+    it("limits same-view preparation to the requesting bucket only by opt-in", () => {
+      function frame(reuseSweep?: boolean) {
+        const culls = new GpuTerrainCulls({ reuseSweep });
+        const { renderer, submissions } = recorder();
+        let checks = 0;
+        const buckets = Array.from({ length: 15 }, () => {
+          const bucket = new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
+            vertexCapacity: 512,
+            sectionCapacity: 4,
+            positionUnits: UNITS,
+            beforeDraw: () => checks++,
+            culls,
+          });
+          bucket.setSectionGeometry("s", section(4), 0, 0, -5);
+          return bucket;
+        });
+        const camera = new PerspectiveCamera();
+        culls.cullFor(renderer, camera);
+        for (let i = 0; i < 25; i++) {
+          buckets[i % buckets.length].cullFor(renderer, camera);
+        }
+        expect(submissions.map((s) => s.length)).toEqual([60]);
+        return checks;
+      }
+      expect(frame()).toBe(390);
+      expect(frame(true)).toBe(40);
+    });
+
+    it("refreshes siblings on edits, view changes and an explicit frame", () => {
+      const culls = new GpuTerrainCulls({ reuseSweep: true });
+      const { renderer, submissions } = recorder();
+      const calls: string[] = [];
+      const member = (name: string) => {
+        const b = new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
+          vertexCapacity: 512,
+          sectionCapacity: 4,
+          positionUnits: UNITS,
+          mergeUploadRanges: true,
+          beforeDraw: () => calls.push(name),
+          culls,
+        });
+        b.setSectionGeometry("s", section(4), 0, 0, -5);
+        return b;
+      };
+      const a = member("a");
+      const b = member("b");
+      const camera = new PerspectiveCamera();
+      const draw = (expected: string, n: number) => {
+        a.cullFor(renderer, camera);
+        expect(calls.splice(0).join("")).toBe(expected);
+        expect(submissions.length).toBe(n);
+      };
+      draw("ab", 1);
+      draw("a", 1);
+      b.setSectionVisible("s", false);
+      draw("ab", 2);
+      expect(submissions[1]).toHaveLength(4);
+      b.setSectionGeometry("s", section(8), 1, 0, -5);
+      draw("ab", 3);
+      camera.position.x = 2;
+      camera.updateMatrixWorld();
+      draw("ab", 4);
+      const main = a.mesh.geometry.index;
+      const sun = markShadowView(new OrthographicCamera());
+      b.mesh.visible = false;
+      a.cullFor(renderer, sun);
+      expect(a.mesh.geometry.index).not.toBe(main);
+      expect(calls.splice(0)).toEqual(["a"]);
+      // The hidden bucket can be drawn by a stand-in in the same view.
+      b.cullFor(renderer, sun);
+      expect(calls.splice(0)).toEqual(["b"]);
+      b.mesh.visible = true;
+      draw("ab", 6);
+      expect(a.mesh.geometry.index).toBe(main);
+      const records = (a as unknown as Internals).records;
+      records.clearUpdateRanges();
+      a.setSectionReveal("s", 0.75);
+      draw("a", 6);
+      expect(records.updateRanges.length).toBeGreaterThan(0);
+      culls.cullFor(renderer, camera);
+      expect(calls.splice(0)).toEqual(["a", "b"]);
+      const c = member("c");
+      draw("abc", 7);
+      c.dispose();
+      draw("ab", 7);
+      b.clearSection("s");
+      draw("ab", 8);
+    });
+
     it("culls a world's buckets in one submission a view", () => {
       const culls = new GpuTerrainCulls();
       const options = {
