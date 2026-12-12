@@ -543,18 +543,27 @@ function firstMeshDistanceSq(
   view: MeshView,
 ) {
   const distanceSq = dx * dx + dz * dz;
+  if (inMeshLead(state.level, dx, dz, view)) return distanceSq - 6;
+  return distanceSq * meshViewWeight(dx, dz, view);
+}
+
+/** @internal Keep admission and worker priority on the same short strip. */
+export function inMeshLead(
+  section: number,
+  dx: number,
+  dz: number,
+  view: MeshView,
+) {
+  const distanceSq = dx * dx + dz * dz;
   const { level, travel } = view;
-  if (
-    travel &&
+  return (
+    travel !== undefined &&
     level !== undefined &&
-    (state.level === level || state.level === level - 1) &&
+    (section === level || section === level - 1) &&
     distanceSq <= 5 &&
     dx * travel.x + dz * travel.z >= -0.5 &&
     Math.abs(dx * travel.z - dz * travel.x) <= 1.25
-  ) {
-    return distanceSq - 6;
-  }
-  return distanceSq * meshViewWeight(dx, dz, view);
+  );
 }
 
 /** Columns this near the centre mesh by distance alone, whichever way the camera faces. */

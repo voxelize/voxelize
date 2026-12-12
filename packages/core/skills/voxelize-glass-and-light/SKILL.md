@@ -117,6 +117,9 @@ and floor level up to two columns ahead. Increase the half width in chunks for
 frequent turns. Use at least two. Measure loaded detail under the camera
 while moving at top speed. Looking sideways can show the distant layer
 until the rider slows. The default uses the full disc at every speed.
+For client-side meshing, add `betweenFrames: true` inside the corridor
+to spend remaining streaming time after long frames on decoded arrivals
+and first meshes along the path. It defaults to false.
 See the example client and the glass and light page.
 
 ## Reduce WebGPU light table uploads

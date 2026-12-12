@@ -34,8 +34,14 @@ vi.mock("../../libs/workers/interval-worker?worker&inline", () => ({
 import { World } from "./index";
 
 /** A world past its handshake (its bounds are the server's), standing in chunk (0, 0). */
-const joiningWorld = () => {
+const joiningWorld = (betweenFrames?: boolean) => {
   const world = new World({
+    ...(betweenFrames === undefined
+      ? {}
+      : {
+          streamCorridor: { minSpeed: 18, halfWidth: 2, betweenFrames },
+          clientOnlyMeshing: true,
+        }),
     chunkSize: 2,
     maxHeight: 2,
     subChunks: 1,
@@ -182,5 +188,71 @@ describe("a joining world's spawn window", () => {
   it("waits for nothing before it is initialized", () => {
     const world = new World({ chunkSize: 2, maxHeight: 2, subChunks: 1 });
     expect(world.wantsMessagesOnArrival()).toBe(false);
+  });
+});
+
+describe("travel work charged between frames", () => {
+  function flight(betweenFrames = true) {
+    const world = joiningWorld(betweenFrames);
+    world["hasSpawnWindow"] = true;
+    world["meshView"].travel = { x: 1, z: 0 };
+    world["meshView"].level = 2;
+    world["streamPacer"].startFrame(300);
+    world["processDirtyChunks"] = vi.fn();
+    return world;
+  }
+
+  it("hands only new arrivals to workers while charged time remains", () => {
+    const world = flight();
+    world.onMessage(load([1, 0], [2, 1]));
+    expect(world.getChunkByCoords(1, 0)?.isReady).toBe(true);
+    expect(world.getChunkByCoords(2, 1)?.isReady).toBe(true);
+    expect(world["processDirtyChunks"]).toHaveBeenCalledTimes(1);
+    world.onMessage(load([1, 0]));
+    expect(world.chunkPipeline.getReloads().size).toBe(1);
+    world["streamPacer"].spendPastCap(38);
+    world.onMessage(load([3, 0]));
+    expect(world.getChunkByCoords(3, 0)).toBeUndefined();
+    expect(world.chunkPipeline.getInStage("processing").size).toBe(1);
+  });
+
+  it("keeps the regular tick on fast frames, at rest and without opt-in", () => {
+    const stopped = flight();
+    stopped["meshView"].travel = undefined;
+    const fast = flight();
+    fast["streamPacer"].startFrame(8);
+    for (const world of [stopped, fast, flight(false)]) {
+      world.onMessage(load([1, 0]));
+      expect(world.chunkPipeline.processingCount).toBe(1);
+      expect(world["processDirtyChunks"]).not.toHaveBeenCalled();
+    }
+  });
+
+  it("applies only the first eye and floor meshes under the path before the draw", () => {
+    const world = flight();
+    world["isTicking"] = true;
+    world["applyMeshResult"] = vi.fn();
+    const settle = (cx: number, cz: number, level: number) =>
+      world["settleMeshJob"](
+        [cx, cz].join(",") + ":" + level,
+        cx,
+        cz,
+        level,
+        1,
+        false,
+        { geometries: [], connectivity: 0 },
+      );
+    settle(2, -1, 1);
+    settle(1, 0, 2);
+    settle(1, 0, 0);
+    settle(0, -2, 2);
+    settle(-1, 0, 2);
+    world.meshPipeline.markFreshFromServer(0, 0, 2);
+    settle(0, 0, 2);
+    world["streamPacer"].spendPastCap(40);
+    settle(2, 0, 1);
+    expect(world["applyMeshResult"]).toHaveBeenCalledTimes(2);
+    expect(world["pendingFreshMeshResults"]).toHaveLength(4);
+    expect(world["pendingMeshResults"]).toHaveLength(1);
   });
 });

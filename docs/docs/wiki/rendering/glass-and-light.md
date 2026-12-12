@@ -126,7 +126,7 @@ is available, reduce the width of the new frontier along its path.
 ```ts
 const world = new VOXELIZE.World({
   farTerrainDistance: 384,
-  streamCorridor: { minSpeed: 18, halfWidth: 3 },
+  streamCorridor: { minSpeed: 18, halfWidth: 3, betweenFrames: true },
 });
 ```
 
@@ -140,6 +140,13 @@ strip includes one column on each side to cover a path along a seam.
 Resident columns, refreshes and lost requests follow the usual rules.
 On slowing below three quarters of the threshold, the client resumes
 filling the disc in all directions. Teleports reset the sample.
+
+With client-side meshing, `betweenFrames: true` also lets decoded
+arrivals reach mesh workers and completed first meshes in that strip
+land between draws. This uses the existing spare streaming time after
+frames longer than 25 ms. At normal frame rates, when stationary, or
+with the default `false`, draws pace both operations as usual. The
+network worker still decodes packets in order. Edits keep their priority.
 
 Use a positive speed and a half width of at least two chunks. Allow extra
 width for quick turns. A rider looking sideways can see the coarse far

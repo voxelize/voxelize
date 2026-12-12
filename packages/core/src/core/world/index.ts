@@ -253,6 +253,7 @@ import {
   ChunkPipeline,
   MeshPipeline,
   type MeshView,
+  inMeshLead,
   describeChunkRequestHistory,
 } from "./pipelines";
 import { computeQuadLightTwist } from "./quad-light";
@@ -7514,6 +7515,20 @@ export class World<T = any> extends Scene implements NetIntercept {
           );
         });
         if (this.wantsMessagesOnArrival()) this.applySpawnWindowOnArrival();
+        else if (
+          this.canAdvanceStream() &&
+          this.chunkPipeline.getInStage("processing").size > 0
+        ) {
+          // A decode worker has already handed the packet back. Let
+          // mesh workers overlap the wait for the next animation frame.
+          // Replacements of resident chunks stay on their usual tick.
+          this.processChunks(this.centerChunk, true);
+          if (this.canAdvanceStream()) {
+            const start = performance.now();
+            this.processDirtyChunks();
+            this.streamPacer.spendRefill(performance.now() - start);
+          }
+        }
 
         break;
       }
@@ -8110,7 +8125,16 @@ export class World<T = any> extends Scene implements NetIntercept {
     );
   }
 
-  private processChunks(center: Coords2) {
+  private canAdvanceStream() {
+    return (
+      this.options.streamCorridor?.betweenFrames &&
+      this.meshView.travel !== undefined &&
+      this.options.clientOnlyMeshing &&
+      this.streamPacer.canGoPastCap()
+    );
+  }
+
+  private processChunks(center: Coords2, betweenFrames = false) {
     this.reportChunkIdReplacements();
 
     const processingSet = this.chunkPipeline.getInStage("processing");
@@ -8130,8 +8154,10 @@ export class World<T = any> extends Scene implements NetIntercept {
     }
     // A loaded chunk's new data is applied to that same chunk below: the
     // by-coords lookup still finds it, so no second chunk is built.
-    for (const [name, reload] of reloads) {
-      toProcessArray.push({ name, ...reload });
+    if (!betweenFrames) {
+      for (const [name, reload] of reloads) {
+        toProcessArray.push({ name, ...reload });
+      }
     }
 
     toProcessArray.sort((a, b) => {
@@ -8226,7 +8252,10 @@ export class World<T = any> extends Scene implements NetIntercept {
     const toProcess: typeof toProcessArray = [];
     let pastCap = 0;
     for (const item of toProcessArray) {
-      const isPastCap = toProcess.length >= maxProcessesPerUpdate;
+      // Between frames *every* ready column must pay for itself out of
+      // the share. Repeated network deliveries grant no additional time.
+      const isPastCap =
+        betweenFrames || toProcess.length >= maxProcessesPerUpdate;
       if (isPastCap) {
         if (!processingSet.has(item.name)) continue;
         if (!this.streamPacer.canGoPastCap()) break;
@@ -11241,7 +11270,19 @@ export class World<T = any> extends Scene implements NetIntercept {
       this.scheduleDirtyChunkProcessing();
       return;
     }
-    if (isPriority || !this.isTicking) {
+    const ahead =
+      !isPriority &&
+      this.isTicking &&
+      this.canAdvanceStream() &&
+      !this.meshPipeline.hasDisplayed(key) &&
+      inMeshLead(
+        level,
+        cx - this.centerChunk[0],
+        cz - this.centerChunk[1],
+        this.meshView,
+      );
+    if (isPriority || !this.isTicking || ahead) {
+      const start = ahead ? performance.now() : 0;
       this.applyMeshResult(
         cx,
         cz,
@@ -11250,6 +11291,7 @@ export class World<T = any> extends Scene implements NetIntercept {
         result.connectivity,
         generation,
       );
+      if (ahead) this.streamPacer.spendPastCap(performance.now() - start);
     } else {
       const queue = this.meshPipeline.hasDisplayed(key)
         ? this.pendingMeshResults

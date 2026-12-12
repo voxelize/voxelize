@@ -4,6 +4,12 @@ export type StreamCorridorOptions = {
   minSpeed: number;
   /** Half the swath in chunks. Always include a disc of this radius. */
   halfWidth: number;
+  /**
+   * Use unspent streaming time after long frames for decoded arrivals
+   * and first meshes in the path of travel. Defaults to false. No change
+   * to network decode, the frame budget, or the player's edit queue.
+   */
+  betweenFrames?: boolean;
 };
 
 /**
