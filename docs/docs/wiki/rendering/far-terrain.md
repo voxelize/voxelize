@@ -12,6 +12,7 @@ import * as VOXELIZE from "@voxelize/core";
 const world = new VOXELIZE.World({
   farTerrainDistance: 384,
   farTerrainFloatingOnly: true,
+  farTerrainSkyClasses: true,
 });
 ```
 
@@ -26,6 +27,14 @@ Choose the landscape at construction. These options affect the far layer only. D
 | `farTerrainFloatingOnly: true` | Floating slabs over open air | Slabs |
 
 Floating-only mode implies `farTerrainSkyCanopy`. Its shadow map uses the slabs and their trees. It skips the far water depth map.
+
+## Materials for floating land
+
+By default the descriptor's `skyMaterial` selects one material for all floating land. Set `farTerrainSkyClasses: true` to choose a material per sample. When constructing `FarTerrain` directly, set `skyClasses: true`.
+
+The server writes the zero-based index into the descriptor's `materials` table at `tile.colors[j * size + i]`. Each slab uses that material on its top, sides and underside. The final row and column supply the neighbouring slab's exposed steps, so their indices must match the adjacent tile. An index above the last material selects the last one.
+
+This option shares the existing sample with the ground. In floating-only mode the byte is free for the slab. With both layers visible, they use the same index at a given x and z. Tree species still use the separate canopy record.
 
 ## Where trees stand
 

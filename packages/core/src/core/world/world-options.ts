@@ -408,6 +408,15 @@ export type WorldClientOptions = {
   farTerrainSkyCanopy?: boolean;
 
   /**
+   * Give each floating column the material selected by the tile's `colors`
+   * sample. Ground and floating land then share a class at the same x, z.
+   * Defaults to `false`, using the descriptor's `skyMaterial` throughout.
+   * @example
+   * new World({ farTerrainDistance: 384, farTerrainSkyClasses: true });
+   */
+  farTerrainSkyClasses?: boolean;
+
+  /**
    * Draw only floating land and its trees in the far layer. Omits terrain,
    * the sea and its bed, and implies `farTerrainSkyCanopy`. Defaults to
    * `false`. Detailed chunks and their water are unaffected.
@@ -657,6 +666,7 @@ export const defaultWorldClientOptions: WorldClientOptions = {
   farTerrainSkyTopColor: "#6f9d4e",
   farTerrainSkySideColor: "#6e665c",
   farTerrainSkyCanopy: false,
+  farTerrainSkyClasses: false,
   farTerrainFloatingOnly: false,
   farTerrainFogNearRatio: 0.6,
   farTerrainFogFarRatio: 1,

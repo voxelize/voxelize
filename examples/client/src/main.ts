@@ -71,6 +71,8 @@ const world = new VOXELIZE.World({
   // Worlds without a tile sampler draw no far terrain.
   farTerrainDistance: 384,
   farTerrainFloatingOnly: true,
+  // Use the sampler's material index at each floating column.
+  farTerrainSkyClasses: true,
   renderEffects: {
     ...VOXELIZE.WORLD_QUALITY_PRESETS[graphicsQuality],
     glass: isGlassOn,

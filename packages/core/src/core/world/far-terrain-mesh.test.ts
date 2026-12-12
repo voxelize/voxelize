@@ -752,6 +752,46 @@ describe("buildFarSkyMesh", () => {
     expect(buildFarSkyMesh(empty)).toBeNull();
   });
 
+  it("opts into the sampled material on all six faces without changing geometry", () => {
+    const sky = new Uint16Array(18);
+    sky.set([200, 180], 4 * 2);
+    const classes = new Uint8Array(9);
+    classes[4] = 1;
+    const input = inputOf(3, () => 90, { sky, classes, skyClass: 2 });
+    const uniform = must(buildFarSkyMesh(input));
+    expect(quadsOf(uniform).every((q) => q.cls === 2)).toBe(true);
+    const sampled = must(buildFarSkyMesh({ ...input, skyClasses: true }));
+    expect(sampled).toEqual(buildFarSkyMesh({ ...input, skyClass: 1 }));
+    expect(sampled.position).toEqual(uniform.position);
+  });
+
+  it("uses the exposed column's class for both steps at a shared tile edge", () => {
+    for (const axis of [0, 2]) {
+      const sky = new Uint16Array(18);
+      const classes = new Uint8Array(9);
+      // At the east or south edge the last sample supplies the higher
+      // step. Its invalid class clamps below the first tree material.
+      const next = axis === 0 ? 5 : 7;
+      sky.set([200, 160], 4 * 2);
+      sky.set([210, 180], next * 2);
+      classes[4] = 1;
+      classes[next] = 255;
+      const input = inputOf(3, () => 0, {
+        floatingOnly: true,
+        skyClasses: true,
+        sky,
+        classes,
+      });
+      const edge = walls(must(buildFarSkyMesh(input))).filter((q) =>
+        q.corners.every((p) => p[axis] === 2 * input.step),
+      );
+      expect(edge.map((q) => [q.ground, q.cls])).toEqual([
+        [210, TREE_CLASS - 1],
+        [200, 1],
+      ]);
+    }
+  });
+
   it("makes a boxy slab: top, underside and four full walls for one island cell", () => {
     const sky = new Uint16Array(9 * 2);
     sky[(1 * 3 + 1) * 2] = 200;

@@ -195,8 +195,8 @@ describe("FarTerrain materials", () => {
 });
 
 describe("FarTerrain detail", () => {
-  it("passes the selected canopy anchor to the tile builder", async () => {
-    for (const options of [{}, { skyCanopy: true }]) {
+  it("passes independent canopy and slab material options to the tile builder", async () => {
+    for (const options of [{}, { skyCanopy: true }, { skyClasses: true }]) {
       const inputs: FarMeshInput[] = [];
       const far = new FarTerrain(shared(), {
         distance: 256,
@@ -211,6 +211,7 @@ describe("FarTerrain detail", () => {
       far.onMethodReply(FAR_TERRAIN_METHOD, tileReply());
       await settle(far, () => inputs.length > 0);
       expect(inputs[0].skyCanopy).toBe(options.skyCanopy ?? false);
+      expect(inputs[0].skyClasses).toBe(options.skyClasses ?? false);
     }
   });
 
@@ -662,6 +663,7 @@ describe("FarTerrain water", () => {
     await settle(far, () => inputs.length > 0 && casts.length > 0);
     expect(inputs[0].floatingOnly).toBe(true);
     expect(inputs[0].skyCanopy).toBe(true);
+    expect(inputs[0].skyClasses).toBe(false);
     expect(inputs[0].waterSurface).toBeNull();
     expect(new Set(casts[0])).toEqual(new Set([FAR_SHADOW_NONE, 212, 150]));
     expect(uniforms.seaLevel.value).toBe(FAR_NO_SEA);

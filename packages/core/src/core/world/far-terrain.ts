@@ -178,6 +178,13 @@ export type FarTerrainOptions = {
    */
   skyCanopy?: boolean;
   /**
+   * Apply the tile's per-sample material classes to floating land too.
+   * Defaults to false, using the descriptor's single `skyMaterial`.
+   * @example
+   * new FarTerrain(shared, { distance: 384, skyClasses: true });
+   */
+  skyClasses?: boolean;
+  /**
    * Draw only floating land and its canopy, omitting the ground and far
    * water plane including the seabed. Implies `skyCanopy`. Defaults to false.
    * @example
@@ -258,6 +265,7 @@ const DEFAULT_OPTIONS: FarTerrainOptions = {
   skyTopColor: "#6f9d4e",
   skySideColor: "#6e665c",
   skyCanopy: false,
+  skyClasses: false,
   floatingOnly: false,
   edgeBand: 0.1,
   lod: DEFAULT_FAR_LOD,
@@ -1517,6 +1525,7 @@ export class FarTerrain extends Group {
         sky: data.sky,
         canopy: data.canopy,
         skyCanopy: this.options.skyCanopy,
+        skyClasses: this.options.skyClasses,
         floatingOnly: this.options.floatingOnly,
         waterTops: this.options.floatingOnly ? null : data.water,
         afloat: this.options.floatingOnly ? null : data.afloat,

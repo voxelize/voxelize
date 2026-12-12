@@ -71,6 +71,8 @@ export type FarMeshInput = {
   canopy: ArrayLike<number> | null;
   /** Root trees at a positive `sky` top instead of `heights`. Defaults to false. */
   skyCanopy?: boolean;
+  /** Use `classes` on floating columns too. Defaults to the uniform `skyClass`. */
+  skyClasses?: boolean;
   /** Build only floating land and its trees. Implies `skyCanopy`. Defaults to false. */
   floatingOnly?: boolean;
   /** Ground classes the materials name; a sample's class is clamped under it. */
@@ -1221,11 +1223,14 @@ export function buildFarLandMesh(input: FarMeshInput): FarMeshData | null {
  * Each step stops at the opposite face of its own slab. Neighbouring
  * samples can be at disjoint heights, especially on a coarse tile, and
  * then both sides are fully exposed with open air between them.
- * All faces wear `skyClass`.
+ * By default all faces wear `skyClass`. With `skyClasses`, the column
+ * owning each face supplies its class, including across a tile edge.
  */
 export function buildFarSkyMesh(input: FarMeshInput): FarMeshData | null {
   const { sky, size, step, skyClass } = input;
   if (!sky) return null;
+  const classes = input.skyClasses ? input.classes : null;
+  const lastClass = Math.max(0, input.classCount - 1);
   const cells = size - 1;
   const has = (i: number, j: number) => sky[(j * size + i) * 2] > 0;
   const topOf = (i: number, j: number) => Math.round(sky[(j * size + i) * 2]);
@@ -1239,7 +1244,7 @@ export function buildFarSkyMesh(input: FarMeshInput): FarMeshData | null {
       OPEN,
       topOf(i, j),
       FAR_NO_WATER,
-      skyClass,
+      classes ? Math.min(classes[j * size + i], lastClass) : skyClass,
       FAR_FACE_KIND.wall,
       0,
       NEUTRAL_TINT,
@@ -1254,6 +1259,9 @@ export function buildFarSkyMesh(input: FarMeshInput): FarMeshData | null {
       if (here) {
         const t = topOf(i, j);
         const b = bottomOf(i, j);
+        const cls = classes
+          ? Math.min(classes[j * size + i], lastClass)
+          : skyClass;
         writer.quad(
           [
             [x0, t, z0],
@@ -1264,7 +1272,7 @@ export function buildFarSkyMesh(input: FarMeshInput): FarMeshData | null {
           OPEN,
           t,
           FAR_NO_WATER,
-          skyClass,
+          cls,
           FAR_FACE_KIND.top,
           0,
           NEUTRAL_TINT,
@@ -1279,7 +1287,7 @@ export function buildFarSkyMesh(input: FarMeshInput): FarMeshData | null {
           OPEN,
           t,
           FAR_NO_WATER,
-          skyClass,
+          cls,
           FAR_FACE_KIND.bottom,
           0,
           NEUTRAL_TINT,

@@ -22,13 +22,16 @@ import * as VOXELIZE from "@voxelize/core";
 const world = new VOXELIZE.World({
   farTerrainDistance: 384,
   farTerrainFloatingOnly: true,
+  farTerrainSkyClasses: true,
 });
 ```
 
-Both switches default to false. Choose one when configuring a world.
+Choose a tree anchor when configuring a world. Both switches default to false.
 
 - `farTerrainFloatingOnly: true` keeps the distant islands and trees, with open air below them. It disables the far terrain floor, sea and seabed. Detailed chunks keep their water.
 - `farTerrainSkyCanopy: true` keeps the distant ground and sea as well as the islands. Trees grow on the islands.
+
+By default the descriptor's `skyMaterial` selects one material for every island. Independently, `farTerrainSkyClasses: true` reads the material index from each tile's `colors` byte per sample. Supply matching indices along shared edges. The ground and any floating slab above it share that index, so floating-only worlds can dedicate the byte entirely to the islands.
 
 With either switch, canopy offsets start at the upper face in the tile's `sky` pair. A missing slab skips the tree. With both off, tree offsets start at `heights` even under a slab. Each world uses one anchor for all tree species.
 
