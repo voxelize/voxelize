@@ -500,6 +500,7 @@ function compileAhead(renderer: Renderer, culls: CullKernels[]): Promise<void> {
 const _frustum = new Frustum();
 const _matrix = new Matrix4();
 const _sphere = new Sphere();
+const GPU_PLANE_EPSILON = 16 * 2 ** -23;
 
 /**
  * A sphere passes a plane when dot(normal, centre) + w >= -radius.
@@ -1088,6 +1089,24 @@ export class GpuTerrainBucket {
    * the renderer's tallies cannot see it. For stats; it walks every section.
    */
   countDrawnTriangles(camera: Camera, viewProjection: Matrix4) {
+    return this.drawnIndices(camera, viewProjection, false) / 3;
+  }
+
+  /**
+   * Whether this pass might draw any sections. A CPU check over the
+   * current section records, without reading the GPU's packed list back.
+   * A false result lets a depth pass skip the bucket altogether.
+   */
+  hasDrawnSection(camera: Camera, viewProjection: Matrix4) {
+    return this.drawnIndices(camera, viewProjection, true) > 0;
+  }
+
+  private drawnIndices(
+    camera: Camera,
+    viewProjection: Matrix4,
+    firstOnly: boolean,
+  ) {
+    if (!this.slots.size) return 0;
     _frustum.setFromProjectionMatrix(
       viewProjection,
       camera.coordinateSystem,
@@ -1116,9 +1135,20 @@ export class GpuTerrainBucket {
       const r = slot.id * 8 + 4;
       _sphere.center.set(records[r], records[r + 1], records[r + 2]);
       _sphere.radius = records[r + 3];
-      if (_frustum.intersectsSphere(_sphere)) indices += flags[at + 1];
+      if (firstOnly) {
+        // The shader evaluates the six plane distances at f32 precision.
+        // Allow for rounded planes and dot products at the sphere's world
+        // coordinates. Keep a borderline draw even after a long journey.
+        const { x, y, z } = _sphere.center;
+        _sphere.radius +=
+          GPU_PLANE_EPSILON *
+          (1 + Math.abs(x) + Math.abs(y) + Math.abs(z) + _sphere.radius);
+      }
+      if (!_frustum.intersectsSphere(_sphere)) continue;
+      indices += flags[at + 1];
+      if (firstOnly) break;
     }
-    return indices / 3;
+    return indices;
   }
 
   /**

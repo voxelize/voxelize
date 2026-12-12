@@ -10419,6 +10419,7 @@ export class World<T = any> extends Scene implements NetIntercept {
           Math.round(mesh.position.z / chunkSize),
         ];
       },
+      this.options.orderIndependentTransparency?.cullGpuWater,
     );
 
     // World shape and block data only exist after the server handshake, so

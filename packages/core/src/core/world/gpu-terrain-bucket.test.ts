@@ -1030,6 +1030,40 @@ describe("GpuTerrainBucket", () => {
       expect(submissions).toHaveLength(3);
     });
 
+    it("keeps the depth pass while a section stays inside a reused margin", () => {
+      const bucket = make(0.125);
+      const bias = POSITION_BLOCK_BIAS;
+      bucket.setSectionGeometry("w", section(4), bias + 1.11, bias, bias - 4);
+      const { renderer, submissions } = recorder();
+      const camera = new OrthographicCamera(-1, 1, 1, -1, 0.1, 10);
+      const move = (x: number) => {
+        camera.position.x = x;
+        camera.updateMatrixWorld();
+        bucket.cullFor(renderer, camera);
+        return bucket.hasDrawnSection(camera, viewOf(camera));
+      };
+      expect(move(0)).toBe(true);
+      expect(move(-0.11)).toBe(true);
+      expect(submissions).toHaveLength(1);
+      expect(move(-0.2)).toBe(false);
+      expect(submissions).toHaveLength(2);
+    });
+
+    it("retains a section touching the GPU plane after f32 rounding", () => {
+      const bucket = make();
+      const bias = POSITION_BLOCK_BIAS;
+      bucket.setSectionGeometry("w", section(4), bias + 1025, bias, bias - 4);
+      const camera = new OrthographicCamera(-1, 1, 1, -1, 0.1, 10);
+      camera.position.x = 1024 - 0.00001;
+      camera.updateMatrixWorld();
+      expect(Math.fround(camera.position.x + 1)).toBe(1025);
+      expect(bucket.countDrawnTriangles(camera, viewOf(camera))).toBe(0);
+      expect(bucket.hasDrawnSection(camera, viewOf(camera))).toBe(true);
+      camera.position.x -= 1;
+      camera.updateMatrixWorld();
+      expect(bucket.hasDrawnSection(camera, viewOf(camera))).toBe(false);
+    });
+
     it("rechecks turns, projection changes and edits even within a padded view", () => {
       const bucket = make(0.125);
       bucket.setSectionGeometry("a", section(8), 0, 0, 0);

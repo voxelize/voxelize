@@ -6,6 +6,8 @@ library_version: "3.0.0"
 sources:
   - packages/core/src/core/world/world-options.ts
   - packages/core/src/core/world/gpu-terrain-bucket.ts
+  - packages/core/src/core/world/order-independent-transparency.ts
+  - packages/core/src/core/world/water-depth.ts
   - packages/core/src/core/world/render-effects.ts
   - packages/core/src/core/world/far-terrain-tiles.ts
   - packages/core/src/core/world/shading/far-terrain.ts
@@ -52,7 +54,10 @@ const quality = VOXELIZE.parseRenderQuality(params.get("graphics")) ?? "low";
 const post = POST_QUALITY_PRESETS[quality];
 
 const world = new VOXELIZE.World({
-  orderIndependentTransparency: VOXELIZE.defaultOrderIndependentTransparencyOptions,
+  orderIndependentTransparency: {
+    ...VOXELIZE.defaultOrderIndependentTransparencyOptions,
+    cullGpuWater: true,
+  },
   renderEffects: VOXELIZE.WORLD_QUALITY_PRESETS[quality],
 });
 // Experimental glass panes: only with renderEffects.glass (in no preset).
@@ -100,6 +105,16 @@ uses one eighth of a block. Measure dispatches with the camera swaying
 and check the extra triangles near the edges of the view. A turn, an
 edit or a visibility change still triggers a fresh cull. The margin
 does not apply to shadow cameras.
+
+## Skip empty water passes
+
+For worlds with long views away from water, set `cullGpuWater: true` in
+`orderIndependentTransparency` as above. Each frame the CPU checks each
+fluid bucket up to its first visible section. When no water is in view the
+engine skips the water depth and exit passes and blends the layers once.
+The default is off. Compare frame times both facing and looking away from
+the water. This checks the frustum and section visibility, so a pool fully
+hidden behind a wall can still cost a pass.
 
 ## Glass (experimental)
 

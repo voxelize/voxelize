@@ -93,6 +93,22 @@ export type OrderIndependentWeights = {
  */
 export type OrderIndependentTransparencyOptions = {
   /**
+   * Test live GPU fluid sections before drawing their depth. With no
+   * water in view the blended layers then draw once. Costs a CPU scan
+   * up to the first visible section in each fluid bucket. Default false.
+   *
+   * @example
+   * ```ts
+   * const world = new World({
+   *   orderIndependentTransparency: {
+   *     ...defaultOrderIndependentTransparencyOptions,
+   *     cullGpuWater: true,
+   *   },
+   * });
+   * ```
+   */
+  cullGpuWater?: boolean;
+  /**
    * The texel alpha at or above which a see-through block's texel is solid:
    * it draws with the cutouts and writes depth instead of blending.
    */

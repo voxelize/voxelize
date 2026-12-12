@@ -184,6 +184,7 @@ export class WaterDepthPass {
   constructor(
     private readonly uniforms: WaterDepthUniforms,
     private readonly sectionOf: (mesh: Mesh) => SectionCoords,
+    private readonly cullGpuWater = false,
   ) {
     this.scene.matrixWorldAutoUpdate = false;
   }
@@ -369,8 +370,23 @@ export class WaterDepthPass {
       }
     }
     if (scope === "all" || this.near.size > 0) {
+      // The renderer can replace the camera or change its projection
+      // before drawing. In that case keep the normal depth passes.
+      const checkSections =
+        this.cullGpuWater &&
+        !(camera as { isArrayCamera?: boolean }).isArrayCamera &&
+        !renderer.xr?.isPresenting &&
+        !renderer.reversedDepthBuffer &&
+        renderer.coordinateSystem === camera.coordinateSystem;
       for (const [mesh, standIn] of this.buckets) {
         if (!isShown(mesh)) continue;
+        if (checkSections) {
+          // A bucket has infinite mesh bounds, even when all its live
+          // sections are hidden. Its section records are authoritative.
+          const gpu: GpuTerrainBucket | undefined = standIn.userData.gpuTerrain;
+          if (gpu?.hasDrawnSection?.(camera, this.viewProjection) === false)
+            continue;
+        }
         // A bucket swaps its geometry when it grows.
         standIn.geometry = mesh.geometry;
         standIn.matrixWorld.copy(mesh.matrixWorld);

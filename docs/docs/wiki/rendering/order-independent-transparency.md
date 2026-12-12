@@ -37,6 +37,29 @@ composer.render();
 
 See the full implementation in `examples/client/src/main.ts`; `?transparency=sorted` switches it back to the sorted pipeline for comparison.
 
+## Skip empty water passes
+
+When the world holds GPU fluid sections outside the camera's view, their
+shared mesh can still trigger water depth draws and a second accumulation of
+the blended layers. To skip that work, enable the per-section check.
+
+```ts
+const world = new VOXELIZE.World({
+  orderIndependentTransparency: {
+    ...VOXELIZE.defaultOrderIndependentTransparencyOptions,
+    cullGpuWater: true,
+  },
+});
+```
+
+The check defaults to off. The CPU tests live section bounds each frame
+until it finds one visible section per fluid bucket. The test includes
+the GPU terrain cull margin and keeps borderline sections. A body of water
+behind a wall can still be inside the frustum. Individual water meshes
+retain their usual checks. When no water is in view, the engine skips the
+depth and exit draws and blends once. Compare frame costs looking toward
+and away from water at the same render distance.
+
 ## Warming Shaders
 
 Each blended material is wrapped with an encoder the first time the world sees it, which changes its program. Adopt materials before a warmup compiles them, and compile the texel forks it returns:

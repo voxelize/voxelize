@@ -102,7 +102,10 @@ const world = new VOXELIZE.World({
   orderIndependentTransparency:
     new URLSearchParams(window.location.search).get("transparency") === "sorted"
       ? null
-      : VOXELIZE.defaultOrderIndependentTransparencyOptions,
+      : {
+          ...VOXELIZE.defaultOrderIndependentTransparencyOptions,
+          cullGpuWater: true,
+        },
 });
 // Glass panes (experimental): refracted, mirrored, sunlit, while the
 // blended layers accumulate.
