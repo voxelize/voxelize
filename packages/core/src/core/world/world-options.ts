@@ -517,6 +517,17 @@ export type WorldClientOptions = {
   regionArenas: ChunkRegionArenasOptions | null;
 
   /**
+   * Extra blocks around each plane of the main GPU terrain cull. Small
+   * translations within this margin reuse the visible sections. A turn
+   * or a change to a section still refreshes the list. A larger value
+   * trades extra triangles at the edges for fewer compute dispatches.
+   * Must be finite and nonnegative. Defaults to 0 (exact view).
+   * @example
+   * const world = new World({ gpuTerrainCullPadding: 0.125 });
+   */
+  gpuTerrainCullPadding?: number;
+
+  /**
    * Static opaque blocks with a block-wide `customizeMaterial` shader to
    * batch on the GPU. Each named material gets its own buffers and one
    * indirect draw per pass across all its sections. Choose frequently

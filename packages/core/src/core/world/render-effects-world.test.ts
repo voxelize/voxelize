@@ -207,6 +207,16 @@ describe("every new effect off: nothing new is built or drawn", () => {
   });
 });
 
+describe("gpuTerrainCullPadding", () => {
+  it("rejects distances that could hide sections or defeat culling", () => {
+    for (const gpuTerrainCullPadding of [-0.01, Infinity, NaN]) {
+      expect(() => new World({ gpuTerrainCullPadding })).toThrow(
+        /gpuTerrainCullPadding/,
+      );
+    }
+  });
+});
+
 describe("gpuOpaqueBlocks", () => {
   it("keeps custom solids per section by default and when arenas are off", async () => {
     for (const world of [
@@ -244,7 +254,10 @@ describe("gpuOpaqueBlocks", () => {
   });
 
   it("keeps the shader and caster on one draw as edits replace its sections", async () => {
-    const world = new World({ gpuOpaqueBlocks: ["Stone"] });
+    const world = new World({
+      gpuOpaqueBlocks: ["Stone"],
+      gpuTerrainCullPadding: 0.125,
+    });
     world.onMessage(init(registry(), SHORT) as never);
     await world.initialize();
     const base = world.customizeMaterial("Stone", null, {
@@ -270,6 +283,7 @@ describe("gpuOpaqueBlocks", () => {
     }
     const arenas = world["arenaSets"].get("1");
     if (!(arenas instanceof GpuTerrainArenas)) throw new Error("no GPU draw");
+    expect(arenas.bucket["options"].cullPadding).toBe(0.125);
     const fork = arenas.bucket.mesh.material as ChunkMaterial;
     expect(fork).not.toBe(base);
     expect(fork.chunkOptions.hooks).toBe(base.chunkOptions.hooks);

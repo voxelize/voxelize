@@ -2770,6 +2770,13 @@ export class World<T = any> extends Scene implements NetIntercept {
   constructor(options: Partial<WorldOptions> = {}) {
     super();
 
+    const padding = options.gpuTerrainCullPadding ?? 0;
+    if (!Number.isFinite(padding) || padding < 0) {
+      throw new RangeError(
+        `gpuTerrainCullPadding must be a finite, nonnegative distance in blocks, got ${padding}.`,
+      );
+    }
+
     // Material hooks (lazy face animation, display copies following their
     // face material) only fire under WebGPU once this is installed.
     installMaterialRenderHooks();
@@ -10194,6 +10201,7 @@ export class World<T = any> extends Scene implements NetIntercept {
         sectionCapacity: (2 * radius + 1) ** 2 * subChunks,
         positionUnits: this.chunkPositionUnits,
         culls: this.gpuTerrainCulls,
+        cullPadding: this.options.gpuTerrainCullPadding,
         beforeDraw: () => {
           if (base.version === seenVersion && base.map === seenMap) return;
           seenVersion = base.version;

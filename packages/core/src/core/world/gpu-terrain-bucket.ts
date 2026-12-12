@@ -269,6 +269,8 @@ const STATE = {
   work: 4,
   /** Sections the cull found shown. */
   shown: 5,
+  /** Indices a padded view would append if packed incrementally. */
+  append: 6,
 } as const;
 const STATE_WORDS = 8;
 /**
@@ -344,7 +346,7 @@ type CullView = {
   readonly isRepackForced: ReturnType<typeof flagUniform>;
   kernels: CullKernels | null;
   isPackedIndexed: boolean;
-  /** What the packed list was last culled for. */
+  /** Last view known to fit. The planes stay at the last dispatch. */
   readonly culled: {
     camera: Camera | null;
     viewProjection: Matrix4;
@@ -499,6 +501,28 @@ const _frustum = new Frustum();
 const _matrix = new Matrix4();
 const _sphere = new Sphere();
 
+/**
+ * A sphere passes a plane when dot(normal, centre) + w >= -radius.
+ * With identical normals a larger w therefore admits every sphere the
+ * smaller one admits, even after rounding to GPU floats. Comparing the
+ * normals exactly matters at distant coordinates.
+ */
+function coversView(outer: Vector4[], inner: Frustum) {
+  for (let p = 0; p < 6; p++) {
+    const { normal, constant } = inner.planes[p];
+    const plane = outer[p];
+    if (
+      plane.x !== normal.x ||
+      plane.y !== normal.y ||
+      plane.z !== normal.z ||
+      !(plane.w >= constant)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export type GpuTerrainBucketOptions = {
   /** Vertices the bucket holds before it grows. */
   vertexCapacity: number;
@@ -510,6 +534,8 @@ export type GpuTerrainBucketOptions = {
   beforeDraw?: () => void;
   /** The world's buckets, culled together (one dispatch a view). */
   culls?: GpuTerrainCulls;
+  /** Extra distance in blocks for main views. Zero keeps exact culling. */
+  cullPadding?: number;
 };
 
 /**
@@ -872,11 +898,21 @@ export class GpuTerrainBucket {
     if (ahead === "compiling") return null;
     if (ahead === "failed") view.kernels = null;
     const culled = view.culled;
-    if (
-      culled.camera === camera &&
-      culled.version === this.version &&
-      culled.viewProjection.equals(viewProjection)
-    ) {
+    const unchanged =
+      culled.camera === camera && culled.version === this.version;
+    if (unchanged && culled.viewProjection.equals(viewProjection)) return null;
+    _frustum.setFromProjectionMatrix(
+      viewProjection,
+      camera.coordinateSystem,
+      (camera as { reversedDepth?: boolean }).reversedDepth,
+    );
+    const padding =
+      view === this.views.main ? this.options.cullPadding ?? 0 : 0;
+    const planes = view.planes.array as Vector4[];
+    if (padding > 0 && unchanged && coversView(planes, _frustum)) {
+      // Depth, colour and transparency ask again for this matrix. Remember
+      // it without moving the margin from where the GPU actually culled.
+      culled.viewProjection.copy(viewProjection);
       return null;
     }
     // Another camera's list, or new buffers: repack whole. The same camera
@@ -892,15 +928,9 @@ export class GpuTerrainBucket {
     culled.viewProjection.copy(viewProjection);
     view.kernels ??= this.buildCull(view);
     this.makePackedIndexed(renderer, view);
-    _frustum.setFromProjectionMatrix(
-      viewProjection,
-      camera.coordinateSystem,
-      (camera as { reversedDepth?: boolean }).reversedDepth,
-    );
-    const planes = view.planes.array as Vector4[];
     for (let p = 0; p < 6; p++) {
       const { normal, constant } = _frustum.planes[p];
-      planes[p].set(normal.x, normal.y, normal.z, constant);
+      planes[p].set(normal.x, normal.y, normal.z, constant + padding);
     }
     this.sectionCount.value = this.nextId;
     // One thread a section slot made so far, none past them.
@@ -1063,6 +1093,20 @@ export class GpuTerrainBucket {
       camera.coordinateSystem,
       (camera as { reversedDepth?: boolean }).reversedDepth,
     );
+    // Include the extra spheres the packed list sends through clipping.
+    const padding = this.options.cullPadding ?? 0;
+    if (padding > 0 && !isShadowView(camera)) {
+      const { culled, planes } = this.views.main;
+      const packed = planes.array as Vector4[];
+      const reuse =
+        culled.camera === camera &&
+        culled.version === this.version &&
+        coversView(packed, _frustum);
+      for (let p = 0; p < 6; p++) {
+        const plane = _frustum.planes[p];
+        plane.constant = reuse ? packed[p].w : plane.constant + padding;
+      }
+    }
     const records = this.records.array as Float32Array;
     const flags = this.flags.array as Uint32Array;
     let indices = 0;
@@ -1130,6 +1174,8 @@ export class GpuTerrainBucket {
     const planes = view.planes;
     const count = this.sectionCount;
     const isForced = view.isRepackForced;
+    const padded =
+      view === this.views.main && (this.options.cullPadding ?? 0) > 0;
     const word = (name: keyof typeof STATE) => state.element(STATE[name]);
     const INCREMENTAL = 1;
     const WHOLE = 2;
@@ -1161,6 +1207,13 @@ export class GpuTerrainBucket {
           const isCurrent = isHeld.and(slot.z.equal(flag.w));
           // Shows without a current copy, or holds a copy it must not.
           const mustAppend = isInside.and(isCurrent.not());
+          if (padded) {
+            // This view may stay packed through many frames. Budget all
+            // appends now so an incomplete list never waits for a recull.
+            If(mustAppend, () => {
+              atomicAdd(word("append"), flag.y);
+            });
+          }
           const mustHole = isHeld.and(isInside.not());
           If(mustAppend.or(mustHole), () => {
             work.element(atomicAdd(word("work"), uint(1))).assign(id);
@@ -1173,9 +1226,16 @@ export class GpuTerrainBucket {
       Fn(() => {
         const listed = atomicLoad(length.element(0));
         const holes = atomicLoad(word("holes"));
+        const overflow = atomicLoad(word("overflow")).equal(1);
         const isWhole = isForced
           .equal(1)
-          .or(atomicLoad(word("overflow")).equal(1))
+          .or(
+            padded
+              ? overflow.or(
+                  listed.add(atomicLoad(word("append"))).greaterThan(room),
+                )
+              : overflow,
+          )
           .or(holes.toFloat().greaterThan(listed.toFloat().mul(MAX_HOLE_SHARE)))
           // Close to the room with holes to win back: compact before an
           // append could overflow.
@@ -1308,6 +1368,7 @@ export class GpuTerrainBucket {
         });
         atomicStore(word("work"), uint(0));
         atomicStore(word("shown"), uint(0));
+        if (padded) atomicStore(word("append"), uint(0));
       })() as unknown as { computeKernel(workgroup: number[]): CullKernel }
     ).computeKernel([1]);
     finish.dispatchSize = 1;

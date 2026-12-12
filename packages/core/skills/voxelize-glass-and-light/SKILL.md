@@ -5,6 +5,7 @@ library: "@voxelize/core"
 library_version: "3.0.0"
 sources:
   - packages/core/src/core/world/world-options.ts
+  - packages/core/src/core/world/gpu-terrain-bucket.ts
   - packages/core/src/core/world/render-effects.ts
   - packages/core/src/core/world/far-terrain-tiles.ts
   - packages/core/src/core/world/shading/far-terrain.ts
@@ -89,6 +90,16 @@ Each named material costs its own GPU buffers and draws once per pass.
 Check `world.regionArenaStats.buckets` by block id. Ordinary shared solids
 already batch. Per-face, animated and displaced shaders keep their usual
 path, and `regionArenas: null` disables batching entirely.
+
+## Reuse terrain culls through camera sway
+
+For GPU terrain, `new World({ gpuTerrainCullPadding: 0.125 })` lets small
+translations reuse a view's section list. Choose a finite, nonnegative
+margin in blocks. Zero keeps the default exact cull. The example client
+uses one eighth of a block. Measure dispatches with the camera swaying
+and check the extra triangles near the edges of the view. A turn, an
+edit or a visibility change still triggers a fresh cull. The margin
+does not apply to shadow cameras.
 
 ## Glass (experimental)
 

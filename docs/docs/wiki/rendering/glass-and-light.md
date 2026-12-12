@@ -97,6 +97,27 @@ shader. Independent faces, animated blocks and shaders with vertex
 displacement keep their usual rendering path. With `regionArenas: null`
 all sections keep individual meshes.
 
+## Reusing a terrain draw list
+
+Camera motion as small as breathing can trigger new GPU culls for
+every terrain material. Give the main view a small margin in blocks
+to let translations reuse the previous draw list.
+
+```ts
+const world = new VOXELIZE.World({ gpuTerrainCullPadding: 0.125 });
+```
+
+The GPU includes sections a little beyond each of the six clipping
+planes. The renderer can reuse that list while it still covers the
+current view. The margin stays where the list was built. Turns, edits
+and visibility changes refresh the affected lists. Shadow cameras
+still cull against their own exact planes.
+
+The default is zero. Use a finite, nonnegative distance. A wider margin
+sends more triangles through clipping. Compare compute dispatches and
+triangle counts at a fixed view with camera sway enabled, then check
+the same costs while moving through the scene.
+
 ## Glass Panes (experimental)
 
 Glass panes are in no preset: a host opts in with `renderEffects: { glass: true }` (or `world.setRenderEffects({ glass: true })`). They are experimental work, compiled and tested but off unless asked for.

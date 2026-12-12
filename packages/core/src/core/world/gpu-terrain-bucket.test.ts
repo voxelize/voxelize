@@ -56,11 +56,12 @@ const section = (vertices: number, offset = 0) => {
   return geometry;
 };
 
-const make = () =>
+const make = (cullPadding?: number) =>
   new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
     vertexCapacity: 1 << 14,
     sectionCapacity: 64,
     positionUnits: UNITS,
+    cullPadding,
   });
 
 type Internals = {
@@ -762,7 +763,7 @@ describe("GpuTerrainBucket", () => {
       };
       return { renderer: renderer as never, submissions };
     };
-    const viewOf = (camera: PerspectiveCamera) =>
+    const viewOf = (camera: PerspectiveCamera | OrthographicCamera) =>
       new Matrix4().multiplyMatrices(
         camera.projectionMatrix,
         camera.matrixWorldInverse,
@@ -978,6 +979,107 @@ describe("GpuTerrainBucket", () => {
       // A reveal shades, it does not change the list.
       bucket.setSectionReveal("a", 0.5);
       expect(bucket.prepareCull(renderer, camera, viewOf(camera))).toBeNull();
+    });
+
+    it("keeps exact camera culls by default and at zero padding", () => {
+      for (const bucket of [make(), make(0)]) {
+        bucket.setSectionGeometry("a", section(8), 0, 0, 0);
+        const { renderer, submissions } = recorder();
+        const camera = new PerspectiveCamera();
+        camera.updateMatrixWorld();
+        bucket.cullFor(renderer, camera);
+        camera.position.x -= 0.001;
+        camera.updateMatrixWorld();
+        bucket.cullFor(renderer, camera);
+        expect(submissions).toHaveLength(2);
+      }
+    });
+
+    it("keeps a margin at the original planes through small moves in both directions", () => {
+      const bucket = make(0.125);
+      const bias = POSITION_BLOCK_BIAS;
+      // Each sphere starts just outside the right plane. Only the first
+      // falls within the original margin. It enters view on step four.
+      for (const x of [1.11, 1.18]) {
+        bucket.setSectionGeometry(
+          String(x),
+          section(4),
+          bias + x,
+          bias,
+          bias - 4,
+        );
+      }
+      const { renderer, submissions } = recorder();
+      const camera = new OrthographicCamera(-1, 1, 1, -1, 0.1, 10);
+      const move = (x: number) => {
+        camera.position.x = x;
+        camera.updateMatrixWorld();
+        bucket.cullFor(renderer, camera);
+        return bucket.countDrawnTriangles(camera, viewOf(camera));
+      };
+      for (const x of [0, -0.11, 0.04, 0.08, 0.12]) {
+        expect(move(x)).toBe(2);
+      }
+      expect(submissions).toHaveLength(1);
+      // Cumulative drift crossed the right edge. The second sphere now
+      // joins the draw, before any of its vertices can enter the view.
+      expect(move(0.16)).toBe(4);
+      expect(move(0.2)).toBe(4);
+      expect(submissions).toHaveLength(2);
+      expect(move(-0.12)).toBe(0);
+      expect(submissions).toHaveLength(3);
+    });
+
+    it("rechecks turns, projection changes and edits even within a padded view", () => {
+      const bucket = make(0.125);
+      bucket.setSectionGeometry("a", section(8), 0, 0, 0);
+      const { renderer, submissions } = recorder();
+      const camera = new PerspectiveCamera(70, 1.5, 0.1, 100);
+      const draw = () => {
+        camera.updateMatrixWorld();
+        bucket.cullFor(renderer, camera);
+        return submissions.length;
+      };
+      camera.position.set(-400000, 32, -300000);
+      camera.rotation.y = 0.45;
+      expect(draw()).toBe(1);
+      camera.position.y += 0.01;
+      expect(draw()).toBe(1);
+      camera.rotation.y += 0.00001;
+      expect(draw()).toBe(2);
+      camera.fov += 1;
+      camera.updateProjectionMatrix();
+      expect(draw()).toBe(3);
+      bucket.setSectionVisible("a", false);
+      expect(draw()).toBe(4);
+      bucket.setSectionVisible("a", true);
+      expect(draw()).toBe(5);
+      bucket.setSectionGeometry("a", section(12), 0, 0, 0);
+      expect(draw()).toBe(6);
+      bucket.setSectionReveal("a", 0.4);
+      expect(draw()).toBe(6);
+      bucket.clearSection("a");
+      expect(draw()).toBe(7);
+    });
+
+    it("keeps shadows exact and never borrows another camera's margin", () => {
+      const bucket = make(0.125);
+      bucket.setSectionGeometry("a", section(8), 0, 0, 0);
+      const { renderer, submissions } = recorder();
+      const main = new PerspectiveCamera();
+      const sun = markShadowView(new OrthographicCamera());
+      bucket.cullFor(renderer, main);
+      bucket.cullFor(renderer, sun);
+      sun.position.y = 0.01;
+      sun.updateMatrixWorld();
+      bucket.cullFor(renderer, sun);
+      expect(submissions).toHaveLength(3);
+      main.position.y = 0.01;
+      main.updateMatrixWorld();
+      bucket.cullFor(renderer, main);
+      expect(submissions).toHaveLength(3);
+      bucket.cullFor(renderer, main.clone());
+      expect(submissions).toHaveLength(4);
     });
 
     it("repacks whole only for another camera's list or new buffers", () => {

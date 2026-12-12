@@ -83,6 +83,8 @@ const world = new VOXELIZE.World({
   gpuOpaqueBlocks: ["Andesite"],
   // Pool walls share their own draw while transparency accumulates.
   gpuWindowedFluids: true,
+  // Let a small camera sway reuse the main view's terrain draw list.
+  gpuTerrainCullPadding: 0.125,
   farTerrainDistance: 384,
   farTerrainWallMaps: { span: 24, maps: { 2: veinWall } },
   textureUnitDimension: 8,
