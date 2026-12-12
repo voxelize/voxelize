@@ -4,6 +4,7 @@ description: The lighting engine upgrade - make a Voxelize game's glass, sunligh
 library: "@voxelize/core"
 library_version: "3.0.0"
 sources:
+  - packages/core/src/core/world/world-options.ts
   - packages/core/src/core/world/render-effects.ts
   - packages/core/src/core/world/far-terrain-tiles.ts
   - packages/core/src/core/world/shading/far-terrain.ts
@@ -20,6 +21,7 @@ sources:
   - packages/postprocessing/src/effects/bloom.ts
   - packages/postprocessing/src/quality.ts
   - examples/client/src/main.ts
+  - examples/client/src/world.ts
   - docs/docs/wiki/rendering/glass-and-light.md
 ---
 
@@ -75,6 +77,18 @@ if (lensFlare) world.getCelestialLight(lensFlare.light);
 | `ultra` | as `high` | as `high` |
 
 `world.setRenderEffects(...)` switches the world's half at run time. No chunk program is rebuilt, but what then draws in a new way builds once (the glass buckets' blended layer, the caster forks on the first translucent-shadow cast), so apply it at a pause such as a settings screen. The frame's buffers are made with the composer: a new frame quality applies on the next join.
+
+## Batching opaque fixtures
+
+For a static solid with a custom shader repeated across many sections,
+pass `gpuOpaqueBlocks: ["Andesite"]` to `new World`. After registry load,
+set the block's `world.customizeMaterial("Andesite", null, { hooks })`
+before the first meshes arrive. See the working pair in
+`examples/client/src/main.ts` and `examples/client/src/world.ts`.
+Each named material costs its own GPU buffers and draws once per pass.
+Check `world.regionArenaStats.buckets` by block id. Ordinary shared solids
+already batch. Per-face, animated and displaced shaders keep their usual
+path, and `regionArenas: null` disables batching entirely.
 
 ## Glass (experimental)
 

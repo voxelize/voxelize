@@ -2665,6 +2665,9 @@ export class World<T = any> extends Scene implements NetIntercept {
    */
   private customMaterialBlockIds = new Set<number>();
 
+  /** Names from gpuOpaqueBlocks, resolved once when the registry lands. */
+  private readonly gpuOpaqueBlockIds = new Set<number>();
+
   /**
    * The vec4-pair table the shared cutout buckets sway by (params: speed,
    * amplitude, scale, yScale; flags: rooted, cross shading, root height in
@@ -6724,6 +6727,10 @@ export class World<T = any> extends Scene implements NetIntercept {
     }
 
     mat.setVariant(customization);
+    if (faceName === null && this.gpuOpaqueBlockIds.size) {
+      // A warmup may have checked this block before it had its own shader.
+      this.blockGpuBuckets.delete(String(this.getBlockOf(idOrName).id));
+    }
     this.replanSeeThroughTexels(mat);
 
     return mat;
@@ -6977,6 +6984,19 @@ export class World<T = any> extends Scene implements NetIntercept {
       }
     }
     this.appliedBlockOverridesKey = blockOverridesKey(this.blockOverrides);
+    this.gpuOpaqueBlockIds.clear();
+    if (this.options.regionArenas && this.options.gpuOpaqueBlocks) {
+      for (const name of this.options.gpuOpaqueBlocks) {
+        const id = this.registry.nameMap.get(name.toLowerCase());
+        if (id === undefined) {
+          console.warn(
+            `[gpuOpaqueBlocks] Unknown block "${name}". Use its registered name.`,
+          );
+          continue;
+        }
+        this.gpuOpaqueBlockIds.add(id);
+      }
+    }
 
     // The client's looks over the server's blocks, after the world's own.
     this.displayBlocks = null;
@@ -9840,11 +9860,9 @@ export class World<T = any> extends Scene implements NetIntercept {
   >();
 
   /**
-   * Whether a see-through block's own bucket draws from the GPU
-   * (`gpu-terrain-bucket.ts`): a block-wide material (not a face's or a
-   * voxel's), not a fluid unless the blended layers accumulate, and split
-   * into a depth draw and a blended one only when they do. One draw a pass
-   * (two for a split) for every section of the block, however sparse.
+   * A block-wide material can draw all its sections in one GPU bucket.
+   * Static custom opaque materials opt in by name. A fluid or a split
+   * see-through material needs the blended layers' accumulation.
    */
   private isBlockGpuBucket(bucket: string, voxel: number) {
     const cached = this.blockGpuBuckets.get(bucket);
@@ -9870,6 +9888,31 @@ export class World<T = any> extends Scene implements NetIntercept {
       isBatched =
         this.orderIndependent !== null ||
         texelPlanOf(base, classes, canCutSolidTexels(base)) !== "split";
+    } else if (
+      block &&
+      base &&
+      this.gpuOpaqueBlockIds.has(voxel) &&
+      this.customMaterialBlockIds.has(voxel) &&
+      bucket === String(voxel)
+    ) {
+      // Keep independent and isolated faces, moving surfaces and non-solid
+      // passes on their existing paths. The cull uses the resting bounds.
+      const { kind, sway, hooks } = base.chunkOptions;
+      isBatched =
+        block.isOpaque &&
+        !block.isSeeThrough &&
+        !block.isFluid &&
+        !block.isPlant &&
+        !block.isAnimated &&
+        !block.isDynamic &&
+        !block.isEntity &&
+        !base.transparent &&
+        base.depthWrite &&
+        base.depthTest &&
+        base.colorWrite &&
+        kind === "opaque" &&
+        !sway &&
+        !hooks?.displace;
     }
     if (isBatched && block?.isPlant) this.plantBuckets.add(bucket);
     if (isBatched && block?.isFluid) this.fluidBuckets.add(bucket);

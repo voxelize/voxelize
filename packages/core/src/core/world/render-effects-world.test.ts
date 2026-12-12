@@ -42,7 +42,9 @@ import {
   type Material,
 } from "three";
 
+import { Chunk } from "./chunk";
 import { isChunkMaterial, SHARED_OPAQUE_MATERIAL_KEY } from "./chunk-materials";
+import { GpuTerrainArenas } from "./gpu-terrain-bucket";
 import type { ChunkMaterial } from "./shading/chunk-material";
 import { separatorBiasOf } from "./oit-covering";
 import { defaultOrderIndependentTransparencyOptions } from "./order-independent-transparency";
@@ -202,6 +204,85 @@ describe("every new effect off: nothing new is built or drawn", () => {
     expect(foliage.every((m) => m.kind === "cutout")).toBe(true);
     world.setRenderEffects({ foliage: false });
     expect(chunkMaterials(world).some((m) => m.isFoliage)).toBe(false);
+  });
+});
+
+describe("gpuOpaqueBlocks", () => {
+  it("keeps custom solids per section by default and when arenas are off", async () => {
+    for (const world of [
+      new World(),
+      new World({ gpuOpaqueBlocks: ["Stone"], regionArenas: null }),
+    ]) {
+      world.onMessage(init(registry(), SHORT) as never);
+      await world.initialize();
+      world.customizeMaterial("Stone", null, { hooks: { key: "test" } });
+      expect(world["isBlockGpuBucket"]("1", 1)).toBe(false);
+    }
+  });
+
+  it("batches only the named static block-wide shader", async () => {
+    const world = new World({ gpuOpaqueBlocks: ["STONE", "Moving"] });
+    const blocks = {
+      ...registry(),
+      Moving: block(6, "Moving", { isAnimated: true }),
+    };
+    world.onMessage(init(blocks, SHORT) as never);
+    await world.initialize();
+    // The warmup may examine the per-id alias before customization.
+    expect(world["isBlockGpuBucket"]("1", 1)).toBe(false);
+    for (const name of ["Stone", "Ice", "Moving"]) {
+      world.customizeMaterial(name, null, { hooks: { key: "test" } });
+    }
+    expect(world["isBlockGpuBucket"]("1", 1)).toBe(true);
+    expect(world["isBlockGpuBucket"]("4", 4)).toBe(false);
+    expect(world["isBlockGpuBucket"]("6", 6)).toBe(false);
+    expect(world["isBlockGpuBucket"]("1-py", 1)).toBe(false);
+    world.customizeMaterial("Stone", null, {
+      hooks: { key: "moving", displace: ({ restWorld }) => restWorld },
+    });
+    expect(world["isBlockGpuBucket"]("1", 1)).toBe(false);
+  });
+
+  it("keeps the shader and caster on one draw as edits replace its sections", async () => {
+    const world = new World({ gpuOpaqueBlocks: ["Stone"] });
+    world.onMessage(init(registry(), SHORT) as never);
+    await world.initialize();
+    const base = world.customizeMaterial("Stone", null, {
+      hooks: { key: "unlit", lit: ({ albedo }) => albedo },
+    });
+    const chunk = new Chunk("test", [0, 0], {
+      size: SHORT.chunkSize,
+      maxHeight: SHORT.maxHeight,
+      maxLightLevel: 15,
+      subChunks: SHORT.subChunks,
+    });
+    world.chunkPipeline.markLoaded([0, 0], chunk);
+    const quad = {
+      voxel: 1,
+      positions: new Float32Array([0, 1, 0, 1, 1, 0, 1, 1, 1, 0, 1, 1]),
+      uvs: new Float32Array(8),
+      lights: new Uint32Array(4),
+      indices: new Uint32Array([0, 2, 1, 2, 0, 3]),
+    };
+    for (const level of [0, 1]) {
+      world["buildChunkMesh"](0, 0, { level, geometries: [quad] });
+      expect(chunk.meshes.get(level)).toEqual([]);
+    }
+    const arenas = world["arenaSets"].get("1");
+    if (!(arenas instanceof GpuTerrainArenas)) throw new Error("no GPU draw");
+    const fork = arenas.bucket.mesh.material as ChunkMaterial;
+    expect(fork).not.toBe(base);
+    expect(fork.chunkOptions.hooks).toBe(base.chunkOptions.hooks);
+    expect(fork.drawsGpuSections).toBe(true);
+    expect(fork.userData.skipShadow).toBe(false);
+    expect(fork.depthWrite && fork.colorWrite).toBe(true);
+    expect(arenas.stats).toMatchObject({ pages: 1, sections: 2 });
+    world["buildChunkMesh"](0, 0, { level: 0, geometries: [quad] });
+    expect(arenas.stats.sections).toBe(2);
+    world["buildChunkMesh"](0, 0, { level: 0, geometries: [] });
+    expect(arenas.stats.sections).toBe(1);
+    expect(world.setSectionReveal(0, 0, 0, 0.5)).toBe(false);
+    expect(world.setSectionReveal(0, 0, 1, 0.5)).toBe(true);
   });
 });
 

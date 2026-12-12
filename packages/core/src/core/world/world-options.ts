@@ -517,6 +517,20 @@ export type WorldClientOptions = {
   regionArenas: ChunkRegionArenasOptions | null;
 
   /**
+   * Static opaque blocks with a block-wide `customizeMaterial` shader to
+   * batch on the GPU. Each named material gets its own buffers and one
+   * indirect draw per pass across all its sections. Choose frequently
+   * repeated blocks. Names match the registry case-insensitively.
+   *
+   * Defaults to none. Shared materials already batch. Displaced, animated
+   * and per-face materials keep their usual path, as does a world with
+   * `regionArenas: null`. Set the shader before the first meshes arrive.
+   * @example
+   * const world = new World({ gpuOpaqueBlocks: ["Andesite"] });
+   */
+  gpuOpaqueBlocks?: readonly string[];
+
+  /**
    * Slots in the shared cutout buckets' sway-profile uniform table (one
    * vec4 pair each). Slot 0 is reserved for "no sway", so a world can
    * register one fewer distinct profile than this. Defaults to `16`.

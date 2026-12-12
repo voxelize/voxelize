@@ -70,6 +70,33 @@ if (lensFlare) world.getCelestialLight(lensFlare.light);
 
 `world.setRenderEffects({ glass, translucentShadows })` switches the world's half at run time. No chunk program is rebuilt (each effect is a uniform the chunk shading branches on); what a switch builds, once, is what then draws in a new way: the glass blocks' blended pane layer when `glass` turns on, the see-through materials' caster forks when `translucentShadows` first does. Apply it at a pause, such as a settings screen. The frame's buffers are made for the quality the composer was created with, so a host applies a new frame quality on its next join.
 
+## Batching custom solid lights
+
+Giving a solid block a custom shader takes it out of the shared terrain
+material. When it repeats in many sections, list it in `gpuOpaqueBlocks`
+to draw all its sections in one indirect draw per pass. The example
+client uses this for a light-emitting mineral.
+
+```ts
+const world = new VOXELIZE.World({ gpuOpaqueBlocks: ["Andesite"] });
+
+// After registry load, before the first meshes arrive.
+world.customizeMaterial("Andesite", null, {
+  hooks: {
+    key: "mineral-glow",
+    lit: ({ albedo, totalLight }) => albedo.mul(totalLight.add(0.1)),
+  },
+});
+```
+
+Names are case-insensitive. Each selected material needs separate GPU
+buffers, so start with the most common and check the section counts in
+`world.regionArenaStats.buckets` by block id. The default list is empty.
+The option applies to static, depth-writing opaque blocks with a block-wide
+shader. Independent faces, animated blocks and shaders with vertex
+displacement keep their usual rendering path. With `regionArenas: null`
+all sections keep individual meshes.
+
 ## Glass Panes (experimental)
 
 Glass panes are in no preset: a host opts in with `renderEffects: { glass: true }` (or `world.setRenderEffects({ glass: true })`). They are experimental work, compiled and tested but off unless asked for.
