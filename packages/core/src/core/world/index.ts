@@ -7248,7 +7248,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     this.updatePhysics(delta);
     const updatePhysicsDuration = performance.now() - startUpdatePhysics;
 
-    this.localLights.update(position);
+    this.localLights.update(position, this.gpuTerrainRenderer);
 
     const startUpdateUniforms = performance.now();
     this.updateUniforms(delta);

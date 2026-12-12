@@ -4,11 +4,13 @@ import {
   NearestFilter,
   RedIntegerFormat,
   RGBAFormat,
+  type Renderer,
   UnsignedIntType,
   Vector3,
   Vector4,
 } from "three/webgpu";
 
+import { writeTextureRows } from "../../../utils/gpu-texture-writes";
 import {
   localLightFalloff,
   maskedWindowDistance,
@@ -106,6 +108,8 @@ const spanDistance = (p: number, lo: number, size: number) =>
  * Visit only touched cells, comparing a pair of compact slots per word.
  */
 class CompactSlotChanges {
+  // Do not trade a large upload for an unbounded number of queue calls.
+  private readonly runs = new Uint32Array(16 * 2);
   private readonly words: Uint32Array;
   private readonly previous: Uint32Array;
   private readonly touched: Uint32Array;
@@ -128,13 +132,15 @@ class CompactSlotChanges {
     this.touched.fill(0);
   }
 
-  changed(): boolean {
-    let changed = false;
+  upload(texture: DataTexture, renderer?: Renderer | null): boolean {
+    let count = 0;
+    let rows = 0;
     const { touched, words, previous, stride } = this;
     for (let i = 0; i < touched.length; i++) {
       let bits = touched[i];
       if (!bits) continue;
       touched[i] = 0;
+      let changed = false;
       while (bits) {
         const bit = 31 - Math.clz32(bits);
         bits ^= 1 << bit;
@@ -145,8 +151,44 @@ class CompactSlotChanges {
           changed = true;
         }
       }
+      if (!changed) continue;
+      // One 32-cell word covers exactly one row. Combine neighbouring
+      // rows before deciding between partial writes and a full refresh.
+      rows++;
+      if (count > this.runs.length) continue;
+      if (count && this.runs[count - 1] === i) {
+        this.runs[count - 1]++;
+      } else if (count < this.runs.length) {
+        this.runs[count++] = i;
+        this.runs[count++] = i + 1;
+      } else {
+        count = this.runs.length + 1;
+      }
     }
-    return changed;
+    if (!rows) return false;
+    if (renderer && count <= this.runs.length && rows * 2 <= touched.length) {
+      for (let i = 0; i < count; i += 2) {
+        const start = this.runs[i];
+        if (
+          !writeTextureRows(
+            renderer,
+            texture,
+            words,
+            texture.image.width,
+            Uint16Array.BYTES_PER_ELEMENT,
+            start,
+            this.runs[i + 1] - start,
+            "r16uint",
+          )
+        ) {
+          texture.needsUpdate = true;
+          break;
+        }
+      }
+    } else {
+      texture.needsUpdate = true;
+    }
+    return true;
   }
 }
 
@@ -625,6 +667,7 @@ export class LightClusterGrid {
     cameraZ: number,
     stats: LocalLightStats,
     nowMs = performance.now(),
+    renderer?: Renderer | null,
   ) {
     this.nowMs = nowMs;
     const cellSize = this.uniforms.gridCellSize.value;
@@ -700,12 +743,9 @@ export class LightClusterGrid {
     if (!isDirty && this.activeCount === 0 && this.enteringCount === 0) return;
     if (this.activeCount > 0) this.stepFades(fadeStepMs, stats, isDirty);
     if (this.enteringCount > 0) this.stepEntries(isDirty);
-    if (this.gridChanges?.changed()) {
-      this.gridTexture.needsUpdate = true;
+    if (this.gridChanges?.upload(this.gridTexture, renderer))
       stats.gridTextureUploads++;
-    }
-    if (this.overflowChanges?.changed())
-      this.overflowTexture.needsUpdate = true;
+    this.overflowChanges?.upload(this.overflowTexture, renderer);
   }
 
   /**

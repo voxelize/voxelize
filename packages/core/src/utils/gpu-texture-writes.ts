@@ -61,9 +61,14 @@ export function writeTextureRows(
   bytesPerTexel: number,
   startRow: number,
   rowCount: number,
+  expectedFormat?: string,
 ): boolean {
   const resident = residentTexture(renderer, texture);
-  if (!resident) return false;
+  if (
+    !resident ||
+    (expectedFormat && resident.gpuTexture.format !== expectedFormat)
+  )
+    return false;
   const bytesPerRow = width * bytesPerTexel;
   resident.queue.writeTexture(
     { texture: resident.gpuTexture, origin: { x: 0, y: startRow } },

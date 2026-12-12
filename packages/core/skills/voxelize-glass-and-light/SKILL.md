@@ -124,7 +124,8 @@ See the example client and the glass and light page.
 For native WebGPU, set `localLights: { compactGrid: true }` on the world
 to store each packed light row and weight in two bytes. This halves the
 grid and overflow textures without changing the shader or quality tier.
-A CPU copy lets the renderer skip unchanged tables as lights move.
+A CPU copy lets the renderer skip unchanged tables as lights move. With
+GPU terrain warmup, small edits update only the affected rows.
 Keep the default 32-bit tables for a WebGL fallback. See the example
 client and the glass and light page.
 

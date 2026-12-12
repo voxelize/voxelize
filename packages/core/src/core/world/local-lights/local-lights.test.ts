@@ -149,6 +149,85 @@ const cellSlotIndices = (
 ) => cellSlots(grid, cellX, cellY, cellZ).map((slot) => slot.index);
 
 describe("compact light storage", () => {
+  it("patches resident rows in place across scrolling, fading and removals", () => {
+    const registry = new LightSourceRegistry(48);
+    const handles = Array.from({ length: 32 }, (_, i) =>
+      registry.add(pointLight({ range: 7 }), i - 16, 9, i % 3),
+    );
+    const grid = new LightClusterGrid(registry, {
+      ...defaultLocalLightsOptions,
+      compactGrid: true,
+      gridDims: [16, 12, 16],
+      maxLightsPerCell: 1,
+    });
+    const tables = [grid["gridTexture"], grid["overflowTexture"]];
+    const slots = [grid["gridData"], grid["overflowData"]];
+    const images = slots.map((data) => new Uint16Array(data.length));
+    let calls = 0,
+      bytes = 0,
+      resident = false;
+    const renderer = {
+      backend: {
+        isWebGPUBackend: true,
+        get: (texture: (typeof tables)[number]) => ({
+          texture: {
+            format: resident ? "r16uint" : "rgba8unorm",
+            index: tables.indexOf(texture),
+          },
+        }),
+        device: {
+          queue: {
+            writeTexture: (
+              dst: {
+                texture: { index: number };
+                origin: { x: number; y: number };
+              },
+              data: Uint32Array,
+              layout: { offset: number; bytesPerRow: number },
+              size: { width: number; height: number },
+            ) => {
+              const { index } = dst.texture;
+              expect(resident).toBe(true);
+              expect(dst.origin.x).toBe(0);
+              expect(layout.bytesPerRow).toBe(size.width * 2);
+              expect(layout.offset).toBe(dst.origin.y * layout.bytesPerRow);
+              expect(size.width).toBe(tables[index].image.width);
+              const count = size.width * size.height;
+              images[index].set(
+                new Uint16Array(
+                  data.buffer,
+                  data.byteOffset + layout.offset,
+                  count,
+                ),
+                layout.offset / 2,
+              );
+              bytes += count * 2;
+              calls++;
+            },
+          },
+        },
+      },
+    } as unknown as import("three/webgpu").Renderer;
+    const stats = makeStats();
+    for (let t = 0; t <= 80; t++) {
+      resident = t > 0;
+      if (t === 32)
+        for (const handle of handles.slice(0, 15)) registry.remove(handle);
+      if (t < 55) registry.setPosition(handles[22], t - 19, 9, -4);
+      const before = calls;
+      const versions = tables.map((texture) => texture.version);
+      grid.update(t, 9, -t / 2, stats, t * 20, renderer);
+      expect(calls - before).toBeLessThanOrEqual(32);
+      for (let k = 0; k < 2; k++) {
+        if (tables[k].version !== versions[k]) images[k].set(slots[k]);
+        expect(images[k].every((v, i) => v === slots[k][i])).toBe(true);
+      }
+    }
+    expect(calls).toBeGreaterThan(0);
+    expect(bytes).toBeLessThan((80 * 144 * 1024) / 2);
+    grid.dispose();
+  });
+
   it("updates moving light records without resending identical slots", () => {
     const registry = new LightSourceRegistry(8);
     // The only occupied cell is 31, the high bit of a touched word.
