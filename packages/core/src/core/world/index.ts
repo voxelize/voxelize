@@ -8144,6 +8144,7 @@ export class World<T = any> extends Scene implements NetIntercept {
   prefetchPosition(position: Vector3) {
     if (
       !this.isTicking ||
+      !this.hasSpawnWindow ||
       !this.isInitialized ||
       this.isDisposed ||
       this.streamDestination ||
@@ -8667,6 +8668,15 @@ export class World<T = any> extends Scene implements NetIntercept {
         const { x, z } = procData.data;
         if ((x - centerX) ** 2 + (z - centerZ) ** 2 > deleteRadius ** 2) {
           processingToRemove.push(name);
+          // An abandoned destination can arrive after the streaming
+          // share ran out. The server is already watching that column
+          // for us even though we never built a local chunk for it.
+          if (
+            this.options.streamCorridor?.betweenFrames &&
+            this.chunkPipeline.getTiming(name)?.requestedAt != null
+          ) {
+            deleted.push([x, z]);
+          }
           this.sectionVisibility?.removeChunk(x, z);
         }
       }

@@ -250,6 +250,27 @@ describe("travel work charged between frames", () => {
     expect(world["processDirtyChunks"]).toHaveBeenCalledTimes(1);
   });
 
+  it("releases abandoned interest even when a preview only reached decode", () => {
+    const world = flight();
+    world["isTicking"] = true;
+    world.prefetchPosition(new Vector3(80, 1, 42));
+    world["streamPacer"].spendPastCap(38);
+    const name = ChunkUtils.getChunkName([40, 21]);
+    world["chunkInitializeListeners"].set(name, [vi.fn()]);
+    // The second arrival was never requested.
+    world.onMessage(load([40, 21], [70, 70]));
+    expect(world.chunkPipeline.getStage(name)).toBe("processing");
+    world["maintainChunks"]([0, 0]);
+    const unload = world.packets.find((p) => p.type === "UNLOAD");
+    expect(unload).toBeDefined();
+    const { chunks } = unload!.json as { chunks: Coords2[] };
+    expect(chunks).toHaveLength(9);
+    expect(chunks).toContainEqual([40, 21]);
+    expect(chunks).not.toContainEqual([70, 70]);
+    expect(world.chunkPipeline.getStage(name)).toBeNull();
+    expect(world["chunkInitializeListeners"].has(name)).toBe(false);
+  });
+
   it("only advances the destination's first meshes and respects world edges", () => {
     const world = flight();
     world["isTicking"] = true;
@@ -273,6 +294,11 @@ describe("travel work charged between frames", () => {
   });
 
   it("ignores previews during join, after short frames and past the cap", () => {
+    const joining = flight();
+    joining["isTicking"] = true;
+    joining["hasSpawnWindow"] = false;
+    joining.prefetchPosition(new Vector3(20, 1, 5));
+    expect(joining.packets).toHaveLength(0);
     const fast = flight();
     fast["streamPacer"].startFrame(8);
     const spent = flight();
