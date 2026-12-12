@@ -85,6 +85,26 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe("World light uploads", () => {
+  it("uses the drawing renderer even without a GPU terrain warmup", () => {
+    for (const compactGrid of [true, false]) {
+      const world = new World({ localLights: { compactGrid } });
+      const draw = world.onBeforeRender as unknown as (renderer: object) => void;
+      for (const size of [320, 720]) {
+        const renderer = {
+          getDrawingBufferSize: (out: { x: number; y: number }) => {
+            out.x = size;
+            out.y = size;
+          },
+        };
+        draw(renderer);
+        expect(world["gpuTerrainRenderer"]).toBeNull();
+        expect(world["lightGridRenderer"]).toBe(compactGrid ? renderer : null);
+      }
+    }
+  });
+});
+
 describe("World requests during fast travel", () => {
   it("defers new side columns, retries lost ones and fills the disc on stop", () => {
     const world = new World({

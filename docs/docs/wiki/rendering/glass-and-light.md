@@ -164,7 +164,7 @@ the light budget, cell size, fades and shadows. At the default grid
 dimensions a full upload of both tables drops from 648 to 324 KiB.
 The compact path keeps a CPU copy of those 324 KiB and a pair of
 one-bit-per-cell masks. When lights move, only tables whose final slots
-or fade weights changed need another upload. After GPU terrain warmup
+or fade weights changed need another upload. After the first scene draw
 the engine can write consecutive rows directly to a resident texture.
 Each table falls back to one full refresh when more than half the rows
 change, more than 16 runs change, or the texture is unavailable.

@@ -838,6 +838,8 @@ export class World<T = any> extends Scene implements NetIntercept {
   private localShadowProgramRenderer: Renderer | null = null;
   /** Set by {@link prepareSharedGpuTerrain}: buckets made after it compile ahead. */
   private gpuTerrainRenderer: Renderer | null = null;
+  /** The last draw owns the compact light textures, with or without GPU terrain. */
+  private lightGridRenderer: Renderer | null = null;
 
   private readonly arenaSets = new Map<
     string,
@@ -2870,7 +2872,9 @@ export class World<T = any> extends Scene implements NetIntercept {
       this.animatedAtlasTextures.forEach((texture) =>
         texture.flushAnimationPatches(callbackRenderer(renderer)),
       );
-      callbackRenderer(renderer).getDrawingBufferSize(drawingBuffer);
+      const active = callbackRenderer(renderer);
+      if (this.options.localLights?.compactGrid) this.lightGridRenderer = active;
+      active.getDrawingBufferSize(drawingBuffer);
       this.localLights.setRenderPixels(drawingBuffer.x * drawingBuffer.y);
     };
 
@@ -7248,7 +7252,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     this.updatePhysics(delta);
     const updatePhysicsDuration = performance.now() - startUpdatePhysics;
 
-    this.localLights.update(position, this.gpuTerrainRenderer);
+    this.localLights.update(position, this.lightGridRenderer);
 
     const startUpdateUniforms = performance.now();
     this.updateUniforms(delta);
