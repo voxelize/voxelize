@@ -1739,9 +1739,16 @@ export class FarTerrain extends Group {
    * being drawn twice: a chunk shown the frame it landed, before the next
    * update held it, flashed through the stand-in, and one that finished
    * without a mesh landing (its grace out, a stranded job swept) drew over
-   * the stand-in until the mask's next recheck.
+   * the stand-in until the mask's next recheck. An optional viewer
+   * chunk moves the near guard in lockstep with the upcoming update.
+   * Otherwise the guard uses the last coverage centre.
    */
-  hidesChunk(cx: number, cz: number, isPending: () => boolean): boolean {
+  hidesChunk(
+    cx: number,
+    cz: number,
+    isPending: () => boolean,
+    viewer?: [number, number],
+  ): boolean {
     if (!this.visible) return false;
     if (!this.hiddenChunks) {
       this.hiddenChunks = this.hiddenChunksScratch;
@@ -1749,7 +1756,9 @@ export class FarTerrain extends Group {
     }
     const key = `${cx},${cz}`;
     const hides =
-      !this.settledColumns.has(key) && this.drawsColumn(cx, cz) && isPending();
+      !this.settledColumns.has(key) &&
+      this.drawsColumn(cx, cz, viewer) &&
+      isPending();
     if (hides) this.hiddenChunks.add(key);
     if (hides !== this.heldColumns.has(key)) this.isHoldChanged = true;
     return hides;
@@ -1760,12 +1769,12 @@ export class FarTerrain extends Group {
    * column still on its way outside the guard radius. A chunk landing
    * there replaces terrain already on screen, so a host can land it as
    * itself rather than reveal it out of the fog, which would flash over
-   * that terrain.
+   * that terrain. Pass this frame's viewer chunk to match hidesChunk.
    */
-  drawsColumn(cx: number, cz: number) {
+  drawsColumn(cx: number, cz: number, viewer?: [number, number]) {
     return (
       this.visible &&
-      !this.isGuarded(cx, cz) &&
+      !this.isGuarded(cx, cz, viewer) &&
       this.isStoodIn(cx, cz, this.chunkSize)
     );
   }
@@ -1794,8 +1803,7 @@ export class FarTerrain extends Group {
   }
 
   /** Whether a column lies within `pendingGuardRadius` of the viewer's. */
-  private isGuarded(cx: number, cz: number) {
-    const center = this.coverageCenter;
+  private isGuarded(cx: number, cz: number, center = this.coverageCenter) {
     if (!center) return true;
     const dx = cx - center[0];
     const dz = cz - center[1];

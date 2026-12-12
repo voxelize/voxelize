@@ -709,6 +709,34 @@ describe("MeshPipeline voxel-change remesh", () => {
     ).toHaveLength(12);
   });
 
+  it("extends the first two levels on a long stride without opening other edges", () => {
+    const pipeline = new MeshPipeline();
+    for (const x of [-3, 2, 3, 4]) {
+      for (const level of [0, 1, 2]) pipeline.onVoxelChange(x, 1, level);
+    }
+    pipeline.onVoxelChange(0, 0, 3);
+    const view = {
+      x: -1,
+      z: 0,
+      level: 2,
+      travel: { x: 1, z: 0 },
+      allowOpenLead: true,
+      thirdColumn: true,
+    };
+    const first = ["2,1:1", "2,1:2", "3,1:1", "3,1:2"];
+    expect(pipeline.nearestDirtyKeys([0, 0], 16, () => false, 1, view)).toEqual(
+      first,
+    );
+    expect(pipeline.nearestDirtyKeys([0, 0], 5, undefined, 0, view)).toEqual([
+      ...first,
+      "0,0:3",
+    ]);
+    view.thirdColumn = false;
+    expect(pipeline.nearestDirtyKeys([0, 0], 16, () => false, 1, view)).toEqual(
+      first.slice(0, 2),
+    );
+  });
+
   it("turns a short eye and floor lead with travel, even when looking sideways", () => {
     const pipeline = new MeshPipeline();
     const center: Coords2 = [-7, 12];

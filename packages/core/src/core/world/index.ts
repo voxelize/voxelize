@@ -184,6 +184,7 @@ import {
 } from "./entity-shadow-uniforms";
 import { FarTerrain, FAR_TERRAIN_METHOD, readFarFaceLook } from "./far-terrain";
 import {
+  CHUNK_PENDING_GRACE_MS,
   FarFaceLook,
   FarFaceSide,
   isChunkColumnPending,
@@ -7227,6 +7228,7 @@ export class World<T = any> extends Scene implements NetIntercept {
         chunkSize,
       );
       this.meshView.travel = this.streamCorridor.direction;
+      this.meshView.thirdColumn = this.streamCorridor.needsThirdColumn;
       // A single neighbour timeout can last longer than the entire
       // two-column lead. When frames are slow, expose the edges of new
       // sections on the path until their neighbours arrive and remesh
@@ -7825,13 +7827,16 @@ export class World<T = any> extends Scene implements NetIntercept {
     const stage = this.chunkPipeline.getStage(name);
     const chunk =
       stage === "loaded" ? this.chunkPipeline.getLoadedChunk(name) : undefined;
+    const loadedAt = this.chunkPipeline.getTiming(name)?.loadedAt;
+    const loadedForMs = loadedAt == null ? 0 : performance.now() - loadedAt;
     // Owed means scheduled: a section's job waiting to be dispatched
     // or running. A generation left behind by a failed job is not
     // owed, so a stranded section never pins sky over the far layer.
     let isMeshOwed = false;
-    if (chunk) {
+    if (chunk && loadedForMs < CHUNK_PENDING_GRACE_MS) {
+      const keys = this.sectionKeysOf(chunk);
       for (let level = 0; level < this.options.subChunks; level++) {
-        const key = MeshPipeline.makeKey(cx, cz, level);
+        const key = keys[level];
         if (
           this.meshPipeline.isDirty(key) ||
           this.meshPipeline.hasInFlightJob(key)
@@ -7841,15 +7846,11 @@ export class World<T = any> extends Scene implements NetIntercept {
         }
       }
     }
-    const loadedAt = this.chunkPipeline.getTiming(name)?.loadedAt;
     return isChunkColumnPending({
       stage,
       isReady: !!chunk?.isReady,
       isMeshOwed,
-      loadedForMs:
-        loadedAt === null || loadedAt === undefined
-          ? 0
-          : performance.now() - loadedAt,
+      loadedForMs,
     });
   }
 
@@ -12476,8 +12477,11 @@ export class World<T = any> extends Scene implements NetIntercept {
       if (
         chunk.group.parent &&
         this.farTerrain.visible &&
-        this.farTerrain.hidesChunk(cx, cz, () =>
-          this.isFarColumnPending(cx, cz),
+        this.farTerrain.hidesChunk(
+          cx,
+          cz,
+          () => this.isFarColumnPending(cx, cz),
+          this.streamCorridor ? this.centerChunk : undefined,
         )
       ) {
         chunk.group.visible = false;

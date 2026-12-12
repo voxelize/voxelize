@@ -529,13 +529,15 @@ export type MeshView = {
   level?: number;
   /** Allow only the first eye/floor strip to outrun the neighbour wait. */
   allowOpenLead?: boolean;
+  /** Cover another stride on frames spanning an entire column. */
+  thirdColumn?: boolean;
 };
 
 /**
  * A column might have many vertical sections waiting for their first
  * mesh. At speed, finish the eye and floor sections in a short strip
  * ahead first. Negative ranks put these before even the other levels of
- * the current column. Bound the strip to at most two steps ahead, one
+ * the current column. Bound the strip to two (on long strides three) steps ahead, one
  * either side. No extra worker slots, and the edit lane always goes first.
  */
 function firstMeshDistanceSq(
@@ -545,7 +547,9 @@ function firstMeshDistanceSq(
   view: MeshView,
 ) {
   const distanceSq = dx * dx + dz * dz;
-  if (inMeshLead(state.level, dx, dz, view)) return distanceSq - 6;
+  if (inMeshLead(state.level, dx, dz, view)) {
+    return distanceSq - (view.thirdColumn ? 11 : 6);
+  }
   return distanceSq * meshViewWeight(dx, dz, view);
 }
 
@@ -562,7 +566,7 @@ export function inMeshLead(
     travel !== undefined &&
     level !== undefined &&
     (section === level || section === level - 1) &&
-    distanceSq <= 5 &&
+    distanceSq <= (view.thirdColumn ? 10 : 5) &&
     dx * travel.x + dz * travel.z >= -0.5 &&
     Math.abs(dx * travel.z - dz * travel.x) <= 1.25
   );

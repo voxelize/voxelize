@@ -52,6 +52,33 @@ describe("stream corridor", () => {
     c.sample(78, 0, 1503, 16);
     expect(c.includes(0, -5)).toBe(true);
   });
+  it("retains a plausible slow-frame heading and both seams on a sharp turn", () => {
+    const c = new StreamCorridor({
+      minSpeed: 17,
+      halfWidth: 2.5,
+      maxContinuousSpeed: 48,
+    });
+    c.sample(0, 0, 0, 16);
+    c.sample(-35, 0, 902, 16);
+    expect(c.direction).toEqual({ x: -1, z: 0 });
+    expect(c.needsThirdColumn).toBe(true);
+    expect(c.includes(1, 3)).toBe(true);
+    expect(c.includes(-1, -3)).toBe(true);
+    expect(c.includes(-5, 3)).toBe(false);
+    // A pose advanced just after the preceding update.
+    c.sample(-35, 34, 1380, 16);
+    expect(c.direction).toEqual({ x: 0, z: 1 });
+    expect(c.includes(1, 8)).toBe(true);
+    c.sample(-35, 45, 1670, 16);
+    expect(c.needsThirdColumn).toBe(false);
+    expect(c.includes(3, 1)).toBe(false);
+    c.sample(-35, 86, 1930, 16);
+    expect(c.direction).toBeUndefined();
+    c.sample(-35, 124, 4200, 16);
+    expect(c.direction).toBeUndefined();
+    c.sample(-35, 190, 4450, 16);
+    expect(c.direction).toBeUndefined();
+  });
   it("rejects nonfinite values, nonpositive speed and too narrow a swath", () => {
     for (const minSpeed of [0, -1, NaN, Infinity])
       expect(() => new StreamCorridor({ minSpeed, halfWidth: 2 })).toThrow(
@@ -61,5 +88,14 @@ describe("stream corridor", () => {
       expect(() => new StreamCorridor({ minSpeed: 1, halfWidth })).toThrow(
         /halfWidth/,
       );
+    for (const maxContinuousSpeed of [0, 17, NaN, Infinity])
+      expect(
+        () =>
+          new StreamCorridor({
+            minSpeed: 18,
+            halfWidth: 2,
+            maxContinuousSpeed,
+          }),
+      ).toThrow(/maxContinuousSpeed/);
   });
 });

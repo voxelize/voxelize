@@ -394,10 +394,15 @@ describe("FarTerrain coverage", () => {
     };
     // One frame as the world runs it: its visibility pass asks which
     // chunks in the scene to hide, then the far layer updates.
-    const frame = () => {
+    const frame = (viewer?: [number, number]) => {
       isShown = false;
       chunks.forEachMeshedChunk((cx, cz) => {
-        isShown = !far.hidesChunk(cx, cz, () => chunks.isChunkPending(cx, cz));
+        isShown = !far.hidesChunk(
+          cx,
+          cz,
+          () => chunks.isChunkPending(cx, cz),
+          viewer,
+        );
       });
       far.update(at, chunks);
     };
@@ -425,6 +430,8 @@ describe("FarTerrain coverage", () => {
     };
     return {
       far,
+      at,
+      frame,
       coveredAt,
       reply,
       run,
@@ -435,6 +442,30 @@ describe("FarTerrain coverage", () => {
       update: () => far.update(at, chunks),
     };
   };
+
+  it("shows a partial column on the very frame the viewer flies into it", async () => {
+    const { far, at, reply, run, landPart, frame, isShown, coveredAt } =
+      coverage({
+        pendingGuardRadius: 1,
+      });
+    at.x = 24;
+    reply(1);
+    await run(() => far.stats.pendingStoodIn === 1);
+    landPart();
+    expect(far.isHeld(0, 0)).toBe(true);
+    expect(coveredAt(0, 0)).toBe(0);
+
+    at.x = 8;
+    frame([0, 0]);
+    expect(coveredAt(0, 0)).toBe(255);
+    expect(isShown()).toBe(true);
+    expect(far.isHeld(0, 0)).toBe(false);
+
+    at.x = 24;
+    frame([1, 0]);
+    expect(coveredAt(0, 0)).toBe(0);
+    expect(isShown()).toBe(false);
+  });
 
   it("stands in for a chunk on its way with any tile it draws", async () => {
     const { far, coveredAt, reply, run, land } = coverage({

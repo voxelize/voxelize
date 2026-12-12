@@ -28,7 +28,7 @@ export type WorldClientOptions = {
    * and abrupt turns can show lower detail until those chunks arrive.
    *
    * @example
-   * new World({ streamCorridor: { minSpeed: 18, halfWidth: 3, betweenFrames: true } });
+   * new World({ streamCorridor: { minSpeed: 18, halfWidth: 3, maxContinuousSpeed: 54, betweenFrames: true } });
    */
   streamCorridor?: StreamCorridorOptions;
 
