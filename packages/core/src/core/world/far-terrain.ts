@@ -43,6 +43,7 @@ import {
   farMaterialFaces,
   FarMaterialTable,
   farPaletteTable,
+  farWallSpan,
 } from "./far-terrain-materials";
 import {
   FAR_FACE_KIND,
@@ -59,6 +60,7 @@ import {
   FarFaceSide,
   FarTerrainDescriptor,
   type FarTerrainMaterial,
+  type FarWallMaps,
   FarTileData,
   farTileId,
   FarTileKey,
@@ -148,6 +150,8 @@ export type FarTerrainOptions = {
    * palette draws grey.
    */
   palette: ArrayLike<number>;
+  /** Construction-time deep wall art for descriptor material classes. */
+  wallMaps?: FarWallMaps;
   /**
    * What a block face looks like from afar, texels included (the world
    * reads them off the atlas), or null while its texture is not painted
@@ -736,6 +740,7 @@ export class FarTerrain extends Group {
     super();
     this.name = "far-terrain";
     this.options = { ...DEFAULT_OPTIONS, ...options };
+    const wallSpan = farWallSpan(options.wallMaps);
     this.shared = shared;
     this.palette = Float32Array.from(this.options.palette);
     this.skyTop = colorTriple(this.options.skyTopColor);
@@ -823,7 +828,7 @@ export class FarTerrain extends Group {
     this.waterColor.value.set(this.options.waterColor);
     this.uniforms.waterTexture.value.set(this.options.waterColor);
 
-    this.landMaterial = createFarLandMaterial(shared, this.uniforms);
+    this.landMaterial = createFarLandMaterial(shared, this.uniforms, wallSpan);
     this.batch = new FarBatch(this.landMaterial);
     this.add(this.batch.root);
     this.waterMaterial = createFarWaterMaterial(
@@ -1376,6 +1381,7 @@ export class FarTerrain extends Group {
       (block, side, stage) =>
         this.faceLooks.get(farFaceKey(block, side, stage)) ?? GREY_LOOK,
       trees,
+      this.options.wallMaps,
     );
     const seabed = this.descriptor?.seabedMaterial;
     if (seabed !== undefined && materials[seabed]) {

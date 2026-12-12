@@ -1,5 +1,6 @@
 import { ChunkRenderer } from "./chunk-renderer";
 import { CloudsOptions } from "./clouds";
+import type { FarWallMaps } from "./far-terrain-tiles";
 import { LocalLightsOptions } from "./local-lights/types";
 import { MemoryPressureOptions } from "./memory-pressure";
 import type { OrderIndependentTransparencyOptions } from "./order-independent-transparency";
@@ -388,6 +389,14 @@ export type WorldClientOptions = {
    * grey.
    */
   farTerrainPalette: number[];
+
+  /**
+   * World-scale RGBA maps for selected far wall classes, with alpha as
+   * their self-lighting mask. Omit to use the block faces at every level.
+   * @example
+   * new World({ farTerrainWallMaps: { maps: { 2: new Uint8Array(1024).fill(80) } } });
+   */
+  farTerrainWallMaps?: FarWallMaps;
 
   /** The far water plane's colour. Defaults to a deep sea blue. */
   farTerrainWaterColor: string;

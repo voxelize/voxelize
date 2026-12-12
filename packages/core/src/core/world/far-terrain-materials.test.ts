@@ -6,6 +6,8 @@ import {
   FAR_LAYER_SIZE,
   FAR_MATERIAL_TEXELS,
   FAR_TINTED_LAYER,
+  FAR_WALL_LAYER,
+  farWallSpan,
   farLayerTexels,
   farMaterialFaces,
   farPaletteTable,
@@ -216,5 +218,40 @@ describe("farPaletteTable", () => {
     expect(layerColor(top)).toEqual([0, 0, 255]);
     expect(layerColor(side)).toEqual([255, 255, 255]);
     expect(layerColor(texel(table.table, 1, 0)[0])).toEqual([0, 255, 0]);
+  });
+});
+
+describe("world-scale wall maps", () => {
+  it("keeps the original graph and class table without artwork", () => {
+    expect(farWallSpan()).toBe(0);
+    expect(farWallSpan({ maps: {} })).toBe(0);
+    expect(
+      buildFarMaterialTable([meadow], faceLook, trees, { maps: {} }),
+    ).toEqual(buildFarMaterialTable([meadow], faceLook, trees));
+  });
+  it("checks dimension, density and the one-byte class range at setup", () => {
+    expect(farWallSpan({ maps: { 1: new Uint8Array(1024) } })).toBe(16);
+    expect(() => farWallSpan({ maps: { 3: new Uint8Array(1023) } })).toThrow(
+      /1024 RGBA/,
+    );
+    expect(() => farWallSpan({ maps: { 256: new Uint8Array(1024) } })).toThrow(
+      /0 to 255/,
+    );
+    for (const span of [0, NaN, Infinity, -1]) {
+      expect(() => farWallSpan({ span, maps: {} })).toThrow(/positive finite/);
+    }
+  });
+  it("paints just one class below its surface without changing the underside, neighbours or trees", () => {
+    const art = Uint8Array.from({ length: 1024 }, (_, i) => (i * 19) % 256);
+    const pair = [meadow, meadow];
+    const base = buildFarMaterialTable(pair, faceLook, trees);
+    const painted = buildFarMaterialTable(pair, faceLook, trees, {
+      maps: { 1: art, 2: art },
+    });
+    expect(painted.layerCount).toBe(base.layerCount + 1);
+    expect(painted.layers.slice(base.layers.length)).toEqual(art);
+    const table = base.table.slice();
+    table[FAR_MATERIAL_TEXELS * 4 + 10] = FAR_WALL_LAYER + base.layerCount;
+    expect(painted.table).toEqual(table);
   });
 });

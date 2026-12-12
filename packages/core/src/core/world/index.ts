@@ -10489,6 +10489,7 @@ export class World<T = any> extends Scene implements NetIntercept {
       {
         distance: this.options.farTerrainDistance,
         palette: this.options.farTerrainPalette,
+        wallMaps: this.options.farTerrainWallMaps,
         faceLook: (block, side, stage) =>
           this.farTerrainFaceLook(block, side, stage),
         waterColor: this.options.farTerrainWaterColor,

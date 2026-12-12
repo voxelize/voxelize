@@ -6,6 +6,23 @@
  * unit test.
  */
 
+/**
+ * Optional repeating material for deep vertical faces beyond the chunks.
+ * Keys are indices in the server descriptor’s materials. Each image is
+ * 16×16 RGBA8, bottom row first. RGB is sRGB colour. Alpha is the fraction
+ * of light supplied by the texel itself (0 for ambient lighting, 255 for
+ * full brightness). All texels stay opaque. Mip levels are built for you.
+ *
+ * @example
+ * const art: FarWallMaps = { span: 32, maps: { 1: new Uint8Array(1024).fill(96) } };
+ */
+export type FarWallMaps = {
+  /** Width and height of one repeat in world blocks. Defaults to 16. */
+  span?: number;
+  /** A missing class keeps its normal deep material. */
+  maps: Readonly<Record<number, Uint8Array>>;
+};
+
 /** What the server tells every client about its far terrain (INIT options). */
 export type FarTerrainDescriptor = {
   /** Blocks between samples at the finest level; each level doubles it. */

@@ -64,7 +64,23 @@ const isFoliageOn =
 const isFixtureShadowsOn =
   new URLSearchParams(window.location.search).get("fixtureshadows") === "1";
 
+// For a server that streams a far-terrain materials descriptor. A deep
+// wall of class 2 carries a luminous mineral vein every 24 blocks.
+// This option is inert when the server sends no far terrain.
+const veinWall = new Uint8Array(16 * 16 * 4);
+for (let y = 0; y < 16; y++) {
+  for (let x = 0; x < 16; x++) {
+    const vein = y === 5 + (x >> 3) && x > 2 && x < 13;
+    veinWall.set(
+      vein ? [84, 229, 193, 180] : [61, 68, 81, 0],
+      4 * (16 * y + x),
+    );
+  }
+}
+
 const world = new VOXELIZE.World({
+  farTerrainDistance: 384,
+  farTerrainWallMaps: { span: 24, maps: { 2: veinWall } },
   textureUnitDimension: 8,
   renderEffects: {
     ...VOXELIZE.WORLD_QUALITY_PRESETS[graphicsQuality],

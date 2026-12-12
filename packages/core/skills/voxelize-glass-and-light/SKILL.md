@@ -5,6 +5,8 @@ library: "@voxelize/core"
 library_version: "3.0.0"
 sources:
   - packages/core/src/core/world/render-effects.ts
+  - packages/core/src/core/world/far-terrain-tiles.ts
+  - packages/core/src/core/world/shading/far-terrain.ts
   - packages/core/src/core/world/shading/glass.ts
   - packages/core/src/core/world/shading/shadows.ts
   - packages/core/src/core/world/csm-renderer.ts
@@ -156,3 +158,14 @@ Pinned on both meshers (`crates/mesher/src/mesher/transparency_tests.rs`, `worke
 
 - Measure before you ship a default: frame time and GPU frame time at the game's default quality, the same scene, camera and render radius, with and without the change. A default that costs frames is a regression, whatever it looks like.
 - Look at it in the running game at golden hour: a stained pane's light on a pale floor, the sun through glass and over water, the sun in view for the flare, and once with the effects off (`world.setRenderEffects(VOXELIZE.WORLD_QUALITY_PRESETS.low)`) from the same pose.
+
+### A luminous pattern beyond loaded chunks
+
+Use `farTerrainWallMaps` on `new World` if a material's deep wall should
+carry an image at constant world scale across far terrain levels. Supply
+`{ span: 24, maps: { 2: pixels } }` to repeat every 24 blocks on material
+class 2. `pixels` is a 16 × 16 RGBA8 Uint8Array, bottom row first. Alpha
+is a self-lighting mask. Avoid tiny isolated highlights. Use contiguous
+bands and let the texture array handle mipmaps. Omit this option for plain
+block faces. See the mineral vein example in `examples/client/src/main.ts`
+and the glass and light page for the server descriptor prerequisite.

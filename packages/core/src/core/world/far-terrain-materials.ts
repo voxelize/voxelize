@@ -10,6 +10,7 @@ import type {
   FarFaceSide,
   FarTerrainMaterial,
   FarTerrainTree,
+  FarWallMaps,
 } from "./far-terrain-tiles";
 
 /** Texels per side of every layer: one block face of pixel art. */
@@ -27,6 +28,35 @@ export const FAR_TINTED_LAYER = 1000;
  */
 export const FAR_FLUID_LAYER = 2000;
 
+/** Marks a deep layer with a self-light mask and world-scale UVs. */
+export const FAR_WALL_LAYER = 4000;
+
+/** Validate before allocating the renderer's textures. Zero keeps the ordinary shader. */
+export function farWallSpan(art?: FarWallMaps): number {
+  if (!art) return 0;
+  const span = art.span ?? FAR_LAYER_SIZE;
+  if (!Number.isFinite(span) || span <= 0) {
+    throw new RangeError(
+      `farTerrainWallMaps span ${span} must be a positive finite size in blocks`,
+    );
+  }
+  const entries = Object.entries(art.maps);
+  for (const [cls, pixels] of entries) {
+    const bytes = FAR_LAYER_SIZE ** 2 * 4;
+    if (!/^(0|[1-9][0-9]*)$/.test(cls) || Number(cls) > 255) {
+      throw new RangeError(
+        `farTerrainWallMaps class ${cls} must be an integer from 0 to 255`,
+      );
+    }
+    if (pixels.length !== bytes) {
+      throw new RangeError(
+        `farTerrainWallMaps class ${cls} has ${pixels.length} bytes. Supply ${bytes} RGBA bytes, bottom row first`,
+      );
+    }
+  }
+  return entries.length ? span : 0;
+}
+
 /** Flat covers (dithered per block on a top) one class may carry. */
 const FLAT_SLOTS = 3;
 
@@ -35,7 +65,8 @@ const FLAT_SLOTS = 3;
  * 0. top layer, then up to three flat cover layers (-1 for none);
  * 1. the flat covers' cumulative shares, then the side block's depth;
  * 2. the cap (the top block's side), side and deep layers, and the
- *    underside layer.
+ *    underside layer. A custom deep layer uses FAR_WALL_LAYER and
+ *    leaves the original deep block on the underside.
  * The materials' classes come first, then one per tree species from
  * `treeClass` on: its leaves on top and underneath, its log for walls.
  * A layer index carries `FAR_TINTED_LAYER` when its face takes the tint,
@@ -183,11 +214,17 @@ export function buildFarMaterialTable(
   materials: readonly FarTerrainMaterial[],
   look: (block: number, side: FarFaceSide, stage: number) => FarFaceLook,
   trees: readonly FarTerrainTree[] = [],
+  art?: FarWallMaps,
 ): FarMaterialTable {
   const faces = farMaterialFaces(materials, trees);
+  const extra = art
+    ? materials.reduce((n, _, cls) => n + Number(!!art.maps[cls]), 0)
+    : 0;
+  const layerCount = Math.max(1, faces.length + extra);
+  let next = faces.length;
   const layerOf = new Map<string, number>();
   const layers = new Uint8Array(
-    Math.max(1, faces.length) * FAR_LAYER_SIZE * FAR_LAYER_SIZE * 4,
+    layerCount * FAR_LAYER_SIZE * FAR_LAYER_SIZE * 4,
   );
   faces.forEach(([block, side, stage], index) => {
     layerOf.set(farFaceKey(block, side, stage), index);
@@ -227,6 +264,11 @@ export function buildFarMaterialTable(
     table[at + 9] = code(material.side, "side");
     table[at + 10] = code(deep, "side");
     table[at + 11] = code(deep, "side");
+    const wall = art?.maps[cls];
+    if (wall) {
+      layers.set(wall, next * FAR_LAYER_SIZE ** 2 * 4);
+      table[at + 10] = next++ + FAR_WALL_LAYER;
+    }
   });
   trees.forEach((tree, slot) => {
     const at = row(treeClass + slot);
@@ -243,7 +285,7 @@ export function buildFarMaterialTable(
     treeClass,
     table,
     layers,
-    layerCount: Math.max(1, faces.length),
+    layerCount,
   };
 }
 

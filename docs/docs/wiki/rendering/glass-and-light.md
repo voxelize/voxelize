@@ -217,3 +217,38 @@ Nothing in the engine's transparency is screen-door or dithered: blended surface
 | A mosaic on water | ripples, the Snell window, rain rings, Fresnel and the glint stepped per 1/16-block texel; the water texture repeated per block | `renderEffects.smoothWater` (in no preset): a fluid program that samples them at the fragment and draws the water's mean colour |
 | Block-sized squares on water, ice or leaves where the light varies | see-through blocks are flat-lit (each face in its own voxel's light) | `BlockBuilder::smooth_light(true)` or a world's `BlockOverride::smooth_light`: light averaged at each corner |
 | Glints repeated on every block of a joined glass wall | drawing a joined sheet's inside draws the texture's glints too | `ConnectedFrame::clear_texel` (or `BlockOverride::connected_clear_texel`): the clear inside drawn sampling one clear texel |
+
+## Keeping detail on distant walls
+
+A far terrain column normally repeats its block face once per sampling cell.
+For an image that must hold its size as the cell spacing doubles, set
+`farTerrainWallMaps` when constructing the world. Each entry overrides one
+material class in the server's far terrain descriptor. It replaces the deep
+part of a vertical face. The cap and upper strata still use their blocks.
+
+```ts
+import { World } from "@voxelize/core";
+
+const rock = new Uint8Array(16 * 16 * 4);
+for (let y = 0; y < 16; y++) {
+  for (let x = 0; x < 16; x++) {
+    const vein = y === 5 + (x >> 3) && x > 2 && x < 13;
+    rock.set(vein ? [84, 229, 193, 180] : [61, 68, 81, 0], 4 * (16 * y + x));
+  }
+}
+const world = new World({
+  farTerrainDistance: 384,
+  farTerrainWallMaps: { span: 24, maps: { 2: rock } },
+});
+```
+
+The image runs bottom row first, 16 × 16 sRGB texels. Its fourth byte
+controls self-lighting. At 0 the surface takes ambient light and shadows,
+at 255 it keeps its own colour under any lighting. Fog still applies.
+The mask does not cast light. The square repeats every `span` world
+blocks on each axis (default 16), with its upper edge aligned to the
+column top. The regular material array supplies mipmaps and filtering.
+
+Omit the option to compile the original shader. Maps only affect material
+descriptors and have no effect in a palette-only world. A class with no
+map keeps its block face. Loaded voxels and collision are unchanged.

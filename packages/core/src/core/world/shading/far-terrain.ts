@@ -51,6 +51,7 @@ import {
   FAR_FLUID_LAYER,
   FAR_LAYER_SIZE,
   FAR_TINTED_LAYER,
+  FAR_WALL_LAYER,
 } from "../far-terrain-materials";
 import { FAR_FACE_KIND, FAR_NO_WATER } from "../far-terrain-mesh";
 import type { SurfaceWeatherUniforms } from "../surface-weather";
@@ -489,6 +490,7 @@ const coverHash = (cell: Vec2Node): FloatNode => {
 export function createFarLandMaterial(
   shared: FarTerrainSharedUniforms,
   u: FarTerrainUniforms,
+  wallSpan = 0,
 ): NodeMaterial {
   const common = farCommon(shared, u);
   const sea = farSea(shared, u, common);
@@ -621,6 +623,8 @@ export function createFarLandMaterial(
     };
     const layerColor = (code: FloatNode): Vec3Node => layerTexel(code).rgb;
 
+    // No extra shade path, samples or uniforms unless the world opts in.
+    const selfLight = wallSpan ? float(0).toVar("farSelfLight") : null;
     const albedo = vec3(0).toVar("farAlbedo");
     const shadow = float(1).toVar("farShadow");
     If(kind.equal(FAR_FACE_KIND.top), () => {
@@ -755,7 +759,7 @@ export function createFarLandMaterial(
         albedo.assign(layerColor(m2.y));
       })
       .ElseIf(kind.equal(FAR_FACE_KIND.bottom), () => {
-        albedo.assign(layerColor(m2.z));
+        albedo.assign(layerColor(wallSpan ? m2.w : m2.z));
       })
       .Else(() => {
         // A wall: the ground block's side for its top cell, the side block
@@ -770,7 +774,22 @@ export function createFarLandMaterial(
           m2.x,
           select(depth.lessThan(ceil(m1.w.div(cellStep)).add(1)), m2.y, m2.z),
         );
-        albedo.assign(layerColor(code));
+        if (selfLight) {
+          If(code.greaterThanEqual(FAR_WALL_LAYER), () => {
+            // Cancel the cell step so the pattern stays the same size
+            // across LOD levels. Gradients were taken before branching.
+            const texel = layerTexel(
+              code.sub(FAR_WALL_LAYER),
+              cellStep.div(wallSpan),
+            ).toVar("farWall");
+            albedo.assign(texel.rgb);
+            selfLight.assign(texel.a);
+          }).Else(() => {
+            albedo.assign(layerColor(code));
+          });
+        } else {
+          albedo.assign(layerColor(code));
+        }
       });
 
     If(weather.isActive, () => {
@@ -780,6 +799,7 @@ export function createFarLandMaterial(
     shadow.assign(min(shadow, common.terrainSun(p)));
     const light = common.daylight(albedo, normal, occlusion, shadow);
     const lit = albedo.mul(light).toVar("farLit");
+    if (selfLight) lit.assign(mix(lit, albedo, selfLight));
     const fogAt = vec3(p).toVar("farFogAt");
     // A lake or a river standing above the far sea is a top of its own
     // class, at its surface: drawn as that water over its bed (the class's
