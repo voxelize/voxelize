@@ -158,6 +158,9 @@ export class SectionVisibilityGraph {
 
   private frustum = new Frustum();
   private corner = new Vector3();
+  private visibilityPending = false;
+  private eye = new Vector3();
+  private fogFarSquared = Infinity;
 
   constructor(private options: SectionVisibilityGraphOptions) {}
 
@@ -215,6 +218,7 @@ export class SectionVisibilityGraph {
 
   clear() {
     this.columns.clear();
+    this.visibilityPending = false;
     this.nodeCount = 0;
     this.reached.length = 0;
     this.reachedLength = 0;
@@ -231,6 +235,7 @@ export class SectionVisibilityGraph {
   }
 
   get stats() {
+    if (this.visibilityPending) this.testVisibility();
     return {
       sections: this.nodeCount,
       // "Constrained" counts sections reporting anything other than fully
@@ -257,6 +262,7 @@ export class SectionVisibilityGraph {
     if (!this.isLastWalkComplete) return true;
     const node = this.nodeAt(cx, cz, level);
     if (!node) return true;
+    if (this.visibilityPending) this.testVisibility();
     return node.visibleGen === this.visibleGeneration;
   }
 
@@ -279,6 +285,7 @@ export class SectionVisibilityGraph {
     if (!this.isLastWalkComplete) return all;
     const column = this.columns.get(cx)?.get(cz);
     if (!column) return all;
+    if (!isReached && this.visibilityPending) this.testVisibility();
     const reachedGeneration = this.reachedGeneration;
     const visibleGeneration = this.visibleGeneration;
     let mask = 0;
@@ -310,13 +317,19 @@ export class SectionVisibilityGraph {
    * hidden. The walk then reports incomplete and callers fall back to
    * frustum-only culling. A noclip camera in open air is not suspended; it
    * sees exactly what a walking player at the same eye would.
+   *
+   * With `deferVisibility`, frames that only ask for shadow-safe reachability
+   * skip the frustum and fog pass. A visibility query or stats read still
+   * gets the exact result for this walk, even if the camera has since moved.
    */
   walk(
     cameraPosition: Vector3,
     projectionScreenMatrix: Parameters<Frustum["setFromProjectionMatrix"]>[0],
     fogFar: number,
     isSuspended = false,
+    deferVisibility = false,
   ) {
+    this.visibilityPending = false;
     if (isSuspended) {
       this.isLastWalkComplete = false;
       this.lastReachedCount = 0;
@@ -353,11 +366,20 @@ export class SectionVisibilityGraph {
       this.walkedVersion = this.topologyVersion;
     }
 
-    // Which of the reached sections this camera sees: the frustum and the
-    // fog, the only part of the answer that moves with the view.
+    this.lastReachedCount = this.reachedLength;
+    this.eye.copy(cameraPosition);
+    this.fogFarSquared = fogFar * fogFar;
+    if (deferVisibility) this.visibilityPending = true;
+    else this.testVisibility();
+  }
+
+  private testVisibility() {
+    this.visibilityPending = false;
     this.visibleGeneration += 1;
     const visibleGen = this.visibleGeneration;
-    const fogFarSquared = fogFar * fogFar;
+    const start = this.walkedFrom;
+    const cameraPosition = this.eye;
+    const fogFarSquared = this.fogFarSquared;
     const reached = this.reached;
     const reachedLength = this.reachedLength;
     let visibleCount = 0;
@@ -372,7 +394,6 @@ export class SectionVisibilityGraph {
       }
     }
 
-    this.lastReachedCount = reachedLength;
     this.lastVisibleCount = visibleCount;
   }
 

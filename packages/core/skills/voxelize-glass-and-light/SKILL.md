@@ -151,6 +151,14 @@ cascade draw counts during a long pan and inspect moving shadows at the
 first split. Reduce the interval if a silhouette lags. Omit for the default
 schedule. The nearest map keeps its usual rate.
 
+## Skip zero-share block handles
+
+Set `localLights: { skipZeroShareBlocks: true }` when large numbers of
+emitters have block profiles with `analyticShare: 0`. The scanner retains
+the section for future profile changes and omits the unused handles.
+This reduces the registered total. Verify both edits and a profile switch
+back to a positive share. Voxel lighting remains active. Off by default.
+
 ## Reduce WebGPU light table uploads
 
 For native WebGPU, set `localLights: { compactGrid: true }` on the world

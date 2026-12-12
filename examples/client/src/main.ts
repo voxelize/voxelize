@@ -114,7 +114,11 @@ const world = new VOXELIZE.World({
     fixtureShadows: isFixtureShadowsOn,
   },
   // Sized for the local-lights benchmark scenes (10k registered emitters).
-  localLights: { maxRegisteredLights: 12288, compactGrid: true },
+  localLights: {
+    maxRegisteredLights: 12288,
+    compactGrid: true,
+    skipZeroShareBlocks: true,
+  },
   // `?transparency=sorted` draws the sorted pipeline instead, for A/B.
   orderIndependentTransparency:
     new URLSearchParams(window.location.search).get("transparency") === "sorted"

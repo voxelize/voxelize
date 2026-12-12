@@ -106,6 +106,15 @@ export type LightQualityTier =
 export interface LocalLightsOptions {
   /** Pool capacity for registered lights (static emitters + dynamic sources). */
   maxRegisteredLights: number;
+  /**
+   * Skip registration and aggregation for blocks whose profile declares
+   * `analyticShare: 0`. They keep their voxel lighting and can be enabled
+   * by a later profile change. Programmatic lights keep their handles.
+   * Off by default. Set at construction.
+   * @example
+   * new World({ localLights: { skipZeroShareBlocks: true } });
+   */
+  skipZeroShareBlocks?: boolean;
   /** Lights the clustered layer may select per pass; capped at 255. */
   maxClusteredLights: number;
   /** Grid slots filled per cell; the shader loop is compiled for 8. */

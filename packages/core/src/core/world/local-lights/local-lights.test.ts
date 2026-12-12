@@ -1372,6 +1372,89 @@ describe("setBlockProfile timing", () => {
   });
 });
 
+describe("skipZeroShareBlocks", () => {
+  const camera = new Vector3(3, 5, 3);
+  const fixture = (skipZeroShareBlocks?: boolean) => {
+    const lights = new LocalLights(
+      { skipZeroShareBlocks, sectionRescanWindowMs: 0 },
+      () => ({
+        chunkSize: CHUNK_SIZE,
+        maxHeight: MAX_HEIGHT,
+        subChunks: SUB_CHUNKS,
+        maxLightLevel: MAX_LIGHT_LEVEL,
+      }),
+      () => [TORCH, { ...LAVA, name: "Field" }],
+    );
+    const chunk = makeChunk(0, 0);
+    lights.getLoadedChunk = () => chunk;
+    lights.setBlockProfile("Field", {
+      analyticShare: 0,
+      maxProxiesPerSection: 1,
+    });
+    lights.handleChunkLoaded(0, 0, chunk);
+    return { lights, chunk };
+  };
+
+  it("omits inert singles and proxies while keeping the nearby lamp's output", () => {
+    const sample = (skip?: boolean) => {
+      const { lights, chunk } = fixture(skip);
+      for (let x = 0; x < 12; x++) setVoxel(chunk, x, 6, 3, LAVA.id);
+      setVoxel(chunk, 1, 33, 3, LAVA.id);
+      setVoxel(chunk, 3, 5, 3, TORCH.id);
+      lights.grid.resetHysteresis();
+      lights.update(camera);
+      expect(lights.stats.registered).toBe(skip ? 1 : 3);
+      const out = {
+        color: [0, 0, 0] as [number, number, number],
+        count: 0,
+        claim: 0,
+        windowFade: 0,
+      };
+      lights.queryLocalLights(camera, out);
+      expect(out.count).toBe(1);
+      expect(out.claim).toBeGreaterThan(0);
+      // The option affects block scans only.
+      const handle = lights.add(pointLight({ analyticShare: 0 }), camera);
+      expect(lights.remove(handle)).toBe(true);
+      lights.dispose();
+      return out;
+    };
+    expect(sample(true)).toEqual(sample());
+  });
+
+  it("remembers skipped edits for future profiles and forgets unloaded sections", () => {
+    const { lights, chunk } = fixture(true);
+    lights.update(camera);
+    const revision = lights.registry.revision;
+    const notify = vi.spyOn(lights.shadows, "notifyBlockEdit");
+    const edit = (oldValue: number, newValue: number) => {
+      setVoxel(chunk, 3, 5, 3, newValue);
+      lights.handleBlockUpdate({ voxel: [3, 5, 3], oldValue, newValue, chunk });
+      lights.update(camera);
+    };
+    edit(0, LAVA.id);
+    expect(notify).toHaveBeenCalledWith(3, 5, 3);
+    expect(lights.registry.revision).toBe(revision);
+    lights.clearBlockProfile("Field");
+    lights.update(camera);
+    expect(lights.stats.registered).toBe(1);
+    lights.setBlockProfile("Field", { analyticShare: 0 });
+    lights.update(camera);
+    expect(lights.stats.registered).toBe(0);
+    edit(LAVA.id, TORCH.id);
+    expect(lights.stats.registered).toBe(1);
+    edit(TORCH.id, LAVA.id);
+    expect(lights.stats.registered).toBe(0);
+    lights.handleChunkUnloaded(0, 0);
+    const lookup = vi.fn(() => null);
+    lights.getLoadedChunk = lookup;
+    lights.clearBlockProfile("Field");
+    expect(lookup).not.toHaveBeenCalled();
+    notify.mockRestore();
+    lights.dispose();
+  });
+});
+
 describe("section rescans under churn", () => {
   it("scans a quiet section's edit the frame it lands and holds a churning one to its window", () => {
     // A fire spreading through a section changes its emitters every frame,

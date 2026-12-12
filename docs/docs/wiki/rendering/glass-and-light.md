@@ -212,6 +212,27 @@ layer in the distance until the next columns arrive. Keep the default
 there is no far terrain available. Compare pending columns and terrain
 under the camera both on a straight path and after turning across it.
 
+With a streaming corridor the engine defers the section frustum test until
+a column needs the result. A small resident disc inside the directional
+shadow range often asks only which sections are reachable. Reading the
+visibility counters can also trigger the deferred test.
+
+## Keeping baked emitters out of the analytical light registry
+
+When a block gets all of its light from the voxel field, a corresponding
+clustered light can never contribute. For worlds containing many such
+blocks, use the following option.
+
+```ts
+new VOXELIZE.World({ localLights: { skipZeroShareBlocks: true } });
+```
+
+This skips automatic light handles for block profiles with zero
+`analyticShare`. The default retains the handles. Voxel flood lighting and
+manually added lights are unaffected. Editing a block or changing its
+profile still invalidates the relevant sections. When comparing light counts
+expect a smaller registered total, even in a stationary scene.
+
 ## Smaller light grids on WebGPU
 
 If the game requires a native WebGPU device, the two light lookup tables

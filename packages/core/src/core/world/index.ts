@@ -12489,6 +12489,9 @@ export class World<T = any> extends Scene implements NetIntercept {
         this.chunkCullMatrix,
         fogFar,
         isOcclusionSuspended,
+        // During streaming the whole resident disc may need to stay
+        // reachable for shadows. Test planes only on first visual use.
+        !!this.options.streamCorridor,
       );
       // A walk that could not start (camera outside the loaded disc) proves
       // nothing; fall back to frustum-only culling rather than hide the world.

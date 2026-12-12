@@ -738,6 +738,7 @@ export class LocalLights {
         this.getBlocks(),
         declared,
         this.getWorldConfig().maxLightLevel,
+        this.options,
       );
     }
     return this.profileTable;
