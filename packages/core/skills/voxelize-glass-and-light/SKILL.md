@@ -24,6 +24,7 @@ sources:
   - packages/core/src/core/world/block-overrides.ts
   - packages/core/src/core/world/shading/foliage.ts
   - packages/core/src/utils/light-utils.ts
+  - packages/core/src/utils/uniform-uploads.ts
   - packages/core/src/core/world/index.ts
   - packages/postprocessing/src/effects/lens-flare.ts
   - packages/postprocessing/src/effects/tone-map.ts
@@ -168,6 +169,15 @@ emitters have block profiles with `analyticShare: 0`. The scanner retains
 the section for future profile changes and omits the unused handles.
 This reduces the registered total. Verify both edits and a profile switch
 back to a positive share. Voxel lighting remains active. Off by default.
+
+## Reduce uniform writes on WebGPU
+
+When a frame issues many tiny uniform uploads, try
+`world.onDispose(coalesceUniformUploads(renderer, { maxGapBytes: 32 }))`
+from `@voxelize/core`. Compare both the number and size of queue writes.
+This opt-in lets each write span short gaps in the CPU copy of a node
+uniform group. The limit defaults to 16 bytes per gap. Releasing the
+request restores the previous behaviour on a shared renderer.
 
 ## Reduce WebGPU light table uploads
 

@@ -173,6 +173,8 @@ renderer.setPixelRatio(1);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 // Nothing draws until the device is up (`start` waits on it).
 const rendererReady = renderer.init();
+// Allow a few unchanged uniform words per write during this world's use.
+world.onDispose(VOXELIZE.coalesceUniformUploads(renderer));
 
 // resize window event listener found inside start() function
 

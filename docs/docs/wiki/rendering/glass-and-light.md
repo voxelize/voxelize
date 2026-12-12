@@ -251,6 +251,30 @@ manually added lights are unaffected. Editing a block or changing its
 profile still invalidates the relevant sections. When comparing light counts
 expect a smaller registered total, even in a stationary scene.
 
+## Fewer uniform uploads on WebGPU
+
+When many small uniforms change at once, a separate queue call for each
+vector or scalar can cost more than sending the unchanged words between
+them. Opt in once on the renderer that draws the scene.
+
+```ts
+import { coalesceUniformUploads } from "@voxelize/core";
+
+world.onDispose(coalesceUniformUploads(renderer, { maxGapBytes: 32 }));
+```
+
+With no call, the renderer uses its normal upload policy. The helper lets
+Three combine updates within a node uniform group across gaps of up to
+16 bytes by default. A limit rounds down to whole four-byte words and caps
+at 256 bytes per gap. Zero makes no request. Only these CPU-backed
+uniforms are eligible. Storage, attributes and the WebGL fallback keep
+their original paths.
+
+The latest active request wins on a shared renderer. The returned function
+releases it. If several scenes share a canvas, release it when leaving the
+scene. Profile both bytes and calls on a representative route. Larger gaps
+can raise bandwidth without improving frame time.
+
 ## Smaller light grids on WebGPU
 
 If the game requires a native WebGPU device, the two light lookup tables

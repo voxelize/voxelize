@@ -7,3 +7,4 @@ export * from "./math-utils";
 export * from "./shown-matrix-walk";
 export * from "./string-utils";
 export * from "./three-utils";
+export * from "./uniform-uploads";
