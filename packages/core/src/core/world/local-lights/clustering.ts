@@ -48,7 +48,7 @@ export const GRID_CELLS_PER_ROW = 32;
 export const MAX_CLUSTERED_LIGHTS = 255;
 
 /**
- * A grid slot (R32UI): the light's packed data row + 1 in the low byte (0 is
+ * A grid slot: the light's packed data row + 1 in the low byte (0 is
  * an empty slot and ends the cell's list) and the slot's fade weight 0..255
  * in the high byte. Mirrored by `localLightSlot` in shader.ts.
  */
@@ -114,6 +114,7 @@ type LightClusterGridOptions = Pick<
     Pick<
       LocalLightsOptions,
       | "slotFadeMs"
+      | "compactGrid"
       | "fadingRowReserve"
       | "windowFadeBlocks"
       | "highResolutionPixels"
@@ -196,8 +197,8 @@ export class LightClusterGrid {
   private readonly gridTexture: DataTexture;
   private readonly dataTexture: DataTexture;
   private readonly overflowTexture: DataTexture;
-  private readonly overflowData: Uint32Array;
-  private readonly gridData: Uint32Array;
+  private readonly overflowData: Uint32Array | Uint16Array;
+  private readonly gridData: Uint32Array | Uint16Array;
   private readonly lightData: Float32Array;
   private readonly flickerData: Float32Array;
   private readonly flickerTexture: DataTexture;
@@ -341,7 +342,8 @@ export class LightClusterGrid {
 
     const gridWidth = GRID_CELLS_PER_ROW * MAX_LIGHTS_PER_CELL;
     const gridHeight = Math.ceil(this.cellCount / GRID_CELLS_PER_ROW);
-    this.gridData = new Uint32Array(gridWidth * gridHeight);
+    const Slots = settings.compactGrid ? Uint16Array : Uint32Array;
+    this.gridData = new Slots(gridWidth * gridHeight);
     this.gridTexture = new DataTexture(
       this.gridData,
       gridWidth,
@@ -387,7 +389,7 @@ export class LightClusterGrid {
     this.flickerTexture.needsUpdate = true;
 
     const overflowWidth = GRID_CELLS_PER_ROW * OVERFLOW_SLOTS_PER_CELL;
-    this.overflowData = new Uint32Array(overflowWidth * gridHeight);
+    this.overflowData = new Slots(overflowWidth * gridHeight);
     this.overflowTexture = new DataTexture(
       this.overflowData,
       overflowWidth,
@@ -399,6 +401,14 @@ export class LightClusterGrid {
     this.overflowTexture.magFilter = NearestFilter;
     this.overflowTexture.generateMipmaps = false;
     this.overflowTexture.flipY = false;
+    if (settings.compactGrid) {
+      // Both formats bind as texture_2d<u32>. Keep the unsigned texture
+      // type for the shader. Three's WebGPU backend takes the *storage*
+      // format verbatim, though its TS declaration lists only GL names.
+      const storage = "r16uint" as DataTexture["internalFormat"];
+      this.gridTexture.internalFormat = storage;
+      this.overflowTexture.internalFormat = storage;
+    }
     // Both integer textures upload their zeros now: the overflow texture is
     // otherwise only flagged once a cell overflows.
     this.gridTexture.needsUpdate = true;

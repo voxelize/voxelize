@@ -148,6 +148,57 @@ const cellSlotIndices = (
   cellZ: number,
 ) => cellSlots(grid, cellX, cellY, cellZ).map((slot) => slot.index);
 
+describe("compact light storage", () => {
+  it("preserves every slot across overflow, removals, fades and cell shifts", () => {
+    const registry = new LightSourceRegistry(320);
+    const lights = Array.from({ length: 255 }, (_, i) =>
+      registry.add(pointLight(), i % 16, i % 4, Math.floor(i / 16)),
+    );
+    const make = (compactGrid?: boolean) =>
+      new LightClusterGrid(registry, {
+        ...defaultLocalLightsOptions,
+        gridDims: [16, 12, 16],
+        maxClusteredLights: 255,
+        maxLightsPerCell: 3,
+        fadingRowReserve: 0,
+        compactGrid,
+      });
+    const wide = make(),
+      narrow = make(true);
+    const sizes = (grid: LightClusterGrid) =>
+      grid["gridData"].byteLength + grid["overflowData"].byteLength;
+    expect(sizes(wide)).toBe(288 * 1024);
+    expect(sizes(narrow)).toBe(144 * 1024);
+    for (const texture of ["gridTexture", "overflowTexture"] as const) {
+      expect(wide[texture].internalFormat).toBeNull();
+      expect(narrow[texture].internalFormat).toBe("r16uint");
+      expect(narrow[texture].type).toBe(wide[texture].type);
+    }
+    let overflow = false;
+    for (const [t, x] of [
+      [0, 0],
+      [360, 0],
+      [410, -9],
+      [575, -9],
+      [900, 16],
+    ]) {
+      if (t === 410)
+        for (const handle of lights.slice(0, 80)) registry.remove(handle);
+      for (const grid of [wide, narrow]) grid.update(x, 2, 1, makeStats(), t);
+      for (const key of ["gridData", "overflowData"] as const) {
+        const original = wide[key],
+          compact = narrow[key];
+        expect(compact.length).toBe(original.length);
+        expect(original.every((slot, i) => slot === compact[i])).toBe(true);
+      }
+      overflow ||= wide["overflowData"].some((slot) => slot > 255);
+    }
+    expect(overflow).toBe(true);
+    wide.dispose();
+    narrow.dispose();
+  });
+});
+
 describe("LightSourceRegistry", () => {
   it("issues stable generation-checked handles", () => {
     const registry = new LightSourceRegistry(8);

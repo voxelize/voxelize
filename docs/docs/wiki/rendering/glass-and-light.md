@@ -145,6 +145,23 @@ layer in the distance until the next columns arrive. Keep the default
 there is no far terrain available. Compare pending columns and terrain
 under the camera both on a straight path and after turning across it.
 
+## Smaller light grids on WebGPU
+
+If the game requires a native WebGPU device, the two light lookup tables
+can use half as many bytes per entry.
+
+```ts
+const world = new VOXELIZE.World({ localLights: { compactGrid: true } });
+```
+
+Each light index and its fade weight fit in two bytes. Both textures
+use `r16uint` storage, sampled as unsigned integers with the usual
+shader. This affects the main grid and the overflow table. It preserves
+the light budget, cell size, fades and shadows. At the default grid
+dimensions a full upload of both tables drops from 648 to 324 KiB.
+Measure the queue time during movement on the target device. Leave the
+option off (the default) if the renderer can fall back to WebGL.
+
 ## Glass Panes (experimental)
 
 Glass panes are in no preset: a host opts in with `renderEffects: { glass: true }` (or `world.setRenderEffects({ glass: true })`). They are experimental work, compiled and tested but off unless asked for.

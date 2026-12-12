@@ -136,7 +136,7 @@ const SHAPE_CAPSULE = 2;
  *   t4 = [shadow slot (-1 none), static face mask, dynamic face mask, near]
  *   t5 = [far, guard tanHalf, shadow fade weight, 0]
  *
- * Grid slots (R32UI): data row + 1 in the low byte (0 ends the cell's
+ * Grid slots: data row + 1 in the low byte (0 ends the cell's
  * list), the slot's fade weight in the high byte. Shadow lookup mirrors the
  * camera construction in `shadow-atlas.ts` (face bases, guard FOV); depth
  * compares run in linear light-space distance so bias is a world unit.

@@ -116,6 +116,15 @@ export interface LocalLightsOptions {
   gridCellSize: number;
   /** Grid cells per axis `[x, y, z]`; the window scrolls with the camera. */
   gridDims: [number, number, number];
+  /**
+   * Use WebGPU r16uint storage for the grid and overflow tables. Halves
+   * their upload size without changing light selection, grid resolution
+   * or fade precision. Set at construction on native WebGPU only.
+   * Omit for the default 32-bit format, including WebGL fallbacks.
+   * @example
+   * new World({ localLights: { compactGrid: true } });
+   */
+  compactGrid?: boolean;
   /** Sections scanned for emitters per frame at most. */
   maxSectionScansPerFrame: number;
   /**

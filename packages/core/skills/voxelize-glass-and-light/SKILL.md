@@ -6,6 +6,7 @@ library_version: "3.0.0"
 sources:
   - packages/core/src/core/world/world-options.ts
   - packages/core/src/core/world/stream-corridor.ts
+  - packages/core/src/core/world/local-lights/clustering.ts
   - packages/core/src/core/world/gpu-terrain-bucket.ts
   - packages/core/src/core/world/order-independent-transparency.ts
   - packages/core/src/core/world/water-depth.ts
@@ -116,6 +117,14 @@ frequent turns. Use at least two. Measure loaded detail under the camera
 while moving at top speed. Looking sideways can show the distant layer
 until the rider slows. The default uses the full disc at every speed.
 See the example client and the glass and light page.
+
+## Reduce WebGPU light table uploads
+
+For native WebGPU, set `localLights: { compactGrid: true }` on the world
+to store each packed light row and weight in two bytes. This halves the
+grid and overflow textures without changing the shader or quality tier.
+Keep the default 32-bit tables for a WebGL fallback. See the example
+client and the glass and light page.
 
 ## Skip empty water passes
 
