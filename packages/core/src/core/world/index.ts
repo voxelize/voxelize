@@ -7860,16 +7860,24 @@ export class World<T = any> extends Scene implements NetIntercept {
   private isFarColumnPending(cx: number, cz: number) {
     if (!this.isWithinWorld(cx, cz)) return false;
     const name = ChunkUtils.getChunkName([cx, cz]);
-    const stage = this.chunkPipeline.getStage(name);
-    const chunk =
-      stage === "loaded" ? this.chunkPipeline.getLoadedChunk(name) : undefined;
+    const chunk = this.chunkPipeline.getLoadedChunk(name);
+    if (!chunk) return true;
+    // A displayed column stays local during a border rebuild. Both
+    // visibility and the far mask ask this for the same resident disc.
+    if (
+      chunk.isReady &&
+      this.options.streamCorridor?.betweenFrames &&
+      this.options.clientOnlyMeshing &&
+      this.isReadyChunkDrawn(chunk)
+    )
+      return false;
     const loadedAt = this.chunkPipeline.getTiming(name)?.loadedAt;
     const loadedForMs = loadedAt == null ? 0 : performance.now() - loadedAt;
     // Owed means scheduled: a section's job waiting to be dispatched
     // or running. A generation left behind by a failed job is not
     // owed, so a stranded section never pins sky over the far layer.
     let isMeshOwed = false;
-    if (chunk && loadedForMs < CHUNK_PENDING_GRACE_MS) {
+    if (loadedForMs < CHUNK_PENDING_GRACE_MS) {
       const keys = this.sectionKeysOf(chunk);
       for (let level = 0; level < this.options.subChunks; level++) {
         const key = keys[level];
@@ -7877,22 +7885,14 @@ export class World<T = any> extends Scene implements NetIntercept {
           this.meshPipeline.isDirty(key) ||
           this.meshPipeline.hasInFlightJob(key)
         ) {
-          // An open edge is meshed again when its neighbour arrives.
-          // Once the whole column has a displayed mesh, keep those
-          // meshes in place while their replacements wait for borders.
-          // A single level still missing its first result keeps the hold.
-          isMeshOwed = !(
-            this.options.streamCorridor?.betweenFrames &&
-            this.options.clientOnlyMeshing &&
-            this.isChunkDrawn(cx, cz)
-          );
+          isMeshOwed = true;
           break;
         }
       }
     }
     return isChunkColumnPending({
-      stage,
-      isReady: !!chunk?.isReady,
+      stage: "loaded",
+      isReady: chunk.isReady,
       isMeshOwed,
       loadedForMs,
     });
@@ -12392,10 +12392,22 @@ export class World<T = any> extends Scene implements NetIntercept {
   private isChunkDrawn(cx: number, cz: number) {
     const chunk = this.getChunkByCoords(cx, cz);
     if (!chunk || !chunk.isReady) return true;
+    return this.isReadyChunkDrawn(chunk);
+  }
+
+  private isReadyChunkDrawn(chunk: Chunk) {
+    const [cx, cz] = chunk.coords;
     const { subChunks, maxHeight } = this.options;
     const heightPerSubChunk = Math.floor(maxHeight / subChunks);
     const floor =
       this.chunkDetailFloor.get(chunk.name) ?? this.detailFloorYFor(cx, cz);
+    if (
+      this.options.streamCorridor?.betweenFrames &&
+      this.options.clientOnlyMeshing
+    ) {
+      const first = Math.max(0, Math.floor(floor / heightPerSubChunk));
+      return this.meshPipeline.hasDisplayedColumn(chunk, first, subChunks);
+    }
     const keys = this.sectionKeysOf(chunk);
     for (let level = 0; level < subChunks; level++) {
       if (heightPerSubChunk * (level + 1) <= floor) continue;

@@ -690,6 +690,7 @@ export class MeshPipeline {
   // Evicting a strip can then visit only its levels, including sparse
   // columns and jobs that haven't produced any geometry yet.
   private columns = new Map<string, string[]>();
+  private displayedTops?: Map<string, { first: number; end: number }>;
   private dirty = new Set<string>();
   /** Urgent keys, each with when it went urgent. */
   private urgentDirty = new Map<string, number>();
@@ -859,6 +860,28 @@ export class MeshPipeline {
   /** Whether some mesh of this section, current or not, has been applied. */
   hasDisplayed(key: string): boolean {
     return (this.states.get(key)?.displayedGeneration ?? 0) > 0;
+  }
+
+  /**
+   * Has every section in [first, end) had at least one result applied?
+   * A dirty border still has its previous mesh. Only remove() can undo
+   * that first result, so repeated coverage checks can skip a proven
+   * range. Never cache a negative answer or a ready chunk by itself.
+   */
+  hasDisplayedColumn(chunk: Chunk, first: number, end: number): boolean {
+    if (first >= end) return true;
+    const tops = (this.displayedTops ??= new Map());
+    const prior = tops.get(chunk.name);
+    const until = prior?.end === end ? prior.first : end;
+    if (first >= until) return true;
+    for (let level = first; level < until; level++) {
+      const key =
+        chunk.sectionKeys?.[level] ??
+        MeshPipeline.makeKey(chunk.coords[0], chunk.coords[1], level);
+      if (!this.hasDisplayed(key)) return false;
+    }
+    tops.set(chunk.name, { first, end });
+    return true;
   }
 
   needsRemesh(key: string): boolean {
@@ -1058,6 +1081,7 @@ export class MeshPipeline {
     const column = this.columns.get(name);
     if (!column) return;
     this.columns.delete(name);
+    this.displayedTops?.delete(ChunkUtils.getChunkName([cx, cz]));
     for (const key of column) {
       this.states.delete(key);
       this.dirty.delete(key);

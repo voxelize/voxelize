@@ -181,7 +181,10 @@ Already displayed sections keep their normal wait for complete borders.
 In the nine columns under and immediately beside the viewer, completed
 first meshes at other heights can use the same allowance. This helps
 the far layer hand off a whole column at once. A complete local column
-stays visible while its borders are rebuilt.
+stays visible while its borders are rebuilt. In this mode both visibility
+and distant coverage reuse the first successful check of the displayed
+levels. Lowering the detail floor checks the additional levels, and
+unloading the column discards the result.
 At normal frame rates, when stationary, or
 with the default `false`, draws pace both operations as usual. The
 network worker still decodes packets in order. Edits keep their priority.

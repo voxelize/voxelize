@@ -398,6 +398,33 @@ describe("ChunkPipeline.getTiming", () => {
   });
 });
 
+describe("MeshPipeline displayed columns", () => {
+  it("checks new levels below the detail floor and drops proof on eviction", () => {
+    const jobs = new MeshPipeline();
+    const column = makeChunk([-3, 8]);
+    const covers = (from: number, end = 4) =>
+      jobs.hasDisplayedColumn(column, from, end);
+    for (const i of [2, 3]) jobs.markFreshFromServer(-3, 8, i);
+    expect(covers(1)).toBe(false);
+    expect(covers(2)).toBe(true);
+    const scan = vi.spyOn(jobs, "hasDisplayed");
+    jobs.onVoxelChange(-3, 8, 2);
+    jobs.startJob("-3,8:2");
+    expect(covers(2)).toBe(true);
+    expect(covers(3)).toBe(true);
+    expect(scan).not.toHaveBeenCalled();
+    jobs.markFreshFromServer(-3, 8, 0);
+    expect(covers(0)).toBe(false);
+    jobs.markFreshFromServer(-3, 8, 1);
+    expect(covers(0)).toBe(true);
+    expect(covers(0, 5)).toBe(false);
+    jobs.remove(-3, 8);
+    expect(covers(2)).toBe(false);
+    jobs.markFreshFromServer(-3, 8, 2);
+    expect(covers(2)).toBe(false);
+  });
+});
+
 describe("MeshPipeline voxel-change remesh", () => {
   it("marks dirty immediately so remesh can run before light workers finish", () => {
     const pipeline = new MeshPipeline();
