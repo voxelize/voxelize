@@ -293,6 +293,51 @@ describe("travel work charged between frames", () => {
     expect(world["applyMeshResult"]).toHaveBeenCalledTimes(1);
   });
 
+  it("lands completed upper floors in the immediate crossing without broadening worker admission", () => {
+    const world = flight();
+    world["isTicking"] = true;
+    world["meshView"].allowOpenLead = true;
+    world["applyMeshResult"] = vi.fn();
+    const result = { geometries: [], connectivity: 0 };
+    const settle = (x: number, z: number) =>
+      world["settleMeshJob"](
+        x + "," + z + ":5",
+        x,
+        z,
+        5,
+        1,
+        false,
+        result,
+      );
+    settle(0, 1);
+    settle(1, -1);
+    settle(2, 0);
+    expect(world["applyMeshResult"]).toHaveBeenCalledTimes(2);
+    expect(world["pendingFreshMeshResults"]).toHaveLength(1);
+    world["applyReadyLead"]([1, 0]);
+    expect(world["applyMeshResult"]).toHaveBeenCalledTimes(3);
+    world["streamPacer"].spendPastCap(38);
+    settle(-1, 0);
+    world["applyReadyLead"]([0, 0]);
+    expect(world["pendingFreshMeshResults"]).toHaveLength(1);
+  });
+
+  it("keeps a complete column local while a border rebuild waits", () => {
+    const world = flight();
+    world.onMessage(load([1, 0]));
+    const jobs = world.meshPipeline;
+    jobs.onVoxelChange(1, 0, 0);
+    expect(world["isFarColumnPending"](1, 0)).toBe(true);
+    jobs.markFreshFromServer(1, 0, 0);
+    jobs.onVoxelChange(1, 0, 0);
+    expect(world["isFarColumnPending"](1, 0)).toBe(false);
+    jobs.startJob("1,0:0");
+    expect(world["isFarColumnPending"](1, 0)).toBe(false);
+    expect(world["isFarColumnPending"](1, 1)).toBe(true);
+    world.options.streamCorridor!.betweenFrames = false;
+    expect(world["isFarColumnPending"](1, 0)).toBe(true);
+  });
+
   it("ignores previews during join, after short frames and past the cap", () => {
     const joining = flight();
     joining["isTicking"] = true;

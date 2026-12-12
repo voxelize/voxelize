@@ -7877,7 +7877,15 @@ export class World<T = any> extends Scene implements NetIntercept {
           this.meshPipeline.isDirty(key) ||
           this.meshPipeline.hasInFlightJob(key)
         ) {
-          isMeshOwed = true;
+          // An open edge is meshed again when its neighbour arrives.
+          // Once the whole column has a displayed mesh, keep those
+          // meshes in place while their replacements wait for borders.
+          // A single level still missing its first result keeps the hold.
+          isMeshOwed = !(
+            this.options.streamCorridor?.betweenFrames &&
+            this.options.clientOnlyMeshing &&
+            this.isChunkDrawn(cx, cz)
+          );
           break;
         }
       }
@@ -8205,6 +8213,16 @@ export class World<T = any> extends Scene implements NetIntercept {
     if (this.meshPipeline.dirtyCount) this.advanceTravelMeshes();
   }
 
+  // Keep dispatch priority on the path underfoot. Once a worker has
+  // finished an upper section, though, holding it for a later RAF can
+  // keep a whole column behind the far layer for another frame.
+  private needsFirstUpload(level: number, dx: number, dz: number) {
+    return (
+      (this.meshView.allowOpenLead && dx * dx + dz * dz <= 2) ||
+      inMeshLead(level, dx, dz, this.meshView)
+    );
+  }
+
   // The usual RAF drain may run after the next draw. Pull forward only
   // completed first meshes that have come under the camera in the meantime.
   private applyReadyLead([x, z]: Coords2) {
@@ -8213,7 +8231,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     let start = performance.now();
     for (let i = 0; i < fresh.length; i++) {
       const r = fresh[i];
-      if (!inMeshLead(r.level, r.cx - x, r.cz - z, this.meshView)) continue;
+      if (!this.needsFirstUpload(r.level, r.cx - x, r.cz - z)) continue;
       fresh.splice(i--, 1);
       this.applyMeshResult(
         r.cx,
@@ -11476,7 +11494,7 @@ export class World<T = any> extends Scene implements NetIntercept {
       this.isTicking &&
       this.canAdvanceStream() &&
       !this.meshPipeline.hasDisplayed(key) &&
-      inMeshLead(level, cx - center[0], cz - center[1], this.meshView);
+      this.needsFirstUpload(level, cx - center[0], cz - center[1]);
     if (isPriority || !this.isTicking || ahead) {
       const start = ahead ? performance.now() : 0;
       this.applyMeshResult(

@@ -126,6 +126,9 @@ For client-side meshing, add `betweenFrames: true` inside the corridor
 to spend remaining streaming time after long frames on decoded arrivals
 and first meshes along the path. The latter can draw before their
 neighbours arrive, then rebuild on arrival. It defaults to false.
+Completed first meshes in the immediate 3×3 also use that allowance.
+Check that all levels arrive before the far layer steps aside and that
+border rebuilds of complete columns keep the local geometry visible.
 For a camera placed between ticks call `world.prefetchPosition(position)`
 after moving it. Or set `prefetchExactMoves: true` inside the corridor
 to do that automatically on `RigidControls.teleportToExact`. This takes

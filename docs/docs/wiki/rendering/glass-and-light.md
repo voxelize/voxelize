@@ -178,6 +178,10 @@ frames longer than 25 ms. A first mesh at eye level or one level below
 in the two columns ahead can start while an adjacent column is still
 on the wire. Its exposed edges are rebuilt when the neighbour arrives.
 Already displayed sections keep their normal wait for complete borders.
+In the nine columns under and immediately beside the viewer, completed
+first meshes at other heights can use the same allowance. This helps
+the far layer hand off a whole column at once. A complete local column
+stays visible while its borders are rebuilt.
 At normal frame rates, when stationary, or
 with the default `false`, draws pace both operations as usual. The
 network worker still decodes packets in order. Edits keep their priority.
