@@ -33,6 +33,7 @@ vi.mock("../../libs/workers/interval-worker?worker&inline", () => ({
 }));
 
 import { Block } from "./block";
+import { Chunk } from "./chunk";
 
 import { BlockEntityUpdateData, World } from "./index";
 
@@ -106,6 +107,58 @@ describe("World light uploads", () => {
 });
 
 describe("World requests during fast travel", () => {
+  it("lets a drawn far tile cover the first outer dispatch for a bounded time", () => {
+    for (const edgeWaitMs of [undefined, 700, 2000]) {
+      const world = new World({
+        streamCorridor: { minSpeed: 20, halfWidth: 2, edgeWaitMs },
+        chunkSize: 16,
+        maxHeight: 32,
+        subChunks: 2,
+        minChunk: [-20, -20],
+        maxChunk: [20, 20],
+      });
+      world.isInitialized = true;
+      world.renderRadius = 9;
+      const travel = world["streamCorridor"]!;
+      travel.sample(0, 0, 0, 16);
+      travel.sample(7, 0, 200, 16);
+      now = 100;
+      const column = new Chunk("fringe", [8, 0], {
+        size: 16,
+        maxHeight: 32,
+        subChunks: 2,
+        maxLightLevel: 15,
+      });
+      world.chunkPipeline.markLoaded([8, 0], column);
+      const ready = () => world["isSectionMeshable"](8, 0);
+      expect(ready()).toBe(true);
+      vi.spyOn(world["farTerrain"], "drawsColumn").mockReturnValue(true);
+      expect(ready()).toBe(!edgeWaitMs);
+      if (!edgeWaitMs) continue;
+      world["centerChunk"] = [1, 0];
+      expect(ready()).toBe(true);
+      world["centerChunk"] = [0, 0];
+      travel.sample(0, 0, 400, 16);
+      expect(ready()).toBe(true);
+      travel.sample(7, 0, 600, 16);
+      expect(ready()).toBe(false);
+      const retry = vi.fn();
+      world["scheduleDirtyChunkProcessing"] = retry;
+      world.meshPipeline.onVoxelChange(8, 0, 1);
+      now += Math.min(edgeWaitMs, 1000) - 1;
+      world["sweepStuckMeshJobs"]();
+      expect(retry).not.toHaveBeenCalled();
+      now++;
+      world["sweepStuckMeshJobs"]();
+      expect(retry).toHaveBeenCalledTimes(1);
+      expect(ready()).toBe(true);
+      world.chunkPipeline.markLoaded([8, 0], column);
+      world.meshPipeline.markFreshFromServer(8, 0, 0);
+      // A refresh of an already drawn column does not wait.
+      expect(ready()).toBe(true);
+    }
+  });
+
   it("reschedules the last changed section when a deferred result lets go", () => {
     const world = joinedWorld();
     const retry = vi.fn();

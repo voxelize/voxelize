@@ -80,6 +80,10 @@ describe("stream corridor", () => {
     expect(c.direction).toBeUndefined();
   });
   it("rejects nonfinite values, nonpositive speed and too narrow a swath", () => {
+    for (const edgeWaitMs of [-1, NaN, Infinity])
+      expect(
+        () => new StreamCorridor({ minSpeed: 1, halfWidth: 2, edgeWaitMs }),
+      ).toThrow(/edgeWaitMs/);
     for (const minSpeed of [0, -1, NaN, Infinity])
       expect(() => new StreamCorridor({ minSpeed, halfWidth: 2 })).toThrow(
         /minSpeed/,

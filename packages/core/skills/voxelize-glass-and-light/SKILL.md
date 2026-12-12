@@ -124,6 +124,10 @@ For client-side meshing, add `betweenFrames: true` inside the corridor
 to spend remaining streaming time after long frames on decoded arrivals
 and first meshes along the path. The latter can draw before their
 neighbours arrive, then rebuild on arrival. It defaults to false.
+Set `maxContinuousSpeed` to a plausible upper speed in blocks per second
+to keep a third column ahead during long steps. With a drawn far layer,
+`edgeWaitMs: 750` can avoid meshing the outer ring twice while the next
+row loads. The wait is capped at one second and defaults to zero.
 See the example client and the glass and light page.
 
 For a fast physics body, terrain may still be loading when a long frame

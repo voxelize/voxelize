@@ -93,7 +93,13 @@ const world = new VOXELIZE.World({
   blockAnimationCacheBytes: 1024 * 1024,
   farTerrainDistance: 384,
   // Keep the full forward reach and mesh the next steps underfoot first.
-  streamCorridor: { minSpeed: 18, halfWidth: 3, betweenFrames: true },
+  streamCorridor: {
+    minSpeed: 18,
+    halfWidth: 3,
+    betweenFrames: true,
+    maxContinuousSpeed: 48,
+    edgeWaitMs: 750,
+  },
   farTerrainWallMaps: { span: 24, panels: 2, maps: { 2: veinWall } },
   textureUnitDimension: 8,
   renderEffects: {

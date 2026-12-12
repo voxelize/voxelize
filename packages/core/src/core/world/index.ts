@@ -366,6 +366,7 @@ import {
   type WaterRippleInput,
   WaterRipples,
 } from "./water-waves";
+import { lightJobOptions, meshJobOptions } from "./workers/job-options";
 import LightWorker from "./workers/light-worker.ts?worker";
 import MeshWorker from "./workers/mesh-worker.ts?worker";
 import { WORKER_READY_MESSAGE_TYPE } from "./workers/worker-ready";
@@ -950,6 +951,7 @@ export class World<T = any> extends Scene implements NetIntercept {
   /** How much of a long frame the streaming may take while terrain is missing (`stream-pacing.ts`). */
   private streamPacer = new StreamPacer();
   private readonly streamCorridor?: StreamCorridor;
+  private edgeWaiting = false;
 
   /** Which way the camera faced at the last {@link update}: its sections mesh first. */
   private meshView: MeshView = { x: 0, z: 0 };
@@ -3209,7 +3211,7 @@ export class World<T = any> extends Scene implements NetIntercept {
 
     const data = {
       chunksData,
-      options: this.options,
+      options: meshJobOptions(this.options),
       min: subChunkMin,
       max: subChunkMax,
     };
@@ -3394,7 +3396,7 @@ export class World<T = any> extends Scene implements NetIntercept {
               null,
               null,
             ],
-            options: this.options,
+            options: meshJobOptions(this.options),
             min: [0, 1, 0],
             max: [band.side, band.height - 1, band.side],
             meshChunkSize: band.side,
@@ -7210,6 +7212,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     const startOverall = performance.now();
 
     this.isTicking = true;
+    const previousCenter = this.centerChunk;
     this.centerChunk = center;
     this.centerY = position.y;
     this.updateDistantCullState();
@@ -7229,6 +7232,16 @@ export class World<T = any> extends Scene implements NetIntercept {
       );
       this.meshView.travel = this.streamCorridor.direction;
       this.meshView.thirdColumn = this.streamCorridor.needsThirdColumn;
+      if (
+        this.edgeWaiting &&
+        (!this.meshView.travel ||
+          this.meshView.thirdColumn ||
+          previousCenter[0] !== center[0] ||
+          previousCenter[1] !== center[1])
+      ) {
+        // No further packet is guaranteed after stopping or reversing.
+        this.nextNeighbourRetryMs = 0;
+      }
       // A single neighbour timeout can last longer than the entire
       // two-column lead. When frames are slow, expose the edges of new
       // sections on the path until their neighbours arrive and remesh
@@ -11020,6 +11033,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     // deadline without walking deferred sections on every idle frame.
     if (nowMs >= this.nextNeighbourRetryMs) {
       this.nextNeighbourRetryMs = Infinity;
+      this.edgeWaiting = false;
       if (this.meshPipeline.dirtyCount) this.scheduleDirtyChunkProcessing();
     }
     if (nowMs - this.lastStuckMeshSweepMs < 5_000) return;
@@ -11230,12 +11244,16 @@ export class World<T = any> extends Scene implements NetIntercept {
    */
   private isSectionMeshable = (cx: number, cz: number) => {
     const now = performance.now();
+    let open = false;
     for (let dx = -1; dx <= 1; dx++) {
       for (let dz = -1; dz <= 1; dz++) {
         if (dx === 0 && dz === 0) continue;
         const name = ChunkUtils.getChunkName([cx + dx, cz + dz]);
         const stage = this.chunkPipeline.getStage(name);
-        if (stage === null) continue;
+        if (stage === null) {
+          open = true;
+          continue;
+        }
         if (
           stage === "loaded" &&
           this.chunkPipeline.getLoadedChunk(name)?.isReady !== false
@@ -11255,6 +11273,39 @@ export class World<T = any> extends Scene implements NetIntercept {
           );
           return false;
         }
+      }
+    }
+    // A newly loaded column here would mesh against air and re-mesh
+    // against the next row of data a moment later. Defer only the first
+    // dispatch, never a reload, an edit or a section inside the lead.
+    const wait = this.options.streamCorridor?.edgeWaitMs;
+    if (
+      open &&
+      wait &&
+      this.streamCorridor?.onLeadingEdge(
+        cx - this.centerChunk[0],
+        cz - this.centerChunk[1],
+        this.renderRadius,
+      )
+    ) {
+      const chunk = this.getChunkByCoords(cx, cz);
+      const loaded =
+        chunk && this.chunkPipeline.getTiming(chunk.name)?.loadedAt;
+      if (
+        chunk &&
+        loaded != null &&
+        now - loaded < Math.min(wait, MESH_NEIGHBOUR_WAIT_MS) &&
+        !this.sectionKeysOf(chunk).some((key) =>
+          this.meshPipeline.hasDisplayed(key),
+        ) &&
+        this.farTerrain.drawsColumn(cx, cz, this.centerChunk)
+      ) {
+        this.edgeWaiting = true;
+        this.nextNeighbourRetryMs = Math.min(
+          this.nextNeighbourRetryMs,
+          loaded + Math.min(wait, MESH_NEIGHBOUR_WAIT_MS),
+        );
+        return false;
       }
     }
     return true;
@@ -11638,7 +11689,7 @@ export class World<T = any> extends Scene implements NetIntercept {
           maxChunkZ - minChunkZ + 1,
         ],
         chunkGridOffset: [minChunkX, minChunkZ],
-        options: this.options,
+        options: lightJobOptions(this.options),
       },
       buffers: arrayBuffers,
       // The jobs run one after another in the one worker.

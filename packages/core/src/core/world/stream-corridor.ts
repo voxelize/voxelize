@@ -19,6 +19,14 @@ export type StreamCorridorOptions = {
    * Omit to retain the normal two-column and 900 ms jump cutoffs.
    */
   maxContinuousSpeed?: number;
+  /**
+   * How long to keep far terrain over a new column on the leading edge,
+   * waiting for the next row's data. Avoids building and uploading the
+   * same surfaces again one step later. Only applies with a drawn far
+   * tile and at least five inner columns. Capped by the normal
+   * neighbour timeout (1 s). Zero (default) disables it.
+   */
+  edgeWaitMs?: number;
 };
 
 /**
@@ -53,6 +61,12 @@ export class StreamCorridor {
     ) {
       throw new RangeError(
         "streamCorridor.maxContinuousSpeed must be finite and at least minSpeed.",
+      );
+    }
+    const wait = options.edgeWaitMs ?? 0;
+    if (!Number.isFinite(wait) || wait < 0) {
+      throw new RangeError(
+        "streamCorridor.edgeWaitMs must be nonnegative and finite.",
       );
     }
   }
@@ -103,6 +117,23 @@ export class StreamCorridor {
 
   get needsThirdColumn() {
     return this.longStride;
+  }
+
+  /**
+   * Within one diagonal neighbour of the frontier. Leave at least
+   * five columns of full detail, never wait when crossing a column in
+   * one step and never hold the sides or the wake of a turn.
+   */
+  onLeadingEdge(dx: number, dz: number, radius: number) {
+    if (!this.moving || this.longStride || radius < 7) return false;
+    const distanceSq = dx * dx + dz * dz;
+    return (
+      distanceSq <= radius * radius &&
+      distanceSq > (radius - Math.SQRT2) ** 2 &&
+      this.heading.x * dx + this.heading.z * dz > 0 &&
+      Math.abs(dx * this.heading.z - dz * this.heading.x) <=
+        this.options.halfWidth
+    );
   }
 
   includes(dx: number, dz: number) {

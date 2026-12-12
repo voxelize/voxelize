@@ -126,7 +126,13 @@ is available, reduce the width of the new frontier along its path.
 ```ts
 const world = new VOXELIZE.World({
   farTerrainDistance: 384,
-  streamCorridor: { minSpeed: 18, halfWidth: 3, betweenFrames: true },
+  streamCorridor: {
+    minSpeed: 18,
+    halfWidth: 3,
+    betweenFrames: true,
+    maxContinuousSpeed: 48,
+    edgeWaitMs: 750,
+  },
 });
 ```
 
@@ -151,6 +157,21 @@ Already displayed sections keep their normal wait for complete borders.
 At normal frame rates, when stationary, or
 with the default `false`, draws pace both operations as usual. The
 network worker still decodes packets in order. Edits keep their priority.
+
+Set `maxContinuousSpeed` to the fastest expected horizontal velocity
+in blocks per second, including a margin for corrections. A plausible
+stride of a whole column gives a third column priority. Very long pauses
+(over two seconds) still reset heading. Omitting the speed retains the
+usual two-column and 900 ms cutoffs.
+
+`edgeWaitMs` lets the drawn far layer stand in for a first mesh on
+the leading edge while adjacent data arrives. This can save a second
+upload of the same surfaces a moment later. Only new columns on the
+outer ring of a radius of seven or more qualify. Waiting ends when
+the stencil fills, the column leaves the leading edge or the timeout
+expires (at most one second after load). Long strides bypass it. Zero
+or omission disables it. Set a value near the time to travel one column
+and measure rebuilds and coverage during turns.
 
 Use a positive speed and a half width of at least two chunks. Allow extra
 width for quick turns. A rider looking sideways can see the coarse far
