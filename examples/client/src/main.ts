@@ -93,6 +93,8 @@ const world = new VOXELIZE.World({
   gpuWindowedFluids: true,
   // Let a small camera sway reuse the main view's terrain draw list.
   gpuTerrainCullPadding: 0.125,
+  // Reject the narrow side of a rigid wall outside a camera plane.
+  tightGpuTerrainBounds: true,
   // Stream adjacent sections in a single upload per vertex channel.
   compactGpuTerrain: true,
   // Share outer shadow draws on a long flight, leaving the nearest map alone.

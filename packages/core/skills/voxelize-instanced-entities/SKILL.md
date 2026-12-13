@@ -84,7 +84,7 @@ If entities often despawn and respawn between server ticks, enable
 `WorldConfig::new().incremental_entity_index(true).build()` as in the flat
 example. The spatial index checks the generation of each live handle
 before testing for movement. Reusing the same position is safe. Keep
-the world's configured `KdTree` when installing a custom dispatcher.
+the spatial index the server installed when using a custom dispatcher.
 
 The client only renders what the server streams. Create entities of the same type and put what the client reads into metadata (`position` and `direction` are sent for you):
 

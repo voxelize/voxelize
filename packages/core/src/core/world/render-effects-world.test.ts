@@ -46,8 +46,11 @@ import { Chunk } from "./chunk";
 import {
   isChunkMaterial,
   SHARED_BLENDED_MATERIAL_KEY,
+  SHARED_CUTOUT_CUBE_MATERIAL_KEY,
+  SHARED_CUTOUT_PLANT_MATERIAL_KEY,
   SHARED_OPAQUE_MATERIAL_KEY,
   SHARED_STANDALONE_MATERIAL_KEY,
+  SHARED_TUFTS_MATERIAL_KEY,
 } from "./chunk-materials";
 import { GpuTerrainArenas } from "./gpu-terrain-bucket";
 import { MeshPipeline } from "./pipelines";
@@ -219,6 +222,53 @@ describe("gpuTerrainCullPadding", () => {
       expect(() => new World({ gpuTerrainCullPadding })).toThrow(
         /gpuTerrainCullPadding/,
       );
+    }
+  });
+});
+
+describe("tightGpuTerrainBounds", () => {
+  it("opts in rigid atlas groups and preserves fluid, wind and per-block bounds", async () => {
+    const shape = { isSeeThrough: true, isOpaque: false, lightAttenuation: 0 };
+    const blocks = {
+      ...registry(),
+      Grid: block(6, "Grid", { ...shape, transparentStandalone: true }),
+      Haze: block(7, "Haze", shape),
+      Pool: block(8, "Pool", { ...shape, isFluid: true }),
+    };
+    for (const tightGpuTerrainBounds of [undefined, true]) {
+      const world = new World({
+        tightGpuTerrainBounds,
+        gpuStandaloneCutouts: ["Grid"],
+        gpuBlendedBlocks: ["Haze"],
+        orderIndependentTransparency: defaultOrderIndependentTransparencyOptions,
+      });
+      world.onMessage(init(blocks, SHORT) as never);
+      await world.initialize();
+      const tight = (name: string) => {
+        const arenas = world["makeGpuTerrain"](name, 64);
+        const enabled = arenas.bucket["options"].tightBounds;
+        arenas.dispose();
+        return enabled;
+      };
+      for (const name of [
+        SHARED_OPAQUE_MATERIAL_KEY,
+        SHARED_STANDALONE_MATERIAL_KEY,
+        SHARED_BLENDED_MATERIAL_KEY,
+      ]) {
+        expect(tight(name)).toBe(!!tightGpuTerrainBounds);
+      }
+      world.customizeMaterial("Stone", null, {
+        hooks: { key: "moving", displace: ({ restWorld }) => restWorld },
+      });
+      for (const name of [
+        SHARED_CUTOUT_CUBE_MATERIAL_KEY,
+        SHARED_CUTOUT_PLANT_MATERIAL_KEY,
+        SHARED_TUFTS_MATERIAL_KEY,
+        "1",
+        "8",
+      ]) {
+        expect(tight(name)).toBe(false);
+      }
     }
   });
 });

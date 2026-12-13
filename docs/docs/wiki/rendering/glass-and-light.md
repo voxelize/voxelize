@@ -173,6 +173,28 @@ for subsequent edits. Compare buffer writes and occupied vertices on a
 moving route and while building. Individual meshes and CPU arenas are
 unchanged.
 
+## Culling tall sections
+
+```ts
+const world = new VOXELIZE.World({ tightGpuTerrainBounds: true });
+```
+
+A wall almost parallel to a view edge can send many hidden triangles to
+the GPU. The default test uses a sphere around each section. This option
+tests a box against the six camera planes in both main and shadow views.
+It uses the same eight numbers per section and rounds the box outward.
+An oversized section falls back to a sphere.
+
+The option applies to shared opaque terrain and the rigid atlas groups
+from `gpuStandaloneCutouts` and `gpuBlendedBlocks`. Water, swaying
+cutouts and custom materials keep the existing sphere test. Individual
+meshes and CPU arenas are unaffected.
+
+Compare `world.countGpuTerrainTriangles(camera)` at matching viewpoints
+with the same loaded sections and view padding. This diagnostic walks
+all loaded sections. Use it outside the frame loop. Compare actual GPU
+time too, since a box costs more arithmetic per section.
+
 ## Reusing a terrain draw list
 
 Camera motion as small as breathing can trigger new GPU culls for

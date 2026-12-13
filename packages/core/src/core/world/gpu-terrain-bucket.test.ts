@@ -1,10 +1,14 @@
 import {
+  Box3,
   BufferAttribute,
   BufferGeometry,
+  Frustum,
   Matrix4,
   MeshBasicNodeMaterial,
   OrthographicCamera,
   PerspectiveCamera,
+  Vector3,
+  WGSLNodeBuilder,
 } from "three/webgpu";
 import { describe, expect, it } from "vitest";
 
@@ -56,12 +60,13 @@ const section = (vertices: number, offset = 0) => {
   return geometry;
 };
 
-const make = (cullPadding?: number) =>
+const make = (cullPadding?: number, tightBounds?: boolean) =>
   new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
     vertexCapacity: 1 << 14,
     sectionCapacity: 64,
     positionUnits: UNITS,
     cullPadding,
+    tightBounds,
   });
 
 type Internals = {
@@ -985,6 +990,128 @@ describe("GpuTerrainBucket", () => {
         camera.projectionMatrix,
         camera.matrixWorldInverse,
       );
+
+    it("keeps only the central wall in a narrow shadow view", () => {
+      const camera = markShadowView(
+        new OrthographicCamera(-1, 1, 1, -1, 0.1, 100),
+      );
+      const bias = POSITION_BLOCK_BIAS;
+      // A 32-block height dominates a sphere. Every wall's radius
+      // reaches this view, although only one touches its frustum.
+      for (const tight of [false, true]) {
+        const bucket = make(2, tight);
+        const wall = section(4);
+        const position = wall.getAttribute("position");
+        position.setXYZ(0, 0, 0, 0);
+        position.setXYZ(1, 0, 0, 8 * UNITS);
+        position.setXYZ(2, 0, 32 * UNITS, 0);
+        position.setXYZ(3, 0, 32 * UNITS, 8 * UNITS);
+        for (let x = -16; x <= 16; x += 2)
+          bucket.setSectionGeometry(String(x), wall, bias + x, bias - 16, bias - 16);
+        expect(bucket.countDrawnTriangles(camera, viewOf(camera))).toBe(
+          tight ? 2 : 34,
+        );
+        bucket.setSectionVisible("0", false);
+        expect(bucket.hasDrawnSection(camera, viewOf(camera))).toBe(!tight);
+        bucket.dispose();
+      }
+    });
+
+    it("retains a box through camera drift and a sphere through an oversized remesh", () => {
+      const bucket = make(0.5, true);
+      const bias = POSITION_BLOCK_BIAS;
+      const camera = new OrthographicCamera(-1, 1, 1, -1, 0.1, 10);
+      const { renderer, submissions } = recorder();
+      bucket.setSectionGeometry("pane", section(4), bias + 1.5, bias, bias - 4);
+      bucket.cullFor(renderer, camera);
+      camera.position.x = 0.5;
+      camera.updateMatrixWorld();
+      bucket.cullFor(renderer, camera);
+      expect(submissions).toHaveLength(1);
+      expect(bucket.countDrawnTriangles(camera, viewOf(camera))).toBe(2);
+      // At 160 blocks wide the centre is 80 blocks from the edge.
+      // Saturating a byte would remove this face from the cull.
+      const long = section(4);
+      long.getAttribute("position").setX(3, 160 * UNITS);
+      bucket.setSectionGeometry("pane", long, bias, bias, bias - 4);
+      const { records } = bucket as unknown as Internals;
+      expect(records.array[7]).toBeLessThan(-80);
+      expect(bucket.countDrawnTriangles(camera, viewOf(camera))).toBe(2);
+      bucket.setSectionGeometry("pane", section(4), bias + 3, bias, bias - 4);
+      expect(records.array[7]).toBeGreaterThan(0);
+      expect(bucket.hasDrawnSection(camera, viewOf(camera))).toBe(false);
+    });
+
+    it("covers every exact box through oblique turns on distant grid seams", () => {
+      const camera = new PerspectiveCamera(56, 1.6, 0.05, 100);
+      const bias = POSITION_BLOCK_BIAS;
+      const bucket = make(0, true);
+      const shape = section(4);
+      const corners = shape.getAttribute("position");
+      const frustum = new Frustum();
+      const box = new Box3();
+      let kept = 0;
+      let removed = 0;
+      for (let i = 0; i < 512; i++) {
+        camera.position.set(i % 2 ? 434511.4 : -375349.8, 64, -487120.25);
+        camera.rotation.set(Math.sin(i) * 0.45, i * 0.37, 0.21);
+        camera.updateMatrixWorld();
+        const projection = viewOf(camera);
+        frustum.setFromProjectionMatrix(projection, camera.coordinateSystem);
+        box.min.copy(camera.position).add(
+          new Vector3(55 * Math.cos(i), (i % 57) - 29, 40 * Math.sin(i)),
+        ).floor();
+        const size = new Vector3((i % 128) / UNITS, 32, (i % 33) / UNITS);
+        box.max.addVectors(box.min, size);
+        corners.setXYZ(0, 0, 0, 0);
+        corners.setXYZ(1, size.x * UNITS, 0, 0);
+        corners.setXYZ(2, 0, size.y * UNITS, size.z * UNITS);
+        corners.setXYZ(3, size.x * UNITS, size.y * UNITS, size.z * UNITS);
+        bucket.setSectionGeometry(
+          "wall",
+          shape,
+          box.min.x + bias,
+          box.min.y + bias,
+          box.min.z + bias,
+        );
+        const shown = bucket.countDrawnTriangles(camera, projection);
+        if (frustum.intersectsBox(box)) {
+          expect(shown).toBe(2);
+          kept++;
+        } else if (!shown) removed++;
+      }
+      expect(kept).toBeGreaterThan(32);
+      expect(removed).toBeGreaterThan(32);
+    });
+
+    it("decodes the extent bytes in the generated compute shader only when enabled", () => {
+      // Build the real kernel with three's WebGPU emitter. A recorder
+      // alone doesn't evaluate the TSL expressions inside Fn.
+      const Builder = WGSLNodeBuilder as unknown as new (
+        object: null,
+        renderer: object,
+      ) => { compute: unknown; build(): { computeShader: string } };
+      const emit = (tight: boolean) => {
+        const bucket = make(0, tight);
+        const camera = new PerspectiveCamera();
+        bucket.setSectionGeometry("face", section(4), 0, 0, 0);
+        const { renderer } = recorder();
+        const builder = new Builder(null, {
+          contextNode: { isContextNode: true, getFlowContextData: () => ({}) },
+          debug: { diagnostics: { keywords: false } },
+          backend: { capabilities: { getUniformBufferLimit: () => 65536 } },
+          hasFeature: () => false,
+        });
+        builder.compute = bucket.prepareCull(renderer, camera, viewOf(camera))![0];
+        return builder.build().computeShader;
+      };
+      expect(emit(false)).not.toContain(">>");
+      const code = emit(true);
+      expect(code).toContain(">>");
+      expect(code).toContain("255");
+      expect(code).toContain("0.25");
+      expect(code.match(/\bdot\(/g)).toHaveLength(12);
+    });
 
     it("stays out of the passes until its kernels compile ahead", async () => {
       const bucket = make();

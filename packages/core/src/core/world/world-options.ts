@@ -586,6 +586,18 @@ export type WorldClientOptions = {
    * const world = new World({ gpuTerrainCullPadding: 0.125 });
    */
   gpuTerrainCullPadding?: number;
+
+  /**
+   * Cull rigid, shared GPU terrain against each section's axis-aligned
+   * bounds. Helps narrow views and tall sections. Outward rounding keeps
+   * edge faces visible. Per-block materials, fluids and swaying cutouts
+   * keep their spheres. Off by default. No effect with regionArenas: null.
+   *
+   * @example
+   * const world = new World({ tightGpuTerrainBounds: true });
+   */
+  tightGpuTerrainBounds?: boolean;
+
   /**
    * Pack new GPU sections side by side so adjacent writes can be sent
    * together. Saves upload calls during streaming. A section that grows

@@ -130,6 +130,15 @@ the next world load.
 
 ## Reuse terrain culls through camera sway
 
+For tall, narrow sections where walls outside the frustum still cost
+triangles, try `new World({ tightGpuTerrainBounds: true })`. It tests a
+box around each rigid shared section for both the camera and shadows.
+The default uses spheres. Fluids, wind-driven cutouts and per-block
+shaders keep spheres. As in `examples/client/src/main.ts`, the main
+camera's `gpuTerrainCullPadding` can still allow small translations.
+Sample `world.countGpuTerrainTriangles(camera)` at the same views in
+each mode. This walks the loaded sections so keep it outside gameplay.
+
 When small GPU section uploads dominate a moving view, try
 `new World({ compactGpuTerrain: true })`. Fresh neighbours can share
 a write per channel. Check both upload counts and relocation costs on
