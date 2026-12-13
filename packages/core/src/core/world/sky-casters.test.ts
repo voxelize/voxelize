@@ -74,6 +74,17 @@ function visibleDuringDepthPasses(
   return seen;
 }
 
+describe("the cloud deck in the main view", () => {
+  it("lets blended surfaces show through billows without changing the default deck", () => {
+    const classic = new Clouds();
+    const banks = new Clouds({ billows: true });
+    expect(classic.material.depthWrite).toBe(true);
+    expect(banks.material.transparent).toBe(true);
+    expect(banks.material.depthTest).toBe(true);
+    expect(banks.material.depthWrite).toBe(false);
+  });
+});
+
 describe("the sky and the cloud deck in the sun's shadow maps", () => {
   it("are marked never-casters by their own constructors", () => {
     expect(isMarkedNeverCaster(new Sky())).toBe(true);

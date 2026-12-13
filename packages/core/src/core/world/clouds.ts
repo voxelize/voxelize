@@ -51,7 +51,8 @@ export type CloudsOptions = {
    * the meshed deck. Off by default. Uses `noiseScale` for the size of
    * the billows and `threshold` for the gaps. Lower the threshold for
    * more cover. The 3D noise options are unused in this mode. Eight or
-   * more vertical cells add drifting wisps above the banks.
+   * more vertical cells add drifting wisps above the banks. Billows
+   * blend with other translucent surfaces without writing depth.
    *
    * @example
    * new World({ cloudsOptions: { billows: true, height: 12, dimensions: [6, 3, 6] } });
@@ -836,6 +837,11 @@ function createCloudMaterial(
   const material = new NodeMaterial();
   material.name = "clouds";
   material.transparent = true;
+  // A near billow fades all the way to zero at the eye. Writing a
+  // solid depth there cuts a hole in water, glass and particles drawn
+  // behind that face. Let the normal blended pass weigh the bank.
+  // Keep the original deck's occlusion when billows are off.
+  if (options.billows) material.depthWrite = false;
   material.side = FrontSide;
   material.fog = false;
   material.lights = false;
