@@ -89,7 +89,11 @@ export class StreamCorridor {
   private moving = false;
   private readonly surveyed = new ResidentWindow();
   private readonly requested = new ResidentWindow();
-  private readonly resident = { offsets: new Uint8Array(0), reset: false };
+  private readonly resident = {
+    offsets: new Uint8Array(0),
+    names: [] as (string | undefined)[],
+    reset: false,
+  };
 
   /** Only the loaded stage is stable between changes of loadedGeneration.
    * Request timeouts, pending loads and abandoned jobs still run each frame. */
@@ -108,6 +112,8 @@ export class StreamCorridor {
     const resident = this.resident;
     resident.reset = this.requested.changed(x, z, radius, generation);
     if (resident.reset) {
+      // Pending addresses can reuse their spelling, never their stage.
+      resident.names.length = 0;
       const count = (radius * 2 + 1) ** 2;
       if (count > resident.offsets.length)
         resident.offsets = new Uint8Array(count);

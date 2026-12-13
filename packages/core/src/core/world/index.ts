@@ -8333,6 +8333,8 @@ export class World<T = any> extends Scene implements NetIntercept {
         : this.chunkPipeline.loadedGeneration,
     );
     const resident = cache?.offsets;
+    // Limit retained strings to a single small request window.
+    const names = indexed && renderRadius <= 32 ? cache?.names : undefined;
     // Seed positives without building names for most of a moving disc.
     // On subsequent frames only pending or new columns need a stage lookup.
     const seed =
@@ -8357,8 +8359,9 @@ export class World<T = any> extends Scene implements NetIntercept {
           continue;
         }
 
-        const chunkName = ChunkUtils.getChunkName([cx, cz]);
-
+        const chunkName = names
+          ? (names[offset] ??= ChunkUtils.getChunkName([cx, cz]))
+          : ChunkUtils.getChunkName([cx, cz]);
         const stage = this.chunkPipeline.getStage(chunkName);
 
         // Always service retries. Only untouched columns can wait.

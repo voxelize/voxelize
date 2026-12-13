@@ -710,7 +710,9 @@ export type WorldClientOptions = {
    * Maintain an ordered list and a numeric address index of live chunks.
    * Useful when many independent bodies sample different columns each frame.
    * Trades a few references per loaded chunk and work on load and eviction
-   * for fewer temporary strings and map probes. Off by default.
+   * for fewer temporary strings and map probes. With a stream corridor,
+   * also reuse address strings for pending columns up to radius 32.
+   * Retries always check the live pipeline. Off by default.
    *
    * @example
    * const world = new World({ indexedChunkLookups: true });

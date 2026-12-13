@@ -258,7 +258,9 @@ describe("World light uploads", () => {
   it("uses the drawing renderer even without a GPU terrain warmup", () => {
     for (const compactGrid of [true, false]) {
       const world = new World({ localLights: { compactGrid } });
-      const draw = world.onBeforeRender as unknown as (renderer: object) => void;
+      const draw = world.onBeforeRender as unknown as (
+        renderer: object,
+      ) => void;
       for (const size of [320, 720]) {
         const renderer = {
           getDrawingBufferSize: (out: { x: number; y: number }) => {
@@ -492,6 +494,35 @@ describe("World requests during fast travel", () => {
     expect(pipe.isInStage("-2|0", "requested")).toBe(true);
   });
 
+  it("reuses pending addresses but sees requests abandoned between frames", () => {
+    const { world, pipe } = residentWorld(true, 2);
+    const ask = (x: number, z: number) =>
+      world["requestChunks"]([x, z], new Vector3(1, 0, 0));
+    ask(0, -1);
+    const key = vi.spyOn(ChunkUtils, "getChunkName");
+    const stage = vi.spyOn(pipe, "getStage");
+    try {
+      ask(0, -1);
+      expect(stage).toHaveBeenCalledWith("0|-2");
+      expect(key).not.toHaveBeenCalled();
+      pipe.remove("0|-2");
+      ask(0, -1);
+      expect(pipe.getStage("0|-2")).toBe("requested");
+      stage.mockClear();
+      ask(1, 2);
+      expect(stage).toHaveBeenCalledWith("1|4");
+      expect(stage).not.toHaveBeenCalledWith("0|-2");
+      world.renderRadius = 1;
+      stage.mockClear();
+      ask(1, 2);
+      expect(stage).toHaveBeenCalledWith("1|3");
+      expect(stage).not.toHaveBeenCalledWith("1|4");
+    } finally {
+      key.mockRestore();
+      stage.mockRestore();
+    }
+  });
+
   it("seeds indexed residents once and preserves retries and rejoin", () => {
     const { world, pipe, add } = residentWorld(true, 1);
     const ask = () => world["requestChunks"]([-2, 1], new Vector3(1, 0, 0));
@@ -523,7 +554,12 @@ describe("World requests during fast travel", () => {
     expect(world.packets).toMatchObject([
       {
         type: "LOAD",
-        json: { chunks: expect.arrayContaining([[-2, 1], [-3, 1]]) },
+        json: {
+          chunks: expect.arrayContaining([
+            [-2, 1],
+            [-3, 1],
+          ]),
+        },
       },
     ]);
     expect(pipe.getStage("-2|1")).toBe("loaded");
