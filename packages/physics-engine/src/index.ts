@@ -1,5 +1,5 @@
 import { AABB } from "@voxelize/aabb";
-import raycast from "@voxelize/raycast";
+import { raycast } from "@voxelize/raycast";
 
 import { Collider } from "./collider";
 import { RigidBody } from "./rigid-body";
