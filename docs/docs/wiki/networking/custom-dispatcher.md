@@ -61,6 +61,16 @@ The default dispatcher consists of the following systems:
 - `EntityTreeSystem` ("entity-tree")
   - 0 dependencies
   - Builds a KdTree spatial index of all entities and players for fast nearest-neighbor lookups
+  - For frequent despawns, set `WorldConfig::new().incremental_entity_index(true).build()`.
+    The server checks the previous handles against the ECS before processing
+    motion. When an index changes hands the new occupant enters interest
+    queries even if its position is identical. This also avoids building a
+    temporary set of IDs each tick. The option defaults to off.
+  - Keep the configured `KdTree` resource that the world installs. For an
+    immediate query before the next survey, use `add_entity` or `add_player`
+    with the new handle. In incremental mode, update and remove only act
+    on a matching handle and kind. A client flag takes priority when
+    both flags are present.
 - `EntityObserveSystem` ("entity-observe")
   - 0 dependencies
   - Uses the KdTree to find and update the closest target for entities with `TargetComp`

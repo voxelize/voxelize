@@ -498,7 +498,7 @@ impl World {
         ecs.insert(Transports::new());
         ecs.insert(ChunkInterests::new());
         ecs.insert(Bookkeeping::new());
-        ecs.insert(KdTree::new());
+        ecs.insert(KdTree::from_config(config));
         ecs.insert(EncodedMessageQueue::new());
         ecs.insert(ReplicatedStateBuffer::new());
         ecs.insert(StrandedPeerClaims::default());
