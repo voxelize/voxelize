@@ -99,7 +99,7 @@ describe("coalesceUniformUploads", () => {
     expect(test()).toHaveLength(1);
     wide();
     expect(a.backend.updateBinding).toBe(protoMethod);
-    expect(Object.hasOwn(a.backend, "updateBinding")).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(a.backend, "updateBinding")).toBe(false);
     expect(test()).toHaveLength(3);
   });
 
@@ -118,7 +118,7 @@ describe("coalesceUniformUploads", () => {
     expect(upload([0, 1], [3, 1])).toEqual([[0, 16]]);
     restore();
     expect(backend.updateBinding).toBe(before);
-    expect(Object.hasOwn(backend, "updateBinding")).toBe(true);
+    expect(Object.prototype.hasOwnProperty.call(backend, "updateBinding")).toBe(true);
   });
 
   it("leaves other backends alone and limits large gaps", () => {
