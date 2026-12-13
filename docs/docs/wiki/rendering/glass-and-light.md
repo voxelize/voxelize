@@ -251,6 +251,7 @@ const world = new VOXELIZE.World({
     minSpeed: 18,
     halfWidth: 3,
     betweenFrames: true,
+    openLeadAtSpeed: true,
     fullHeightRadius: 2,
     aimOnArrival: true,
     prefetchExactMoves: true,
@@ -301,7 +302,16 @@ the initial join and the next stationary frame. Existing requests can
 still retry in any direction. This option defaults to false and requires
 `betweenFrames` with client meshing.
 
-With `betweenFrames`, use `fullHeightRadius` when handing off from a
+For fast motion at a high refresh rate, `openLeadAtSpeed` lets client
+workers start the first eye and floor meshes along the path while
+neighbour packets are pending. A change of course wakes deferred work.
+The next regular worker pass still uses the same dispatch and upload
+limits. Existing meshes wait for their neighbours as usual. This option
+defaults to false and works independently of `betweenFrames`. Turn it
+on when a neighbour wait can outlast the time to reach the next seam.
+Inspect border rebuild counts as well as coverage during turns.
+
+With either option, use `fullHeightRadius` when handing off from a
 distant model requires the whole column. This is the half-width of a
 square in blocks around the moving camera. At a seam the square can
 touch two columns or four at a corner. The first eye and floor meshes

@@ -7497,40 +7497,7 @@ export class World<T = any> extends Scene implements NetIntercept {
 
     const startRequestChunks = performance.now();
     if (this.streamCorridor) {
-      const { chunkSize } = this.options;
-      this.streamCorridor.sample(
-        position.x,
-        position.z,
-        startRequestChunks,
-        chunkSize,
-      );
-      this.meshView.travel = this.streamCorridor.direction;
-      this.meshView.thirdColumn = this.streamCorridor.needsThirdColumn;
-      if (
-        this.edgeWaiting &&
-        (!this.meshView.travel ||
-          this.meshView.thirdColumn ||
-          previousCenter[0] !== center[0] ||
-          previousCenter[1] !== center[1])
-      ) {
-        // No further packet is guaranteed after stopping or reversing.
-        this.nextNeighbourRetryMs = 0;
-      }
-      // A single neighbour timeout can last longer than the entire
-      // two-column lead. When frames are slow, expose the edges of new
-      // sections on the path until their neighbours arrive and remesh
-      // the border. Existing geometry still waits for a complete seam.
-      this.meshView.allowOpenLead =
-        this.options.streamCorridor?.betweenFrames === true &&
-        this.options.clientOnlyMeshing &&
-        this.streamPacer.isLongFrame;
-      // A discontinuity resets travel. Work on the new centre instead
-      // of waiting a second frame to discover a reliable heading.
-      this.meshView.arrival =
-        this.meshView.allowOpenLead &&
-        !this.meshView.travel &&
-        (previousCenter[0] !== center[0] || previousCenter[1] !== center[1]);
-      this.setMeshFocus(position);
+      this.updateStreamFocus(position, previousCenter, startRequestChunks);
     }
     this.requestChunks(center, direction);
     const requestChunksDuration = performance.now() - startRequestChunks;
@@ -8417,6 +8384,53 @@ export class World<T = any> extends Scene implements NetIntercept {
     }
   }
 
+  /** Retarget first meshes following the actual motion of the camera. */
+  private updateStreamFocus(
+    position: Vector3,
+    previousCenter: Coords2,
+    now: number,
+  ) {
+    const corridor = this.streamCorridor!;
+    const view = this.meshView;
+    // sample and footprint reuse their vectors.
+    const oldX = view.travel?.x;
+    const oldZ = view.travel?.z;
+    const wasOpen = view.allowOpenLead;
+    const oldLevel = view.level;
+    const moved =
+      previousCenter[0] !== this.centerChunk[0] ||
+      previousCenter[1] !== this.centerChunk[1];
+    corridor.sample(position.x, position.z, now, this.options.chunkSize);
+    view.travel = corridor.direction;
+    view.thirdColumn = corridor.needsThirdColumn;
+    if (this.edgeWaiting && (!view.travel || view.thirdColumn || moved)) {
+      this.nextNeighbourRetryMs = 0;
+    }
+    const options = this.options.streamCorridor!;
+    const long = options.betweenFrames === true && this.streamPacer.isLongFrame;
+    const atSpeed = options.openLeadAtSpeed === true && !!view.travel;
+    // A neighbour timeout can outlast the entire lead. Expose first
+    // meshes provisionally, then close the seam when the neighbour lands.
+    view.allowOpenLead = this.options.clientOnlyMeshing && (long || atSpeed);
+    view.arrival = view.allowOpenLead && !view.travel && moved;
+    const edgeChanged = this.setMeshFocus(position);
+    if (
+      options.openLeadAtSpeed &&
+      (wasOpen || view.allowOpenLead) &&
+      (wasOpen !== view.allowOpenLead ||
+        moved ||
+        edgeChanged ||
+        oldLevel !== view.level ||
+        oldX !== view.travel?.x ||
+        oldZ !== view.travel?.z)
+    ) {
+      // The only pending packet might be late. Wake the scheduled pass
+      // on a turn without borrowing a dispatch or resetting its clock.
+      this.meshCandidates.length = 0;
+      if (this.nextNeighbourRetryMs < Infinity) this.nextNeighbourRetryMs = 0;
+    }
+  }
+
   /** A preview and a real arrival must rank the same levels underfoot. */
   private setMeshFocus(position: Vector3) {
     const { chunkSize, subChunks, maxHeight } = this.options;
@@ -8428,14 +8442,19 @@ export class World<T = any> extends Scene implements NetIntercept {
         Math.floor(position.y / Math.floor(maxHeight / subChunks)),
       ),
     );
-    const previousFootprint = view.footprint;
+    const oldX = view.footprint?.x;
+    const oldZ = view.footprint?.z;
     view.footprint =
       view.allowOpenLead && (view.travel || view.arrival)
         ? this.streamCorridor?.footprint(position.x, position.z, chunkSize)
         : undefined;
     // A pick from the last window may be waiting for a worker when the
     // position changes. Re-rank without resetting the dispatch budget.
-    if (previousFootprint || view.footprint) this.meshCandidates.length = 0;
+    const changed = oldX !== view.footprint?.x || oldZ !== view.footprint?.z;
+    if (changed || (view.footprint && this.streamPacer.isLongFrame)) {
+      this.meshCandidates.length = 0;
+    }
+    return changed;
   }
 
   /** The footprint can reach a neighbour before the camera crosses. */

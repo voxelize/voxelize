@@ -185,8 +185,14 @@ If a long frame changes columns and loses the travel heading, try
 batch keeps a three-column disc plus the forward view. Test a sudden
 turn, a vertical view and the stationary fill on the following update.
 
+With client meshes, use `openLeadAtSpeed: true` to let the first
+meshes along a fast path start before pending neighbours arrive even
+on short frames. Test a turn with a late packet at 8 ms cadence. Check
+that no additional upload time is charged. Defaults to false.
+
 For a whole-column handoff add `fullHeightRadius: 2` to cover a
-four-block-wide body. With `betweenFrames` this lets first meshes at
+four-block-wide body. With `betweenFrames` on long frames or
+`openLeadAtSpeed` during sustained travel this lets first meshes at
 every height under that body start while neighbours are pending. The
 radius defaults to zero and is capped at half a chunk. Check for extra
 border work and cross a seam at an angle to test all four columns.

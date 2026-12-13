@@ -431,6 +431,83 @@ describe("travel work charged between frames", () => {
     }
   });
 
+  it("wakes a short-frame turn before a missing neighbour replies", () => {
+    const w = flight(false);
+    Object.assign(w.options, { chunkSize: 16, subChunks: 8, maxHeight: 128 });
+    Object.assign(w.options.streamCorridor!, {
+      openLeadAtSpeed: true,
+      fullHeightRadius: 2,
+    });
+    w["scheduleDirtyChunkProcessing"] = vi.fn();
+    const focus = (t: number, x: number, z: number) => {
+      w["streamPacer"].startFrame(8);
+      w["updateStreamFocus"](new Vector3(x, 35, z), [0, 0], t);
+    };
+    for (let i = 0; i <= 20; i++) focus(i * 8, 4 + i / 5, 10);
+    const view = w["meshView"];
+    expect(view.travel).toEqual({ x: 1, z: 0 });
+    w.chunkPipeline.markRequested([1, 2]);
+    w.chunkPipeline.markRequested([-1, 2]);
+    const meshes = w.meshPipeline;
+    meshes.markFreshFromServer(0, 1, 5);
+    for (let i = 0; i < 8; i++) meshes.onVoxelChange(0, 1, i);
+    for (const i of [1, 2, 4]) meshes.onVoxelChange(0, 2, i);
+    meshes.onVoxelChange(-2, 2, 2);
+    const pick = () =>
+      meshes.nearestDirtyKeys(
+        [0, 0],
+        24,
+        w["isSectionMeshable"],
+        performance.now(),
+        view,
+      );
+    expect(pick().sort()).toEqual(["0,1:1", "0,1:2"]);
+    expect(w["nextNeighbourRetryMs"]).toBeGreaterThan(0);
+    w["meshCandidates"].push("0,1:2");
+    for (let i = 1; i < 20; i++) focus(160 + i * 8, 8, 10 + i / 5);
+    expect(w["meshCandidates"]).toEqual(["0,1:2"]);
+    focus(320, 8, 14);
+    expect(view.travel).toEqual({ x: 0, z: 1 });
+    expect(w["meshCandidates"]).toEqual([]);
+    expect(w["nextNeighbourRetryMs"]).toBe(0);
+    w["sweepStuckMeshJobs"]();
+    expect(w["scheduleDirtyChunkProcessing"]).toHaveBeenCalledTimes(1);
+    // Only first meshes. The displayed roof, outside column and upper
+    // storey two columns away keep waiting for the same packets.
+    expect(pick().sort()).toEqual([
+      "0,1:0",
+      "0,1:1",
+      "0,1:2",
+      "0,1:3",
+      "0,1:4",
+      "0,1:6",
+      "0,1:7",
+      "0,2:1",
+      "0,2:2",
+    ]);
+    expect(w["streamPacer"].shareMs).toBe(0);
+    expect(w["processDirtyChunks"]).not.toHaveBeenCalled();
+    expect(w.packets).toHaveLength(0);
+    focus(480, 8, 14);
+    expect(view.allowOpenLead).toBe(false);
+    expect(pick()).toEqual([]);
+  });
+
+  it("keeps the short-frame neighbour wait by default and on server meshes", () => {
+    for (const enabled of [true, false]) {
+      const w = flight();
+      if (enabled) {
+        w.options.streamCorridor!.openLeadAtSpeed = true;
+        w.options.clientOnlyMeshing = false;
+      }
+      w["streamPacer"].startFrame(8);
+      w["updateStreamFocus"](new Vector3(), [0, 0], 0);
+      w["updateStreamFocus"](new Vector3(4, 0, 0), [0, 0], 200);
+      expect(w.isStreamingAhead).toBe(true);
+      expect(w["meshView"].allowOpenLead).toBe(false);
+    }
+  });
+
   it("prepares one exact crossing without changing draw or physics state", () => {
     const world = flight();
     world["isTicking"] = true;

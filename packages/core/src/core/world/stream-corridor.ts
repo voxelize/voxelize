@@ -14,6 +14,13 @@ export type StreamCorridorOptions = {
    */
   betweenFrames?: boolean;
   /**
+   * During sustained travel, let first meshes immediately ahead start
+   * while neighbouring packets are still pending, even on short frames.
+   * Borders rebuild on arrival. Client meshing only. Uses the existing
+   * dispatch and upload limits. Defaults to false.
+   */
+  openLeadAtSpeed?: boolean;
+  /**
    * After a long frame and a discontinuous move, use the horizontal
    * view to narrow the first batch of new requests. Keeps three columns
    * around the destination clear for a turn. Actual travel takes over
@@ -23,8 +30,8 @@ export type StreamCorridorOptions = {
   aimOnArrival?: boolean;
   /**
    * Half-width in blocks of the square under a fast camera that needs
-   * every height ready for the near/far handoff. On long frames with
-   * betweenFrames and client meshing, admit first meshes in that square
+   * every height ready for the near/far handoff. With client meshing and either
+   * openLeadAtSpeed or betweenFrames on long frames, admit first meshes
    * before waiting for neighbouring packets. Edits and rebuilds keep
    * their usual lanes. Capped at half a chunk (at most four columns).
    * Defaults to zero, preserving the eye and floor lead alone.
