@@ -72,6 +72,7 @@ import {
   Vector4,
 } from "three/webgpu";
 
+import { CompactMergeGeometry } from "./chunk-geometry-merge";
 import { setSectionBounds } from "./chunk-region-arenas";
 import { FreeRanges } from "./free-ranges";
 import type { Vec4Node } from "./shading/types";
@@ -873,11 +874,17 @@ export class GpuTerrainBucket {
     records[at + 1] = y - bias;
     records[at + 2] = z - bias;
     records[at + 3] = reveal;
-    setSectionBounds(geometry);
+    // Only the immediate compact merge owns bounds valid for this write.
+    // A caller may have edited an ordinary geometry since its last use.
+    const compact =
+      this.options.compact && geometry instanceof CompactMergeGeometry
+        ? geometry
+        : undefined;
+    if (!compact || compact.boundingBox !== compact.packedBox)
+      setSectionBounds(geometry);
     const box = geometry.boundingBox!;
-    const half = box.max
-      .clone()
-      .sub(box.min)
+    const half = (compact?.halfSize ?? new Vector3())
+      .subVectors(box.max, box.min)
       .multiplyScalar(0.5 / units);
     records[at + 4] = records[at] + ((box.min.x + box.max.x) * 0.5) / units;
     records[at + 5] = records[at + 1] + ((box.min.y + box.max.y) * 0.5) / units;

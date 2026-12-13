@@ -185,6 +185,10 @@ sections can force a separate GPU write per section and vertex channel.
 This option packs arriving meshes in whole quads and submits adjacent
 ranges together. Rebuilding in place retains existing section ids. An
 unused biome tint channel stays at its initial zero until the first tint.
+For quantized meshes with a constant sway profile per part, the merge
+also measures the exact bounds as it packs positions. Float positions
+and anchored sway keep the separate bounds scan. A scratch geometry
+serves one synchronous upload at a time.
 
 The default keeps headroom in every slot. With packing on, the first edit
 that enlarges a section may move it. The new slot gets normal headroom

@@ -1,5 +1,5 @@
 import type { GeometryProtocol } from "@voxelize/protocol";
-import { BufferAttribute, BufferGeometry } from "three/webgpu";
+import { Box3, BufferAttribute, BufferGeometry, Vector3 } from "three/webgpu";
 
 import { writeBiomeTint } from "./biome-tint";
 import {
@@ -34,6 +34,13 @@ export type MergeStorage = <T extends TypedArray>(
 export const ownMergeStorage: MergeStorage = (_name, kind, length) =>
   new kind(length);
 
+/** A compact bucket consumes this geometry immediately. The next merge
+ * overwrites it, just like the scratch arrays backing its attributes. */
+export class CompactMergeGeometry extends BufferGeometry {
+  readonly packedBox = new Box3();
+  readonly halfSize = new Vector3();
+}
+
 /**
  * Scratch arrays reused by every merge, for a geometry that is copied
  * somewhere else at once (a region arena slot) and never kept: each
@@ -48,6 +55,11 @@ export class ScratchMergeStorage {
    * other kind's length: a few thousand alternations held gigabytes.
    */
   private arrays = new Map<string, Map<unknown, TypedArray>>();
+  private geometry?: CompactMergeGeometry;
+
+  get compact() {
+    return (this.geometry ??= new CompactMergeGeometry());
+  }
 
   readonly take: MergeStorage = (name, kind, length) => {
     let byKind = this.arrays.get(name);
@@ -81,6 +93,43 @@ export type ChunkMergeExtras = {
   isSwayAnchored?: (voxel: number) => boolean;
 };
 
+// The common quantized part has a constant fourth lane. Measure the
+// section while widening its positions, with no per-part subarray and
+// no later scan over the four-wide result. Anchored plants still use
+// the quad-aware packer and take their bounds from the finished mesh.
+function packAndMeasure(
+  source: Uint16Array,
+  out: Uint16Array,
+  offset: number,
+  profile: number,
+  box: Box3,
+) {
+  let minX = box.min.x;
+  let minY = box.min.y;
+  let minZ = box.min.z;
+  let maxX = box.max.x;
+  let maxY = box.max.y;
+  let maxZ = box.max.z;
+  const stride = POSITION_STRIDE;
+  for (let i = 0; i < source.length; i += 3, offset += stride) {
+    const x = source[i];
+    const y = source[i + 1];
+    const z = source[i + 2];
+    out[offset] = x;
+    out[offset + 1] = y;
+    out[offset + 2] = z;
+    out[offset + 3] = profile;
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+    if (z < minZ) minZ = z;
+    if (z > maxZ) maxZ = z;
+  }
+  box.min.set(minX, minY, minZ);
+  box.max.set(maxX, maxY, maxZ);
+}
+
 /**
  * One section's geometries of one material bucket as a single indexed
  * geometry, the layout `makeChunkBufferGeometry` gives one of them:
@@ -97,6 +146,7 @@ export function mergeSectionGeometries(
   parts: readonly GeometryProtocol[],
   extras: ChunkMergeExtras,
   storage: MergeStorage,
+  compact?: CompactMergeGeometry,
 ): BufferGeometry | null {
   if (parts.length === 0) return null;
   const first = parts[0];
@@ -150,18 +200,36 @@ export function mergeSectionGeometries(
 
   let vertex = 0;
   let index = 0;
+  let box = isQuantized ? compact?.packedBox.makeEmpty() : undefined;
   for (const part of parts) {
     const count = part.positions.length / 3;
     if (isQuantized) {
-      packQuantizedPositions(
-        part.positions,
-        extras.swayProfileOf?.(part.voxel) ?? 0,
-        (positions as Uint16Array).subarray(
-          vertex * POSITION_STRIDE,
-          (vertex + count) * POSITION_STRIDE,
-        ),
-        extras.isSwayAnchored?.(part.voxel) ? extras.positionUnits : 0,
-      );
+      const profile = extras.swayProfileOf?.(part.voxel) ?? 0;
+      const anchor = extras.isSwayAnchored?.(part.voxel)
+        ? extras.positionUnits
+        : 0;
+      const start = vertex * POSITION_STRIDE;
+      if (box && !anchor) {
+        packAndMeasure(
+          part.positions as Uint16Array,
+          positions as Uint16Array,
+          start,
+          profile,
+          box,
+        );
+      } else {
+        // Even one anchored part invalidates the partial box.
+        box = undefined;
+        packQuantizedPositions(
+          part.positions,
+          profile,
+          (positions as Uint16Array).subarray(
+            start,
+            start + count * POSITION_STRIDE,
+          ),
+          anchor,
+        );
+      }
     } else {
       positions.set(part.positions, vertex * 3);
     }
@@ -224,7 +292,12 @@ export function mergeSectionGeometries(
     vertex += count;
   }
 
-  const geometry = new BufferGeometry();
+  const geometry = compact ?? new BufferGeometry();
+  if (compact) {
+    compact.boundingBox = box ?? null;
+    compact.boundingSphere = null;
+    if (!tints) compact.deleteAttribute("biomeTint");
+  }
   geometry.setAttribute(
     "position",
     new BufferAttribute(positions, positionStride),

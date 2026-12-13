@@ -1,5 +1,9 @@
 import type { GeometryProtocol } from "@voxelize/protocol";
-import { BufferAttribute, BufferGeometry } from "three/webgpu";
+import {
+  BufferAttribute,
+  BufferGeometry,
+  MeshBasicNodeMaterial,
+} from "three/webgpu";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { describe, expect, it } from "vitest";
 
@@ -11,10 +15,12 @@ import {
   padByteVectors,
 } from "./vertex-layout";
 import {
+  type ChunkMergeExtras,
   mergeSectionGeometries,
   ownMergeStorage,
   ScratchMergeStorage,
 } from "./chunk-geometry-merge";
+import { GpuTerrainBucket } from "./gpu-terrain-bucket";
 import { computeQuadLightTwist } from "./quad-light";
 
 /** The value, or the test fails here naming what was missing. */
@@ -197,6 +203,90 @@ describe("mergeSectionGeometries", () => {
     expect(
       arrays(must(mergeSectionGeometries(parts, extras, scratch.take))),
     ).toEqual(bigArrays);
+  });
+
+  it("measures quantized parts and clears old bounds on layout changes", () => {
+    const scratch = new ScratchMergeStorage();
+    const compare = (input: GeometryProtocol[], options: ChunkMergeExtras) => {
+      const expected = must(
+        mergeSectionGeometries(input, options, ownMergeStorage),
+      );
+      const actual = must(
+        mergeSectionGeometries(input, options, scratch.take, scratch.compact),
+      );
+      expect(actual).toBe(scratch.compact);
+      expect(arrays(actual)).toEqual(arrays(expected));
+      if (actual.boundingBox) {
+        expected.computeBoundingBox();
+        expect(actual.boundingBox).toEqual(expected.boundingBox);
+      }
+      return actual.boundingBox;
+    };
+    const large = part(8, 5, 2);
+    large.positions.set([0, 65535, 31, 65535, 0, 65535]);
+    expect(compare([...parts, large], extras)).toBe(scratch.compact.packedBox);
+    expect(compare([parts[0]], { ...extras, biomeCorners: undefined })).toBe(
+      scratch.compact.packedBox,
+    );
+    expect(
+      compare(parts, { ...extras, isSwayAnchored: (id) => id === 9 }),
+    ).toBeNull();
+    const plain = {
+      ...large,
+      positions: new Float32Array(large.positions),
+      uvs: new Float32Array(large.uvs),
+    };
+    expect(compare([plain], extras)).toBeNull();
+    expect(compare(parts, extras)).toBe(scratch.compact.packedBox);
+  });
+
+  it("matches GPU records through reuse, growth and mixed sway", () => {
+    const state = (source: GpuTerrainBucket) =>
+      [
+        source["records"],
+        source["flags"],
+        source["sourceIndex"],
+        source["sectionIds"],
+      ].map(({ array, updateRanges }) => ({ array, updateRanges }));
+    for (const tightBounds of [false, true]) {
+      const make = () =>
+        new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
+          compact: true,
+          tightBounds,
+          vertexCapacity: 32,
+          sectionCapacity: 16,
+          positionUnits: UNITS,
+        });
+      const reference = make();
+      const bucket = make();
+      const scratch = new ScratchMergeStorage();
+      const put = (
+        key: string,
+        input: GeometryProtocol[],
+        opts: ChunkMergeExtras = extras,
+      ) => {
+        const ordinary = must(
+          mergeSectionGeometries(input, opts, ownMergeStorage),
+        );
+        const merged = must(
+          mergeSectionGeometries(input, opts, scratch.take, scratch.compact),
+        );
+        const box = merged.boundingBox;
+        reference.setSectionGeometry(key, ordinary, -32512, 32, 89300);
+        const expectedBox = must(ordinary.boundingBox).clone();
+        bucket.setSectionGeometry(key, merged, -32512, 32, 89300);
+        // The ordinary scan overwrites the geometry's box with its scratch.
+        if (box) expect(merged.boundingBox).toBe(box);
+        expect(merged.boundingBox).toEqual(expectedBox);
+        expect(state(bucket)).toEqual(state(reference));
+      };
+      put("a", [parts[1]]);
+      put("b", parts);
+      put("a", parts, { ...extras, isSwayAnchored: (id) => id === 9 });
+      put("b", [parts[0]]);
+      reference.dispose();
+      bucket.dispose();
+    }
   });
 
   it("keeps one scratch array per kind, so alternating kinds cannot grow it", () => {

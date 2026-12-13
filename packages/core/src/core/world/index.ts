@@ -10666,6 +10666,9 @@ export class World<T = any> extends Scene implements NetIntercept {
       geometries,
       this.chunkMergeExtras(cx, cz, geometries[0].voxel),
       this.arenaMergeScratch.take,
+      this.options.compactGpuTerrain && arenas instanceof GpuTerrainArenas
+        ? this.arenaMergeScratch.compact
+        : undefined,
     );
     if (!merged) {
       console.error(

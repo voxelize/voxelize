@@ -150,7 +150,9 @@ each mode. This walks the loaded sections so keep it outside gameplay.
 
 When small GPU section uploads dominate a moving view, try
 `new World({ compactGpuTerrain: true })`. Fresh neighbours can share
-a write per channel. Check both upload counts and relocation costs on
+a write per channel. Quantized sections without anchored sway measure
+their bounds while merging. Keep the scratch geometry local to the
+synchronous copy. Check both upload counts and relocation costs on
 the first edit that grows a section. The default keeps spare room.
 
 For GPU terrain, `new World({ gpuTerrainCullPadding: 0.125 })` lets small
