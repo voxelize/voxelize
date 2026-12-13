@@ -7,16 +7,30 @@ import type { ParticleBlock, ParticleWorld } from "./types";
 /** A frame longer than this (under 20 a second) sweeps by its real duration. */
 const SLOW_FRAME_SECONDS = 0.05;
 
+type AmbientChunk = {
+  getVoxel(x: number, y: number, z: number): number;
+};
+
+type PackedChunk = AmbientChunk & {
+  min?: readonly number[];
+  voxels?: {
+    data: Uint32Array;
+    shape: readonly number[];
+    stride: readonly number[];
+    offset: number;
+  };
+};
+
 /** A world whose loaded chunks can answer voxel queries in world coordinates. */
 export type AmbientChunkWorld = ParticleWorld & {
   options: { chunkSize: number };
-  getChunkByCoords(
-    cx: number,
-    cz: number,
-  ): { getVoxel(x: number, y: number, z: number): number } | undefined;
+  getChunkByCoords(cx: number, cz: number): AmbientChunk | undefined;
 };
 
-const chunkSweeps = new WeakMap<ParticleWorld, AmbientChunkWorld>();
+const chunkSweeps = new WeakMap<
+  ParticleWorld,
+  { world: AmbientChunkWorld; packed: boolean }
+>();
 
 /**
  * Choose how ambient site schedulers and block emitters on this world
@@ -24,17 +38,21 @@ const chunkSweeps = new WeakMap<ParticleWorld, AmbientChunkWorld>();
  * calls getVoxelAt for every cell. "chunks" reads each horizontal run
  * from its loaded chunk. Use it when chunk.getVoxel gives the same ids as
  * world.getVoxelAt and a missing chunk is air. No chunks are retained.
+ * "packed" additionally lets the sweep walk a RawChunk's xyz strides
+ * directly. Use only when low 16 bits are block ids and no getVoxel
+ * override changes them. Chunks without voxel arrays still use getVoxel.
  *
  * @example
- * setAmbientSweepMode(world, "chunks");
+ * setAmbientSweepMode(world, "packed");
  * // Restore per-voxel queries, including for existing emitters.
  * setAmbientSweepMode(world, "voxels");
  */
 export function setAmbientSweepMode(
   world: AmbientChunkWorld,
-  mode: "chunks" | "voxels",
+  mode: "chunks" | "packed" | "voxels",
 ): void {
-  if (mode === "chunks") chunkSweeps.set(world, world);
+  if (mode === "chunks" || mode === "packed")
+    chunkSweeps.set(world, { world, packed: mode === "packed" });
   else chunkSweeps.delete(world);
 }
 
@@ -231,7 +249,11 @@ export function planSiteBeats(
   site.lastBeat = now;
   if (!Number.isFinite(last) || now <= last) return;
   const catchUp = share >= 1 ? maxCatchUpBeats : MAX_SHARED_CATCH_UP;
-  for (let beat = Math.max(last + 1, now - catchUp + 1); beat <= now; beat += 1) {
+  for (
+    let beat = Math.max(last + 1, now - catchUp + 1);
+    beat <= now;
+    beat += 1
+  ) {
     if (unitOf(hashSeed(site.seed, beat)) >= chance) continue;
     if (share < 1 && unitOf(hashSeed(site.seed ^ SHARE_SALT, beat)) >= share)
       continue;
@@ -260,6 +282,9 @@ function voxelKey(x: number, y: number, z: number): number {
 }
 
 export class AmbientSiteScheduler<TSource> {
+  // Lazy, conservative row filter for packed sweeps. A collision only
+  // causes an extra lookup. Never skip a row that can lose a live site.
+  private siteRows?: Uint32Array;
   /** Tracked sites, sorted by seed: the order ranks are read in. */
   readonly sites: AmbientSite<TSource>[] = [];
   readonly stats = { sites: 0, emitted: 0, swept: 0 };
@@ -385,7 +410,9 @@ export class AmbientSiteScheduler<TSource> {
 
     // The share of the beats due that this frame's step can show: a host
     // that clamps its step on a slow frame shows a step's worth of them.
-    const now = this.options.now ? this.options.now() : performance.now() / 1000;
+    const now = this.options.now
+      ? this.options.now()
+      : performance.now() / 1000;
     const realStep = Number.isFinite(this.lastUpdateAt)
       ? Math.max(now - this.lastUpdateAt, 0)
       : 0;
@@ -584,15 +611,24 @@ export class AmbientSiteScheduler<TSource> {
     const x0 = Math.floor(this.centerX) - o.radiusXZ;
     const y0 = Math.floor(this.centerY) - o.radiusY;
     const z0 = Math.floor(this.centerZ) - o.radiusXZ;
-    const world = chunkSweeps.get(this.world);
+    const sweep = chunkSweeps.get(this.world);
     if (
-      world &&
+      sweep &&
       Number.isSafeInteger(x0) &&
       Number.isSafeInteger(x0 + width) &&
       Number.isSafeInteger(z0) &&
       Number.isSafeInteger(volume)
     ) {
-      this.sweepChunks(world, x0, y0, z0, width, volume, count);
+      this.sweepChunks(
+        sweep.world,
+        x0,
+        y0,
+        z0,
+        width,
+        volume,
+        count,
+        sweep.packed,
+      );
       this.stats.swept += count;
       return;
     }
@@ -620,12 +656,18 @@ export class AmbientSiteScheduler<TSource> {
     width: number,
     volume: number,
     count: number,
+    packed: boolean,
   ): void {
     const size = world.options.chunkSize;
     if (!Number.isSafeInteger(size) || size <= 0) {
       throw new RangeError(
         `Ambient chunk sweeps need a positive integer chunkSize, got ${size}. Use setAmbientSweepMode(world, "voxels") for unchunked worlds.`,
       );
+    }
+    const rows = packed ? (this.siteRows ??= new Uint32Array(128)) : undefined;
+    if (rows) {
+      rows.fill(0);
+      for (const site of this.sites) rows[site.y & 127] |= 1 << (site.z & 31);
     }
     let remaining = Math.ceil(count);
     while (remaining > 0) {
@@ -635,11 +677,41 @@ export class AmbientSiteScheduler<TSource> {
       const y = y0 + Math.floor(i / (width * width));
       const cx = Math.floor(x / size);
       const end = Math.min(x + remaining, x0 + width, (cx + 1) * size);
-      const chunk = world.getChunkByCoords(cx, Math.floor(z / size));
+      const chunk: PackedChunk | undefined = world.getChunkByCoords(
+        cx,
+        Math.floor(z / size),
+      );
       const steps = end - x;
       this.sweepIndex = (i + steps) % volume;
       remaining -= steps;
       if (!chunk && !this.sites.length) continue;
+      if (
+        rows &&
+        chunk?.voxels?.data instanceof Uint32Array &&
+        chunk.voxels.shape &&
+        chunk.voxels.stride &&
+        chunk.min
+      ) {
+        const { data, shape, stride, offset } = chunk.voxels;
+        const lx = x - chunk.min[0];
+        const ly = y - chunk.min[1];
+        const lz = z - chunk.min[2];
+        if (lx >= 0 && lx + steps <= shape[0] && lz >= 0 && lz < shape[2]) {
+          if (ly >= 0 && ly < shape[1]) {
+            const dx = stride[0];
+            let at = offset + lx * dx + ly * stride[1] + lz * stride[2];
+            const tracked = rows[y & 127] & (1 << (z & 31));
+            for (let vx = x; vx < end; vx++, at += dx) {
+              const id = data[at] & 0xffff;
+              if (!tracked && (!id || !this.sources.has(id))) continue;
+              this.recheck(vx, y, z, id);
+            }
+          } else if (this.sites.length) {
+            for (let vx = x; vx < end; vx++) this.recheck(vx, y, z, 0);
+          }
+          continue;
+        }
+      }
       for (let vx = x; vx < end; vx++) {
         const id = chunk ? chunk.getVoxel(vx, y, z) : 0;
         if (!this.sites.length && (!id || !this.sources.has(id))) continue;

@@ -240,6 +240,73 @@ describe("ambient chunk sweeps", () => {
     expect(first.sites).toEqual(other.sites);
   });
 
+  it("walks offset packed arrays at the same beat through edits, unloads and partial rows", () => {
+    const a = chunkWorld();
+    const b = chunkWorld();
+    const sites = populate(a);
+    populate(b);
+    const columns = new Map<string, Uint32Array>();
+    const packed = Object.assign(a, {
+      getChunkByCoords(cx: number, cz: number) {
+        if (a.unloaded) return undefined;
+        const key = cx + "," + cz;
+        // Padded, non-contiguous x runs. Only five y levels are
+        // backed by voxels. Both ends of the sweep extend past them.
+        if (!columns.has(key)) {
+          const voxels = new Uint32Array(7 + 16 * 85);
+          for (const [x, y, z] of sites) {
+            if (Math.floor(x / 16) !== cx || Math.floor(z / 16) !== cz)
+              continue;
+            const id = a.voxels.get(`${x},${y},${z}`) ?? 0;
+            voxels[7 + (x & 15) * 85 + (y - 60) * 17 + (z & 15)] =
+              0xfa100000 | id;
+          }
+          columns.set(key, voxels);
+        }
+        return {
+          min: [cx * 16, 60, cz * 16],
+          voxels: {
+            data: columns.get(key)!,
+            offset: 7,
+            stride: [85, 17, 1],
+            shape: [16, 5, 16],
+          },
+          getVoxel(): number {
+            throw new Error("expected packed read");
+          },
+        };
+      },
+    });
+    const logA: Emission[] = [],
+      logB: Emission[] = [];
+    const options = {
+      maxSweepPerFrame: 137,
+      prefillSeconds: 1,
+      emitChance: 1,
+      now: () => 0,
+    };
+    setAmbientSweepMode(packed, "packed");
+    const first = makeScheduler(packed, logA, options);
+    const other = makeScheduler(b, logB, options);
+    const center = new Vector3(0.5, 62, 0.5);
+    for (let i = 0; i < 360; i++) {
+      if (i === 95) {
+        a.set(...sites[0], 0);
+        b.set(...sites[0], 0);
+        columns.clear();
+      }
+      if (i === 135) center.x = -4.5;
+      a.unloaded = b.unloaded = i >= 165 && i < 261;
+      a.clockValue = b.clockValue = i / 60;
+      first.update(center, 1 / 60);
+      other.update(center, 1 / 60);
+      expect(first.stats).toEqual(other.stats);
+    }
+    expect(logA.length).toBeGreaterThan(0);
+    expect(logA).toEqual(logB);
+    expect(first.sites).toEqual(other.sites);
+  });
+
   it("sees adjacent edits immediately and drops unloaded or silently replaced sites", () => {
     const world = chunkWorld();
     const center = new Vector3(-0.5, 62, -0.5);
