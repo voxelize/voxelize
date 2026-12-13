@@ -1,25 +1,63 @@
-import { type Renderer, WebGPUBackend } from "three/webgpu";
+import { objectGroup, renderGroup } from "three/tsl";
+import { type Renderer, WebGPUBackend, WGSLNodeBuilder } from "three/webgpu";
 import { describe, expect, it } from "vitest";
+
+import { uniformArray } from "../core/world/shading/uniforms";
 
 import { coalesceUniformUploads } from "./uniform-uploads";
 
 type Range = { start: number; count: number };
+type TestBinding = {
+  isNodeUniformsGroup?: boolean;
+  isStorageBuffer?: boolean;
+  groupNode?: { shared: boolean };
+  buffer: Float32Array;
+  updateRanges: Range[];
+};
+
+// Use the same shared TSL arrays as terrain. Ask Three for an actual
+// binding so a change to its shape cannot silently disable the cache.
+function arrayBinding(buffer: Float32Array) {
+  const node = uniformArray(
+    new Array<number>(buffer.length / 4).fill(0),
+    "float",
+  );
+  (node as unknown as { value: Float32Array }).value = buffer;
+  const Builder = WGSLNodeBuilder as unknown as new (
+    object: null,
+    renderer: object,
+  ) => {
+    shaderStage: string;
+    getUniformFromNode(node: object, type: string, stage: string): void;
+    getBindGroupArray(group: string, stage: string): TestBinding[];
+  };
+  const builder = new Builder(null, {
+    debug: { diagnostics: { keywords: false } },
+  });
+  builder.shaderStage = "vertex";
+  builder.getUniformFromNode(node, "buffer", "vertex");
+  return builder.getBindGroupArray(node.groupNode.name, "vertex")[0];
+}
 
 // Exercise Three's actual contiguous-range merging and byte offsets. Only
 // the queue is a stand-in. Keep the initial bytes, as a GPU buffer would.
-function fixture() {
+function fixture(arrayElements = 0) {
   const backend = new WebGPUBackend() as unknown as {
     device: unknown;
     get(binding: object): { buffer: unknown };
     updateBinding(binding: object): void;
   };
   const renderer = { backend } as unknown as Renderer;
-  const binding = {
-    isNodeUniformsGroup: true,
-    buffer: new Float32Array(224),
-    updateRanges: [] as Range[],
-  };
-  const image = new Uint32Array(binding.buffer.buffer);
+  // A comparison from the start of the store would miss the last word.
+  const buffer = new Float32Array((arrayElements * 4 || 224) + 1).subarray(1);
+  const binding: TestBinding = arrayElements
+    ? arrayBinding(buffer)
+    : { isNodeUniformsGroup: true, buffer, updateRanges: [] };
+  const image = new Uint32Array(
+    buffer.buffer,
+    buffer.byteOffset,
+    buffer.length,
+  );
   for (let i = 0; i < image.length; i++) image[i] = Math.imul(i, 0x9745a639);
   const gpu = image.slice();
   backend.get(binding).buffer = gpu;
@@ -45,7 +83,7 @@ function fixture() {
       for (let i = start; i < start + count; i++) image[i] ^= 0x88ff7e35;
     }
     backend.updateBinding(binding);
-    expect(gpu).toEqual(image);
+    expect(backend.get(binding).buffer).toEqual(image);
     expect(binding.updateRanges.map((r) => [r.start, r.count])).toEqual(parts);
     return writes.slice();
   };
@@ -53,6 +91,90 @@ function fixture() {
 }
 
 describe("coalesceUniformUploads", () => {
+  it("compares shared uniform arrays bit for bit only when requested", () => {
+    const { renderer, upload, image, backend, binding } = fixture(16);
+    const ordinary = coalesceUniformUploads(renderer);
+    expect(upload()).toEqual([[0, 256]]);
+    expect(upload()).toEqual([[0, 256]]);
+    const enable = coalesceUniformUploads(renderer, {
+      maxGapBytes: 0,
+      maxCachedArrayBytes: 256,
+    });
+    image[0] = 0x7fc01234;
+    image[63] = 0;
+    expect(upload()).toEqual([[0, 256]]);
+    expect(upload()).toEqual([]);
+    image[63] = 0x80000000;
+    expect(upload()).toEqual([[0, 256]]);
+    image[0] = 0x7fc01235;
+    expect(upload()).toEqual([[0, 256]]);
+    expect(upload()).toEqual([]);
+
+    // Re-creating a buffer still needs its first write.
+    backend.get(binding).buffer = new Uint32Array(image.length);
+    expect(upload()).toEqual([[0, 256]]);
+    expect(upload()).toEqual([]);
+    enable();
+    expect(upload()).toEqual([[0, 256]]);
+    ordinary();
+  });
+
+  it("invalidates a full write on partial updates and narrower scopes", () => {
+    const { renderer, upload, image } = fixture(16);
+    const restore = coalesceUniformUploads(renderer, {
+      maxCachedArrayBytes: 256,
+    });
+    const original = image[5];
+    expect(upload()).toHaveLength(1);
+    expect(upload()).toHaveLength(0);
+    expect(upload([5, 1])).toEqual([[20, 4]]);
+    image[5] = original;
+    expect(upload()).toHaveLength(1);
+
+    const narrow = coalesceUniformUploads(renderer, {
+      maxCachedArrayBytes: 255,
+    });
+    image[5]++;
+    expect(upload()).toHaveLength(1);
+    expect(upload()).toHaveLength(1);
+    narrow();
+    image[5] = original;
+    expect(upload()).toHaveLength(1);
+    expect(upload()).toHaveLength(0);
+    restore();
+  });
+
+  it("retries failed array writes and leaves unowned buffers alone", () => {
+    const { renderer, upload, image, binding, queue } = fixture(16);
+    const restore = coalesceUniformUploads(renderer, {
+      maxCachedArrayBytes: 256,
+    });
+    expect(upload()).toHaveLength(1);
+    const write = queue.writeBuffer;
+    queue.writeBuffer = (...args: Parameters<typeof write>) => {
+      write(...args);
+      throw new Error("device lost");
+    };
+    image[6]++;
+    expect(() => upload()).toThrow("device lost");
+    queue.writeBuffer = write;
+    image[6]--;
+    expect(upload()).toHaveLength(1);
+    expect(upload()).toHaveLength(0);
+    binding.groupNode = objectGroup;
+    expect(upload()).toHaveLength(1);
+    expect(upload()).toHaveLength(1);
+    binding.groupNode = renderGroup;
+    binding.isStorageBuffer = true;
+    expect(upload()).toHaveLength(1);
+    expect(upload()).toHaveLength(1);
+    binding.isStorageBuffer = false;
+    binding.groupNode = undefined;
+    expect(upload()).toHaveLength(1);
+    expect(upload()).toHaveLength(1);
+    restore();
+  });
+
   it("includes padding inside the limit, preserving every word of a mixed group", () => {
     const { renderer, upload, binding, image, gpu } = fixture();
     // Three rows of a padded mat3, a vec3, two scalars and a distant
@@ -99,7 +221,9 @@ describe("coalesceUniformUploads", () => {
     expect(test()).toHaveLength(1);
     wide();
     expect(a.backend.updateBinding).toBe(protoMethod);
-    expect(Object.hasOwn(a.backend, "updateBinding")).toBe(false);
+    expect(
+      Object.prototype.hasOwnProperty.call(a.backend, "updateBinding"),
+    ).toBe(false);
     expect(test()).toHaveLength(3);
   });
 
@@ -118,7 +242,9 @@ describe("coalesceUniformUploads", () => {
     expect(upload([0, 1], [3, 1])).toEqual([[0, 16]]);
     restore();
     expect(backend.updateBinding).toBe(before);
-    expect(Object.hasOwn(backend, "updateBinding")).toBe(true);
+    expect(Object.prototype.hasOwnProperty.call(backend, "updateBinding")).toBe(
+      true,
+    );
   });
 
   it("leaves other backends alone and limits large gaps", () => {
@@ -133,6 +259,16 @@ describe("coalesceUniformUploads", () => {
     const stop = coalesceUniformUploads(fake as unknown as Renderer);
     expect(fake.backend.updateBinding).toBe(original);
     stop();
+    // No access to the destination buffer means no safe comparison.
+    const noTarget = {
+      backend: { isWebGPUBackend: true, updateBinding: original },
+    };
+    const releaseNoTarget = coalesceUniformUploads(
+      noTarget as unknown as Renderer,
+      { maxGapBytes: 0, maxCachedArrayBytes: 512 },
+    );
+    expect(noTarget.backend.updateBinding).toBe(original);
+    releaseNoTarget();
     const release = coalesceUniformUploads(renderer, { maxGapBytes: 4096 });
     expect(upload([0, 1], [65, 2], [132, 1])).toEqual([
       [0, 268],
