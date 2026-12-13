@@ -283,6 +283,17 @@ export class SectionVisibilityGraph {
     const levels = this.options.subChunks;
     const all = levels >= 31 ? -1 : (1 << levels) - 1;
     if (!this.isLastWalkComplete) return all;
+    // A deferred walk through an open world often reaches every section.
+    // Missing nodes are visible too. Any edit since the walk falls back
+    // to the per-level check until the new graph has been visited.
+    if (
+      isReached &&
+      this.visibilityPending &&
+      levels < 31 &&
+      this.walkedVersion === this.topologyVersion &&
+      this.lastReachedCount === this.nodeCount
+    )
+      return all;
     const column = this.columns.get(cx)?.get(cz);
     if (!column) return all;
     if (!isReached && this.visibilityPending) this.testVisibility();

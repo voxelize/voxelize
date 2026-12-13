@@ -499,11 +499,16 @@ describe("FarTerrain with deferred idle work", () => {
     expect(far.hidesChunk(0, 0, () => pending)).toBe(true);
     far.update(home, chunks);
     expect(far.isHeld(0, 0)).toBe(true);
+    expect(far.isSettled("0|0")).toBe(false);
     pending = false;
     chunks.loadedGeneration++;
     expect(far.hidesChunk(0, 0, () => pending)).toBe(false);
     far.update(home, chunks);
     expect(far.isHeld(0, 0)).toBe(false);
+    expect(far.isSettled("0|0")).toBe(true);
+    expect(far.isSettled("0|-1")).toBe(false);
+    // A border rebuild stays local even if fresh work is pending.
+    expect(far.hidesChunk(0, 0, () => true)).toBe(false);
     const masks = far.stats.maskRebuilds;
     chunks.renderRadius++;
     far.update(home, chunks);

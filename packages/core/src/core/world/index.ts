@@ -13232,7 +13232,8 @@ export class World<T = any> extends Scene implements NetIntercept {
     const { maxHeight } = this.options;
     const allVisibleMask = (1 << subChunks) - 1;
 
-    this.chunkPipeline.forEachLoaded((chunk) => {
+    const reuse = this.options.reuseSectionVisibility;
+    this.chunkPipeline.forEachLoaded((chunk, name) => {
       const [cx, cz] = chunk.coords;
       const dx = cx - centerX;
       const dz = cz - centerZ;
@@ -13252,6 +13253,9 @@ export class World<T = any> extends Scene implements NetIntercept {
       if (
         chunk.group.parent &&
         this.farTerrain.visible &&
+        // Reuse the pipeline's address for settled columns. A first
+        // landing must still vote on this frame's distant coverage.
+        !(reuse && this.farTerrain.isSettled(name)) &&
         this.farTerrain.hidesChunk(
           cx,
           cz,

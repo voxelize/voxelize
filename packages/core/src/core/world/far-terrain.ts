@@ -25,6 +25,7 @@ import {
 } from "three/webgpu";
 
 import { WorkerPool } from "../../libs/worker-pool";
+import { ChunkUtils } from "../../utils/chunk-utils";
 
 import { type Block, facesAt } from "./block";
 import { FarBatch, type FarBatchSlot } from "./far-terrain-batch";
@@ -1808,7 +1809,7 @@ export class FarTerrain extends Group {
     const held = new Set<string>();
     const settled = new Set<string>();
     world.forEachMeshedChunk((x, z) => {
-      const key = `${x},${z}`;
+      const key = ChunkUtils.getChunkName([x, z]);
       if (hidden?.has(key)) {
         held.add(key);
         return;
@@ -1854,7 +1855,17 @@ export class FarTerrain extends Group {
       phase === "upcoming" && this.hiddenChunks
         ? this.hiddenChunks
         : this.heldColumns;
-    return this.visible && columns.has(`${cx},${cz}`);
+    return this.visible && columns.has(ChunkUtils.getChunkName([cx, cz]));
+  }
+
+  /**
+   * Has this resident column taken over from the distant layer? Takes
+   * a native chunk name (ChunkUtils.getChunkName). A settled column
+   * stays local during remesh and never contributes to the hold set.
+   * The next coverage rebuild drops any column that left the world.
+   */
+  isSettled(name: string) {
+    return this.visible && this.settledColumns.has(name);
   }
 
   /**
@@ -1881,7 +1892,7 @@ export class FarTerrain extends Group {
       this.hiddenChunks = this.hiddenChunksScratch;
       this.hiddenChunks.clear();
     }
-    const key = `${cx},${cz}`;
+    const key = ChunkUtils.getChunkName([cx, cz]);
     const hides =
       !this.settledColumns.has(key) &&
       this.drawsColumn(cx, cz, viewer) &&
