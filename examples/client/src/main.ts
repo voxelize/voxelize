@@ -1914,6 +1914,8 @@ const update = () => {
   water.update();
 
   entities.update();
+  // Controls and entity poses can move the eye after perspective.update().
+  perspective.clampToSightline();
   roster.update(1 / 60, renderer);
 
   peers.update();

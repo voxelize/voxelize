@@ -4,6 +4,8 @@ description: Make Voxelize entities move like living things - legs paced to the 
 library: "@voxelize/core"
 library_version: "3.0.0"
 sources:
+  - packages/core/src/libs/perspective.ts
+  - examples/client/src/main.ts
   - packages/core/src/libs/motion/stride-gait.ts
   - packages/core/src/libs/motion/damp-position.ts
   - packages/core/src/libs/motion/head-look.ts
@@ -18,6 +20,10 @@ sources:
 # Entity motion in Voxelize
 
 Presentation only: the server decides where an entity is, whether it attacked, whether it died. These helpers turn that stream into motion that reads as alive. All are exported from `@voxelize/core` and are frame-rate independent. Pure functions take state in and give state out; the classes hold one entity's clock.
+
+## When an entity carries the camera
+
+If the last interpolated pose moves the viewer after `perspective.update()`, call `perspective.clampToSightline()` after the pose and before culling. It tests one ray from the new eye to the actual lens in second and third person, including any vertical offset. A blocked view shortens immediately and eases back through the regular update. Skip this step when nothing moves after that update. See the update loop in `examples/client/src/main.ts`.
 
 ## Walking: `StrideGait`
 
