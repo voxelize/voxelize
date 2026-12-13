@@ -2901,9 +2901,6 @@ export class World<T = any> extends Scene implements NetIntercept {
   private isActiveBlockUpdateOwnEdit = false;
 
   private blockUpdatesQueue: PendingBlockUpdate[] = [];
-  // A budgeted write may outlive the voxel buffer it followed. Keep a
-  // small identity in the queue without keeping discarded chunks alive.
-  private readonly voxelSnapshots = new WeakMap<Uint32Array, object>();
   /**
    * Where the queue's unapplied updates begin. A slice moves this on instead
    * of cutting the applied ones off the array's front, which shifted the
@@ -6558,15 +6555,9 @@ export class World<T = any> extends Scene implements NetIntercept {
             waterlogLevel,
           },
         };
-        if (ordered) {
-          const data = chunk.voxels.data;
-          let snapshot = this.voxelSnapshots.get(data);
-          if (!snapshot) {
-            snapshot = {};
-            this.voxelSnapshots.set(data, snapshot);
-          }
-          entry.snapshot = snapshot;
-        }
+        // Worker serialization can replace the buffer mid-batch. Retain
+        // only the payload identity, without keeping the chunk alive.
+        if (ordered) entry.snapshot = chunk.voxelSnapshotId;
         blockUpdates.push(entry);
       }
     }
@@ -11474,10 +11465,7 @@ export class World<T = any> extends Scene implements NetIntercept {
         const snapshot = updates[consumed].snapshot;
         // A replacement already includes the older server write. Local
         // predictions have no snapshot and still drain and emit as usual.
-        if (
-          snapshot &&
-          (!chunk || this.voxelSnapshots.get(chunk.voxels.data) !== snapshot)
-        ) {
+        if (snapshot && chunk?.voxelSnapshotId !== snapshot) {
           continue;
         }
         const oldRaw = chunk ? chunk.getRawValue(vx, vy, vz) : 0;

@@ -2,6 +2,7 @@ import { ChunkProtocol, MessageProtocol } from "@voxelize/protocol";
 import { Vector3 } from "three";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { ChunkSharedPool } from "../../libs/chunk-shared-pool";
 import { Coords2 } from "../../types";
 import { ChunkUtils } from "../../utils";
 
@@ -330,6 +331,29 @@ describe("ordered chunk reloads", () => {
     expect(read()).toEqual([3, 2]);
     drain();
     expect(read()).toEqual([3, 2]);
+  });
+
+  it("finishes a split write after the mesh worker acquires shared storage", () => {
+    const { world, drain, reload, edit, meshOnly, read } = receiver();
+    reload(1);
+    drain();
+    const frames = sliceWrites(world);
+    edit(2, 2);
+    expect(read()).toEqual([2, 1]);
+    vi.stubGlobal("crossOriginIsolated", true);
+    const loaded = world.getChunkByCoords(0, 0)!;
+    const before = loaded.voxels.data;
+    ChunkSharedPool.resetForTests();
+    try {
+      expect(ChunkSharedPool.getInstance().ensureChunk(loaded)).toBe(true);
+      expect(loaded.voxels.data).not.toBe(before);
+      meshOnly();
+      drain();
+      frames.shift()!(1);
+      expect(read()).toEqual([2, 2]);
+    } finally {
+      ChunkSharedPool.resetForTests();
+    }
   });
 
   it("does not let a frame-sliced server write overtake a later snapshot", () => {

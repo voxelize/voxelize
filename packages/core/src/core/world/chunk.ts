@@ -98,6 +98,20 @@ export class Chunk extends RawChunk {
    */
   public sectionVisibleMask: number | null = null;
 
+  private snapshotId?: object;
+
+  /**
+   * Identity of this column's last complete voxel payload, created on
+   * demand. Compare by reference or use as a weak key. A new payload
+   * gets a new identity even if the server reuses the same chunk ID.
+   * Moving the data into shared worker storage, receiving a light or
+   * mesh packet, and editing individual voxels all preserve it. Caches
+   * of block contents must also listen for individual block updates.
+   */
+  get voxelSnapshotId(): object {
+    return (this.snapshotId ??= {});
+  }
+
   constructor(id: string, coords: Coords2, options: RawChunkOptions) {
     super(id, coords, options);
   }
@@ -119,7 +133,10 @@ export class Chunk extends RawChunk {
     if (data.waterTints?.length === 16) this.waterTints = data.waterTints;
 
     if (lights && lights.byteLength) this.lights.data = lights;
-    if (voxels && voxels.byteLength) this.voxels.data = voxels;
+    if (voxels && voxels.byteLength) {
+      this.voxels.data = voxels;
+      this.snapshotId = undefined;
+    }
 
     return idChanged;
   }
@@ -143,6 +160,7 @@ export class Chunk extends RawChunk {
     });
     this.meshes.clear();
     ChunkSharedPool.getInstance().releaseChunk(this.name);
+    this.snapshotId = undefined;
     this.voxels.data = new Uint32Array(0);
     this.lights.data = new Uint32Array(0);
     this.biomeTints = undefined;
