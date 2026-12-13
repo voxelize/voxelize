@@ -3,10 +3,8 @@ import {
   BufferGeometry,
   Timer,
   Color,
-  Float32BufferAttribute,
   FrontSide,
   Group,
-  Int8BufferAttribute,
   Mesh,
   NodeMaterial,
   Vector2,
@@ -35,6 +33,7 @@ import { frameNow, frameStep } from "../../libs/frame-clock";
 import { WorkerPool } from "../../libs/worker-pool";
 import { Coords2, Coords3 } from "../../types";
 
+import { setCloudGeometry } from "./cloud-geometry";
 import { markNeverCaster } from "./shadow-casters";
 import { skyFog, type SkyFogInputs } from "./shading/sky-fog";
 import type { VolumetricCloudsSharedInputs } from "./shading/volumetric-clouds";
@@ -727,7 +726,7 @@ export class Clouds extends Group {
 
     array.data = data;
 
-    const { positions, indices, normals, values } = await cull(array, {
+    const surface = await cull(array, {
       dimensions,
       includeValues:
         this.options.billows && this.options.billowProfile === "cumulus"
@@ -739,16 +738,8 @@ export class Clouds extends Group {
       realMax: [count + 2, height, count + 2],
     });
 
-    const geometry = mesh ? mesh.geometry : new BufferGeometry();
-    geometry.setAttribute("position", new Float32BufferAttribute(positions, 3));
-    geometry.setAttribute("normal", new Int8BufferAttribute(normals, 3));
-    if (values) {
-      geometry.setAttribute("cloudMass", new Float32BufferAttribute(values, 1));
-    }
-    geometry.setIndex(Array.from(indices));
-    geometry.computeBoundingBox();
-
-    mesh = mesh || new Mesh(geometry, this.material);
+    mesh = mesh || new Mesh(new BufferGeometry(), this.material);
+    setCloudGeometry(mesh, surface);
 
     mesh.position.setX((-width / 2 + x) * count * dimensions[0]);
     mesh.position.setY(cloudHeight);
