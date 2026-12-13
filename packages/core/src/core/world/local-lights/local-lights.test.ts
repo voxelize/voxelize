@@ -150,6 +150,50 @@ const cellSlotIndices = (
 ) => cellSlots(grid, cellX, cellY, cellZ).map((slot) => slot.index);
 
 describe("compact light storage", () => {
+  it("indexes only the current cell when packed rows move or disappear", () => {
+    for (const maxLightsPerCell of [3, 8]) {
+      const registry = new LightSourceRegistry(64);
+      const lamps = Array.from({ length: 24 }, (_, i) =>
+        registry.add(
+          pointLight({ range: 12, intensity: 1 + (i % 4) }),
+          (i % 8) * 3 - 10,
+          1,
+          Math.floor(i / 8) * 6 - 6,
+        ),
+      );
+      const make = (compactGrid: boolean) =>
+        new LightClusterGrid(registry, {
+          ...defaultLocalLightsOptions,
+          compactGrid,
+          gridDims: [6, 4, 6],
+          maxLightsPerCell,
+          slotFadeMs: 80,
+        });
+      const wide = make(false);
+      const compact = make(true);
+      let spill = false;
+      for (const now of [0, 120, 136, 160, 224, 320, 336]) {
+        if (now === 136) {
+          for (let i = 0; i < 12; i++)
+            registry.setPosition(lamps[i], 10 - i, 1, 5);
+        }
+        if (now === 224) {
+          for (const lamp of lamps.slice(4, 20)) registry.remove(lamp);
+        }
+        for (const grid of [wide, compact])
+          grid.update(now < 160 ? -1 : 12, 0, 0, makeStats(), now);
+        // A slot left over from the previous cell must never dim a lamp
+        // that is entirely in this cell's overflow.
+        for (const key of ["gridData", "overflowData"] as const)
+          expect(wide[key].every((v, i) => compact[key][i] === v)).toBe(true);
+        spill ||= compact["overflowData"].some((word) => word > 255);
+      }
+      expect(spill).toBe(true);
+      wide.dispose();
+      compact.dispose();
+    }
+  });
+
   it("shares one entry fade across cells through row swaps, wrap and slot reuse", () => {
     const registry = new LightSourceRegistry(16);
     const lamp = (x: number, intensity: number) =>

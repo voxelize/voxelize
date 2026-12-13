@@ -321,6 +321,7 @@ export class LightClusterGrid {
   private readonly entryTimes: Float64Array;
   private readonly isEntering: Uint8Array;
   private readonly entryPresence?: Uint8Array;
+  private readonly slotByRow?: Uint8Array;
   private readonly enteringLights: Int32Array;
   private enteringCount = 0;
   /** sampleFlicker's [scale, dx, dy, dz], reused per sample. */
@@ -513,6 +514,7 @@ export class LightClusterGrid {
       );
       this.entryOfferStamps = new Uint32Array(this.cellCount);
       this.entryPresence = new Uint8Array(MAX_CLUSTERED_LIGHTS);
+      this.slotByRow = new Uint8Array(MAX_CLUSTERED_LIGHTS + 1);
       // Both formats bind as texture_2d<u32>. Keep the unsigned texture
       // type for the shader. Three's WebGPU backend takes the *storage*
       // format verbatim, though its TS declaration lists only GL names.
@@ -2041,19 +2043,6 @@ export class LightClusterGrid {
     }
   }
 
-  /** Compact grids wrote the target row and eased weight together just
-   * before resolving spill. Read those same two bytes, including the
-   * new fade weight on frames where the cell did not change members. */
-  private packedWeightByte(cell: number, row: number): number {
-    const base = this.gridBaseOf(cell);
-    const end = base + this.cellSlotCounts[cell];
-    for (let k = base; k < end; k++) {
-      const slot = this.gridData[k];
-      if ((slot & SLOT_ROW_MASK) === row + 1) return slot >>> SLOT_WEIGHT_SHIFT;
-    }
-    return 0;
-  }
-
   /** The eased weight a cell's slot list gives light `i`, 0 when absent. */
   private slotWeightByte(cell: number, i: number): number {
     const base = cell * MAX_LIGHTS_PER_CELL;
@@ -2079,6 +2068,17 @@ export class LightClusterGrid {
   private writeCellOverflow(cell: number) {
     let count = 0;
     const hasOffers = this.cellStamps[cell] === this.passStamp;
+    // Compact slots already carry the eased weight. Index this cell's
+    // rows once so every offer costs one lookup.
+    // No clear between cells. The packed row must match on lookup,
+    // and writeCellSlots zeros unused words when the list shrinks.
+    const byRow = this.slotByRow;
+    const start = byRow ? this.gridBaseOf(cell) : 0;
+    if (byRow && hasOffers) {
+      for (let k = this.cellSlotCounts[cell] - 1; k >= 0; k--) {
+        byRow[this.gridData[start + k] & SLOT_ROW_MASK] = k;
+      }
+    }
     for (
       let e = hasOffers ? this.offerHead[cell] : -1;
       e >= 0;
@@ -2090,9 +2090,14 @@ export class LightClusterGrid {
       const presence = this.entryPresence
         ? this.entryPresence[row]
         : this.presenceByte(i);
-      const weight = this.gridChanges
-        ? this.packedWeightByte(cell, row)
-        : this.slotWeightByte(cell, i);
+      let weight: number;
+      if (byRow) {
+        const word = this.gridData[start + byRow[row + 1]];
+        weight =
+          (word & SLOT_ROW_MASK) === row + 1 ? word >>> SLOT_WEIGHT_SHIFT : 0;
+      } else {
+        weight = this.slotWeightByte(cell, i);
+      }
       const shareByte = presence - weight;
       if (shareByte <= 0) continue;
       // Keep the original arithmetic for float rank ties.
