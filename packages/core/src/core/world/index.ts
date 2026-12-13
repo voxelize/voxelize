@@ -3821,6 +3821,14 @@ export class World<T = any> extends Scene implements NetIntercept {
     return geometry;
   }
 
+  private obsoleteStreamMesh(key: string, generation: number) {
+    return (
+      this.options.streamCorridor?.betweenFrames &&
+      this.options.clientOnlyMeshing &&
+      !this.meshPipeline.isCurrentGeneration(key, generation)
+    );
+  }
+
   private applyMeshResult(
     cx: number,
     cz: number,
@@ -3839,6 +3847,9 @@ export class World<T = any> extends Scene implements NetIntercept {
       generation !== undefined &&
       this.options.borderSwapHoldMs > 0 &&
       this.meshPipeline.hasDisplayed(key) &&
+      // A valid result can go stale in the upload queue. Let completion
+      // release its reservation now, even if a neighbour is still missing.
+      !this.obsoleteStreamMesh(key, generation) &&
       this.hasUndrawnNeighbor(cx, cz)
     ) {
       this.borderSwapHold.hold({
@@ -11631,6 +11642,22 @@ export class World<T = any> extends Scene implements NetIntercept {
         generation,
       );
       if (ahead) this.streamPacer.spendPastCap(performance.now() - start);
+    } else if (this.obsoleteStreamMesh(key, generation)) {
+      // The result cannot reach the screen. Give other work the freed
+      // worker before releasing this key so a stream of neighbour arrivals
+      // cannot immediately redispatch the same first mesh on every reply.
+      // A waiting edit gets the worker first, through the usual urgent lane.
+      const edited = this.meshPipeline.isUrgent(key);
+      try {
+        if (!edited) this.refillMeshWorkers();
+      } finally {
+        this.meshPipeline.onJobComplete(key, generation);
+        if (this.meshPipeline.shouldStartJob(key)) {
+          this.scheduleDirtyChunkProcessing();
+        }
+      }
+      if (edited) this.refillMeshWorkers();
+      return;
     } else {
       const queue = this.meshPipeline.hasDisplayed(key)
         ? this.pendingMeshResults

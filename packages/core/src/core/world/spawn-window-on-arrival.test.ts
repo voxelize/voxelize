@@ -203,6 +203,17 @@ describe("travel work charged between frames", () => {
     return world;
   }
 
+  function dispatch(w: World, x: number, z: number, level: number) {
+    const key = `${x},${z}:${level}`;
+    w.meshPipeline.onVoxelChange(x, z, level);
+    const generation = w.meshPipeline.startJob(key);
+    return () =>
+      w["settleMeshJob"](key, x, z, level, generation, false, {
+        geometries: [],
+        connectivity: 0,
+      });
+  }
+
   it("hands only new arrivals to workers while charged time remains", () => {
     const world = flight();
     world.onMessage(load([1, 0], [2, 1]));
@@ -298,17 +309,7 @@ describe("travel work charged between frames", () => {
     world["isTicking"] = true;
     world["meshView"].allowOpenLead = true;
     world["applyMeshResult"] = vi.fn();
-    const result = { geometries: [], connectivity: 0 };
-    const settle = (x: number, z: number) =>
-      world["settleMeshJob"](
-        x + "," + z + ":5",
-        x,
-        z,
-        5,
-        1,
-        false,
-        result,
-      );
+    const settle = (x: number, z: number) => dispatch(world, x, z, 5)();
     settle(0, 1);
     settle(1, -1);
     settle(2, 0);
@@ -460,20 +461,82 @@ describe("travel work charged between frames", () => {
     }
   });
 
+  it("skips obsolete uploads and gives an edit the first refill without looping on regular changes", () => {
+    for (const edited of [false, true]) {
+      const w = flight();
+      w["isTicking"] = true;
+      w["streamPacer"].startFrame(8);
+      const key = "3,0:0";
+      const finish = dispatch(w, 3, 0, 0);
+      w.meshPipeline.onVoxelChange(3, 0, 0, edited);
+      const picks: string[][] = [];
+      w["processDirtyChunks"] = () => {
+        picks.push(w.meshPipeline.getDirtyKeys());
+      };
+      w["scheduleDirtyChunkProcessing"] = vi.fn();
+      w["scheduleMeshResultDrain"] = vi.fn();
+      finish();
+      expect(picks).toEqual(edited ? [[key]] : [[]]);
+      expect(w["scheduleDirtyChunkProcessing"]).toHaveBeenCalledTimes(1);
+      expect(w["scheduleMeshResultDrain"]).not.toHaveBeenCalled();
+      expect(w["pendingFreshMeshResults"]).toHaveLength(0);
+      expect(w.meshPipeline.shouldStartJob(key)).toBe(true);
+      expect(w.meshPipeline.isUrgent(key)).toBe(edited);
+      expect(w.meshPipeline.hasDisplayed(key)).toBe(false);
+    }
+  });
+
+  it("keeps the original queue without between-frame client meshing", () => {
+    for (const w of [flight(false), flight()]) {
+      if (w.options.streamCorridor!.betweenFrames) {
+        w.options.clientOnlyMeshing = false;
+      }
+      w["isTicking"] = true;
+      const finish = dispatch(w, 3, 0, 0);
+      w.meshPipeline.onVoxelChange(3, 0, 0);
+      finish();
+      expect(w["pendingFreshMeshResults"]).toHaveLength(1);
+      expect(w.meshPipeline.shouldStartJob("3,0:0")).toBe(false);
+    }
+  });
+
+  it("holds the current border but releases a queued rebuild overtaken by an edit", () => {
+    for (const edited of [false, true]) {
+      const w = flight();
+      w["isTicking"] = true;
+      w["hasUndrawnNeighbor"] = () => true;
+      w["buildChunkMesh"] = vi.fn();
+      w.meshPipeline.markFreshFromServer(0, 0, 0);
+      dispatch(w, 0, 0, 0)();
+      expect(w["pendingMeshResults"]).toHaveLength(1);
+      if (edited) w.meshPipeline.onVoxelChange(0, 0, 0, true);
+      w["drainPendingMeshResults"]();
+      expect(w["borderSwapHold"].size).toBe(edited ? 0 : 1);
+      expect(w["buildChunkMesh"]).not.toHaveBeenCalled();
+      expect(w.meshPipeline.hasDisplayed("0,0:0")).toBe(true);
+      expect(w.meshPipeline.urgentDirtyKeys()).toEqual(edited ? ["0,0:0"] : []);
+    }
+  });
+
+  it("leaves a new visit's reservation intact when an old worker answers", () => {
+    const w = flight();
+    w["isTicking"] = true;
+    const old = dispatch(w, 3, 0, 0);
+    w.meshPipeline.remove(3, 0);
+    const current = dispatch(w, 3, 0, 0);
+    old();
+    expect(w.meshPipeline.hasInFlightJob("3,0:0")).toBe(true);
+    expect(w["pendingFreshMeshResults"]).toHaveLength(0);
+    current();
+    expect(w["pendingFreshMeshResults"]).toHaveLength(1);
+  });
+
   it("applies only the first eye and floor meshes under the path before the draw", () => {
     const world = flight();
     world["isTicking"] = true;
     world["applyMeshResult"] = vi.fn();
     const settle = (cx: number, cz: number, level: number) =>
-      world["settleMeshJob"](
-        [cx, cz].join(",") + ":" + level,
-        cx,
-        cz,
-        level,
-        1,
-        false,
-        { geometries: [], connectivity: 0 },
-      );
+      dispatch(world, cx, cz, level)();
     settle(2, -1, 1);
     settle(1, 0, 2);
     settle(1, 0, 0);

@@ -804,6 +804,11 @@ export class MeshPipeline {
     return state.generation;
   }
 
+  /** @internal A result can outlive its reservation and its original column. */
+  isCurrentGeneration(key: string, generation: number): boolean {
+    return this.states.get(key)?.generation === generation;
+  }
+
   onJobComplete(key: string, jobGeneration: number): boolean {
     const state = this.states.get(key);
     if (!state) return false;

@@ -233,6 +233,10 @@ unloading the column discards the result.
 At normal frame rates, when stationary, or
 with the default `false`, draws pace both operations as usual. The
 network worker still decodes packets in order. Edits keep their priority.
+With `betweenFrames` and client meshing, a worker result superseded by
+newer data skips the upload queue at any frame rate. A result superseded
+while queued also skips the border wait. The previous mesh stays on
+screen while the latest version takes its turn.
 
 For abrupt jumps on slow frames, `aimOnArrival` lets the first request
 batch follow the horizontal camera direction while velocity is unknown.

@@ -8,6 +8,8 @@ export type StreamCorridorOptions = {
    * Use unspent streaming time after long frames for decoded arrivals
    * and first meshes in the path of travel. These sections may draw
    * before their neighbours arrive and rebuild the seam on arrival.
+   * Client meshes that became obsolete in transit skip the upload queue
+   * and the wait for neighbours to draw, even on short frames.
    * Defaults to false. Preserves the frame budget and edit priority.
    */
   betweenFrames?: boolean;
