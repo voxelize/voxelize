@@ -415,6 +415,21 @@ replaced voxel data can still take the full local path. Compare main-thread
 chunk application and local light time as well as network decode latency on
 the same route before adopting it.
 
+## Ordering edits when a loaded column is replaced
+
+```ts
+const world = new VOXELIZE.World({ orderedChunkReloads: true });
+```
+
+Use this on an ordered stream where every full snapshot includes the
+preceding server edits. The old column stays visible while replacement
+voxels wait for the next processing slice. New server edits follow those
+voxels into the world. A later snapshot supersedes earlier server writes
+that are still queued for the old column. A mesh refresh carries no such
+information and keeps the pending voxel payload. Local predicted edits
+keep their usual path. This option defaults to off and works independently
+of the worker scan.
+
 ## Keeping baked emitters out of the analytical light registry
 
 When a block gets all of its light from the voxel field, a corresponding

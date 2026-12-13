@@ -3,6 +3,7 @@ import { EventEmitter } from "events";
 import { AABB } from "@voxelize/aabb";
 import { Engine as PhysicsEngine } from "@voxelize/physics-engine";
 import {
+  ChunkProtocol,
   EntityOperation,
   EntityProtocol,
   GeometryProtocol,
@@ -627,6 +628,9 @@ function rotationInWord(block: Block, raw: number): BlockRotation {
   }
   return BlockUtils.extractRotation(raw);
 }
+
+/** Only inbound updates carry an identity for the data they follow. */
+type PendingBlockUpdate = BlockUpdateWithSource & { snapshot?: object };
 
 export type BlockUpdateListener = (args: {
   oldValue: number;
@@ -2863,7 +2867,10 @@ export class World<T = any> extends Scene implements NetIntercept {
   /** Whether the update being written is one this client made itself. */
   private isActiveBlockUpdateOwnEdit = false;
 
-  private blockUpdatesQueue: BlockUpdateWithSource[] = [];
+  private blockUpdatesQueue: PendingBlockUpdate[] = [];
+  // A budgeted write may outlive the voxel buffer it followed. Keep a
+  // small identity in the queue without keeping discarded chunks alive.
+  private readonly voxelSnapshots = new WeakMap<Uint32Array, object>();
   /**
    * Where the queue's unapplied updates begin. A slice moves this on instead
    * of cutting the applied ones off the array's front, which shifted the
@@ -6416,8 +6423,11 @@ export class World<T = any> extends Scene implements NetIntercept {
 
   private convertServerUpdates(
     updates: UpdateProtocol[],
-  ): BlockUpdateWithSource[] {
-    const blockUpdates: BlockUpdateWithSource[] = [];
+  ): PendingBlockUpdate[] {
+    const blockUpdates: PendingBlockUpdate[] = [];
+    const ordered = this.options.orderedChunkReloads;
+    const reloads = ordered && this.chunkPipeline.getReloads();
+    const backlog = ordered && (this.queuedBlockUpdates > 0 || this.isTrackingChunks);
 
     for (const update of updates) {
       const { vx, vy, vz, voxel } = update;
@@ -6430,7 +6440,16 @@ export class World<T = any> extends Scene implements NetIntercept {
       // is nothing to write into (and light analysis against a missing chunk
       // would dereference null blocks), but dropping one is only safe when
       // the snapshot this client applies later is newer than it.
-      if (!this.getChunkByPosition(vx, vy, vz)?.isReady) {
+      // A chunk stays ready while a replacement waits for its frame.
+      // Comparing with that old data can suppress a real update or write
+      // it into the outgoing buffer. Mesh-only packets replace no words.
+      const chunk = this.getChunkByPosition(vx, vy, vz);
+      if (
+        !chunk?.isReady ||
+        (reloads &&
+          reloads.size &&
+          reloads.get(chunk.name)?.data.voxels?.byteLength)
+      ) {
         const chunkName = ChunkUtils.getChunkName(
           ChunkUtils.mapVoxelToChunk([vx, vy, vz], this.options.chunkSize),
         );
@@ -6462,24 +6481,24 @@ export class World<T = any> extends Scene implements NetIntercept {
       const isWaterlogged = BlockUtils.extractWaterlogged(voxel);
       const waterlogLevel = BlockUtils.extractWaterlogLevel(voxel);
 
-      const currentType = this.getVoxelAt(vx, vy, vz);
-      const currentRotation = this.getVoxelRotationAt(vx, vy, vz);
-      const currentStage = this.getVoxelStageAt(vx, vy, vz);
-      const isCurrentWaterlogged = this.getVoxelWaterloggedAt(vx, vy, vz);
-      const currentWaterlogLevel = this.getVoxelWaterlogLevelAt(vx, vy, vz);
-
-      const needsUpdate =
-        currentType !== type ||
-        currentRotation.value !== rotation.value ||
-        currentRotation.yRotation !== rotation.yRotation ||
-        currentStage !== stage ||
-        isCurrentWaterlogged !== isWaterlogged ||
-        currentWaterlogLevel !== waterlogLevel ||
-        (stateBits !== undefined &&
-          stateBits !== ((this.getRawVoxelAt(vx, vy, vz) >>> 16) & 0xff));
+      // An earlier queued write can change this word before our turn,
+      // even when the later update restores the current value.
+      let needsUpdate = ordered && (backlog || blockUpdates.length > 0);
+      if (!needsUpdate) {
+        const currentRotation = this.getVoxelRotationAt(vx, vy, vz);
+        needsUpdate =
+          this.getVoxelAt(vx, vy, vz) !== type ||
+          currentRotation.value !== rotation.value ||
+          currentRotation.yRotation !== rotation.yRotation ||
+          this.getVoxelStageAt(vx, vy, vz) !== stage ||
+          this.getVoxelWaterloggedAt(vx, vy, vz) !== isWaterlogged ||
+          this.getVoxelWaterlogLevelAt(vx, vy, vz) !== waterlogLevel ||
+          (stateBits !== undefined &&
+            stateBits !== ((this.getRawVoxelAt(vx, vy, vz) >>> 16) & 0xff));
+      }
 
       if (needsUpdate) {
-        blockUpdates.push({
+        const entry: PendingBlockUpdate = {
           source: "server",
           update: {
             vx,
@@ -6493,7 +6512,17 @@ export class World<T = any> extends Scene implements NetIntercept {
             isWaterlogged,
             waterlogLevel,
           },
-        });
+        };
+        if (ordered) {
+          const data = chunk.voxels.data;
+          let snapshot = this.voxelSnapshots.get(data);
+          if (!snapshot) {
+            snapshot = {};
+            this.voxelSnapshots.set(data, snapshot);
+          }
+          entry.snapshot = snapshot;
+        }
+        blockUpdates.push(entry);
       }
     }
 
@@ -6530,7 +6559,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     this.applyServerUpdatesImmediately(blockUpdates);
   }
 
-  private applyServerUpdatesImmediately(blockUpdates: BlockUpdateWithSource[]) {
+  private applyServerUpdatesImmediately(blockUpdates: PendingBlockUpdate[]) {
     this.isTrackingChunks = true;
 
     const applied = this.processLightUpdates(blockUpdates);
@@ -7681,6 +7710,26 @@ export class World<T = any> extends Scene implements NetIntercept {
   };
 
   /**
+   * The bulk lane delivers snapshots and edits in order. The latest
+   * snapshot wins over earlier held edits, but a mesh refresh has no
+   * such authority. Protobuf represents absent bytes as empty arrays.
+   */
+  private orderedLoad(data: ChunkProtocol): ChunkProtocol {
+    const name = ChunkUtils.getChunkName([data.x, data.z]);
+    if (data.voxels?.byteLength) this.heldServerUpdates.supersede(name);
+    if (data.voxels?.byteLength && data.lights?.byteLength) return data;
+    const older =
+      this.chunkPipeline.getReloads().get(name) ??
+      this.chunkPipeline.getProcessingData(name);
+    if (!older) return data;
+    return {
+      ...data,
+      voxels: data.voxels?.byteLength ? data.voxels : older.data.voxels,
+      lights: data.lights?.byteLength ? data.lights : older.data.lights,
+    };
+  }
+
+  /**
    * The message interceptor.
    *
    * @hidden
@@ -7782,7 +7831,7 @@ export class World<T = any> extends Scene implements NetIntercept {
           this.chunkPipeline.markProcessing(
             [x, z],
             "load",
-            chunk,
+            this.options.orderedChunkReloads ? this.orderedLoad(chunk) : chunk,
             message.perfArrivedAt,
           );
         });
@@ -8602,7 +8651,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     const toProcessArray: Array<{
       name: string;
       source: "update" | "load";
-      data: import("@voxelize/protocol").ChunkProtocol & { voxelScan?: VoxelScan };
+      data: ChunkProtocol & { voxelScan?: VoxelScan };
     }> = [];
     for (const name of processingSet) {
       const procData = this.chunkPipeline.getProcessingData(name);
@@ -11229,7 +11278,7 @@ export class World<T = any> extends Scene implements NetIntercept {
    * stopped at: everything before it is applied and analysed for light.
    */
   private processLightUpdates = (
-    updates: BlockUpdateWithSource[],
+    updates: PendingBlockUpdate[],
     from = 0,
     limit = Infinity,
   ): number => {
@@ -11287,6 +11336,15 @@ export class World<T = any> extends Scene implements NetIntercept {
         // One read of the voxel's word answers everything about what it held;
         // one write below puts the whole new word in.
         const chunk = this.getChunkByPosition(vx, vy, vz);
+        const snapshot = updates[consumed].snapshot;
+        // A replacement already includes the older server write. Local
+        // predictions have no snapshot and still drain and emit as usual.
+        if (
+          snapshot &&
+          (!chunk || this.voxelSnapshots.get(chunk.voxels.data) !== snapshot)
+        ) {
+          continue;
+        }
         const oldRaw = chunk ? chunk.getRawValue(vx, vy, vz) : 0;
         const currentId = BlockUtils.extractID(oldRaw);
         const currentBlock = this.getBlockById(currentId);
@@ -11308,6 +11366,7 @@ export class World<T = any> extends Scene implements NetIntercept {
         const newValue = newBlock.rotationBitsAreState
           ? withStateBits(packed, stateBits ?? 0)
           : packed;
+        if (snapshot && oldRaw === newValue) continue;
         if (chunk && oldRaw !== newValue) {
           this.recordVoxelHistory(vx, vy, vz, oldRaw);
           this.triggerBlockUpdateListeners(

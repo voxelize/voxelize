@@ -611,6 +611,18 @@ export type WorldClientOptions = {
   indexedBlockScans?: boolean;
 
   /**
+   * Keep server block edits in delivery order across replacement loads.
+   * For an ordered connection where a complete voxel snapshot includes all
+   * earlier writes. New edits wait for the replacement data before being
+   * compared with it. Mesh refreshes alone do not supersede edits. Off by
+   * default. Local predicted edits keep the normal queue.
+   *
+   * @example
+   * const world = new World({ orderedChunkReloads: true });
+   */
+  orderedChunkReloads?: boolean;
+
+  /**
    * Pack new GPU sections side by side so adjacent writes can be sent
    * together. Saves upload calls during streaming. A section that grows
    * on its first edit may have to move, then retains normal headroom.

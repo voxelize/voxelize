@@ -162,6 +162,12 @@ chunk and light work on the same route. The default is off. Dense columns,
 synchronous packets and partial data can still scan locally. Player edits
 and changing light profiles keep working.
 
+If full snapshots and edits arrive in order, use
+`new World({ orderedChunkReloads: true })` to keep edits that arrive while
+a replacement column waits for its frame. Each voxel snapshot must already
+include earlier server writes. Mesh-only packets do not replace those
+writes. This is independent of the worker index and defaults to off.
+
 For a world with far terrain, `streamCorridor: { minSpeed: 18, halfWidth: 3 }`
 on `new World` concentrates new requests along the actual motion above
 18 horizontal blocks per second. Workers prioritize first meshes at eye

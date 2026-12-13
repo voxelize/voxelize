@@ -245,6 +245,125 @@ describe("a joining world's spawn window", () => {
   });
 });
 
+describe("ordered chunk reloads", () => {
+  function receiver() {
+    const world = joiningWorld();
+    world.options.orderedChunkReloads = true;
+    world["hasSpawnWindow"] = true;
+    world["processDirtyChunks"] = vi.fn();
+    for (const id of [1, 2, 3]) {
+      world.registry.blocksById.set(id, {
+        id,
+        name: String(id),
+        isOpaque: true,
+        isTransparent: Array(6).fill(false),
+        isLight: false,
+        lightAttenuation: 0,
+        aabbs: [],
+      } as unknown as Block);
+    }
+    const drain = () => world["processChunks"]([0, 0]);
+    const reload = (id: number) => {
+      const message = load([0, 0]);
+      message.chunks![0].voxels.fill(id);
+      world.onMessage(message);
+    };
+    const meshOnly = () => {
+      const message = load([0, 0]);
+      // Missing bytes decode as empty typed arrays.
+      message.chunks![0].voxels = new Uint32Array(0);
+      message.chunks![0].lights = new Uint32Array(0);
+      world.onMessage(message);
+    };
+    const edit = (...ids: number[]) => {
+      world.onMessage({
+        type: "UPDATE",
+        updates: ids.map((voxel, vx) => ({
+          vx,
+          vy: 0,
+          vz: 0,
+          voxel,
+          light: 0,
+        })),
+      } as MessageProtocol);
+    };
+    const read = () => [world.getVoxelAt(0, 0, 0), world.getVoxelAt(1, 0, 0)];
+    return { world, drain, reload, meshOnly, edit, read };
+  }
+
+  function sliceWrites(world: World) {
+    world.options.maxImmediateServerUpdates = 1;
+    world.options.maxUpdatesPerUpdate = 1;
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) =>
+      frames.push(callback),
+    );
+    return frames;
+  }
+
+  it("replays writes after a replacement, including a return to the old value", () => {
+    const { world, drain, reload, edit, read } = receiver();
+    reload(1);
+    drain();
+    const original = world.getChunkByCoords(0, 0);
+    reload(2);
+    edit(1, 3);
+    expect(read()).toEqual([1, 1]);
+    drain();
+    expect(world.getChunkByCoords(0, 0)).toBe(original);
+    expect(read()).toEqual([1, 3]);
+    expect(world["heldServerUpdates"].chunkCount).toBe(0);
+  });
+
+  it("supersedes earlier held edits only on a newer voxel snapshot", () => {
+    const { drain, reload, meshOnly, edit, read } = receiver();
+    reload(1);
+    edit(3, 3);
+    reload(2);
+    edit(1);
+    meshOnly();
+    drain();
+    expect(read()).toEqual([1, 2]);
+    // A mesh-only refresh of live data should never delay an edit.
+    meshOnly();
+    edit(3);
+    expect(read()).toEqual([3, 2]);
+    drain();
+    expect(read()).toEqual([3, 2]);
+  });
+
+  it("does not let a frame-sliced server write overtake a later snapshot", () => {
+    const { world, drain, reload, edit, read } = receiver();
+    reload(1);
+    drain();
+    const frames = sliceWrites(world);
+    edit(2, 2);
+    expect(read()).toEqual([2, 1]);
+    reload(3);
+    edit(1);
+    drain();
+    expect(read()).toEqual([3, 3]);
+    // First the old slice, then the held write against the new data.
+    frames.shift()!(1);
+    expect(read()).toEqual([3, 3]);
+    frames.shift()!(2);
+    expect(read()).toEqual([1, 3]);
+  });
+
+  it("keeps a reversal queued behind the write it undoes", () => {
+    const { world, drain, reload, edit, read } = receiver();
+    reload(1);
+    drain();
+    const frames = sliceWrites(world);
+    edit(2, 2);
+    edit(2, 1);
+    expect(read()).toEqual([2, 1]);
+    for (let n = 0; n < 4 && frames.length; n++) frames.shift()!(n);
+    expect(read()).toEqual([2, 1]);
+    expect(world["queuedBlockUpdates"]).toBe(0);
+  });
+});
+
 describe("travel work charged between frames", () => {
   function flight(betweenFrames = true) {
     const world = joiningWorld(betweenFrames);
