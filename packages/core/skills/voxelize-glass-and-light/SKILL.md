@@ -4,6 +4,7 @@ description: The lighting engine upgrade - make a Voxelize game's glass, sunligh
 library: "@voxelize/core"
 library_version: "3.0.0"
 sources:
+  - packages/core/src/core/world/clouds.ts
   - packages/core/src/core/world/render-effects.ts
   - packages/core/src/core/world/shading/glass.ts
   - packages/core/src/core/world/shading/shadows.ts
@@ -73,6 +74,10 @@ if (lensFlare) world.getCelestialLight(lensFlare.light);
 | `ultra` | as `high` | as `high` |
 
 `world.setRenderEffects(...)` switches the world's half at run time. No chunk program is rebuilt, but what then draws in a new way builds once (the glass buckets' blended layer, the caster forks on the first translucent-shadow cast), so apply it at a pause such as a settings screen. The frame's buffers are made with the composer: a new frame quality applies on the next join.
+
+## Flying through meshed clouds
+
+Set `flyThroughClouds` to true in `examples/client/src/main.ts` to try `cloudsOptions: { billows: true, height: 12, dimensions: [6, 3, 6], billowFadeIn: [6, 42] }` at world creation. Fly into the bank and look across a distant ridge. The nearest faces disappear within six blocks of the camera, with normal opacity from 42 blocks out. Widen that range if faces fill the view. The default is `[0, 8]`. Both distances must be finite, with `0 <= start < end`. This changes the meshed billow shader only. The volumetric deck uses its own lighting and fade.
 
 ## Glass (experimental)
 

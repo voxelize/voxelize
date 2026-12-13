@@ -1,5 +1,7 @@
 import {
   BoxGeometry,
+  ConstNode,
+  MathNode,
   Mesh,
   MeshBasicNodeMaterial,
   PerspectiveCamera,
@@ -24,18 +26,27 @@ vi.mock("../../libs/worker-pool", () => ({
   },
 }));
 
+const previousDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
+
 beforeAll(() => {
   const context = new Proxy(
     {},
     { get: (_target, key) => (key === "canvas" ? undefined : () => ({})) },
   );
-  vi.stubGlobal("document", {
-    createElement: () => ({ width: 0, height: 0, getContext: () => context }),
+  Object.defineProperty(globalThis, "document", {
+    configurable: true,
+    value: {
+      createElement: () => ({ width: 0, height: 0, getContext: () => context }),
+    },
   });
 });
 
 afterAll(() => {
-  vi.unstubAllGlobals();
+  if (previousDocument) {
+    Object.defineProperty(globalThis, "document", previousDocument);
+  } else {
+    Reflect.deleteProperty(globalThis, "document");
+  }
 });
 
 const SUN = new Vector3(-0.6, 0.7, 0.3).normalize();
@@ -75,6 +86,48 @@ function visibleDuringDepthPasses(
 }
 
 describe("the cloud deck in the main view", () => {
+  it("lets a flier widen the near fade without changing the default bank", () => {
+    // Read the actual shader edges so this also catches an option that
+    // gets stored on the deck but never reaches the material.
+    function fades(deck: Clouds) {
+      const edges: unknown[][] = [];
+      deck.material.outputNode?.traverse((node) => {
+        if (
+          node instanceof MathNode &&
+          node.method === "smoothstep" &&
+          node.aNode instanceof ConstNode &&
+          node.bNode instanceof ConstNode
+        ) {
+          edges.push([node.aNode.value, node.bNode.value]);
+        }
+      });
+      return edges;
+    }
+    const wide = new Clouds({ billows: true, billowFadeIn: [6, 42] });
+    const standard = new Clouds({ billows: true });
+    expect(fades(wide)).toContainEqual([6, 42]);
+    expect(fades(standard)).toContainEqual([0, 8]);
+    expect(wide.material.depthWrite).toBe(false);
+    expect(wide.options.alpha).toBe(standard.options.alpha);
+    wide.dispose();
+    standard.dispose();
+  });
+
+  it("rejects ambiguous and nonfinite fade distances", () => {
+    const invalid: [number, number][] = [
+      [-1, 8],
+      [6, 6],
+      [9, 2],
+      [NaN, 8],
+      [0, Infinity],
+    ];
+    for (const billowFadeIn of invalid) {
+      expect(() => new Clouds({ billows: true, billowFadeIn })).toThrow(
+        /billowFadeIn.*0 <= start < end/,
+      );
+    }
+  });
+
   it("lets blended surfaces show through billows without changing the default deck", () => {
     const classic = new Clouds();
     const banks = new Clouds({ billows: true });

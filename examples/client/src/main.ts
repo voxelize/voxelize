@@ -64,8 +64,20 @@ const isFoliageOn =
 const isFixtureShadowsOn =
   new URLSearchParams(window.location.search).get("fixtureshadows") === "1";
 
+// Set true to fly through meshed billows at y=256. Nearby faces clear
+// the view while banks beyond 42 blocks keep their full silhouette.
+const flyThroughClouds = false;
+
 const world = new VOXELIZE.World({
   textureUnitDimension: 8,
+  cloudsOptions: flyThroughClouds
+    ? {
+        billows: true,
+        height: 12,
+        dimensions: [6, 3, 6],
+        billowFadeIn: [6, 42],
+      }
+    : {},
   // For floating worlds, keep only islands and their trees. Use
   // farTerrainSkyCanopy instead to keep ground and sea beneath the islands.
   // Worlds without a tile sampler draw no far terrain.

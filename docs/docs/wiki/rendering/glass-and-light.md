@@ -70,6 +70,25 @@ if (lensFlare) world.getCelestialLight(lensFlare.light);
 
 `world.setRenderEffects({ glass, translucentShadows })` switches the world's half at run time. No chunk program is rebuilt (each effect is a uniform the chunk shading branches on); what a switch builds, once, is what then draws in a new way: the glass blocks' blended pane layer when `glass` turns on, the see-through materials' caster forks when `translucentShadows` first does. Apply it at a pause, such as a settings screen. The frame's buffers are made for the quality the composer was created with, so a host applies a new frame quality on its next join.
 
+## Flying through meshed clouds
+
+Enable `billows` for rolling banks with translucent edges. Give a flier a clear view by setting the distances, in world blocks, over which the nearest faces fade into view.
+
+```ts
+import { World } from "@voxelize/core";
+
+const world = new World({
+  cloudsOptions: {
+    billows: true,
+    height: 12,
+    dimensions: [6, 3, 6],
+    billowFadeIn: [6, 42],
+  },
+});
+```
+
+In this example a face six blocks away or closer is invisible. Its opacity rises smoothly to the usual value at 42 blocks. More distant faces keep their voxel outlines. Both distances must be finite with `0 <= start < end`. The default range is `[0, 8]`. The setting changes two constants in the meshed billow material at construction. It leaves the worker mesh, the far fade and the separate volumetric renderer unchanged.
+
 ## Glass Panes (experimental)
 
 Glass panes are in no preset: a host opts in with `renderEffects: { glass: true }` (or `world.setRenderEffects({ glass: true })`). They are experimental work, compiled and tested but off unless asked for.

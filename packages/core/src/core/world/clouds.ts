@@ -60,6 +60,17 @@ export type CloudsOptions = {
   billows?: boolean;
 
   /**
+   * Fade meshed billows in with distance from the camera, in world blocks.
+   * Faces are invisible through the first distance and reach their usual
+   * opacity at the second. Defaults to `[0, 8]`. A wider range keeps a
+   * flier's view clear while crossing a bank. Only applies with `billows`.
+   *
+   * @example
+   * new World({ cloudsOptions: { billows: true, billowFadeIn: [6, 42] } });
+   */
+  billowFadeIn?: readonly [start: number, end: number];
+
+  /**
    * The scale of the noise used to generate the clouds. Defaults to `0.08`.
    */
   noiseScale: number;
@@ -195,6 +206,8 @@ export type CloudsOptions = {
   endFadeFarRatio: number;
 };
 
+const defaultBillowFadeIn = [0, 8] as const;
+
 const defaultOptions: CloudsOptions = {
   alpha: 0.8,
   color: "#fff",
@@ -290,10 +303,7 @@ export class Clouds extends Group {
   /**
    * The worker pool used to generate the clouds.
    */
-  private pool = new WorkerPool(CloudWorker, {
-    maxWorker: 2,
-    name: "cloud-worker",
-  });
+  private pool: WorkerPool;
 
   /**
    * A inner THREE.JS clock used to determine the time delta between frames.
@@ -320,7 +330,26 @@ export class Clouds extends Group {
   constructor(options: Partial<CloudsOptions> = {}) {
     super();
 
-    this.options = { ...defaultOptions, ...options };
+    // Check the two shader edges before starting workers. Coincident or
+    // reversed edges make smoothstep undefined.
+    const { billowFadeIn = defaultBillowFadeIn } = options;
+    if (
+      !Array.isArray(billowFadeIn) ||
+      billowFadeIn.length !== 2 ||
+      !Number.isFinite(billowFadeIn[0]) ||
+      !Number.isFinite(billowFadeIn[1]) ||
+      billowFadeIn[0] < 0 ||
+      billowFadeIn[1] <= billowFadeIn[0]
+    ) {
+      throw new RangeError(
+        `Invalid billowFadeIn [${billowFadeIn}]. Use two finite distances in blocks with 0 <= start < end, e.g. [0, 8].`,
+      );
+    }
+    this.options = { ...defaultOptions, ...options, billowFadeIn };
+    this.pool = new WorkerPool(CloudWorker, {
+      maxWorker: 2,
+      name: "cloud-worker",
+    });
 
     const { seed, color, alpha } = this.options;
 
@@ -814,7 +843,8 @@ function createCloudMaterial(
     const shadow = mix(shared.atmosphere.skyFogTopColor, u.cloudColor, 0.44);
     lit = mix(shadow, u.cloudColor, high).mul(shade);
     const mass = varying(attribute("cloudMass", "float"));
-    const near = smoothstep(0, 8, length(positionWorld.sub(cameraPosition)));
+    const [start, end] = options.billowFadeIn ?? defaultBillowFadeIn;
+    const near = smoothstep(start, end, length(positionWorld.sub(cameraPosition)));
     alpha = u.cloudAlpha.mul(mass).mul(near);
   }
   const flatDistance = length(positionWorld.xz.sub(cameraPosition.xz)).div(
