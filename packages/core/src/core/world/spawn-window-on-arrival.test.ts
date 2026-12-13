@@ -322,6 +322,26 @@ describe("travel work charged between frames", () => {
     expect(world["pendingFreshMeshResults"]).toHaveLength(1);
   });
 
+  it("retargets all levels on an exact seam crossing, then restores the normal wait", () => {
+    const w = flight();
+    w.options.streamCorridor!.fullHeightRadius = 0.5;
+    w["isTicking"] = true;
+    w["meshCandidates"].push("0,0:0");
+    w.prefetchPosition(new Vector3(-2.25, 1, 4.25));
+    const view = w["meshView"];
+    expect(view.footprint).toEqual({ x: 1, z: -1 });
+    expect(w["meshCandidates"]).toEqual([]);
+    view.arrival = false;
+    w["setMeshFocus"](new Vector3(3, 1, 7));
+    expect(view.footprint).toBeUndefined();
+    view.travel = { x: 0, z: 1 };
+    w["setMeshFocus"](new Vector3(3, 1, 7));
+    expect(view.footprint).toEqual({ x: 0, z: 0 });
+    view.allowOpenLead = false;
+    w["setMeshFocus"](new Vector3(3, 1, 7));
+    expect(view.footprint).toBeUndefined();
+  });
+
   it("keeps a complete column local while a border rebuild waits", () => {
     const world = flight();
     world.onMessage(load([1, 0]));

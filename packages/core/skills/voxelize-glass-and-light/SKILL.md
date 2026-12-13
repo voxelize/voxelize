@@ -130,6 +130,11 @@ to spend remaining streaming time after long frames on decoded arrivals
 and first meshes along the path. The latter can draw before their
 neighbours arrive, then rebuild on arrival. It defaults to false.
 Completed first meshes in the immediate 3×3 also use that allowance.
+For a whole-column handoff add `fullHeightRadius: 2` to cover a
+four-block-wide body. With `betweenFrames` this lets first meshes at
+every height under that body start while neighbours are pending. The
+radius defaults to zero and is capped at half a chunk. Check for extra
+border work and cross a seam at an angle to test all four columns.
 Check that all levels arrive before the far layer steps aside and that
 border rebuilds of complete columns keep the local geometry visible.
 For a camera placed between ticks call `world.prefetchPosition(position)`

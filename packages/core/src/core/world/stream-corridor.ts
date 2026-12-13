@@ -12,6 +12,15 @@ export type StreamCorridorOptions = {
    */
   betweenFrames?: boolean;
   /**
+   * Half-width in blocks of the square under a fast camera that needs
+   * every height ready for the near/far handoff. On long frames with
+   * betweenFrames and client meshing, admit first meshes in that square
+   * before waiting for neighbouring packets. Edits and rebuilds keep
+   * their usual lanes. Capped at half a chunk (at most four columns).
+   * Defaults to zero, preserving the eye and floor lead alone.
+   */
+  fullHeightRadius?: number;
+  /**
    * Have RigidControls hint exact camera moves to World.prefetchPosition.
    * With betweenFrames and client-side meshing, a slow frame can then
    * start the destination's immediate columns before the next draw.
@@ -48,6 +57,7 @@ export class StreamCorridor {
   private lastInterval = 0;
   private longStride = false;
   private readonly heading = { x: 0, z: 0 };
+  private readonly edge = { x: 0, z: 0 };
   private moving = false;
 
   constructor(private readonly options: StreamCorridorOptions) {
@@ -76,6 +86,26 @@ export class StreamCorridor {
         "streamCorridor.edgeWaitMs must be nonnegative and finite.",
       );
     }
+    const radius = options.fullHeightRadius ?? 0;
+    if (!Number.isFinite(radius) || radius < 0) {
+      throw new RangeError(
+        "streamCorridor.fullHeightRadius must be nonnegative and finite.",
+      );
+    }
+  }
+
+  /**
+   * Relative offsets of the other column touched on each axis, or zero
+   * when wholly inside. Reuse this result until the next position hint.
+   */
+  footprint(x: number, z: number, size: number) {
+    const radius = Math.min(size / 2, this.options.fullHeightRadius ?? 0);
+    if (!radius) return undefined;
+    const localX = x - size * Math.floor(x / size);
+    const localZ = z - size * Math.floor(z / size);
+    this.edge.x = localX < radius ? -1 : localX + radius >= size ? 1 : 0;
+    this.edge.z = localZ < radius ? -1 : localZ + radius >= size ? 1 : 0;
+    return this.edge;
   }
 
   sample(x: number, z: number, nowMs: number, chunkSize: number) {

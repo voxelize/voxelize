@@ -153,6 +153,7 @@ const world = new VOXELIZE.World({
     minSpeed: 18,
     halfWidth: 3,
     betweenFrames: true,
+    fullHeightRadius: 2,
     prefetchExactMoves: true,
     maxContinuousSpeed: 48,
     edgeWaitMs: 750,
@@ -188,6 +189,16 @@ unloading the column discards the result.
 At normal frame rates, when stationary, or
 with the default `false`, draws pace both operations as usual. The
 network worker still decodes packets in order. Edits keep their priority.
+
+With `betweenFrames`, use `fullHeightRadius` when handing off from a
+distant model requires the whole column. This is the half-width of a
+square in blocks around the moving camera. At a seam the square can
+touch two columns or four at a corner. The first eye and floor meshes
+there have highest streaming priority. Workers can then start the other
+heights in those columns even if neighbouring data is pending. This can
+cost extra border rebuilds. The option uses the same time and worker
+limits. The radius must be finite and nonnegative. It is capped at half
+a chunk. Zero (the default) leaves the normal eye and floor strip alone.
 
 When a camera moves between ticks, hint its new position as soon as it
 is known. With the options above, `RigidControls.teleportToExact` does

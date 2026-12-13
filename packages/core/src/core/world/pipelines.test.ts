@@ -758,6 +758,45 @@ describe("MeshPipeline voxel-change remesh", () => {
     ).toHaveLength(12);
   });
 
+  it("finishes just the touched stacks when the next row of data is late", () => {
+    const p = new MeshPipeline();
+    const center: Coords2 = [0, 2];
+    // Four columns under a viewer just over both seams. Every height
+    // except the eye and floor would normally wait for neighbours.
+    for (let x = -1; x <= 1; x++)
+      for (let z = 1; z <= 5; z++)
+        for (let level = 0; level < 7; level++) p.onVoxelChange(x, z, level);
+    p.markFreshFromServer(-1, 2, 4);
+    p.onVoxelChange(-1, 2, 4);
+    p.onVoxelChange(9, 9, 1, true);
+    const moving = {
+      x: 0,
+      z: 1,
+      level: 2,
+      travel: { x: 0, z: 1 },
+      thirdColumn: true,
+      allowOpenLead: true,
+      footprint: { x: -1, z: -1 },
+    };
+    for (const view of [
+      moving,
+      { ...moving, travel: undefined, arrival: true },
+    ]) {
+      const keys = p.nearestDirtyKeys(center, 64, () => false, 10, view);
+      expect(keys.shift()).toBe("9,9:1");
+      const touched = keys.splice(0, 27);
+      expect(touched.slice(0, 8).every((k) => /:[12]$/.test(k))).toBe(true);
+      for (const x of [-1, 0])
+        for (const z of [1, 2])
+          for (let h = 0; h < 7; h++)
+            expect(touched.includes(MeshPipeline.makeKey(x, z, h))).toBe(
+              x !== -1 || z !== 2 || h !== 4,
+            );
+      expect(keys.length).toBeGreaterThan(0);
+      expect(keys.every((k) => /:[12]$/.test(k))).toBe(true);
+    }
+  });
+
   it("extends the first two levels on a long stride without opening other edges", () => {
     const pipeline = new MeshPipeline();
     for (const x of [-3, 2, 3, 4]) {

@@ -527,13 +527,24 @@ export type MeshView = {
   /** Fast horizontal motion can be independent of the view direction. */
   travel?: { x: number; z: number };
   level?: number;
-  /** Allow only the first eye/floor strip to outrun the neighbour wait. */
+  /** Permit first meshes under the path to outrun the neighbour wait. */
   allowOpenLead?: boolean;
+  /** Optional full-height footprint, offsets on the far side of each seam. */
+  footprint?: { x: number; z: number };
   /** Cover another stride on frames spanning an entire column. */
   thirdColumn?: boolean;
   /** A newly known destination with no reliable incoming heading. */
   arrival?: boolean;
 };
+
+function inFootprint(dx: number, dz: number, view: MeshView) {
+  const edge = view.footprint;
+  return (
+    edge !== undefined &&
+    (dx === 0 || dx === edge.x) &&
+    (dz === 0 || dz === edge.z)
+  );
+}
 
 /**
  * A column might have many vertical sections waiting for their first
@@ -549,6 +560,13 @@ function firstMeshDistanceSq(
   view: MeshView,
 ) {
   const distanceSq = dx * dx + dz * dz;
+  // The normal strip starts at -11. Keep the eye and floor immediately
+  // under the viewer first, then finish those same columns before moving
+  // down the path. A footprint reaches at most one diagonal (d² = 2).
+  if (inFootprint(dx, dz, view)) {
+    const eye = state.level === view.level || state.level + 1 === view.level;
+    return distanceSq - (eye ? 17 : 14);
+  }
   if (inMeshLead(state.level, dx, dz, view)) {
     return distanceSq - (view.thirdColumn ? 11 : 6);
   }
@@ -1008,7 +1026,7 @@ export class MeshPipeline {
           !(
             isFresh &&
             view?.allowOpenLead &&
-            inMeshLead(state.level, dx, dz, view)
+            (inFootprint(dx, dz, view) || inMeshLead(state.level, dx, dz, view))
           )
         )
           continue;

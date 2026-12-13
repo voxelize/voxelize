@@ -4,6 +4,20 @@ import { StreamCorridor } from "./stream-corridor";
 const corridor = () => new StreamCorridor({ minSpeed: 20, halfWidth: 2.5 });
 
 describe("stream corridor", () => {
+  it("bounds full-height work to the seams under the camera", () => {
+    const options = { minSpeed: 18, halfWidth: 2, fullHeightRadius: 2 };
+    const c = new StreamCorridor(options);
+    expect(corridor().footprint(0.5, 0.5, 16)).toBeUndefined();
+    expect(c.footprint(0.5, 0.5, 16)).toEqual({ x: -1, z: -1 });
+    expect(c.footprint(-0.5, -31, 16)).toEqual({ x: 1, z: -1 });
+    expect(c.footprint(14, 8, 16)).toEqual({ x: 1, z: 0 });
+    expect(c.footprint(-14, 45, 16)).toEqual({ x: 0, z: 0 });
+    expect(c.footprint(3.5, 2.5, 2)).toEqual({ x: 1, z: -1 });
+    for (const fullHeightRadius of [-1, Infinity, NaN])
+      expect(
+        () => new StreamCorridor({ ...options, fullHeightRadius }),
+      ).toThrow(/fullHeightRadius/);
+  });
   it("keeps the initial disc, then limits a new frontier without shortening it", () => {
     const c = corridor();
     c.sample(-4, 1, 40, 16);

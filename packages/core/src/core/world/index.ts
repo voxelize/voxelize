@@ -7247,7 +7247,7 @@ export class World<T = any> extends Scene implements NetIntercept {
 
     const startRequestChunks = performance.now();
     if (this.streamCorridor) {
-      const { chunkSize, maxHeight, subChunks } = this.options;
+      const { chunkSize } = this.options;
       this.streamCorridor.sample(
         position.x,
         position.z,
@@ -7280,13 +7280,7 @@ export class World<T = any> extends Scene implements NetIntercept {
         this.meshView.allowOpenLead &&
         !this.meshView.travel &&
         (previousCenter[0] !== center[0] || previousCenter[1] !== center[1]);
-      this.meshView.level = Math.max(
-        0,
-        Math.min(
-          subChunks - 1,
-          Math.floor(position.y / Math.floor(maxHeight / subChunks)),
-        ),
-      );
+      this.setMeshFocus(position);
     }
     this.requestChunks(center, direction);
     const requestChunksDuration = performance.now() - startRequestChunks;
@@ -8147,6 +8141,26 @@ export class World<T = any> extends Scene implements NetIntercept {
     }
   }
 
+  /** A preview and a real arrival must rank the same levels underfoot. */
+  private setMeshFocus(position: Vector3) {
+    const { chunkSize, subChunks, maxHeight } = this.options;
+    const view = this.meshView;
+    view.level = Math.max(
+      0,
+      Math.min(
+        subChunks - 1,
+        Math.floor(position.y / Math.floor(maxHeight / subChunks)),
+      ),
+    );
+    view.footprint =
+      view.allowOpenLead && (view.travel || view.arrival)
+        ? this.streamCorridor?.footprint(position.x, position.z, chunkSize)
+        : undefined;
+    // A pick from the last window may be waiting for a worker when the
+    // position changes. Re-rank without resetting the dispatch budget.
+    if (view.footprint) this.meshCandidates.length = 0;
+  }
+
   /**
    * Hint the next camera position between draws. Only active after a
    * long frame in a client-meshed world with streamCorridor.betweenFrames.
@@ -8169,8 +8183,7 @@ export class World<T = any> extends Scene implements NetIntercept {
       !this.streamPacer.canGoPastCap()
     )
       return;
-    const { chunkSize, subChunks, maxHeight, maxChunkRequestsPerUpdate } =
-      this.options;
+    const { chunkSize, maxChunkRequestsPerUpdate } = this.options;
     const x = Math.floor(position.x / chunkSize);
     const z = Math.floor(position.z / chunkSize);
     if (
@@ -8187,13 +8200,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     this.meshView.travel = undefined;
     this.meshView.thirdColumn = false;
     this.meshView.allowOpenLead = true;
-    this.meshView.level = Math.max(
-      0,
-      Math.min(
-        subChunks - 1,
-        Math.floor(position.y / Math.floor(maxHeight / subChunks)),
-      ),
-    );
+    this.setMeshFocus(position);
     this.meshCandidates.length = 0;
     const batch: Coords2[] = [];
     for (const [dx, dz] of DESTINATION_OFFSETS) {
