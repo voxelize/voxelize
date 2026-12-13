@@ -87,6 +87,26 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe("World culling camera", () => {
+  it("leaves the camera children to the scene walk only by opt-in", () => {
+    for (const option of [undefined, false]) {
+      const world = new World({
+        updateCameraChildrenOnCull: option,
+        isCullingChunksByFrustum: true,
+        isCullingChunksByOcclusion: false,
+      });
+      const camera = new PerspectiveCamera();
+      const child = new PerspectiveCamera();
+      const walk = vi.spyOn(child, "updateMatrixWorld");
+      camera.add(child);
+      camera.position.x = 25;
+      world["updateChunkVisibility"](camera);
+      expect(camera.matrixWorldInverse.elements[12]).toBe(-25);
+      expect(walk).toHaveBeenCalledTimes(option === false ? 0 : 1);
+    }
+  });
+});
+
 describe("World distant tile timing", () => {
   it("preserves the default and forwards zero without coercing it", () => {
     expect(new World().farTerrain.options.fadeMs).toBe(450);

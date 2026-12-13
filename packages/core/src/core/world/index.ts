@@ -11262,6 +11262,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     this.csmRenderer = new CSMRenderer({
       cascades: 3,
       outerShadowRefresh: this.options.outerShadowRefresh,
+      updateCameraChildrenOnCull: this.options.updateCameraChildrenOnCull,
       shadowMapSize: 2048,
       farShadowMapSize: 2048,
       maxShadowDistance: 128,
@@ -13188,7 +13189,9 @@ export class World<T = any> extends Scene implements NetIntercept {
     // The renderer only refreshes these during its own pass, which has not run
     // yet this frame; culling against last frame's camera lags the view by a
     // frame and shows up as chunks blinking in at the edge of a fast turn.
-    camera.updateMatrixWorld();
+    const onlyCamera = this.options.updateCameraChildrenOnCull === false;
+    if (onlyCamera) camera.updateWorldMatrix(true, false);
+    else camera.updateMatrixWorld();
     this.chunkCullMatrix.multiplyMatrices(
       camera.projectionMatrix,
       camera.matrixWorldInverse,
@@ -13197,7 +13200,9 @@ export class World<T = any> extends Scene implements NetIntercept {
 
     let graph: SectionVisibilityGraph | null = null;
     if (isCullingChunksByOcclusion && this.sectionVisibility) {
-      camera.getWorldPosition(this.chunkCullCameraPosition);
+      if (onlyCamera)
+        this.chunkCullCameraPosition.setFromMatrixPosition(camera.matrixWorld);
+      else camera.getWorldPosition(this.chunkCullCameraPosition);
       const fogFar = isCullingChunksByFog
         ? this.chunkRenderer.uniforms.fogFar.value + fogCullSlack
         : Infinity;

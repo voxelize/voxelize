@@ -33,6 +33,8 @@ export interface CSMConfig {
   cascades: number;
   /** Coalesce redraws after the first cascade. Off by default. */
   outerShadowRefresh?: readonly ShadowRefresh[];
+  /** Update camera children during the view test. Defaults to true. */
+  updateCameraChildrenOnCull?: boolean;
   shadowMapSize: number;
   /**
    * Map size for cascades past the first. The far cascades cover tens of
@@ -567,7 +569,9 @@ export class CSMRenderer {
 
     this.lastCameraPosition.copy(effectivePosition);
 
-    mainCamera.updateMatrixWorld();
+    if (this.config.updateCameraChildrenOnCull === false)
+      mainCamera.updateWorldMatrix(true, false);
+    else mainCamera.updateMatrixWorld();
     this.tempMatrix
       .copy(mainCamera.projectionMatrix)
       .multiply(mainCamera.matrixWorldInverse);

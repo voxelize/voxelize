@@ -684,6 +684,16 @@ export type WorldClientOptions = {
   reuseSectionVisibility?: boolean;
 
   /**
+   * By default chunk and cascade culling update the camera and its
+   * children. Set false to update just the parent chain and camera for
+   * those tests. Audio listeners and held props then update with the
+   * scene draw. Leave enabled if a child must run before a cull.
+   * @example
+   * const world = new World({ updateCameraChildrenOnCull: false });
+   */
+  updateCameraChildrenOnCull?: boolean;
+
+  /**
    * Static opaque blocks with a block-wide `customizeMaterial` shader to
    * batch on the GPU. Each named material gets its own buffers and one
    * indirect draw per pass across all its sections. Choose frequently
