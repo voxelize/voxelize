@@ -371,7 +371,7 @@ type CullKernels = {
   cull: CullKernel;
   decide: CullKernel;
   pack: CullKernel;
-  finish: CullKernel;
+  finish?: CullKernel;
 };
 
 type CullView = {
@@ -519,7 +519,8 @@ function compileAhead(renderer: Renderer, culls: CullKernels[]): Promise<void> {
   const kernels: CullKernel[] = [];
   const held: CullKernels[] = [];
   for (const cull of culls) {
-    kernels.push(cull.cull, cull.decide, cull.pack, cull.finish);
+    kernels.push(cull.cull, cull.decide, cull.pack);
+    if (cull.finish) kernels.push(cull.finish);
     // One a frame already dispatched has its pipelines: it keeps culling.
     if (dispatched.has(cull)) continue;
     aheadOf.set(cull, "compiling");
@@ -654,7 +655,11 @@ export type GpuTerrainBucketOptions = {
    * new World({ streamCorridor: { minSpeed: 18, halfWidth: 3 } });
    */
   mergeUploadRanges?: boolean;
-  /** Pack fresh sections together, coalesce writes and retain unchanged indices on remesh. */
+  /**
+   * Pack fresh sections together, coalesce writes and retain unchanged
+   * indices on remesh. Views that reserve all appends can also clear
+   * their counters in the decision dispatch. Off by default.
+   */
   compact?: boolean;
 };
 
@@ -1161,7 +1166,7 @@ export class GpuTerrainBucket {
       culled.viewProjection.copy(viewProjection);
       return null;
     }
-    // If the transparent pass will omit the draw, omit its four compute
+    // If the transparent pass will omit the draw, omit its compute
     // kernels too. Only the explicit main-view prepass may defer work.
     // Leave the packed view and its version untouched. A real draw
     // (including a stand-in or a changed camera) can still request it.
@@ -1209,7 +1214,7 @@ export class GpuTerrainBucket {
     const { cull, decide, pack, finish } = view.kernels;
     cull.dispatchSize = this.nextId;
     dispatched.add(view.kernels);
-    return [cull, decide, pack, finish];
+    return finish ? [cull, decide, pack, finish] : [cull, decide, pack];
   }
 
   /**
@@ -1453,8 +1458,8 @@ export class GpuTerrainBucket {
   }
 
   /**
-   * The cull, in four dispatches; dispatches in one pass see each other's
-   * writes in order.
+   * The cull takes three or four dispatches. Dispatches in one pass see
+   * each other's writes in order.
    *
    * `cull`: one thread a section tests its bounds against the view (and
    * whether it is shown and live), records the answer, lists the section
@@ -1477,13 +1482,14 @@ export class GpuTerrainBucket {
    * that changed.
    *
    * `finish`: one thread keeps the drawn length within the list and empties
-   * the lists for the next cull.
+   * the lists for the next cull. A compact bucket that reserves all its
+   * appends can do this bookkeeping in `decide`.
    */
   private buildCull(
     view: CullView,
     sourceIndex = this.sourceIndex,
     packedIndex = view.packed,
-  ) {
+  ): CullKernels {
     const capacity = this.flags.count;
     const room = packedIndex.count;
     const records = storage(this.records, "vec4", capacity * 2).toReadOnly();
@@ -1508,7 +1514,18 @@ export class GpuTerrainBucket {
     const tight = this.options.tightBounds;
     const checkRoom =
       tight || (view === this.views.main && (this.options.cullPadding ?? 0) > 0);
+    // One section appears at most once. Its slice of the source buffer
+    // reserves all its indices, so a whole pack fits and the append sum is
+    // at most room. Limit the shortcut to sizes where listed + append
+    // cannot wrap a u32. checkRoom forces a whole pack before an overflow.
+    const finishInDecide =
+      this.options.compact && checkRoom && room <= 0x7fffffff;
     const word = (name: keyof typeof STATE) => state.element(STATE[name]);
+    const clearCounts = () => {
+      atomicStore(word("work"), uint(0));
+      atomicStore(word("shown"), uint(0));
+      if (checkRoom) atomicStore(word("append"), uint(0));
+    };
     const INCREMENTAL = 1;
     const WHOLE = 2;
 
@@ -1611,6 +1628,10 @@ export class GpuTerrainBucket {
             atomicStore(word("mode"), uint(0));
             packDispatch.element(0).assign(0);
           });
+        // This single invocation has consumed the counts. The following
+        // dispatch reads packDispatch, the mode and the list entries.
+        // No workgroup in pack reads or writes these three counters.
+        if (finishInDecide) clearCounts();
       })() as unknown as { computeKernel(workgroup: number[]): CullKernel }
     ).computeKernel([1]);
     decide.dispatchSize = 1;
@@ -1711,14 +1732,13 @@ export class GpuTerrainBucket {
     ).computeKernel([WORKGROUP]);
     pack.dispatchSize = view.packDispatch;
 
+    if (finishInDecide) return { cull, decide, pack };
     const finish = (
       Fn(() => {
         If(atomicLoad(length.element(0)).greaterThan(room), () => {
           atomicStore(length.element(0), uint(room));
         });
-        atomicStore(word("work"), uint(0));
-        atomicStore(word("shown"), uint(0));
-        if (checkRoom) atomicStore(word("append"), uint(0));
+        clearCounts();
       })() as unknown as { computeKernel(workgroup: number[]): CullKernel }
     ).computeKernel([1]);
     finish.dispatchSize = 1;

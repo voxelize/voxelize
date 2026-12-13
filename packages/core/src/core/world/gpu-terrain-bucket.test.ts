@@ -794,13 +794,14 @@ describe("GpuTerrainBucket", () => {
         const camera = new PerspectiveCamera();
         const matrix = new Matrix4();
         const cull = () => bucket.prepareCull(renderer, camera, matrix);
+        const dispatches = tightBounds ? 3 : 4;
         const put = (mesh: BufferGeometry) =>
           bucket.setSectionGeometry("b", mesh, 1234.1, 2.2, -3.3);
         bucket.setSectionGeometry("a", section(8), 0, 0, 0);
         put(section(8));
         bucket.setSectionReveal("b", 0.25);
         bucket.setSectionVisible("b", false);
-        expect(cull()).toHaveLength(4);
+        expect(cull()).toHaveLength(dispatches);
         const { vertexStart, indexStart, id } = state.slots.get("b")!;
         const stamp = () => state.flags.array[id * 4 + 3];
         const indices = state.sourceIndex;
@@ -821,13 +822,13 @@ describe("GpuTerrainBucket", () => {
         expect(state.flags.array[id * 4 + 2]).toBe(2);
 
         bucket.setSectionVisible("b", true);
-        expect(cull()).toHaveLength(4);
+        expect(cull()).toHaveLength(dispatches);
         state.flags.clearUpdateRanges();
         put(relit);
         expect(cull()).toBeNull();
         const moved = section(8, 1);
         put(moved);
-        expect(cull()).toHaveLength(4);
+        expect(cull()).toHaveLength(dispatches);
         expect(state.records.updateRanges).toHaveLength(1);
         expect(indices.updateRanges).toHaveLength(0);
         expect(state.flags.updateRanges).toHaveLength(0);
@@ -836,7 +837,7 @@ describe("GpuTerrainBucket", () => {
         state.records.clearUpdateRanges();
         moved.getIndex()!.array.set([7, 5], 10);
         put(moved);
-        expect(cull()).toHaveLength(4);
+        expect(cull()).toHaveLength(dispatches);
         expect(state.records.updateRanges).toHaveLength(0);
         expect(state.flags.updateRanges).toHaveLength(1);
         expect(indices.updateRanges).toEqual([{ start: indexStart, count: 12 }]);
@@ -1182,26 +1183,29 @@ describe("GpuTerrainBucket", () => {
       expect(removed).toBeGreaterThan(32);
     });
 
-    it("decodes the extent bytes in the generated compute shader only when enabled", () => {
-      // Build the real kernel with three's WebGPU emitter. A recorder
-      // alone doesn't evaluate the TSL expressions inside Fn.
+    // A recorder alone doesn't evaluate the TSL expressions inside Fn.
+    const emitKernel = (kernel: unknown) => {
       const Builder = WGSLNodeBuilder as unknown as new (
         object: null,
         renderer: object,
       ) => { compute: unknown; build(): { computeShader: string } };
+      const builder = new Builder(null, {
+        contextNode: { isContextNode: true, getFlowContextData: () => ({}) },
+        debug: { diagnostics: { keywords: false } },
+        backend: { capabilities: { getUniformBufferLimit: () => 65536 } },
+        hasFeature: () => false,
+      });
+      builder.compute = kernel;
+      return builder.build().computeShader;
+    };
+
+    it("decodes the extent bytes in the generated compute shader only when enabled", () => {
       const emit = (tight: boolean) => {
         const bucket = make(0, tight);
         const camera = new PerspectiveCamera();
         bucket.setSectionGeometry("face", section(4), 0, 0, 0);
         const { renderer } = recorder();
-        const builder = new Builder(null, {
-          contextNode: { isContextNode: true, getFlowContextData: () => ({}) },
-          debug: { diagnostics: { keywords: false } },
-          backend: { capabilities: { getUniformBufferLimit: () => 65536 } },
-          hasFeature: () => false,
-        });
-        builder.compute = bucket.prepareCull(renderer, camera, viewOf(camera))![0];
-        return builder.build().computeShader;
+        return emitKernel(bucket.prepareCull(renderer, camera, viewOf(camera))![0]);
       };
       expect(emit(false)).not.toContain(">>");
       const code = emit(true);
@@ -1209,6 +1213,74 @@ describe("GpuTerrainBucket", () => {
       expect(code).toContain("255");
       expect(code).toContain("0.25");
       expect(code.match(/\bdot\(/g)).toHaveLength(12);
+    });
+
+    it("resets counters after deciding the reserved pack without touching them in its workgroups", () => {
+      const bucket = new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
+        vertexCapacity: 256,
+        sectionCapacity: 64,
+        positionUnits: UNITS,
+        compact: true,
+        cullPadding: 1,
+      });
+      bucket.setSectionGeometry("a", section(16), 0, 0, 0);
+      const { renderer } = recorder();
+      const camera = new PerspectiveCamera();
+      const shaders = bucket
+        .prepareCull(renderer, camera, viewOf(camera))!
+        .map(emitKernel);
+      expect(shaders).toHaveLength(3);
+      const [cull, decide, pack] = shaders;
+      // STATE[4..6] are work, shown and append. Only the cull and the
+      // one-thread decision may access these atomic counters.
+      for (const index of [4, 5, 6]) {
+        const counter = String.raw`\([^;\n]*\[\s*${index}u?\s*\]`;
+        expect(cull).toMatch(new RegExp("atomicAdd" + counter));
+        expect(decide).toMatch(new RegExp("atomicLoad" + counter));
+        const reset = decide.search(new RegExp("atomicStore" + counter));
+        expect(reset).toBeGreaterThan(decide.lastIndexOf("atomicLoad("));
+        expect(pack).not.toMatch(new RegExp("atomic\\w+" + counter));
+      }
+    });
+
+    it("only drops the last dispatch for compact views with reserved appends, including after growth", async () => {
+      for (const [compact, tightBounds, cullPadding, main, shadow] of [
+        [false, true, 1, 4, 4],
+        [true, false, 0, 4, 4],
+        [true, false, 1, 3, 4],
+        [true, true, 0, 3, 3],
+      ] as const) {
+        const bucket = new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
+          vertexCapacity: 1024,
+          sectionCapacity: 64,
+          positionUnits: UNITS,
+          compact,
+          tightBounds,
+          cullPadding,
+        });
+        const compiled: unknown[][] = [];
+        const renderer = {
+          compileComputeAsync: async (kernels: unknown[]) => {
+            compiled.push(kernels);
+          },
+          _attributes: { update: () => {} },
+        } as never;
+        await bucket.compileCulls(renderer);
+        const eye = new PerspectiveCamera();
+        const sun = markShadowView(new OrthographicCamera());
+        for (const key of ["a", "b"]) {
+          bucket.setSectionGeometry(key, section(768), 0, 0, 0);
+          await Promise.resolve();
+          expect(bucket.prepareCull(renderer, eye, viewOf(eye))).toHaveLength(main);
+          expect(bucket.prepareCull(renderer, sun, viewOf(sun))).toHaveLength(shadow);
+        }
+        expect(bucket.stats.vertexCapacity).toBeGreaterThan(1024);
+        expect(compiled.length).toBeGreaterThan(1);
+        for (const kernels of compiled) {
+          expect(kernels).toHaveLength(main + shadow);
+          expect(kernels).not.toContain(undefined);
+        }
+      }
     });
 
     it("stays out of the passes until its kernels compile ahead", async () => {
