@@ -247,6 +247,7 @@ describe("mergeSectionGeometries", () => {
         source["flags"],
         source["sourceIndex"],
         source["sectionIds"],
+        ...source["attributes"].values(),
       ].map(({ array, updateRanges }) => ({ array, updateRanges }));
     for (const tightBounds of [false, true]) {
       const make = () =>
@@ -287,9 +288,64 @@ describe("mergeSectionGeometries", () => {
       put("b", parts);
       put("a", parts, { ...extras, isSwayAnchored: (id) => id === 9 });
       put("b", [parts[0]]);
+      put("c", [parts[1], { ...parts[0], lightTwist: undefined }]);
+      put("c", [parts[0], parts[1]]);
       reference.dispose();
       bucket.dispose();
     }
+  });
+
+  it("borrows complete worker channels only during a GPU slot write", () => {
+    const scratch = new ScratchMergeStorage();
+    const direct = scratch.forGpuSlot;
+    const staged: string[] = [];
+    const merge = (input: GeometryProtocol[]) => {
+      staged.length = 0;
+      return must(
+        mergeSectionGeometries(
+          input,
+          extras,
+          (name, kind, length) => {
+            staged.push(name);
+            return scratch.take(name, kind, length);
+          },
+          direct,
+        ),
+      );
+    };
+    const channels = ["uv", "light", "lightTwist"];
+    const draw = merge(parts);
+    const layout = draw.getAttribute("uv");
+    for (const name of channels) {
+      expect(staged).not.toContain(name);
+      expect(draw.getAttribute(name).count).toBe(0);
+    }
+    expect(direct.takeIndex()).toMatchObject({ directChannels: true });
+    expect(merge([parts[0]]).getAttribute("uv")).toBe(layout);
+    direct.takeIndex();
+
+    const source = parts[1];
+    const incomplete = { ...source, lightTwist: undefined };
+    merge([parts[0], incomplete]);
+    for (const name of channels) expect(staged).toContain(name);
+    expect(direct.takeIndex()).toMatchObject({ directChannels: false });
+
+    const floating = {
+      ...source,
+      uvs: new Float32Array(source.uvs),
+      positions: new Float32Array(source.positions),
+      lights: new Uint32Array(source.lights),
+    };
+    const float = merge([floating]);
+    expect(float.getAttribute("light").array).toBeInstanceOf(Uint32Array);
+    expect(float.getAttribute("uv").normalized).toBe(false);
+    expect(float.getAttribute("uv").array).toBeInstanceOf(Float32Array);
+    direct.takeIndex();
+    const quantized = merge(parts);
+    expect(quantized.getAttribute("light").array).toBeInstanceOf(Int32Array);
+    expect(quantized.getAttribute("uv").normalized).toBe(true);
+    expect(quantized.getAttribute("uv").array).toBeInstanceOf(Uint16Array);
+    direct.takeIndex();
   });
 
   it("writes wide and float section indices at a nonzero GPU base", () => {
@@ -327,6 +383,16 @@ describe("mergeSectionGeometries", () => {
         );
         const index = must(source.getIndex());
         expect(slot.indexCount).toBe(index.count);
+        for (const channel of ["uv", "light", "lightTwist"]) {
+          const expected = source.getAttribute(channel);
+          const attr = must(bucket["attributes"].get(channel));
+          const offset = slot.vertexStart * attr.itemSize;
+          expect(attr.normalized).toBe(expected.normalized);
+          expect(attr.array.constructor).toBe(expected.array.constructor);
+          expect(
+            expected.array.every((v, i) => attr.array[offset + i] === v),
+          ).toBe(true);
+        }
         const actual = bucket["sourceIndex"].array;
         expect(
           index.array.every(

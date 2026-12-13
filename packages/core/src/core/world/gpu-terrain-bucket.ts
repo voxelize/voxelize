@@ -831,6 +831,8 @@ export class GpuTerrainBucket {
     }
 
     // Vertices, each tagged with its section.
+    const direct =
+      "parts" in index && index.directChannels ? index.parts : undefined;
     for (const name of SECTION_ATTRIBUTES) {
       const target = this.attributes.get(name);
       if (!target) continue;
@@ -841,7 +843,24 @@ export class GpuTerrainBucket {
       }
       const start = slot.vertexStart * target.itemSize;
       const length = vertexCount * target.itemSize;
-      if (source) {
+      if (
+        direct &&
+        (name === "uv" || name === "light" || name === "lightTwist")
+      ) {
+        // The worker already produced the slot layout. Copy directly,
+        // still queueing one upload per attribute across all its parts.
+        let at = start;
+        for (const part of direct) {
+          const data =
+            name === "uv"
+              ? part.uvs
+              : name === "light"
+                ? part.lights
+                : part.lightTwist!;
+          target.array.set(data, at);
+          at += data.length;
+        }
+      } else if (source) {
         target.array.set(source.array as ArrayLike<number>, start);
       } else {
         target.array.fill(0, start, start + length);

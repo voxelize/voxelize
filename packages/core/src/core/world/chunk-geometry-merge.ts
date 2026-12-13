@@ -41,7 +41,11 @@ export class CompactMergeGeometry extends BufferGeometry {
   readonly halfSize = new Vector3();
   // Only a synchronous arena write may borrow the protocol arrays.
   // The slot can then add both vertex offsets in one pass.
-  pendingIndices?: { parts: readonly GeometryProtocol[]; count: number };
+  pendingIndices?: {
+    parts: readonly GeometryProtocol[];
+    count: number;
+    directChannels: boolean;
+  };
 
   constructor(readonly indexAtSlot = false) {
     super();
@@ -51,6 +55,27 @@ export class CompactMergeGeometry extends BufferGeometry {
     const index = this.pendingIndices ?? this.getIndex();
     this.pendingIndices = undefined;
     return index;
+  }
+
+  // A new bucket reads the layouts before allocating its vertex arrays.
+  // Keep only empty descriptors here. The parts themselves can include
+  // an entire worker transfer and are released by takeIndex above.
+  describeChannels(
+    uv: TypedArrayConstructor<Float32Array | Uint16Array>,
+    light: TypedArrayConstructor<Uint32Array | Int32Array>,
+    quantized: boolean,
+  ) {
+    const layout = this.getAttribute("uv");
+    if (
+      layout?.count === 0 &&
+      layout.normalized === quantized &&
+      layout.array.constructor === uv &&
+      this.getAttribute("light").array.constructor === light
+    )
+      return;
+    this.setAttribute("uv", new BufferAttribute(new uv(0), 2, quantized));
+    this.setAttribute("light", new BufferAttribute(new light(0), 1));
+    this.setAttribute("lightTwist", new BufferAttribute(new Uint8Array(0), 4));
   }
 }
 
@@ -184,6 +209,7 @@ export function mergeSectionGeometries(
 
   let vertexCount = 0;
   let indexCount = 0;
+  let directChannels = compact?.indexAtSlot === true;
   for (const part of parts) {
     if (
       part.positions.constructor !== positionKind ||
@@ -192,7 +218,17 @@ export function mergeSectionGeometries(
     ) {
       return null;
     }
-    vertexCount += part.positions.length / 3;
+    const count = part.positions.length / 3;
+    // Only complete worker outputs can move unaltered to the slot.
+    // A missing twist, for example, needs the ordinary per-quad pass.
+    if (
+      directChannels &&
+      (part.uvs.length !== count * 2 ||
+        part.lights.length !== count ||
+        part.lightTwist?.length !== count * 4)
+    )
+      directChannels = false;
+    vertexCount += count;
     indexCount += part.indices.length;
   }
 
@@ -203,9 +239,13 @@ export function mergeSectionGeometries(
     positionKind,
     vertexCount * positionStride,
   );
-  const uvs = storage("uv", uvKind, vertexCount * 2);
-  const lights = storage("light", lightKind, vertexCount);
-  const twists = storage("lightTwist", Uint8Array, vertexCount * 4);
+  const uvs = directChannels ? null : storage("uv", uvKind, vertexCount * 2);
+  const lights = directChannels
+    ? null
+    : storage("light", lightKind, vertexCount);
+  const twists = directChannels
+    ? null
+    : storage("lightTwist", Uint8Array, vertexCount * 4);
   // Quantized normals and tints are bytes, carried four-wide (vertex-layout).
   const normalStride = isQuantized ? BYTE_VECTOR_STRIDE : 3;
   const normals = storage("normal", normalKind, vertexCount * normalStride);
@@ -253,12 +293,14 @@ export function mergeSectionGeometries(
     } else {
       positions.set(part.positions, vertex * 3);
     }
-    uvs.set(part.uvs, vertex * 2);
-    lights.set(part.lights, vertex);
-    twists.set(
-      part.lightTwist ?? computeQuadLightTwist(part.lights, part.indices),
-      vertex * 4,
-    );
+    if (uvs && lights && twists) {
+      uvs.set(part.uvs, vertex * 2);
+      lights.set(part.lights, vertex);
+      twists.set(
+        part.lightTwist ?? computeQuadLightTwist(part.lights, part.indices),
+        vertex * 4,
+      );
+    }
     const source3 =
       part.normals && part.normals.length > 0
         ? part.normals
@@ -324,9 +366,13 @@ export function mergeSectionGeometries(
     "position",
     new BufferAttribute(positions, positionStride),
   );
-  geometry.setAttribute("uv", new BufferAttribute(uvs, 2, isQuantized));
-  geometry.setAttribute("light", new BufferAttribute(lights, 1));
-  geometry.setAttribute("lightTwist", new BufferAttribute(twists, 4));
+  if (uvs && lights && twists) {
+    geometry.setAttribute("uv", new BufferAttribute(uvs, 2, isQuantized));
+    geometry.setAttribute("light", new BufferAttribute(lights, 1));
+    geometry.setAttribute("lightTwist", new BufferAttribute(twists, 4));
+  } else {
+    compact?.describeChannels(uvKind, lightKind, isQuantized);
+  }
   geometry.setAttribute(
     "normal",
     new BufferAttribute(normals, normalStride, isQuantized),
@@ -338,6 +384,7 @@ export function mergeSectionGeometries(
     );
   }
   if (indices) geometry.setIndex(new BufferAttribute(indices, 1));
-  else if (compact) compact.pendingIndices = { parts, count: indexCount };
+  else if (compact)
+    compact.pendingIndices = { parts, count: indexCount, directChannels };
   return geometry;
 }
