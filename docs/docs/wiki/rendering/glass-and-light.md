@@ -261,7 +261,13 @@ camera.position.copy(nextPose);
 world.prefetchPosition(camera.position);
 ```
 
-The first crossing after a long frame can request up to nine columns,
+With an active `fullHeightRadius`, a hint can move the edge of the square
+across a seam before its centre crosses. Workers follow the new footprint
+and can use one additional dispatch pass per tick within the remaining
+streaming budget. Pulling back removes the neighbour's priority.
+This leaves the network batch available for the first centre crossing.
+
+The first centre crossing after a long frame can request up to nine columns,
 within the usual batch size, and start the first eye and floor meshes
 around the new position. This spends remaining streaming time even if a
 jump cleared the heading. The last draw keeps its centre and the next

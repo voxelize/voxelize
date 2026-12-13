@@ -968,6 +968,8 @@ export class World<T = any> extends Scene implements NetIntercept {
   private readonly streamCorridor?: StreamCorridor;
   /** Temporary dispatch origin only. The last draw still owns centerChunk. */
   private streamDestination?: Coords2;
+  /** One extra worker pass for a footprint growing inside the current column. */
+  private advancedFootprint = false;
   private edgeWaiting = false;
 
   /** Which way the camera faced at the last {@link update}: its sections mesh first. */
@@ -7297,6 +7299,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     this.isTicking = true;
     const previousCenter = this.centerChunk;
     this.streamDestination = undefined;
+    this.advancedFootprint = false;
     this.centerChunk = center;
     this.centerY = position.y;
     this.updateDistantCullState();
@@ -8218,20 +8221,47 @@ export class World<T = any> extends Scene implements NetIntercept {
         Math.floor(position.y / Math.floor(maxHeight / subChunks)),
       ),
     );
+    const previousFootprint = view.footprint;
     view.footprint =
       view.allowOpenLead && (view.travel || view.arrival)
         ? this.streamCorridor?.footprint(position.x, position.z, chunkSize)
         : undefined;
     // A pick from the last window may be waiting for a worker when the
     // position changes. Re-rank without resetting the dispatch budget.
-    if (view.footprint) this.meshCandidates.length = 0;
+    if (previousFootprint || view.footprint) this.meshCandidates.length = 0;
+  }
+
+  /** The footprint can reach a neighbour before the camera crosses. */
+  private previewFootprint(x: number, z: number) {
+    const view = this.meshView;
+    if (!view.footprint || !this.streamCorridor) return;
+    // footprint() reuses its result. Save the offsets before sampling.
+    const { x: oldX, z: oldZ } = view.footprint;
+    const edge = this.streamCorridor.footprint(x, z, this.options.chunkSize);
+    if (!edge || (edge.x === oldX && edge.z === oldZ)) return;
+    // Retarget even on a retreat so a cached pick cannot skip the
+    // neighbour wait for a section that has left the footprint.
+    view.footprint = edge;
+    this.meshCandidates.length = 0;
+    const gained =
+      (edge.x !== 0 && edge.x !== oldX) || (edge.z !== 0 && edge.z !== oldZ);
+    if (
+      gained &&
+      !this.advancedFootprint &&
+      this.meshPipeline.dirtyCount &&
+      this.streamPacer.canRefill(true)
+    ) {
+      this.advancedFootprint = true;
+      this.advanceTravelMeshes();
+    }
   }
 
   /**
    * Hint the next camera position between draws. Only active after a
    * long frame in a client-meshed world with streamCorridor.betweenFrames.
-   * The first crossing per tick can start up to one batch of nine columns
-   * (centre first). No eviction, physics, camera move or extra time budget.
+   * An active fullHeightRadius can retarget workers inside the same column.
+   * The first centre crossing per tick can still start one batch of up to
+   * nine columns. No eviction, physics, camera move or extra time budget.
    * The next update takes precedence even if it goes somewhere else.
    *
    * @example
@@ -8246,18 +8276,20 @@ export class World<T = any> extends Scene implements NetIntercept {
       this.streamDestination ||
       !this.options.streamCorridor?.betweenFrames ||
       !this.options.clientOnlyMeshing ||
-      !this.streamPacer.canGoPastCap()
+      !this.streamPacer.isLongFrame
     )
       return;
     const { chunkSize, maxChunkRequestsPerUpdate } = this.options;
     const x = Math.floor(position.x / chunkSize);
     const z = Math.floor(position.z / chunkSize);
-    if (
-      (x === this.centerChunk[0] && z === this.centerChunk[1]) ||
-      !Number.isFinite(position.y) ||
-      !this.isWithinWorld(x, z)
-    )
+    if (!Number.isFinite(position.y) || !this.isWithinWorld(x, z)) return;
+    if (x === this.centerChunk[0] && z === this.centerChunk[1]) {
+      // A retreat must invalidate old picks even after spending the
+      // allowance. Starting work still requires time in that allowance.
+      this.previewFootprint(position.x, position.z);
       return;
+    }
+    if (!this.streamPacer.canGoPastCap()) return;
 
     const start = performance.now();
     const center: Coords2 = [x, z];

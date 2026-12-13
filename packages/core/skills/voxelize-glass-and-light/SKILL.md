@@ -160,6 +160,9 @@ after moving it. Or set `prefetchExactMoves: true` inside the corridor
 to do that automatically on `RigidControls.teleportToExact`. This takes
 at most one batch of nine columns after a long frame. Verify that
 `betweenFrames` and client-side meshing are both on.
+Test a move where only the edge of the square crosses a seam, then a
+retreat. Workers should follow the footprint while the network batch
+stays available for the first centre crossing.
 Set `maxContinuousSpeed` to a plausible upper speed in blocks per second
 to keep a third column ahead during long steps. With a drawn far layer,
 `edgeWaitMs: 750` can avoid meshing the outer ring twice while the next

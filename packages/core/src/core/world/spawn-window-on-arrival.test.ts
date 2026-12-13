@@ -331,15 +331,91 @@ describe("travel work charged between frames", () => {
     const view = w["meshView"];
     expect(view.footprint).toEqual({ x: 1, z: -1 });
     expect(w["meshCandidates"]).toEqual([]);
+    w["meshCandidates"].push("-1,1:3");
     view.arrival = false;
     w["setMeshFocus"](new Vector3(3, 1, 7));
     expect(view.footprint).toBeUndefined();
+    expect(w["meshCandidates"]).toEqual([]);
     view.travel = { x: 0, z: 1 };
     w["setMeshFocus"](new Vector3(3, 1, 7));
     expect(view.footprint).toEqual({ x: 0, z: 0 });
     view.allowOpenLead = false;
     w["setMeshFocus"](new Vector3(3, 1, 7));
     expect(view.footprint).toBeUndefined();
+  });
+
+  it("admits a roof at the edge before the centre crosses and keeps the crossing batch", () => {
+    const w = flight();
+    w.options.streamCorridor!.fullHeightRadius = 0.5;
+    w["isTicking"] = true;
+    const view = w["meshView"];
+    view.allowOpenLead = true;
+    w["setMeshFocus"](new Vector3(0.75, 1, 1));
+    w.chunkPipeline.markRequested([2, 0]);
+    w.meshPipeline.onVoxelChange(1, 0, 3);
+    const pick = () =>
+      w.meshPipeline.nearestDirtyKeys(
+        [0, 0],
+        1,
+        w["isSectionMeshable"],
+        performance.now(),
+        view,
+      );
+    expect(pick()).toEqual([]);
+    w.prefetchPosition(new Vector3(1.75, 1, 1));
+    expect(pick()).toEqual(["1,0:3"]);
+    expect(w["processDirtyChunks"]).toHaveBeenCalledTimes(1);
+    expect(view.travel).toEqual({ x: 1, z: 0 });
+    expect(w["streamDestination"]).toBeUndefined();
+    expect(w.packets).toHaveLength(0);
+
+    w.prefetchPosition(new Vector3(2.25, 1, 1));
+    expect(w["streamDestination"]).toEqual([1, 0]);
+    expect(view.footprint).toEqual({ x: -1, z: 0 });
+    expect(w.packets).toHaveLength(1);
+    expect(w.packets[0].json).toMatchObject({ center: [1, 0] });
+    expect(w["centerChunk"]).toEqual([0, 0]);
+  });
+
+  it("follows a retreat and reversal in one tick without repeating the worker pass", () => {
+    const w = flight();
+    w.options.streamCorridor!.fullHeightRadius = 0.5;
+    w["isTicking"] = true;
+    const view = w["meshView"];
+    view.allowOpenLead = true;
+    w["setMeshFocus"](new Vector3(1, 1, 1));
+    const edge = view.footprint;
+    w.meshPipeline.onVoxelChange(1, 0, 3);
+    w.prefetchPosition(new Vector3(1.75, 1, 1));
+    w["meshCandidates"].push("1,0:3");
+    w.prefetchPosition(new Vector3(1.8, 1, 1));
+    expect(w["meshCandidates"]).toEqual(["1,0:3"]);
+    w.prefetchPosition(new Vector3(1, 1, 1));
+    expect(w["meshCandidates"]).toEqual([]);
+    expect(view.footprint).toEqual({ x: 0, z: 0 });
+    w.prefetchPosition(new Vector3(0.25, 1, 0.25));
+    expect(view.footprint).toBe(edge);
+    expect(view.footprint).toEqual({ x: -1, z: -1 });
+    expect(w["processDirtyChunks"]).toHaveBeenCalledTimes(1);
+    expect(w.packets).toHaveLength(0);
+    w["setMeshFocus"](new Vector3(1, 1, 1.75));
+    expect(view.footprint).toEqual({ x: 0, z: 1 });
+  });
+
+  it("reserves no extra time for a footprint change", () => {
+    const w = flight();
+    w.options.streamCorridor!.fullHeightRadius = 0.5;
+    w["isTicking"] = true;
+    w["meshView"].allowOpenLead = true;
+    w["setMeshFocus"](new Vector3(1, 1, 1));
+    w.meshPipeline.onVoxelChange(1, 0, 3);
+    w["streamPacer"].spendPastCap(38);
+    w.prefetchPosition(new Vector3(1.75, 1, 1));
+    w["meshCandidates"].push("1,0:3");
+    w.prefetchPosition(new Vector3(1, 1, 1));
+    expect(w["meshCandidates"]).toEqual([]);
+    expect(w["processDirtyChunks"]).not.toHaveBeenCalled();
+    expect(w.packets).toHaveLength(0);
   });
 
   it("keeps a complete column local while a border rebuild waits", () => {
