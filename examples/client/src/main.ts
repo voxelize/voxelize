@@ -66,6 +66,17 @@ const isFixtureShadowsOn =
 
 const world = new VOXELIZE.World({
   textureUnitDimension: 8,
+  // For floating worlds, keep only islands and their trees. Use
+  // farTerrainSkyCanopy instead to keep ground and sea beneath the islands.
+  // Worlds without a tile sampler draw no far terrain.
+  farTerrainDistance: 384,
+  farTerrainFloatingOnly: true,
+  // Use the sampler's material index at each floating column.
+  farTerrainSkyClasses: true,
+  // Preserve thin features if the sampler supplies full-size voxels.
+  farTerrainDetailVoxels: true,
+  // Carry the broad rock beds across tile edges at every detail level.
+  farTerrainStrata: { period: 20, thickness: 4, contrast: 0.24 },
   renderEffects: {
     ...VOXELIZE.WORLD_QUALITY_PRESETS[graphicsQuality],
     glass: isGlassOn,

@@ -9,6 +9,7 @@ export type MeshResultType = {
   positions: Float32Array;
   normals: Float32Array;
   indices: Float32Array;
+  values?: Float32Array;
 };
 
 export type CullOptionsType = {
@@ -17,6 +18,8 @@ export type CullOptionsType = {
   realMin: Coords3;
   realMax: Coords3;
   dimensions: Coords3;
+  /** Carry the emitting cell's byte to each vertex as a normalized value. */
+  includeValues?: boolean;
 };
 
 let cullPool: WorkerPool | null = null;
@@ -50,6 +53,7 @@ export async function cull(
           stride,
           realMin,
           realMax,
+          includeValues: options.includeValues,
         },
       },
       resolve,

@@ -65,10 +65,22 @@ export type FarMeshInput = {
   /** `(top, bottom)` per sample of floating land, or null. */
   sky: ArrayLike<number> | null;
   /**
+   * Optional full-resolution faces in the floating batch. Each eight-byte
+   * record holds tile-local x, absolute y, tile-local z (u16 LE), a material
+   * class and visible face bits in -X, +X, -Y, +Y, -Z, +Z order.
+   */
+  detailVoxels?: Uint8Array | null;
+  /**
    * The tree crowns over each cell as `(top, bottom, cover, kind)`, the
    * tile's own (`FarTileData.canopy`), or null for none.
    */
   canopy: ArrayLike<number> | null;
+  /** Root trees at a positive `sky` top instead of `heights`. Defaults to false. */
+  skyCanopy?: boolean;
+  /** Use `classes` on floating columns too. Defaults to the uniform `skyClass`. */
+  skyClasses?: boolean;
+  /** Build only floating land and its trees. Implies `skyCanopy`. Defaults to false. */
+  floatingOnly?: boolean;
   /** Ground classes the materials name; a sample's class is clamped under it. */
   classCount: number;
   /**
@@ -136,7 +148,8 @@ export const FAR_POSITION_SIZE = 4;
  * it (which its leaves are shaded below), for any other face the top of
  * the fresh water standing over it ({@link FAR_NO_WATER} for none); `material` is class, kind,
  * occlusion (255 open) and an unused byte; `tint` is RGB plus the tile's
- * cell size in blocks, which the shader scales its texels to.
+ * cell size in blocks (one for sparse detail), which the shader scales its
+ * texels to.
  */
 export type FarMeshData = {
   position: Int16Array;
@@ -216,6 +229,7 @@ class QuadWriter {
     kind: number,
     slot: number,
     tint: readonly number[],
+    step = this.step,
   ) {
     const next = (this.quads + 1) * FAR_QUAD_VERTICES;
     if (next * FAR_POSITION_SIZE > this.position.length) this.grow();
@@ -235,7 +249,7 @@ class QuadWriter {
       this.tint[v * 4] = tint[0];
       this.tint[v * 4 + 1] = tint[1];
       this.tint[v * 4 + 2] = tint[2];
-      this.tint[v * 4 + 3] = Math.min(255, this.step);
+      this.tint[v * 4 + 3] = Math.min(255, step);
       if (y < this.minY) this.minY = y;
       if (y > this.maxY) this.maxY = y;
     }
@@ -245,11 +259,16 @@ class QuadWriter {
   finish(): FarMeshData | null {
     if (this.quads === 0) return null;
     const vertices = this.quads * FAR_QUAD_VERTICES;
+    // A detail-only tile is sized exactly. Transfer its buffers straight
+    // to the renderer, trimming only writers with spare capacity.
+    const full = this.position.length === vertices * FAR_POSITION_SIZE;
     return {
-      position: this.position.slice(0, vertices * FAR_POSITION_SIZE),
-      column: this.column.slice(0, vertices * 2),
-      material: this.material.slice(0, vertices * 4),
-      tint: this.tint.slice(0, vertices * 4),
+      position: full
+        ? this.position
+        : this.position.slice(0, vertices * FAR_POSITION_SIZE),
+      column: full ? this.column : this.column.slice(0, vertices * 2),
+      material: full ? this.material : this.material.slice(0, vertices * 4),
+      tint: full ? this.tint : this.tint.slice(0, vertices * 4),
       quads: this.quads,
       counts: this.counts,
       minY: this.minY,
@@ -314,32 +333,49 @@ const FAR_NEIGHBOURS = [
 export function buildFarLandMesh(input: FarMeshInput): FarMeshData | null {
   const { step, size, heights, classes, tints, canopy, treeClass } = input;
   const cells = size - 1;
+  const floatingOnly = input.floatingOnly;
+  // Floating land has its own mesh. This pass still owns the trees.
+  if (floatingOnly && (!input.sky || !canopy)) return null;
+  const skyCanopy = floatingOnly || input.skyCanopy;
+  const groundCells = floatingOnly ? 0 : cells;
+  const groundSamples = floatingOnly ? 0 : size * size;
   // The far water plane's top block, and the height nothing is built
   // under: the plane itself, or `submergedDepth` below it.
-  const sea = Number.isFinite(input.waterSurface)
-    ? Math.floor(input.waterSurface as number)
-    : -Infinity;
+  const sea =
+    !floatingOnly && Number.isFinite(input.waterSurface)
+      ? Math.floor(input.waterSurface as number)
+      : -Infinity;
   const water = sea - Math.max(0, Math.floor(input.submergedDepth ?? 0));
-  const ground = new Int16Array(size * size);
+  const ground = new Int16Array(groundSamples);
+  // Only the trees move. Keep the terrain heights, water beds, skirts
+  // and ambient occlusion independent of any floating land above them.
+  // Reuse the ground buffer unless tree offsets refer to a second surface.
+  const roots = skyCanopy ? new Int16Array(size * size) : ground;
+  let crowns = 0;
   const crownBase = new Int16Array(size * size);
   const crownTop = new Int16Array(size * size);
   const slot = new Uint8Array(size * size);
   const trunk = new Uint8Array(size * size);
   const lastClass = Math.max(0, input.classCount - 1);
   // The fresh water over each column, where it stands above its bed.
-  const waterTop = new Int16Array(size * size).fill(FAR_NO_WATER);
+  const waterTop = new Int16Array(groundSamples).fill(FAR_NO_WATER);
   const { waterTops, afloat } = input;
   for (let j = 0; j < size; j++) {
     for (let i = 0; i < size; i++) {
       const at = j * size + i;
-      const g = Math.round(heights[at]);
-      ground[at] = g;
-      if (waterTops && waterTops[at] > g) waterTop[at] = waterTops[at];
+      if (!floatingOnly) {
+        const surface = Math.round(heights[at]);
+        ground[at] = surface;
+        if (waterTops && waterTops[at] > surface) waterTop[at] = waterTops[at];
+      }
       // A tree stands wherever its ground is built: a willow wading in a
       // swamp keeps its crown, over the floor the water covers.
-      if (!canopy || g <= water) continue;
+      if (!canopy) continue;
       const top = canopy[at * 4];
       if (top <= 0) continue;
+      if (skyCanopy) roots[at] = Math.round(input.sky?.[at * 2] ?? 0);
+      const g = roots[at];
+      if (g <= water || (skyCanopy && g <= 0)) continue;
       // A cell crowns cover only in part (one coarser than its trees) keeps
       // a crown at that chance, so a forest keeps its density from afar.
       const cover = canopy[at * 4 + 2];
@@ -351,31 +387,10 @@ export function buildFarLandMesh(input: FarMeshInput): FarMeshData | null {
       crownBase[at] = g + Math.min(canopy[at * 4 + 1], top - 1);
       slot[at] = kind & 0x7f;
       trunk[at] = kind & 0x80 ? 1 : 0;
+      crowns += 1;
     }
   }
-
-  // The canopy over each crowned cell: the highest crown within
-  // CANOPY_SHADE_REACH blocks, the leaves whose shade a crown's own leaves
-  // stand in. A dome's rim is low only for being the rim.
-  const canopyTop = new Int16Array(size * size);
-  const reach = Math.max(1, Math.round(CANOPY_SHADE_REACH / step));
-  for (let j = 0; j < size; j++) {
-    for (let i = 0; i < size; i++) {
-      const at = j * size + i;
-      if (crownTop[at] <= 0) continue;
-      let highest = crownTop[at];
-      for (let dj = -reach; dj <= reach; dj++) {
-        const nj = j + dj;
-        if (nj < 0 || nj >= size) continue;
-        for (let di = -reach; di <= reach; di++) {
-          const ni = i + di;
-          if (ni < 0 || ni >= size) continue;
-          highest = Math.max(highest, crownTop[nj * size + ni]);
-        }
-      }
-      canopyTop[at] = highest;
-    }
-  }
+  if (floatingOnly && !crowns) return null;
 
   const tintOf = (at: number) =>
     tints
@@ -390,10 +405,10 @@ export function buildFarLandMesh(input: FarMeshInput): FarMeshData | null {
   // that is not smooth (rock standing in sand) lends its corner the lowest
   // of its smooth neighbours instead of its own height, so the surface
   // does not climb a wall; the wall keeps its riser.
-  const smooth = input.smooth ?? null;
+  const smooth = floatingOnly ? null : input.smooth ?? null;
   const isSmooth = (at: number) =>
     smooth !== null && smooth[classOf(at)] === 1 && ground[at] > water;
-  const vertex = new Int16Array(size * size);
+  const vertex = new Int16Array(groundSamples);
   if (smooth) {
     for (let j = 0; j < size; j++) {
       for (let i = 0; i < size; i++) {
@@ -444,7 +459,7 @@ export function buildFarLandMesh(input: FarMeshInput): FarMeshData | null {
     return Math.round(255 - (255 - AO_LEVELS[level]) * strength);
   };
   const cornersOf = (i: number, j: number) => {
-    const shade = crownTop[j * size + i] > 0 ? UNDER_CROWN : 1;
+    const shade = !skyCanopy && crownTop[j * size + i] > 0 ? UNDER_CROWN : 1;
     return [
       occlusion(i, j, -1, -1),
       occlusion(i, j, -1, 1),
@@ -459,11 +474,14 @@ export function buildFarLandMesh(input: FarMeshInput): FarMeshData | null {
       tints[a * 3 + 1] === tints[b * 3 + 1] &&
       tints[a * 3 + 2] === tints[b * 3 + 2]);
 
-  const writer = new QuadWriter(cells * cells * 2 + cells * 4, step);
+  const writer = new QuadWriter(
+    floatingOnly ? crowns * 4 : cells * cells * 2 + cells * 4,
+    step,
+  );
   const s = step;
 
   // Tops, an open run of equal cells as one quad.
-  for (let j = 0; j < cells; j++) {
+  for (let j = 0; j < groundCells; j++) {
     const z0 = j * s;
     const z1 = z0 + s;
     let i = 0;
@@ -540,7 +558,7 @@ export function buildFarLandMesh(input: FarMeshInput): FarMeshData | null {
 
   // What floats on the water over a cell lies on it, a run of the same as
   // one quad.
-  if (afloat) {
+  if (afloat && !floatingOnly) {
     for (let j = 0; j < cells; j++) {
       let i = 0;
       while (i < cells) {
@@ -667,7 +685,7 @@ export function buildFarLandMesh(input: FarMeshInput): FarMeshData | null {
     writer.counts.risers += 1;
   };
   // Planes x = (i + 1) * step, runs along z; the riser faces the lower side.
-  for (let i = 0; i < cells; i++) {
+  for (let i = 0; i < groundCells; i++) {
     const x = (i + 1) * s;
     let run: Riser | null = null;
     let from = 0;
@@ -707,7 +725,7 @@ export function buildFarLandMesh(input: FarMeshInput): FarMeshData | null {
     flush(cells);
   }
   // Planes z = (j + 1) * step, runs along x.
-  for (let j = 0; j < cells; j++) {
+  for (let j = 0; j < groundCells; j++) {
     const z = (j + 1) * s;
     let run: Riser | null = null;
     let from = 0;
@@ -772,7 +790,7 @@ export function buildFarLandMesh(input: FarMeshInput): FarMeshData | null {
   // end of the edge its top meets the tile's edge along.
   const skirtTop = (cell: number, flat: number, e0: number, e1: number) =>
     isSmooth(cell) ? Math.min(vertex[e0], vertex[e1]) : flat;
-  for (let k = 0; k < cells; k++) {
+  for (let k = 0; k < groundCells; k++) {
     const a0 = k * s;
     const a1 = a0 + s;
     const west = k * size;
@@ -881,7 +899,7 @@ export function buildFarLandMesh(input: FarMeshInput): FarMeshData | null {
     if (run) emit(run, from, cells);
   };
   for (const k of seamsX) {
-    if (k >= cells) continue;
+    if (k >= groundCells) continue;
     const x = k * s;
     runs(
       (j) =>
@@ -900,7 +918,7 @@ export function buildFarLandMesh(input: FarMeshInput): FarMeshData | null {
     );
   }
   for (const k of seamsZ) {
-    if (k >= cells) continue;
+    if (k >= groundCells) continue;
     const z = k * s;
     runs(
       (i) =>
@@ -919,6 +937,32 @@ export function buildFarLandMesh(input: FarMeshInput): FarMeshData | null {
     );
   }
 
+  // Bare tiles have no crown sides, seams or trunks to scan.
+  if (!crowns) return writer.finish();
+
+  // The canopy over each crowned cell: the highest crown within
+  // CANOPY_SHADE_REACH blocks, the leaves whose shade a crown's own leaves
+  // stand in. A dome's rim is low only for being the rim.
+  const canopyTop = new Int16Array(size * size);
+  const reach = Math.max(1, Math.round(CANOPY_SHADE_REACH / step));
+  for (let j = 0; j < size; j++) {
+    for (let i = 0; i < size; i++) {
+      const at = j * size + i;
+      if (crownTop[at] <= 0) continue;
+      let highest = crownTop[at];
+      const first = Math.max(0, i - reach);
+      const last = Math.min(size - 1, i + reach);
+      const end = Math.min(size - 1, j + reach);
+      for (let nj = Math.max(0, j - reach); nj <= end; nj++) {
+        const row = nj * size;
+        for (let k = row + first; k <= row + last; k++) {
+          highest = Math.max(highest, crownTop[k]);
+        }
+      }
+      canopyTop[at] = highest;
+    }
+  }
+
   // Crowns: a box per crowned cell, sides only where it stands out past the
   // neighbouring crown (a neighbour outside the tile counts as open).
   const crownOf = (i: number, j: number): [number, number] | null => {
@@ -935,7 +979,7 @@ export function buildFarLandMesh(input: FarMeshInput): FarMeshData | null {
     writer.quad(
       corners,
       OPEN,
-      ground[at],
+      roots[at],
       Math.max(tip, canopyTop[at]),
       treeClass + slot[at],
       FAR_FACE_KIND.crown,
@@ -1089,7 +1133,7 @@ export function buildFarLandMesh(input: FarMeshInput): FarMeshData | null {
     writer.quad(
       corners,
       OPEN,
-      ground[r.owner],
+      roots[r.owner],
       Math.max(r.tip, canopyTop[r.owner]),
       treeClass + slot[r.owner],
       FAR_FACE_KIND.crownSeam,
@@ -1137,7 +1181,7 @@ export function buildFarLandMesh(input: FarMeshInput): FarMeshData | null {
       for (let i = 0; i < cells; i++) {
         const at = j * size + i;
         if (!trunk[at] || crownTop[at] <= 0) continue;
-        const g = ground[at];
+        const g = roots[at];
         const up = crownBase[at];
         if (up <= g) continue;
         const x0 = i * s;
@@ -1185,21 +1229,103 @@ export function buildFarLandMesh(input: FarMeshInput): FarMeshData | null {
   return writer.finish();
 }
 
+// A corner's low three bits are its x, y and z offsets. The order around
+// each face is also used by the shader to find its owning chunk column.
+const DETAIL_FACES = [
+  [4, 6, 2, 0], // -X
+  [1, 3, 7, 5], // +X
+  [1, 5, 4, 0], // -Y
+  [2, 6, 7, 3], // +Y
+  [2, 3, 1, 0], // -Z
+  [4, 5, 7, 6], // +Z
+];
+
+function detailFaceCount(records: Uint8Array) {
+  let count = 0;
+  for (let i = 7; i < records.length; i += 8) {
+    for (let bits = records[i]; bits; bits &= bits - 1) count++;
+  }
+  return count;
+}
+
+function writeDetail(
+  writer: QuadWriter,
+  records: Uint8Array,
+  lastClass: number,
+) {
+  // Translate the same eight corners for every record. The sampler
+  // already culled shared faces, including across tile boundaries.
+  const points = Array.from({ length: 8 }, (): [number, number, number] => [
+    0, 0, 0,
+  ]);
+  const faces = DETAIL_FACES.map((indices) => indices.map((i) => points[i]));
+  const data = new DataView(
+    records.buffer,
+    records.byteOffset,
+    records.byteLength,
+  );
+  for (let at = 0; at < records.length; at += 8) {
+    const x = data.getUint16(at, true);
+    const y = data.getUint16(at + 2, true);
+    const z = data.getUint16(at + 4, true);
+    const cls = Math.min(records[at + 6], lastClass);
+    const mask = records[at + 7];
+    for (let i = 0; i < 8; i++) {
+      points[i][0] = x + (i & 1);
+      points[i][1] = y + ((i >> 1) & 1);
+      points[i][2] = z + (i >> 2);
+    }
+    for (let side = 0; side < 6; side++) {
+      if (!(mask & (1 << side))) continue;
+      const kind =
+        side === 2
+          ? FAR_FACE_KIND.bottom
+          : side === 3
+            ? FAR_FACE_KIND.top
+            : FAR_FACE_KIND.wall;
+      writer.quad(
+        faces[side],
+        OPEN,
+        y + 1,
+        FAR_NO_WATER,
+        cls,
+        kind,
+        0,
+        NEUTRAL_TINT,
+        1,
+      );
+    }
+  }
+}
+
 /**
  * Floating land of a tile as boxy slabs, as buildFarSkyArrays lays them out:
  * a top and an underside per cell that carries sky land, a full wall where
- * the land ends, and steps where two land cells' tops or bottoms differ. All
- * faces wear `skyClass`.
+ * the land ends, and steps where two land cells' tops or bottoms differ.
+ * Each step stops at the opposite face of its own slab. Neighbouring
+ * samples can be at disjoint heights, especially on a coarse tile, and
+ * then both sides are fully exposed with open air between them.
+ * By default all faces wear `skyClass`. With `skyClasses`, the column
+ * owning each face supplies its class, including across a tile edge.
+ * Optional detail voxels can also stand alone in an otherwise empty tile.
  */
 export function buildFarSkyMesh(input: FarMeshInput): FarMeshData | null {
-  const { sky, size, step, skyClass } = input;
-  if (!sky) return null;
+  const { sky, size, step, skyClass, detailVoxels } = input;
+  if (!sky && !detailVoxels?.length) return null;
+  const lastClass = Math.max(0, input.classCount - 1);
   const cells = size - 1;
+  const writer = new QuadWriter(
+    (sky ? cells * cells * 2 : 0) +
+      (detailVoxels ? detailFaceCount(detailVoxels) : 0),
+    step,
+  );
+  if (detailVoxels?.length) writeDetail(writer, detailVoxels, lastClass);
+  if (!sky) return writer.finish();
+  const classes = input.skyClasses ? input.classes : null;
   const has = (i: number, j: number) => sky[(j * size + i) * 2] > 0;
   const topOf = (i: number, j: number) => Math.round(sky[(j * size + i) * 2]);
   const bottomOf = (i: number, j: number) =>
     Math.round(sky[(j * size + i) * 2 + 1]);
-  const writer = new QuadWriter(cells * cells * 2, input.step);
   const s = step;
   const wall = (corners: [number, number, number][], i: number, j: number) =>
     writer.quad(
@@ -1207,7 +1333,7 @@ export function buildFarSkyMesh(input: FarMeshInput): FarMeshData | null {
       OPEN,
       topOf(i, j),
       FAR_NO_WATER,
-      skyClass,
+      classes ? Math.min(classes[j * size + i], lastClass) : skyClass,
       FAR_FACE_KIND.wall,
       0,
       NEUTRAL_TINT,
@@ -1222,6 +1348,9 @@ export function buildFarSkyMesh(input: FarMeshInput): FarMeshData | null {
       if (here) {
         const t = topOf(i, j);
         const b = bottomOf(i, j);
+        const cls = classes
+          ? Math.min(classes[j * size + i], lastClass)
+          : skyClass;
         writer.quad(
           [
             [x0, t, z0],
@@ -1232,7 +1361,7 @@ export function buildFarSkyMesh(input: FarMeshInput): FarMeshData | null {
           OPEN,
           t,
           FAR_NO_WATER,
-          skyClass,
+          cls,
           FAR_FACE_KIND.top,
           0,
           NEUTRAL_TINT,
@@ -1247,7 +1376,7 @@ export function buildFarSkyMesh(input: FarMeshInput): FarMeshData | null {
           OPEN,
           t,
           FAR_NO_WATER,
-          skyClass,
+          cls,
           FAR_FACE_KIND.bottom,
           0,
           NEUTRAL_TINT,
@@ -1278,9 +1407,13 @@ export function buildFarSkyMesh(input: FarMeshInput): FarMeshData | null {
       } else if (here) {
         const t0 = topOf(i, j);
         const t1 = topOf(i + 1, j);
+        const b0 = bottomOf(i, j);
+        const b1 = bottomOf(i + 1, j);
         if (t0 !== t1) {
           const [lo, hi, ci, faces] =
-            t0 > t1 ? [t1, t0, i, 1] : [t0, t1, i + 1, -1];
+            t0 > t1
+              ? [Math.max(t1, b0), t0, i, 1]
+              : [Math.max(t0, b1), t1, i + 1, -1];
           wall(
             faces > 0
               ? [
@@ -1302,11 +1435,11 @@ export function buildFarSkyMesh(input: FarMeshInput): FarMeshData | null {
         // The underside steps too: the deeper cell's side shows between
         // the two bottoms, or a stepped underside opens into the hollow
         // island and out past its rim to the sky.
-        const b0 = bottomOf(i, j);
-        const b1 = bottomOf(i + 1, j);
         if (b0 !== b1) {
           const [lo, hi, ci, faces] =
-            b0 < b1 ? [b0, b1, i, 1] : [b1, b0, i + 1, -1];
+            b0 < b1
+              ? [b0, Math.min(b1, t0), i, 1]
+              : [b1, Math.min(b0, t1), i + 1, -1];
           wall(
             faces > 0
               ? [
@@ -1351,9 +1484,13 @@ export function buildFarSkyMesh(input: FarMeshInput): FarMeshData | null {
       } else if (here) {
         const t0 = topOf(i, j);
         const t1 = topOf(i, j + 1);
+        const b0 = bottomOf(i, j);
+        const b1 = bottomOf(i, j + 1);
         if (t0 !== t1) {
           const [lo, hi, cj, faces] =
-            t0 > t1 ? [t1, t0, j, 1] : [t0, t1, j + 1, -1];
+            t0 > t1
+              ? [Math.max(t1, b0), t0, j, 1]
+              : [Math.max(t0, b1), t1, j + 1, -1];
           wall(
             faces > 0
               ? [
@@ -1372,11 +1509,11 @@ export function buildFarSkyMesh(input: FarMeshInput): FarMeshData | null {
             cj,
           );
         }
-        const b0 = bottomOf(i, j);
-        const b1 = bottomOf(i, j + 1);
         if (b0 !== b1) {
           const [lo, hi, cj, faces] =
-            b0 < b1 ? [b0, b1, j, 1] : [b1, b0, j + 1, -1];
+            b0 < b1
+              ? [b0, Math.min(b1, t0), j, 1]
+              : [b1, Math.min(b0, t1), j + 1, -1];
           wall(
             faces > 0
               ? [

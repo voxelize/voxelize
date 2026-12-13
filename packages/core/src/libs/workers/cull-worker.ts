@@ -83,12 +83,13 @@ function contains(voxel, min, max) {
 onmessage = function (e) {
   const {
     data,
-    configs: { dimensions, min, max, realMin, realMax, stride },
+    configs: { dimensions, min, max, realMin, realMax, stride, includeValues },
   } = e.data;
 
   const positions = [];
   const normals = [];
   const indices = [];
+  const values: number[] | undefined = includeValues ? [] : undefined;
 
   const [startX, startY, startZ] = min;
   const [endX, endY, endZ] = max;
@@ -126,6 +127,10 @@ onmessage = function (e) {
               }
 
               indices.push(ndx, ndx + 1, ndx + 2, ndx + 2, ndx + 1, ndx + 3);
+              if (values) {
+                const value = voxel / 255;
+                values.push(value, value, value, value);
+              }
             }
           }
         }
@@ -136,14 +141,22 @@ onmessage = function (e) {
   const positionsArray = new Float32Array(positions);
   const normalsArray = new Float32Array(normals);
   const indicesArray = new Float32Array(indices);
+  const valuesArray = values && new Float32Array(values);
+  const buffers = [
+    positionsArray.buffer,
+    normalsArray.buffer,
+    indicesArray.buffer,
+  ];
+  if (valuesArray) buffers.push(valuesArray.buffer);
 
   postMessage(
     {
       positions: positionsArray,
       normals: normalsArray,
       indices: indicesArray,
+      values: valuesArray,
     },
     // @ts-ignore
-    [positionsArray.buffer, normalsArray.buffer, indicesArray.buffer],
+    buffers,
   );
 };

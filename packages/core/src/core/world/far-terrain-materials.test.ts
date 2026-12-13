@@ -103,9 +103,7 @@ describe("buildFarMaterialTable", () => {
     expect(flat1).toBe(4);
     expect([flat2, flat3]).toEqual([-1, -1]);
     const [s1, s2, s3, sideDepth] = texel(table.table, 0, 1);
-    expect([s1, s2, s3]).toEqual(
-      [0.2, 0.2, 0.2].map((v) => expect.closeTo(v, 6)),
-    );
+    for (const share of [s1, s2, s3]) expect(share).toBeCloseTo(0.2, 6);
     expect(sideDepth).toBe(3);
     // Cap: the grass block's own side; then dirt, then stone.
     expect(texel(table.table, 0, 2)).toEqual([1 + FAR_TINTED_LAYER, 2, 3, 3]);

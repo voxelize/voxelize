@@ -59,6 +59,65 @@ describe("tile keys", () => {
 });
 
 describe("decodeFarTerrainReply", () => {
+  it("counts packed detail bytes and keeps signed tile coordinates separate from local offsets", () => {
+    const reply = {
+      level: 1,
+      tx: -2,
+      tz: -1,
+      step: 16,
+      size: 2,
+      heights: base64(u16Bytes([1, 2, 3, 4])),
+      colors: base64(new Uint8Array(4)),
+    };
+    const detail = Uint8Array.from([15, 0, 44, 1, 0, 0, 2, 63]);
+    const body = { ...reply, detailVoxels: base64(detail) };
+    const tile = must(decodeFarTerrainReply(body));
+    expect(tile.detailVoxels).toEqual(detail);
+    expect(tile.key.tx).toBe(-2);
+    expect(tile.bytes).toBe(
+      must(decodeFarTerrainReply(reply)).bytes + body.detailVoxels.length,
+    );
+    const skipped = must(decodeFarTerrainReply(body, { detailVoxels: false }));
+    expect(skipped.detailVoxels).toBeNull();
+    expect(skipped.bytes).toBe(tile.bytes);
+    expect(decodeFarTerrainReply(body, { materialCount: 2 })).toBeNull();
+    expect(
+      must(decodeFarTerrainReply(body, { materialCount: 3 })).detailVoxels,
+    ).toEqual(detail);
+  });
+
+  it("rejects malformed, out-of-tile or oversized detail records before meshing", () => {
+    const reply = {
+      level: 0,
+      tx: 0,
+      tz: 0,
+      step: 4,
+      size: 2,
+      heights: base64(u16Bytes([1, 1, 1, 1])),
+      colors: base64(new Uint8Array(4)),
+    };
+    const invalid = [
+      [4, 0, 0, 0, 0, 0, 0, 1],
+      [0, 0, 0, 0, 4, 0, 0, 1],
+      [0, 0, 255, 127, 0, 0, 0, 1],
+      [0, 0, 0, 0, 0, 0, 0, 0],
+      [0, 0, 0, 0, 0, 0, 0, 64],
+      [0, 0, 0, 0, 0, 0, 0],
+    ];
+    for (const detailVoxels of [
+      "!",
+      "",
+      12,
+      base64(new Uint8Array(8193 * 8)),
+      ...invalid.map((v) => base64(Uint8Array.from(v))),
+    ])
+      expect(decodeFarTerrainReply({ ...reply, detailVoxels })).toBeNull();
+    const detailVoxels = base64(Uint8Array.from([255, 127, 0, 0, 0, 0, 0, 1]));
+    expect(
+      decodeFarTerrainReply({ ...reply, step: 32768, detailVoxels }),
+    ).toBeNull();
+  });
+
   it("reads a reply's fixed-width samples back", () => {
     const heights = [100, 101, 300, 383];
     const colors = [0, 2, 9, 19];
@@ -208,7 +267,8 @@ describe("meanLinearRgb", () => {
   it("averages in linear light, weighting by alpha", () => {
     // Black and white average to linear 0.5 (sRGB 188), not sRGB 128.
     const mean = meanLinearRgb([0, 0, 0, 255, 255, 255, 255, 255]);
-    expect(mean).toEqual([0.5, 0.5, 0.5].map((v) => expect.closeTo(v, 6)));
+    expect(mean).toHaveLength(3);
+    for (const channel of must(mean)) expect(channel).toBeCloseTo(0.5, 6);
     // A transparent texel counts for nothing; a half-transparent one half.
     expect(meanLinearRgb([255, 0, 0, 255, 0, 255, 0, 0])).toEqual([1, 0, 0]);
     const half = must(meanLinearRgb([255, 255, 255, 255, 0, 0, 0, 128]));
@@ -408,12 +468,13 @@ describe("computeFogRange with a far layer", () => {
   });
 
   it("lets a fixed fog distance reach to the far layer, no further", () => {
-    expect(
-      computeFogRange({ ...base, farTerrainDistance: 512, fogDistance: 400 }),
-    ).toEqual({
-      near: expect.closeTo(400 * ((128 * 0.6) / 512), 5),
-      far: 400,
+    const range = computeFogRange({
+      ...base,
+      farTerrainDistance: 512,
+      fogDistance: 400,
     });
+    expect(range).toEqual({ near: range.near, far: 400 });
+    expect(range.near).toBeCloseTo(400 * ((128 * 0.6) / 512), 5);
     expect(
       computeFogRange({ ...base, farTerrainDistance: 512, fogDistance: 9000 })
         .far,

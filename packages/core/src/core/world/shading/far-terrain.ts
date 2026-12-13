@@ -58,6 +58,7 @@ import { WATER_OPTICS } from "../water-optics";
 
 import type { ChunkUniforms, ShaderLightingUniforms } from "./chunk-uniforms";
 import { farSeam } from "./far-seam";
+import { farStrataShade, type FarTerrainStrata } from "./far-strata";
 import { shadeSkyTint } from "./shade-tint";
 import { skyFog, skyGlow, type SkyFogInputs } from "./sky-fog";
 import { surfaceWeather } from "./surface-weather";
@@ -489,6 +490,7 @@ const coverHash = (cell: Vec2Node): FloatNode => {
 export function createFarLandMaterial(
   shared: FarTerrainSharedUniforms,
   u: FarTerrainUniforms,
+  strata?: Required<FarTerrainStrata>,
 ): NodeMaterial {
   const common = farCommon(shared, u);
   const sea = farSea(shared, u, common);
@@ -765,12 +767,19 @@ export function createFarLandMaterial(
         // its own side would be a wall of water texture where the loaded
         // chunks' water looks out through their edge.)
         const depth = c.y.negate();
+        const deepStart = ceil(m1.w.div(cellStep)).add(1);
         const code = select(
           depth.lessThan(1).and(m0.x.lessThan(FAR_FLUID_LAYER)),
           m2.x,
-          select(depth.lessThan(ceil(m1.w.div(cellStep)).add(1)), m2.y, m2.z),
+          select(depth.lessThan(deepStart), m2.y, m2.z),
         );
         albedo.assign(layerColor(code));
+        // Compile the extra arithmetic only for worlds that request it.
+        if (strata) {
+          If(depth.greaterThanEqual(deepStart), () => {
+            albedo.mulAssign(farStrataShade(p, outward, blockFootprint, strata));
+          });
+        }
       });
 
     If(weather.isActive, () => {

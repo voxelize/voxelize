@@ -2,7 +2,8 @@ import { DataTexture, Vector3 } from "three/webgpu";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ChunkRenderer } from "./chunk-renderer";
-import type { FarTerrainUniforms } from "./shading/far-terrain";
+import { FAR_NO_SEA, type FarTerrainUniforms } from "./shading/far-terrain";
+import { FAR_SHADOW_NONE } from "./far-terrain-shadow";
 import {
   FAR_TERRAIN_METHOD,
   FarBuiltTile,
@@ -194,6 +195,56 @@ describe("FarTerrain materials", () => {
 });
 
 describe("FarTerrain detail", () => {
+  it("opts in to detail-only geometry through the existing floating batch", async () => {
+    const bytes = Uint8Array.from([2, 0, 8, 1, 1, 0, 0, 63]);
+    for (const enabled of [false, true]) {
+      const inputs: FarMeshInput[] = [];
+      const far = new FarTerrain(shared(), {
+        distance: 256,
+        floatingOnly: true,
+        ...(enabled ? { detailVoxels: true } : {}),
+        faceLook: () => grass,
+        buildMesh: (input) => {
+          inputs.push(input);
+          return syncBuild(input);
+        },
+      });
+      far.configure(descriptor);
+      far.onMethodReply(FAR_TERRAIN_METHOD, {
+        ...JSON.parse(tileReply(-1)),
+        detailVoxels: btoa(String.fromCharCode(...bytes)),
+      });
+      await settle(far, () => far.stats.tilesBuilt === 1);
+      expect(inputs).toHaveLength(1);
+      expect(inputs[0].originX).toBe(-4);
+      expect(inputs[0].detailVoxels).toEqual(enabled ? bytes : null);
+      const slots = far.tileSlots();
+      expect(slots).toHaveLength(enabled ? 1 : 0);
+      if (enabled) expect(slots[0].name).toBe("far-terrain-sky-0:-1:0");
+      far.dispose();
+    }
+  });
+
+  it("passes independent canopy and slab material options to the tile builder", async () => {
+    for (const options of [{}, { skyCanopy: true }, { skyClasses: true }]) {
+      const inputs: FarMeshInput[] = [];
+      const far = new FarTerrain(shared(), {
+        distance: 256,
+        faceLook: () => grass,
+        buildMesh: (input) => {
+          inputs.push(input);
+          return syncBuild(input);
+        },
+        ...options,
+      });
+      far.configure(descriptor);
+      far.onMethodReply(FAR_TERRAIN_METHOD, tileReply());
+      await settle(far, () => inputs.length > 0);
+      expect(inputs[0].skyCanopy).toBe(options.skyCanopy ?? false);
+      expect(inputs[0].skyClasses).toBe(options.skyClasses ?? false);
+    }
+  });
+
   it("draws a tile that lands where nothing is shown", async () => {
     const far = new FarTerrain(shared(), {
       distance: 256,
@@ -599,6 +650,61 @@ describe("FarTerrain coverage", () => {
 });
 
 describe("FarTerrain water", () => {
+  it("omits the far sea and its bed while floating land and trees cast shadows", async () => {
+    const casts: Float32Array[] = [];
+    const inputs: FarMeshInput[] = [];
+    const far = new FarTerrain(shared(), {
+      distance: 256,
+      floatingOnly: true,
+      castShadow: async ({ heights }) => {
+        casts.push(heights);
+        return null;
+      },
+      buildMesh: (input) => {
+        inputs.push(input);
+        return syncBuild(input);
+      },
+      faceLook: () => grass,
+    });
+    far.configure(descriptor);
+    const { uniforms } = far as unknown as { uniforms: FarTerrainUniforms };
+    const depth = uniforms.depthMap.value as DataTexture;
+    const version = depth.version;
+    // A forested slab, an exposed slab, and a crown with no slab. Keep
+    // each in a separate shadow texel. Ground at 100 is absent throughout.
+    for (const [tx, top, crown] of [
+      [0, 200, 12],
+      [4, 150, 0],
+      [8, 0, 12],
+    ]) {
+      const sky = new Uint8Array(9 * 4);
+      const canopy = new Uint8Array(9 * 4);
+      if (top) sky.set([top, 0, top - 20, 0]);
+      if (crown) canopy.set([crown, 7, 255, 0x80]);
+      far.onMethodReply(
+        FAR_TERRAIN_METHOD,
+        JSON.stringify({
+          ...JSON.parse(tileReply(tx)),
+          sky: btoa(String.fromCharCode(...sky)),
+          canopy: btoa(String.fromCharCode(...canopy)),
+        }),
+      );
+    }
+    await settle(far, () => inputs.length > 0 && casts.length > 0);
+    expect(inputs[0].floatingOnly).toBe(true);
+    expect(inputs[0].skyCanopy).toBe(true);
+    expect(inputs[0].skyClasses).toBe(false);
+    expect(inputs[0].waterSurface).toBeNull();
+    expect(new Set(casts[0])).toEqual(new Set([FAR_SHADOW_NONE, 212, 150]));
+    expect(uniforms.seaLevel.value).toBe(FAR_NO_SEA);
+    expect(depth.version).toBe(version);
+    const visible: string[] = [];
+    far.traverseVisible((node) => visible.push(node.name));
+    expect(visible).not.toContain("far-terrain-water");
+    expect(visible).not.toContain("far-terrain-seabed");
+    far.dispose();
+  });
+
   it("knows how deep the sea is wherever a tile has said", async () => {
     const far = new FarTerrain(shared(), {
       distance: 256,

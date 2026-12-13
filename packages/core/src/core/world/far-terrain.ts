@@ -66,6 +66,7 @@ import {
   meanLinearRgb,
   pendingChunksWithin,
 } from "./far-terrain-tiles";
+import { resolveFarStrata, type FarTerrainStrata } from "./shading/far-strata";
 import {
   createFarLandMaterial,
   createFarSeabedMaterial,
@@ -124,6 +125,7 @@ const PLAN_MAX_AGE_MS = 500;
 const EDGE_MAX_LEVEL = 1;
 
 export type { FarTerrainSharedUniforms };
+export type { FarTerrainStrata };
 export {
   CHUNK_DAYLIGHT,
   CHUNK_WATER_FRESNEL,
@@ -169,6 +171,42 @@ export type FarTerrainOptions = {
    */
   skyTopColor: Color | string | number;
   skySideColor: Color | string | number;
+  /**
+   * Anchor the tile's canopy offsets and trunks to the top of floating
+   * land, skipping cells with no floating land. Defaults to `false` for
+   * trees rooted at the tile's terrain heights.
+   * @example
+   * new FarTerrain(shared, { distance: 384, skyCanopy: true });
+   */
+  skyCanopy?: boolean;
+  /**
+   * Apply the tile's per-sample material classes to floating land too.
+   * Defaults to false, using the descriptor's single `skyMaterial`.
+   * @example
+   * new FarTerrain(shared, { distance: 384, skyClasses: true });
+   */
+  skyClasses?: boolean;
+  /**
+   * Include sparse unit voxels supplied by the server alongside the coarse
+   * samples. Uses the existing tile batch and chunk coverage mask. Off by
+   * default. Does not add collision geometry.
+   * @example
+   * new FarTerrain(shared, { distance: 384, detailVoxels: true });
+   */
+  detailVoxels?: boolean;
+  /**
+   * Layer the deep material on distant cliffs. Off by default.
+   * @example
+   * new FarTerrain(shared, { distance: 384, strata: true });
+   */
+  strata?: boolean | FarTerrainStrata;
+  /**
+   * Draw only floating land and its canopy, omitting the ground and far
+   * water plane including the seabed. Implies `skyCanopy`. Defaults to false.
+   * @example
+   * new FarTerrain(shared, { distance: 384, floatingOnly: true });
+   */
+  floatingOnly?: boolean;
   /**
    * The outer share of the reach across which the layer thins into the
    * haze, reaching it at the reach, so its edge never cuts against the sky.
@@ -242,6 +280,11 @@ const DEFAULT_OPTIONS: FarTerrainOptions = {
   waterColor: "#2d6a9a",
   skyTopColor: "#6f9d4e",
   skySideColor: "#6e665c",
+  skyCanopy: false,
+  skyClasses: false,
+  detailVoxels: false,
+  strata: false,
+  floatingOnly: false,
   edgeBand: 0.1,
   lod: DEFAULT_FAR_LOD,
   fadeMs: 450,
@@ -736,6 +779,8 @@ export class FarTerrain extends Group {
     super();
     this.name = "far-terrain";
     this.options = { ...DEFAULT_OPTIONS, ...options };
+    const strata = resolveFarStrata(this.options.strata);
+    if (this.options.floatingOnly) this.options.skyCanopy = true;
     this.shared = shared;
     this.palette = Float32Array.from(this.options.palette);
     this.skyTop = colorTriple(this.options.skyTopColor);
@@ -823,7 +868,7 @@ export class FarTerrain extends Group {
     this.waterColor.value.set(this.options.waterColor);
     this.uniforms.waterTexture.value.set(this.options.waterColor);
 
-    this.landMaterial = createFarLandMaterial(shared, this.uniforms);
+    this.landMaterial = createFarLandMaterial(shared, this.uniforms, strata);
     this.batch = new FarBatch(this.landMaterial);
     this.add(this.batch.root);
     this.waterMaterial = createFarWaterMaterial(
@@ -1000,7 +1045,9 @@ export class FarTerrain extends Group {
     this.updateCoverage(position, world);
     this.updateDepth(position);
     this.updateShadow(started);
-    this.updateWater(position, descriptor);
+    // The seabed is a child of the water mesh, so the pair stays hidden
+    // together. The land shader keeps FAR_NO_SEA from clearTiles().
+    if (!this.options.floatingOnly) this.updateWater(position, descriptor);
     this.farEdge.value.set(
       this.options.distance * (1 - this.options.edgeBand),
       this.options.distance,
@@ -1030,7 +1077,10 @@ export class FarTerrain extends Group {
   /** A method reply to hand over; ignored unless it is a far-terrain tile. */
   onMethodReply(name: string, payload: unknown) {
     if (name !== FAR_TERRAIN_METHOD) return;
-    const tile = decodeFarTerrainReply(payload);
+    const tile = decodeFarTerrainReply(payload, {
+      detailVoxels: this.options.detailVoxels === true,
+      materialCount: this.descriptor?.materials?.length || undefined,
+    });
     if (!tile) {
       this.stats.tilesRejected += 1;
       return;
@@ -1495,14 +1545,20 @@ export class FarTerrain extends Group {
         classes: data.colors,
         tints: data.tints,
         sky: data.sky,
+        detailVoxels: data.detailVoxels,
         canopy: data.canopy,
-        waterTops: data.water,
-        afloat: data.afloat,
+        skyCanopy: this.options.skyCanopy,
+        skyClasses: this.options.skyClasses,
+        floatingOnly: this.options.floatingOnly,
+        waterTops: this.options.floatingOnly ? null : data.water,
+        afloat: this.options.floatingOnly ? null : data.afloat,
         classCount: table.treeClass,
         smooth: this.smoothClasses,
         treeClass: table.treeClass,
         skyClass: this.skyClass,
-        waterSurface: this.descriptor?.waterSurface ?? null,
+        waterSurface: this.options.floatingOnly
+          ? null
+          : this.descriptor?.waterSurface ?? null,
         seamEvery: data.key.level <= EDGE_MAX_LEVEL ? this.chunkSize : null,
         submergedDepth: FAR_SEABED_DROP,
       };
@@ -1854,9 +1910,11 @@ export class FarTerrain extends Group {
       DEPTH_BLOCKS_PER_TEXEL,
       DEPTH_TEXELS,
     );
-    this.depth.fill(255);
-    this.depthLevel.fill(255);
-    this.look.fill(0);
+    if (!this.options.floatingOnly) {
+      this.depth.fill(255);
+      this.depthLevel.fill(255);
+      this.look.fill(0);
+    }
     this.heights.fill(FAR_SHADOW_NONE);
     this.heightLevel.fill(255);
     this.heightsVersion += 1;
@@ -1907,6 +1965,7 @@ export class FarTerrain extends Group {
   /** A tile's sea depths and heights into the maps, over each sample's own cell. */
   private writeDepth(tile: FarTileData) {
     this.writeHeights(tile);
+    if (this.options.floatingOnly) return;
     const surface = this.descriptor?.waterSurface;
     if (surface === undefined) return;
     const { x: originX, y: originZ } = this.depthWindow.value;
@@ -1996,10 +2055,22 @@ export class FarTerrain extends Group {
         );
         if (tx0 >= tx1) continue;
         const sample = j * tile.size + i;
-        let height = tile.heights[sample];
+        let height = this.options.floatingOnly
+          ? FAR_SHADOW_NONE
+          : tile.heights[sample];
+        // Only the upper face and the crowns above it can cast shadows
+        // in a world without a terrain floor. Empty cells stay open.
+        const slab = this.options.skyCanopy ? tile.sky?.[sample * 2] ?? 0 : 0;
+        if (slab > 0) height = Math.max(height, slab);
         const canopy = tile.canopy;
         if (canopy && canopy[sample * 4] > 0 && canopy[sample * 4 + 2] >= 128) {
-          height += canopy[sample * 4];
+          // Match the root used by the mesher. A tree can cast a shadow
+          // above the terrain without changing the sea depth below it.
+          if (this.options.skyCanopy) {
+            if (slab > 0) height = Math.max(height, slab + canopy[sample * 4]);
+          } else {
+            height += canopy[sample * 4];
+          }
         }
         for (let tz = tz0; tz < tz1; tz++) {
           for (let tx = tx0; tx < tx1; tx++) {

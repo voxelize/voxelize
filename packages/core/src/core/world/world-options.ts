@@ -1,5 +1,6 @@
 import { ChunkRenderer } from "./chunk-renderer";
 import { CloudsOptions } from "./clouds";
+import type { FarTerrainStrata } from "./far-terrain";
 import { LocalLightsOptions } from "./local-lights/types";
 import { MemoryPressureOptions } from "./memory-pressure";
 import type { OrderIndependentTransparencyOptions } from "./order-independent-transparency";
@@ -399,6 +400,49 @@ export type WorldClientOptions = {
   farTerrainSkySideColor: string;
 
   /**
+   * Set to `true` when the server measures distant tree crowns from the
+   * top of floating land. Samples without floating land then have no trees.
+   * Defaults to `false`, measuring every tree from the terrain height.
+   * @example
+   * new World({ farTerrainDistance: 384, farTerrainSkyCanopy: true });
+   */
+  farTerrainSkyCanopy?: boolean;
+
+  /**
+   * Give each floating column the material selected by the tile's `colors`
+   * sample. Ground and floating land then share a class at the same x, z.
+   * Defaults to `false`, using the descriptor's `skyMaterial` throughout.
+   * @example
+   * new World({ farTerrainDistance: 384, farTerrainSkyClasses: true });
+   */
+  farTerrainSkyClasses?: boolean;
+  /**
+   * Preserve sparse, one-block features supplied by the server's far
+   * sampler beyond the loaded chunks. Uses the terrain materials and
+   * coverage mask. Off by default. Has no effect on physics or edits.
+   * @example
+   * new World({ farTerrainDistance: 384, farTerrainDetailVoxels: true });
+   */
+  farTerrainDetailVoxels?: boolean;
+
+  /**
+   * Add stepped beds to the deep material of distant cliffs. Off by
+   * default. Pass true for a bed every 24 blocks or set the dimensions.
+   * @example
+   * new World({ farTerrainDistance: 384, farTerrainStrata: true });
+   */
+  farTerrainStrata?: boolean | FarTerrainStrata;
+
+  /**
+   * Draw only floating land and its trees in the far layer. Omits terrain,
+   * the sea and its bed, and implies `farTerrainSkyCanopy`. Defaults to
+   * `false`. Detailed chunks and their water are unaffected.
+   * @example
+   * new World({ farTerrainDistance: 384, farTerrainFloatingOnly: true });
+   */
+  farTerrainFloatingOnly?: boolean;
+
+  /**
    * With the far layer on, fog starts at this fraction of the render
    * distance and closes at the far layer's edge, so loaded terrain stays
    * nearly clear and the far layer fades into haze. Defaults to `0.6`.
@@ -638,6 +682,11 @@ export const defaultWorldClientOptions: WorldClientOptions = {
   farTerrainWaterColor: "#2d6a9a",
   farTerrainSkyTopColor: "#6f9d4e",
   farTerrainSkySideColor: "#6e665c",
+  farTerrainSkyCanopy: false,
+  farTerrainSkyClasses: false,
+  farTerrainDetailVoxels: false,
+  farTerrainStrata: false,
+  farTerrainFloatingOnly: false,
   farTerrainFogNearRatio: 0.6,
   farTerrainFogFarRatio: 1,
   farTerrainEdgeBand: 0.1,
