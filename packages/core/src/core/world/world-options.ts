@@ -635,6 +635,21 @@ export type WorldClientOptions = {
   gpuOpaqueBlocks?: readonly string[];
 
   /**
+   * Names of static, non-shadow-casting standalone cutouts that can
+   * share one GPU bucket. Useful for families of small atlas shapes with
+   * a common depth-writing material. Names are case insensitive. Empty by
+   * default. Requires region arenas and order-independent transparency.
+   * Independent surfaces, animation, glass, plants and shader overrides
+   * keep their original paths. Configure before the first meshes arrive.
+   * @example
+   * const world = new World({
+   *   orderIndependentTransparency: defaultOrderIndependentTransparencyOptions,
+   *   gpuStandaloneCutouts: ["Lattice", "Grille"],
+   * });
+   */
+  gpuStandaloneCutouts?: readonly string[];
+
+  /**
    * Batch fluid touching see-through solids in its own GPU draw per
    * fluid. Useful for worlds with many windows into water. The separate
    * bucket also draws the back faces that measure the water's thickness.

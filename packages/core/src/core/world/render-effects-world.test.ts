@@ -43,7 +43,11 @@ import {
 } from "three";
 
 import { Chunk } from "./chunk";
-import { isChunkMaterial, SHARED_OPAQUE_MATERIAL_KEY } from "./chunk-materials";
+import {
+  isChunkMaterial,
+  SHARED_OPAQUE_MATERIAL_KEY,
+  SHARED_STANDALONE_MATERIAL_KEY,
+} from "./chunk-materials";
 import { GpuTerrainArenas } from "./gpu-terrain-bucket";
 import type { ChunkMaterial } from "./shading/chunk-material";
 import { separatorBiasOf } from "./oit-covering";
@@ -132,9 +136,9 @@ const init = (
   },
 });
 
+
 const chunkMaterials = (world: World) =>
   [...world.chunkRenderer.materials.values()].filter(isChunkMaterial);
-
 
 beforeEach(() => {
   SilentWorker.posted = [];
@@ -359,6 +363,102 @@ describe("gpuOpaqueBlocks", () => {
     expect(arenas.stats.sections).toBe(1);
     expect(world.setSectionReveal(0, 0, 0, 0.5)).toBe(false);
     expect(world.setSectionReveal(0, 0, 1, 0.5)).toBe(true);
+  });
+});
+
+describe("gpuStandaloneCutouts", () => {
+  const standard = {
+    orderIndependentTransparency: defaultOrderIndependentTransparencyOptions,
+  };
+  const shape = (id: number, name: string, extra = {}) =>
+    block(id, name, {
+      isOpaque: false,
+      isSeeThrough: true,
+      transparentStandalone: true,
+      lightAttenuation: 0,
+      ...extra,
+    });
+  const shapes = () => ({
+    ...registry(),
+    Grid: shape(6, "Grid"),
+    Vine: shape(7, "Vine"),
+    Panel: shape(8, "Panel", { castsShadow: true }),
+    Fan: shape(9, "Fan", { isAnimated: true }),
+    Display: shape(10, "Display", {
+      faces: [{ ...face("py"), independent: true }],
+    }),
+    Tripod: shape(11, "Tripod", { isEntity: true }),
+    Foliage: shape(12, "Foliage", { isPlant: true }),
+    Mask: shape(13, "Mask"),
+  });
+  const group = SHARED_STANDALONE_MATERIAL_KEY;
+  const enabled = {
+    ...standard,
+    gpuStandaloneCutouts: [
+      "GRID",
+      "Vine",
+      "Panel",
+      "Fan",
+      "Display",
+      "Tripod",
+      "Foliage",
+    ],
+  };
+
+  it("leaves defaults, sorted blending and individual meshes alone", async () => {
+    for (const world of [
+      new World(standard),
+      new World({ ...enabled, orderIndependentTransparency: null }),
+      new World({ ...enabled, regionArenas: null }),
+    ]) {
+      world.onMessage(init(shapes(), SHORT) as never);
+      await world.initialize();
+      expect(world.chunkRenderer.materials.has(group)).toBe(false);
+      expect(world["getChunkMaterialBucket"](6)).toBe("6");
+    }
+  });
+
+  it("excludes moving, independent, plant, shadow, unlisted and custom materials", async () => {
+    const world = new World(enabled);
+    world.onMessage(init(shapes(), SHORT) as never);
+    await world.initialize();
+    expect(world["getChunkMaterialBucket"](6)).toBe(group);
+    for (let i = 8; i <= 13; i++)
+      expect(world["getChunkMaterialBucket"](i)).not.toBe(group);
+    expect(() => world.customizeMaterial("Grid", "py", {})).toThrow(/shared/);
+    world.customizeMaterial("Grid", null, { hooks: { key: "test" } });
+    expect(world["getChunkMaterialBucket"](6)).toBe("6");
+    expect(world["getChunkMaterialBucket"](7)).toBe(group);
+    expect(world["blocksInBucket"](group).map((b) => b.id)).toEqual([7]);
+  });
+
+  it("draws two shapes in one GPU slot and preserves both sides and the non-caster", async () => {
+    const world = new World(enabled);
+    world.onMessage(init(shapes(), SHORT) as never);
+    await world.initialize();
+    const { chunk, quad } = stoneSection(world);
+    const replace = (...ids: number[]) =>
+      world["buildChunkMesh"](0, 0, {
+        level: 0,
+        geometries: ids.map((voxel) => ({ ...quad, voxel })),
+      });
+    replace(6, 7);
+    const arena = world["arenaSets"].get(group);
+    if (!(arena instanceof GpuTerrainArenas)) throw new Error("no GPU bucket");
+    expect(chunk.meshes.get(0)).toEqual([]);
+    expect(arena.stats).toMatchObject({ pages: 1, sections: 1 });
+    const mat = arena.bucket.mesh.material as ChunkMaterial;
+    expect(mat.kind).toBe("seeThrough");
+    expect(mat.side).toBe(DoubleSide);
+    expect(mat.depthWrite).toBe(true);
+    expect(mat.userData.skipShadow).toBe(true);
+    expect(world["blocksInBucket"](group).map((b) => b.id)).toEqual([6, 7]);
+    expect(world["arenaSets"].has("6")).toBe(false);
+    expect(world["arenaSets"].has("7")).toBe(false);
+    replace(7);
+    expect(arena.stats.sections).toBe(1);
+    replace();
+    expect(arena.stats.sections).toBe(0);
   });
 });
 

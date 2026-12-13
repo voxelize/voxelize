@@ -97,6 +97,31 @@ shader. Independent faces, animated blocks and shaders with vertex
 displacement keep their usual rendering path. With `regionArenas: null`
 all sections keep individual meshes.
 
+## Grouping standalone cutouts
+
+Small static shapes can share an atlas draw across block types. For example,
+a workshop has several castings with gaps between the bars.
+
+```ts
+const world = new VOXELIZE.World({
+  orderIndependentTransparency: VOXELIZE.defaultOrderIndependentTransparencyOptions,
+  gpuStandaloneCutouts: ["Lattice", "Grille"],
+});
+```
+
+Use the registered names of see-through, non-shadow-casting blocks with
+`transparentStandalone` and ordinary atlas faces. The default list is empty.
+With region arenas and order-independent transparency these draw in
+`shared-standalone`. Both sides, depth writes, texel classification, the
+lighting model and per-section visibility carry over. One section with
+both shapes uses one slot. The most useful groups have the same texel
+coverage. A translucent patch can trigger a second pass for the group.
+
+Plants, moving blocks, fluids, entities and blocks with independent or
+isolated faces stay separate. Glass declarations and whole-block shader
+overrides opt out. Set those up before meshing. The atlas still has a
+separate tile for each texture, so painting one leaves the others alone.
+
 ## Packing streamed terrain
 
 ```ts

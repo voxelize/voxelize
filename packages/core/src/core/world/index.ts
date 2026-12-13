@@ -150,7 +150,9 @@ import {
   SHARED_CUTOUT_CUBE_MATERIAL_KEY,
   SHARED_CUTOUT_PLANT_MATERIAL_KEY,
   SHARED_OPAQUE_MATERIAL_KEY,
+  SHARED_STANDALONE_MATERIAL_KEY,
   SHARED_TUFTS_MATERIAL_KEY,
+  blockCastsShadow,
   forkChunkMaterial,
   forkVoxelBoxMaterial,
   isOwnTextureFace,
@@ -1606,6 +1608,14 @@ export class World<T = any> extends Scene implements NetIntercept {
         compiles.push(arenas.bucket.compileCulls(renderer));
       }
     }
+    // This named group uses the same texel split as a single block.
+    // Warm its real draw before any of the sparse sections arrive.
+    if (this.chunkRenderer.materials.has(SHARED_STANDALONE_MATERIAL_KEY)) {
+      const arenas = this.ensureRegionArenas(SHARED_STANDALONE_MATERIAL_KEY);
+      if (arenas instanceof GpuTerrainArenas) {
+        compiles.push(arenas.bucket.compileCulls(renderer));
+      }
+    }
     compiles.push(...this.prepareGpuTerrainStates(renderer));
     // Every bucket made from here on (a block's own, at its first section)
     // compiles its kernels before it draws.
@@ -2704,6 +2714,21 @@ export class World<T = any> extends Scene implements NetIntercept {
 
   /** Names from gpuOpaqueBlocks, resolved once when the registry lands. */
   private readonly gpuOpaqueBlockIds = new Set<number>();
+  private readonly standaloneCutoutIds = new Set<number>();
+
+  /** The registry has at least one eligible standalone cutout. */
+  get hasStandaloneCutouts() {
+    return this.standaloneCutoutIds.size !== 0;
+  }
+
+  /** Whether this shape uses the shared standalone atlas material. */
+  sharesStandaloneCutout(block: Block): boolean {
+    return (
+      this.standaloneCutoutIds.has(block.id) &&
+      !this.hasCustomBlockMaterial(block.id) &&
+      !this.glassOpticsOf(block)
+    );
+  }
 
   /**
    * The vec4-pair table the shared cutout buckets sway by (params: speed,
@@ -6794,7 +6819,10 @@ export class World<T = any> extends Scene implements NetIntercept {
     }
 
     mat.setVariant(customization);
-    if (faceName === null && this.gpuOpaqueBlockIds.size) {
+    if (
+      faceName === null &&
+      (this.gpuOpaqueBlockIds.size || this.standaloneCutoutIds.size)
+    ) {
       // A warmup may have checked this block before it had its own shader.
       this.blockGpuBuckets.delete(String(this.getBlockOf(idOrName).id));
     }
@@ -7062,6 +7090,38 @@ export class World<T = any> extends Scene implements NetIntercept {
           continue;
         }
         this.gpuOpaqueBlockIds.add(id);
+      }
+    }
+
+    this.standaloneCutoutIds.clear();
+    if (
+      this.options.regionArenas &&
+      this.orderIndependent &&
+      this.options.gpuStandaloneCutouts
+    ) {
+      for (const name of this.options.gpuStandaloneCutouts) {
+        const id = this.registry.nameMap.get(name.toLowerCase());
+        const block =
+          id === undefined ? undefined : this.registry.blocksById.get(id);
+        if (!block) {
+          console.warn(
+            `[gpuStandaloneCutouts] Unknown block "${name}". Use its registered name.`,
+          );
+          continue;
+        }
+        if (
+          block.isSeeThrough &&
+          block.transparentStandalone &&
+          !block.isFluid &&
+          !block.isPlant &&
+          !block.isAnimated &&
+          !block.isDynamic &&
+          !block.isEntity &&
+          !blockCastsShadow(block) &&
+          !block.faces.some(isOwnTextureFace) &&
+          sharedCutoutMaterialKeyFor(block) === null
+        )
+          this.standaloneCutoutIds.add(block.id);
       }
     }
 

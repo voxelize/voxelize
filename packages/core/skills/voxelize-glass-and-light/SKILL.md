@@ -108,6 +108,14 @@ path, and `regionArenas: null` disables batching entirely.
 
 ## Reuse terrain culls through camera sway
 
+For many small static atlas shapes, list the registered names in
+`gpuStandaloneCutouts: ["Lattice", "Grille"]`. This optional list groups
+non-shadow-casting, see-through `transparentStandalone` shapes in
+`shared-standalone` when region arenas and order-independent transparency
+are active. Look for fewer GPU buckets. Match the texel coverage within
+the group to avoid an extra split pass. Set per-block shader and glass
+overrides before meshing to keep them separate.
+
 When small GPU section uploads dominate a moving view, try
 `new World({ compactGpuTerrain: true })`. Fresh neighbours can share
 a write per channel. Check both upload counts and relocation costs on

@@ -85,6 +85,8 @@ for (let y = 0; y < 32; y++) {
 const world = new VOXELIZE.World({
   // setupWorld gives this light-emitting solid its own shader.
   gpuOpaqueBlocks: ["Andesite"],
+  // A registry with static standalone latticework can group its atlas shapes.
+  // gpuStandaloneCutouts: ["Lattice", "Grille"],
   // Pool walls share their own draw while transparency accumulates.
   gpuWindowedFluids: true,
   // Let a small camera sway reuse the main view's terrain draw list.
