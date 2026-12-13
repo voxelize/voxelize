@@ -27,8 +27,11 @@ const fakes = vi.hoisted(() => {
       FakeDecodeWorker.spawned.push(this);
     }
 
-    postMessage(data: unknown): void {
-      const buffers = (Array.isArray(data) ? data : [data]) as ArrayBuffer[];
+    postMessage(message: unknown, options?: StructuredSerializeOptions): void {
+      // A dead worker also takes ownership of every transferred buffer.
+      const data = structuredClone(message, options);
+      const job = (data as { buffers?: ArrayBuffer[] }).buffers ?? data;
+      const buffers = (Array.isArray(job) ? job : [job]) as ArrayBuffer[];
       if (buffers.some((buffer) => new Uint8Array(buffer)[0] === POISON)) {
         this.isDead = true;
       }
@@ -139,6 +142,31 @@ describe("Network decode recovery", () => {
     expect(errors.some((line) => line.includes("Decoding them again"))).toBe(
       true,
     );
+  });
+
+  it("clones a single registry for retries and omits ambiguous registries", async () => {
+    const posted = vi.spyOn(FakeDecodeWorker.prototype, "postMessage");
+    const { network, received } = connectedNetwork({});
+    const index = { ids: Uint16Array.of(9), revision: 42, volume: 512 };
+    network.register({ getVoxelScanIndex: () => index });
+    FakeDecodeWorker.spawned[0].isDead = true;
+
+    receive(network, packet(EVENT, 1));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(received).toEqual(["1"]);
+    expect(posted).toHaveBeenCalledTimes(2);
+    for (const [job] of posted.mock.calls) {
+      expect(job).toMatchObject({ voxelScanIndex: index });
+    }
+    expect(index.ids[0]).toBe(9);
+
+    network.register({
+      getVoxelScanIndex: () => ({ ...index, revision: 43 }),
+    });
+    receive(network, packet(EVENT, 2));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(received).toEqual(["1", "2"]);
+    expect(Array.isArray(posted.mock.calls[2][0])).toBe(true);
   });
 
   it("gives up loudly on packets that kill every worker, and moves on", async () => {

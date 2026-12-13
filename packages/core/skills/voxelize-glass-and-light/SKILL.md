@@ -4,6 +4,7 @@ description: The lighting engine upgrade - make a Voxelize game's glass, sunligh
 library: "@voxelize/core"
 library_version: "3.0.0"
 sources:
+  - packages/core/src/core/network/workers/decode-utils.ts
   - packages/core/src/core/world/world-options.ts
   - packages/core/src/core/world/stream-corridor.ts
   - packages/physics-engine/src/rigid-body.ts
@@ -153,6 +154,13 @@ edit or a visibility change still triggers a fresh cull. The margin
 does not apply to shadow cameras.
 
 ## Stream detail along a fast camera path
+
+For a fixed registry and tall columns with sparse block lights and wide
+colliders, try `new World({ indexedBlockScans: true })`. The decode worker
+indexes their offsets together. Compare decode latency and main-thread
+chunk and light work on the same route. The default is off. Dense columns,
+synchronous packets and partial data can still scan locally. Player edits
+and changing light profiles keep working.
 
 For a world with far terrain, `streamCorridor: { minSpeed: 18, halfWidth: 3 }`
 on `new World` concentrates new requests along the actual motion above

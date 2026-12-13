@@ -108,7 +108,11 @@ type PendingScan = {
   cx: number;
   cz: number;
   sectionY: number;
+  /** Only valid until the next emitter edit, which replaces this entry. */
+  offsets?: readonly number[];
 };
+
+const EMPTY_OFFSETS: readonly number[] = [];
 
 /**
  * Local light emitters: the engine-owned registry, selection, clustering,
@@ -280,6 +284,11 @@ export class LocalLights {
    * bounded queue, for a change to how profiles resolve.
    */
   rebuildProfiles(): void {
+    // A new registry can mark additional block ids as emitters before a
+    // column has even had its first scan. Its old index cannot find them.
+    for (const pending of this.pendingScans.values()) {
+      pending.offsets = undefined;
+    }
     this.invalidateProfiles();
   }
 
@@ -472,13 +481,35 @@ export class LocalLights {
 
   // ── world integration (called by World; not game-facing) ────────────────
 
-  /** A chunk's data arrived or re-arrived: queue every section for a scan. */
-  handleChunkLoaded(cx: number, cz: number, chunk: ScannableChunk): void {
-    const { subChunks } = this.getWorldConfig();
+  /**
+   * Queue every section on load or reload. Candidate offsets from the
+   * decoder cover the full column in storage order (x, y, z). Partition
+   * once so the bounded drain visits each candidate in just one section.
+   */
+  handleChunkLoaded(
+    cx: number,
+    cz: number,
+    chunk: ScannableChunk,
+    offsets?: Uint32Array,
+  ): void {
+    const { chunkSize, maxHeight, subChunks } = this.getWorldConfig();
     const tracker = this.ensureTracker();
+    let sections: number[][] | undefined;
+    if (offsets?.length) {
+      sections = [];
+      const strideX = maxHeight * chunkSize;
+      const sectionStride = strideX / subChunks;
+      for (let n = 0; n < offsets.length; n++) {
+        const index = offsets[n];
+        const section = Math.floor((index % strideX) / sectionStride);
+        (sections[section] ??= []).push(index);
+      }
+    }
     for (let sectionY = 0; sectionY < subChunks; sectionY++) {
       const key = tracker.sectionKey(cx, cz, sectionY);
-      this.pendingScans.set(key, { chunk, cx, cz, sectionY });
+      const pending: PendingScan = { chunk, cx, cz, sectionY };
+      if (offsets) pending.offsets = sections?.[sectionY] ?? EMPTY_OFFSETS;
+      this.pendingScans.set(key, pending);
     }
   }
 
@@ -563,7 +594,13 @@ export class LocalLights {
         if (window.scans >= sectionRescansPerWindow) continue;
         window.scans += 1;
         this.pendingScans.delete(key);
-        tracker.rescanSection(key, pending.chunk, pending.sectionY, table);
+        tracker.rescanSection(
+          key,
+          pending.chunk,
+          pending.sectionY,
+          table,
+          pending.offsets,
+        );
         scanned++;
       }
     }

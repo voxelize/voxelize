@@ -2,6 +2,10 @@ import { protocol } from "@voxelize/protocol";
 import * as fflate from "fflate";
 import * as lz4 from "lz4js";
 
+import type { VoxelScan, VoxelScanIndex } from "../intercept";
+
+import { scanVoxelOffsets } from "./voxel-scan";
+
 const { Message, Entity } = protocol;
 
 const LZ4_FRAME_MAGIC = [0x04, 0x22, 0x4d, 0x18];
@@ -244,6 +248,7 @@ export function decodeMotion(payload: Uint8Array): DecodedMotion | undefined {
 export function decodeMessage(
   buffer: Uint8Array,
   transferables: ArrayBuffer[],
+  voxelScanIndex?: VoxelScanIndex,
 ): Record<string, unknown> {
   if (isLz4Frame(buffer)) {
     buffer = lz4.decompress(buffer);
@@ -317,10 +322,24 @@ export function decodeMessage(
         );
       }
       if (chunk.voxels) {
-        chunk.voxels = decompressToUint32Array(
+        const voxels = decompressToUint32Array(
           chunk.voxels as Uint8Array,
           transferables,
         );
+        chunk.voxels = voxels;
+        if (voxelScanIndex && message.type === "LOAD") {
+          const offsets = scanVoxelOffsets(voxels, voxelScanIndex);
+          if (offsets) {
+            // Structured clone preserves both references to this single
+            // voxel view. It lets a merged payload reject a stale hint.
+            chunk.voxelScan = {
+              revision: voxelScanIndex.revision,
+              offsets,
+              voxels,
+            } satisfies VoxelScan;
+            transferables.push(offsets.buffer as ArrayBuffer);
+          }
+        }
       }
 
       const meshes = chunk.meshes as Array<Record<string, unknown>> | undefined;
@@ -396,11 +415,12 @@ export function decodeMessages(
   buffers: Array<ArrayBuffer | Uint8Array>,
   transferables: ArrayBuffer[],
   onError?: (error: unknown, buffer: Uint8Array) => void,
+  voxelScanIndex?: VoxelScanIndex,
 ): Array<Record<string, unknown> | null> {
   return buffers.map((buffer) => {
     const view = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
     try {
-      return decodeMessage(view, transferables);
+      return decodeMessage(view, transferables, voxelScanIndex);
     } catch (error) {
       onError?.(error, view);
       return null;

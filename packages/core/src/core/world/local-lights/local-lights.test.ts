@@ -1,6 +1,7 @@
 import { Vector3 } from "three/webgpu";
 import { describe, expect, it, vi } from "vitest";
 
+import { NY_ROTATION } from "../block";
 import {
   BLOCK_LIGHT_TRANSFER,
   blockLightAdapt,
@@ -186,7 +187,12 @@ describe("compact light storage", () => {
   it("refreshes only entering offers and independent slot fades between packs", () => {
     const registry = new LightSourceRegistry(48);
     const lamp = (x: number, z: number, intensity = 1) =>
-      registry.add(pointLight({ isStatic: true, range: 2, intensity }), x, 4, z);
+      registry.add(
+        pointLight({ isStatic: true, range: 2, intensity }),
+        x,
+        4,
+        z,
+      );
     // One steady lamp per cell. A stronger one holds the sole slot at -4.
     for (let z = -20; z <= 20; z += 8)
       for (let x = -20; x <= 20; x += 8) lamp(x, z);
@@ -814,7 +820,11 @@ describe("block-light ownership", () => {
     }
     // On the lamp, under a maxed flood: fully owned, as before.
     expect(
-      blockLightFloodRemainder({ scaledClaim: 0.7, floodLevel: 1, windowFade: 1 }),
+      blockLightFloodRemainder({
+        scaledClaim: 0.7,
+        floodLevel: 1,
+        windowFade: 1,
+      }),
     ).toBe(0);
     // Out in the tail the same flood level keeps most of itself.
     expect(
@@ -1358,7 +1368,7 @@ describe("SectionTracker", () => {
   });
 
   it("aggregates dense fields into few proxies, deterministically", () => {
-    const build = () => {
+    const build = (indexed = false) => {
       const registry = new LightSourceRegistry(256);
       const tracker = new SectionTracker(
         registry,
@@ -1370,13 +1380,21 @@ describe("SectionTracker", () => {
         [LAVA.id, { aggregateThreshold: 6, maxProxiesPerSection: 4 }],
       ]);
       const chunk = makeChunk(0, 0);
+      const offsets: number[] = [];
       // A 10x10 lava patch: 100 emitters, far past the threshold.
       for (let lx = 2; lx < 12; lx++) {
         for (let lz = 2; lz < 12; lz++) {
           setVoxel(chunk, lx, 10, lz, LAVA.id);
+          offsets.push((lx * MAX_HEIGHT + 10) * CHUNK_SIZE + lz);
         }
       }
-      tracker.rescanSection(tracker.sectionKey(0, 0, 0), chunk, 0, table);
+      tracker.rescanSection(
+        tracker.sectionKey(0, 0, 0),
+        chunk,
+        0,
+        table,
+        indexed ? offsets : undefined,
+      );
       const records: number[] = [];
       for (let k = 0; k < registry.aliveCount; k++) {
         const i = registry.aliveIndices[k];
@@ -1395,6 +1413,7 @@ describe("SectionTracker", () => {
     expect(first.length / 5).toBeLessThanOrEqual(4);
     expect(first.length / 5).toBeGreaterThan(0);
     expect(build()).toEqual(first);
+    expect(build(true)).toEqual(first);
   });
 
   it("keeps sparse aggregatable blocks individual", () => {
@@ -1588,6 +1607,117 @@ describe("skipZeroShareBlocks", () => {
     lights.clearBlockProfile("Field");
     expect(lookup).not.toHaveBeenCalled();
     notify.mockRestore();
+    lights.dispose();
+  });
+});
+
+describe("indexed column scans", () => {
+  const camera = new Vector3(2, 31, 2);
+  const fixture = () => {
+    const other = { ...STONE };
+    const lights = new LocalLights(
+      {
+        maxSectionScansPerFrame: 1,
+        sectionRescanWindowMs: 0,
+        skipZeroShareBlocks: true,
+      },
+      () => ({
+        chunkSize: CHUNK_SIZE,
+        maxHeight: MAX_HEIGHT,
+        subChunks: SUB_CHUNKS,
+        maxLightLevel: MAX_LIGHT_LEVEL,
+      }),
+      () => [TORCH, LAVA, other],
+    );
+    const chunk = makeChunk(0, 0);
+    lights.getLoadedChunk = () => chunk;
+    return { lights, chunk, other };
+  };
+  const index = (x: number, y: number, z: number) =>
+    (x * MAX_HEIGHT + y) * CHUNK_SIZE + z;
+
+  it("partitions candidates once and clears old lights on an empty reload", () => {
+    const { lights, chunk } = fixture();
+    lights.setBlockProfile(TORCH.id, { offset: [0.5, 0.75, 0.5] });
+    const offsets = Uint32Array.of(
+      index(0, 0, 0),
+      index(0, 32, 1),
+      index(8, 31, 6),
+      index(15, 63, 15),
+    );
+    for (const offset of offsets) chunk.voxels.data[offset] = TORCH.id;
+    chunk.voxels.data[0] = STONE.id;
+    chunk.voxels.data[offsets[3]] |= NY_ROTATION << 16;
+    const reads: number[] = [];
+    const data = new Proxy(chunk.voxels.data, {
+      get(target, key) {
+        reads.push(Number(key));
+        return Reflect.get(target, key);
+      },
+    });
+    const column = { min: chunk.min, voxels: { data } };
+    lights.handleChunkLoaded(0, 0, column, offsets);
+    lights.update(camera);
+    expect(reads).toEqual([offsets[0], offsets[2]]);
+    expect(lights.stats.sectionsPendingScan).toBe(1);
+    lights.update(camera);
+    expect(reads).toEqual([offsets[0], offsets[2], offsets[1], offsets[3]]);
+    const { aliveCount, aliveIndices, positions } = lights.registry;
+    expect(aliveCount).toBe(3);
+    expect(
+      [...aliveIndices.slice(0, aliveCount)].map((i) => [
+        ...positions.slice(i * 3, i * 3 + 3),
+      ]),
+    ).toEqual([
+      [8.5, 31.75, 6.5],
+      [0.5, 32.75, 1.5],
+      [15.5, 63.25, 15.5],
+    ]);
+    chunk.voxels.data.fill(0);
+    lights.handleChunkLoaded(0, 0, column, new Uint32Array());
+    lights.update(camera);
+    lights.update(camera);
+    expect(reads).toHaveLength(4);
+    expect(lights.registry.aliveCount).toBe(0);
+    lights.dispose();
+  });
+
+  it("replaces a pending empty index on an edit, including skipped emitters", () => {
+    const { lights, chunk } = fixture();
+    lights.setBlockProfile(LAVA.id, { analyticShare: 0 });
+    setVoxel(chunk, 1, 8, 3, LAVA.id);
+    lights.handleChunkLoaded(0, 0, chunk, Uint32Array.of(index(1, 8, 3)));
+    lights.update(camera);
+    expect(lights.registry.aliveCount).toBe(0);
+    setVoxel(chunk, 5, 44, 2, LAVA.id);
+    lights.handleBlockUpdate({
+      voxel: [5, 44, 2],
+      oldValue: 0,
+      newValue: LAVA.id,
+      chunk,
+    });
+    lights.update(camera);
+    expect(lights.registry.aliveCount).toBe(0);
+    lights.clearBlockProfile(LAVA.id);
+    lights.update(camera);
+    lights.update(camera);
+    expect(lights.registry.aliveCount).toBe(2);
+    lights.dispose();
+  });
+
+  it("drops pending indices when the registry changes before the first scan", () => {
+    const { lights, chunk, other } = fixture();
+    setVoxel(chunk, 2, 9, 7, other.id);
+    lights.handleChunkLoaded(0, 0, chunk, new Uint32Array());
+    other.isLight = true;
+    other.redLightLevel = 8;
+    lights.rebuildProfiles();
+    lights.update(camera);
+    expect(lights.registry.aliveCount).toBe(1);
+    lights.handleChunkUnloaded(0, 0);
+    lights.update(camera);
+    expect(lights.registry.aliveCount).toBe(0);
+    expect(lights.stats.sectionsPendingScan).toBe(0);
     lights.dispose();
   });
 });

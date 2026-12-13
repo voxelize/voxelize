@@ -32,6 +32,7 @@ vi.mock("../../libs/workers/interval-worker?worker&inline", () => ({
   default: SilentWorker,
 }));
 
+import type { Block } from "./block";
 import { World } from "./index";
 
 /** A world past its handshake (its bounds are the server's), standing in chunk (0, 0). */
@@ -113,6 +114,58 @@ afterEach(() => {
 });
 
 describe("a joining world's spawn window", () => {
+  it("keeps worker scan offsets tied to one registry and one complete voxel payload", () => {
+    const world = joiningWorld();
+    expect(world.getVoxelScanIndex()).toBeUndefined();
+    world.options.indexedBlockScans = true;
+    const blocks = world.registry.blocksById;
+    for (const [id, block] of [
+      [1, { isEmpty: true, aabbs: [] }],
+      [2, { isLight: true, isPassable: true, aabbs: [] }],
+      [3, { aabbs: [{ maxX: 3 }] }],
+    ] as const) {
+      blocks.set(id, { id, ...block } as unknown as Block);
+    }
+    const index = world.getVoxelScanIndex()!;
+    expect(index.volume).toBe(cells);
+    expect([...index.ids]).toEqual([2, 3]);
+    expect(world.getVoxelScanIndex()).toBe(index);
+    const previous = joiningWorld();
+    previous.options.indexedBlockScans = true;
+    const old = previous.getVoxelScanIndex()!;
+    expect(old.revision).not.toBe(index.revision);
+
+    const lights = vi.spyOn(world.localLights, "handleChunkLoaded");
+    const wide = vi.spyOn(world["wideBlocks"], "handleChunkLoaded");
+    const offsets = new Uint32Array();
+    const receive = (
+      x: number,
+      z: number,
+      revision: number,
+      replace = false,
+      partial = false,
+    ) => {
+      const message = load([x, z]);
+      const data = message.chunks![0];
+      if (partial) data.voxels = data.voxels.slice(1);
+      const voxels = replace ? data.voxels.slice() : data.voxels;
+      Object.assign(data, { voxelScan: { revision, offsets, voxels } });
+      world.onMessage(message);
+    };
+    receive(0, 0, index.revision);
+    receive(0, 1, old.revision);
+    receive(1, 0, index.revision, true);
+    receive(1, 1, index.revision, false, true);
+    for (const consumer of [lights, wide]) {
+      expect(consumer.mock.calls.map((call) => call[3])).toEqual([
+        offsets,
+        undefined,
+        undefined,
+        undefined,
+      ]);
+    }
+  });
+
   it("applies window chunks as their LOAD lands, without waiting for an update", () => {
     const world = joiningWorld();
     expect(world.wantsMessagesOnArrival()).toBe(true);

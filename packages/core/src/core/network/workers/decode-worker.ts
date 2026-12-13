@@ -32,13 +32,19 @@ onmessage = (e: MessageEvent) => {
     return;
   }
 
-  let { data: buffers } = e;
+  const { voxelScanIndex } = e.data;
+  let buffers = voxelScanIndex ? e.data.buffers : e.data;
   if (!Array.isArray(buffers)) {
     buffers = [buffers];
   }
 
   const transferables: ArrayBuffer[] = [];
-  const messages = decodeMessages(buffers, transferables, reportDecodeError);
+  const messages = decodeMessages(
+    buffers,
+    transferables,
+    reportDecodeError,
+    voxelScanIndex,
+  );
 
   queueMicrotask(() => {
     postMessage(messages, { transfer: transferables });

@@ -599,6 +599,18 @@ export type WorldClientOptions = {
   tightGpuTerrainBounds?: boolean;
 
   /**
+   * Locate wide colliders and block lights in the network decode workers.
+   * Reduces main-thread work for tall, sparsely lit columns. Off by default.
+   * Dense or partial columns and synchronous loads keep the local scan.
+   * The block registry must stay fixed after initialization. Light profiles
+   * and edits to loaded voxels can still change.
+   *
+   * @example
+   * const world = new World({ indexedBlockScans: true });
+   */
+  indexedBlockScans?: boolean;
+
+  /**
    * Pack new GPU sections side by side so adjacent writes can be sent
    * together. Saves upload calls during streaming. A section that grows
    * on its first edit may have to move, then retains normal headroom.

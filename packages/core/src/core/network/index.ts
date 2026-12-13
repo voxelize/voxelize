@@ -16,7 +16,7 @@ import {
   setPerfWorld,
 } from "../perf";
 
-import { NetIntercept } from "./intercept";
+import { NetIntercept, VoxelScanIndex } from "./intercept";
 import {
   CachedRegistry,
   createRegistryBackend,
@@ -1641,6 +1641,19 @@ export class Network {
     priorityWorker.postMessage([buffer]);
   };
 
+  /** Every intercept sees the same packets. If two worlds request an
+   * index we cannot tell which registry applies, so both scan locally. */
+  private voxelScanIndex(): VoxelScanIndex | undefined {
+    let index: VoxelScanIndex | undefined;
+    for (const intercept of this.intercepts) {
+      const candidate = intercept.getVoxelScanIndex?.();
+      if (!candidate) continue;
+      if (index) return undefined;
+      index = candidate;
+    }
+    return index;
+  }
+
   private decode = (
     packets: ArrayBuffer[],
     epoch: number,
@@ -1652,6 +1665,7 @@ export class Network {
       this.packetArrivedAt.get(buffer),
     );
     const { decodeJobTimeoutMs, maxDecodeAttempts } = this.options;
+    const voxelScanIndex = this.voxelScanIndex();
 
     return new Promise<MessageProtocol[]>((resolve) => {
       const attempt = (attemptNumber: number) => {
@@ -1665,7 +1679,9 @@ export class Network {
         // one of them decodes.
         const copies = packets.map((buffer) => buffer.slice(0));
         pool.addJob({
-          message: copies,
+          // Clone the compact ID list with the job. Only packet copies
+          // transfer ownership, so a replacement worker has the same index.
+          message: voxelScanIndex ? { buffers: copies, voxelScanIndex } : copies,
           buffers: copies,
           // On timeout the pool replaces the worker and settles the job null.
           timeoutMs: decodeJobTimeoutMs,

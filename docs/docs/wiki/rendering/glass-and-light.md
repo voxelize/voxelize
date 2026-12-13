@@ -395,6 +395,26 @@ indices keep every gap because a resize can leave their previous values
 only on the GPU. Compare both the number and size of buffer writes for
 the same flight path. A direct bucket defaults to separate writes.
 
+## Scanning tall columns in the decode worker
+
+```ts
+const world = new VOXELIZE.World({ indexedBlockScans: true });
+```
+
+For worlds with few wide blocks and light sources per column, the decode
+worker can look up both kinds in a single pass. It sends a compact list of
+voxel offsets alongside each complete column. This trades some worker time
+and transfer memory for shorter main-thread scans when travelling. No server
+change is required. The default is off.
+
+Use a fixed block registry after initialization. All block emitters count,
+including those excluded by the current light profile. Changing that profile
+or editing a block still works. Wide colliders are installed before the
+loaded event as usual. Synchronous joins, partial or dense columns and
+replaced voxel data can still take the full local path. Compare main-thread
+chunk application and local light time as well as network decode latency on
+the same route before adopting it.
+
 ## Keeping baked emitters out of the analytical light registry
 
 When a block gets all of its light from the voxel field, a corresponding

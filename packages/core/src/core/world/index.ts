@@ -52,7 +52,7 @@ import {
   transparentChunkRenderOrder,
   type TransparentMedium,
 } from "../../common";
-import { NetIntercept } from "../../core/network";
+import { NetIntercept, VoxelScan, VoxelScanIndex } from "../../core/network";
 import {
   prepareTransparentMesh,
   sortTransparentMesh,
@@ -306,7 +306,7 @@ import {
   type UnpaintedSurface,
 } from "./texture-census";
 import { AtlasTexture } from "./textures";
-import { refuseBlockedWideUpdates, WideBlocks } from "./wide-blocks";
+import { isWideBlock, refuseBlockedWideUpdates, WideBlocks } from "./wide-blocks";
 import { UV } from "./uv";
 import {
   BYTE_VECTOR_STRIDE,
@@ -696,6 +696,10 @@ export type MeshApplyStats = {
   maxMs: number;
   bytes: number;
 };
+
+// A decode worker can outlive a World and a registry can be preloaded.
+// Allocate a distinct revision even if two worlds use the same dimensions.
+let nextScanRevision = 1;
 
 /**
  * A Voxelize world handles the chunk loading and rendering, as well as any 3D objects.
@@ -1110,6 +1114,29 @@ export class World<T = any> extends Scene implements NetIntercept {
    * looks, kept solid for the bodies this client simulates.
    */
   private wideBlocks: WideBlocks;
+
+  private voxelScanIndex?: VoxelScanIndex;
+
+  /** @internal A read-only snapshot for the network's decode workers. */
+  getVoxelScanIndex(): VoxelScanIndex | undefined {
+    if (!this.options.indexedBlockScans || !this.isInitialized) return;
+    const { chunkSize, maxHeight } = this.options;
+    const volume = chunkSize * chunkSize * maxHeight;
+    if (this.voxelScanIndex?.volume !== volume) {
+      const ids: number[] = [];
+      for (const [id, block] of this.registry.blocksById) {
+        if (id > 0 && id <= 0xffff && (block.isLight || isWideBlock(block))) {
+          ids.push(id);
+        }
+      }
+      this.voxelScanIndex = {
+        ids: new Uint16Array(ids),
+        revision: nextScanRevision++,
+        volume,
+      };
+    }
+    return this.voxelScanIndex;
+  }
 
   /**
    * How animated blocks (`Block.isAnimated`: doors, and whatever else moves
@@ -7093,6 +7120,7 @@ export class World<T = any> extends Scene implements NetIntercept {
 
   /** Normalize the server's block definitions and index them by id and name. */
   private loadBlockRegistry(blocks: Record<string, any>) {
+    this.voxelScanIndex = undefined;
     Object.keys(blocks).forEach((name) => {
       const block = blocks[name];
       const { id, aabbs, isDynamic } = block;
@@ -8574,7 +8602,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     const toProcessArray: Array<{
       name: string;
       source: "update" | "load";
-      data: import("@voxelize/protocol").ChunkProtocol;
+      data: import("@voxelize/protocol").ChunkProtocol & { voxelScan?: VoxelScan };
     }> = [];
     for (const name of processingSet) {
       const procData = this.chunkPipeline.getProcessingData(name);
@@ -8646,8 +8674,17 @@ export class World<T = any> extends Scene implements NetIntercept {
       this.chunkPipeline.markLoaded([x, z], chunk);
       arrived.push([x, z]);
       this.sectionVisibility?.addChunk(x, z);
-      this.localLights.handleChunkLoaded(x, z, chunk);
-      this.wideBlocks.handleChunkLoaded(x, z, chunk);
+      // A mesh packet may be merged with pending voxels, or a later
+      // packet may have replaced them. Trust only the exact decoded array.
+      const scan = item.data.voxelScan;
+      const index = scan && this.getVoxelScanIndex();
+      const offsets =
+        scan && index && scan.revision === index.revision &&
+        scan.voxels === item.data.voxels && scan.voxels.length === index.volume
+          ? scan.offsets
+          : undefined;
+      this.localLights.handleChunkLoaded(x, z, chunk, offsets);
+      this.wideBlocks.handleChunkLoaded(x, z, chunk, offsets);
 
       this.emitChunkEvent("chunk-data-loaded", {
         chunk,
