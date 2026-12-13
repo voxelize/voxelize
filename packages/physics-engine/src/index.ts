@@ -61,6 +61,8 @@ export type BodyOptions = {
   gravityMultiplier: number;
   onStep: (newAABB: AABB, resting: number[]) => void;
   onCollide: (impacts?: number[]) => void;
+  /** Limit motion before the sweep. See {@link RigidBody.constrainVelocity}. */
+  constrainVelocity?: RigidBody["constrainVelocity"];
   stepHeight: number;
   /**
    * Along-face to into-face motion ratio above which contact with an
@@ -158,6 +160,7 @@ export class Engine {
       gravityMultiplier,
       stepHeight,
       stepGrazeRatio,
+      constrainVelocity,
       onStep,
       onCollide,
     } = {
@@ -176,6 +179,7 @@ export class Engine {
       onCollide,
     );
     b.stepGrazeRatio = stepGrazeRatio;
+    b.constrainVelocity = constrainVelocity;
     this.bodies.push(b);
     return b;
   };
@@ -395,6 +399,7 @@ export class Engine {
       body.velocity[1] * mult,
       body.velocity[2] * mult,
     ];
+    body.constrainVelocity?.(body, dt);
 
     // x1-x0 = v1*dt
     const dx = [

@@ -262,7 +262,7 @@ impl MetadataComp {
 
     /// The full map's JSON and whether it changed since the last snapshot.
     /// Unchanged metadata hands back the cached JSON without serializing.
-    fn full_snapshot(&mut self) -> (Arc<str>, bool) {
+    pub(crate) fn full_snapshot(&mut self) -> (Arc<str>, bool) {
         self.refresh_fragments();
         if let Some((json, version)) = &self.last_emitted_json {
             if *version == self.version {

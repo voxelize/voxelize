@@ -106,6 +106,15 @@ export type LightQualityTier =
 export interface LocalLightsOptions {
   /** Pool capacity for registered lights (static emitters + dynamic sources). */
   maxRegisteredLights: number;
+  /**
+   * Skip registration and aggregation for blocks whose profile declares
+   * `analyticShare: 0`. They keep their voxel lighting and can be enabled
+   * by a later profile change. Programmatic lights keep their handles.
+   * Off by default. Set at construction.
+   * @example
+   * new World({ localLights: { skipZeroShareBlocks: true } });
+   */
+  skipZeroShareBlocks?: boolean;
   /** Lights the clustered layer may select per pass; capped at 255. */
   maxClusteredLights: number;
   /** Grid slots filled per cell; the shader loop is compiled for 8. */
@@ -116,6 +125,17 @@ export interface LocalLightsOptions {
   gridCellSize: number;
   /** Grid cells per axis `[x, y, z]`; the window scrolls with the camera. */
   gridDims: [number, number, number];
+  /**
+   * Use WebGPU r16uint storage for the grid and overflow tables. Halves
+   * their upload size without changing light selection, grid resolution
+   * or fade precision. Resolves each fading cell once per update, then
+   * compares the final rows with a CPU copy to skip identical uploads.
+   * Set at construction on native WebGPU only.
+   * Omit for the default 32-bit format, including WebGL fallbacks.
+   * @example
+   * new World({ localLights: { compactGrid: true } });
+   */
+  compactGrid?: boolean;
   /** Sections scanned for emitters per frame at most. */
   maxSectionScansPerFrame: number;
   /**

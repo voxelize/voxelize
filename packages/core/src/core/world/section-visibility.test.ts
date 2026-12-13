@@ -1,5 +1,5 @@
 import { Matrix4, PerspectiveCamera, Vector3 } from "three/webgpu";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   CONNECTIVITY_FULL,
@@ -237,6 +237,98 @@ describe("SectionVisibilityGraph", () => {
   });
 });
 
+describe("SectionVisibilityGraph, merging paths", () => {
+  it("uses a later entry face when only that entry opens the exit", () => {
+    const graph = makeGraph();
+    graph.addChunk(0, 0);
+    graph.addChunk(1, 0);
+    graph.addChunk(0, 1);
+    graph.addChunk(1, 1);
+    graph.addChunk(2, 1);
+    // +X then +Z reaches the junction first, entering through -Z. Only
+    // the second path (+Z then +X) enters through the connected -X face.
+    graph.setConnectivity(1, 1, 0, pairBit(0, 1));
+    const eye = new Vector3(8, 8, 8);
+    walk(graph, eye);
+    expect(graph.isSectionVisible(2, 1, 0)).toBe(true);
+    graph.removeChunk(0, 1);
+    walk(graph, eye);
+    expect(graph.isSectionReached(2, 1, 0)).toBe(false);
+    graph.addChunk(0, 1);
+    walk(graph, eye);
+    expect(graph.isSectionReached(2, 1, 0)).toBe(true);
+  });
+
+  // Reference walk with the original requeue-on-widening rule. Coordinates
+  // here are [cx, level, cz]. Look neighbors up by position independently
+  // of the graph's links and check each face pair directly.
+  const reference = (cells: Map<string, number>, start: number[]) => {
+    const queue = [start];
+    const seen = new Map([[start.join(), { traveled: 0, entries: 63 }]]);
+    for (const pos of queue) {
+      const state = seen.get(pos.join())!;
+      const bits = cells.get(pos.join())!;
+      for (let face = 0; face < 6; face++) {
+        const opposite = 1 << (face ^ 1);
+        if (state.traveled & opposite) continue;
+        let open = pos === start;
+        for (let entry = 0; !open && entry < 6; entry++) {
+          if (entry !== face && (state.entries & (1 << entry)) !== 0) {
+            open = (bits & pairBit(entry, face)) !== 0;
+          }
+        }
+        if (!open) continue;
+        const next = pos.slice();
+        next[face >> 1] += face & 1 ? 1 : -1;
+        const key = next.join();
+        if (!cells.has(key)) continue;
+        const old = seen.get(key);
+        const traveled = (old?.traveled ?? 0) | state.traveled | (1 << face);
+        const entries = (old?.entries ?? 0) | opposite;
+        if (old?.traveled === traveled && old.entries === entries) continue;
+        seen.set(key, { traveled, entries });
+        queue.push(next);
+      }
+    }
+    return new Set(seen.keys());
+  };
+
+  it("matches requeueing across gaps, slopes and three-way merges", () => {
+    let seed = 17;
+    const next = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0);
+    for (let trial = 0; trial < 12; trial++) {
+      const graph = makeGraph();
+      const cells = new Map<string, number>();
+      const start = [(trial % 3) - 1, trial % SUB_CHUNKS, 1 - (trial % 3)];
+      for (let cx = -4; cx <= 4; cx++) {
+        for (let cz = -4; cz <= 4; cz++) {
+          if ((cx !== start[0] || cz !== start[2]) && next() % 9 === 0) {
+            continue;
+          }
+          for (let y = 0; y < SUB_CHUNKS; y++) {
+            const roll = next() % 10;
+            const bits =
+              roll < 4 ? CONNECTIVITY_FULL : roll < 6 ? 0 : next() >>> 17;
+            cells.set([cx, y, cz].join(), bits);
+            graph.setConnectivity(cx, cz, y, bits);
+          }
+        }
+      }
+      const eye = new Vector3()
+        .fromArray(start)
+        .multiplyScalar(CHUNK_SIZE)
+        .addScalar(CHUNK_SIZE / 2);
+      walk(graph, eye, 32);
+      const actual = new Set<string>();
+      for (const key of cells.keys()) {
+        const [x, y, z] = key.split(",").map(Number);
+        if (graph.isSectionReached(x, z, y)) actual.add(key);
+      }
+      expect(actual).toEqual(reference(cells, start));
+    }
+  });
+});
+
 describe("noclip eye probe", () => {
   // A 3-wide wall of rock at voxel x = 5..7, everything else air.
   const isRock = (vx: number) => vx >= 5 && vx <= 7;
@@ -324,6 +416,7 @@ describe("SectionVisibilityGraph, the kept walk", () => {
     eye: Vector3,
     toward: Vector3,
     fogFar = Infinity,
+    deferVisibility = false,
   ) => {
     const camera = new PerspectiveCamera(70, 1.6, 0.1, 10_000);
     camera.position.copy(eye);
@@ -333,7 +426,8 @@ describe("SectionVisibilityGraph, the kept walk", () => {
       camera.projectionMatrix,
       camera.matrixWorldInverse,
     );
-    graph.walk(eye, matrix, fogFar);
+    graph.walk(eye, matrix, fogFar, false, deferVisibility);
+    return matrix;
   };
   const answers = (graph: SectionVisibilityGraph) => {
     const rows: string[] = [];
@@ -382,6 +476,61 @@ describe("SectionVisibilityGraph, the kept walk", () => {
       expect(answers(graph)).toBe(fresh(eye, toward, fogFar));
     }
     expect(graph.stats.walks).toBe(1);
+  });
+
+  it("skips plane tests for reachability and runs them once on the first visible column", () => {
+    const graph = makeGraph();
+    for (let cx = -2; cx <= 2; cx++) graph.addChunk(cx, 0);
+    const test = vi.spyOn(graph["frustum"].planes[0], "distanceToPoint");
+    const eye = new Vector3(8, 8, 8);
+    const east = new Vector3(100, 8, 8);
+    const west = new Vector3(-100, 8, 8);
+    look(graph, eye, east, Infinity, true);
+    expect(graph.columnMask(2, 0, true)).toBe((1 << SUB_CHUNKS) - 1);
+    expect(graph.isSectionReached(-2, 0, 0)).toBe(true);
+    expect(test).not.toHaveBeenCalled();
+
+    // A turn replaces the unqueried view, keeping the same traversal.
+    look(graph, eye, west, Infinity, true);
+    expect(graph.columnMask(2, 0, false)).toBe(0);
+    const calls = test.mock.calls.length;
+    expect(calls).toBeGreaterThan(0);
+    expect(graph.isSectionVisible(-2, 0, 0)).toBe(true);
+    expect(graph.stats.walks).toBe(1);
+    expect(test).toHaveBeenCalledTimes(calls);
+    look(graph, eye, east, Infinity, true);
+    expect(graph.isSectionVisible(-2, 0, 0)).toBe(false);
+    expect(graph.isSectionVisible(2, 0, 0)).toBe(true);
+  });
+
+  it("reports deferred stats for the original eye and drops unfinished views on reset", () => {
+    const graph = makeGraph();
+    const eager = makeGraph();
+    for (const g of [graph, eager]) {
+      for (let cx = 0; cx <= 4; cx++) g.addChunk(cx, 0);
+    }
+    const eye = new Vector3(8, 8, 8);
+    const east = new Vector3(100, 8, 8);
+    look(eager, eye, east, 25);
+    const matrix = look(graph, eye, east, 25, true);
+    eye.set(1000, 8, 8);
+    matrix.identity();
+    expect(graph.stats).toEqual(eager.stats);
+    expect(answers(graph)).toBe(answers(eager));
+
+    const start = new Vector3(8, 8, 8);
+    look(graph, start, east, 25, true);
+    look(graph, eye, east, 25, true);
+    expect(graph.stats.visible).toBe(0);
+    look(graph, start, east, 25, true);
+    graph.walk(start, matrix, Infinity, true, true);
+    expect(graph.stats.visible).toBe(0);
+    expect(graph.isSectionVisible(4, 0, 0)).toBe(true);
+    look(graph, start, east, 25, true);
+    expect(graph.isSectionVisible(4, 0, 0)).toBe(false);
+    look(graph, start, east, 25, true);
+    graph.clear();
+    expect(graph.stats.visible).toBe(0);
   });
 
   it("walks again from another section", () => {

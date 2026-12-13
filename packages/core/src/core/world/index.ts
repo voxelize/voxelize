@@ -184,6 +184,7 @@ import {
 } from "./entity-shadow-uniforms";
 import { FarTerrain, FAR_TERRAIN_METHOD, readFarFaceLook } from "./far-terrain";
 import {
+  CHUNK_PENDING_GRACE_MS,
   FarFaceLook,
   FarFaceSide,
   isChunkColumnPending,
@@ -253,6 +254,7 @@ import {
   ChunkPipeline,
   MeshPipeline,
   type MeshView,
+  inMeshLead,
   describeChunkRequestHistory,
 } from "./pipelines";
 import { computeQuadLightTwist } from "./quad-light";
@@ -364,6 +366,7 @@ import {
   type WaterRippleInput,
   WaterRipples,
 } from "./water-waves";
+import { lightJobOptions, meshJobOptions } from "./workers/job-options";
 import LightWorker from "./workers/light-worker.ts?worker";
 import MeshWorker from "./workers/mesh-worker.ts?worker";
 import { WORKER_READY_MESSAGE_TYPE } from "./workers/worker-ready";
@@ -374,6 +377,8 @@ import {
   isClockDriftBeyond,
 } from "./world-clock";
 import { WorldOptions, defaultWorldClientOptions } from "./world-options";
+import { StreamCorridor } from "./stream-corridor";
+export type { StreamCorridorOptions } from "./stream-corridor";
 
 export * from "./biome-tint";
 export * from "./block";
@@ -392,6 +397,7 @@ export * from "./volumetric-clouds";
 export * from "./coupled-blocks";
 export * from "./crusted-fluid-shader";
 export * from "./csm-renderer";
+export type { ShadowRefresh } from "./outer-shadows";
 export * from "./entity-light";
 export * from "./far-terrain";
 export * from "./far-terrain-tiles";
@@ -506,6 +512,18 @@ type PendingMeshResult = {
 };
 /** A mesh dispatch window (`maxMeshesPerUpdate` sections), about a frame. */
 const MESH_DISPATCH_WINDOW_MS = 16;
+/** Request the centre and its shared edges before the corners. */
+const DESTINATION_OFFSETS: Coords2[] = [
+  [0, 0],
+  [-1, 0],
+  [1, 0],
+  [0, -1],
+  [0, 1],
+  [-1, -1],
+  [-1, 1],
+  [1, -1],
+  [1, 1],
+];
 /**
  * How long a player's own edit holds its remesh for the light it just
  * changed (see `World.processDirtyChunks`). The light of one edit is back in
@@ -830,12 +848,14 @@ export class World<T = any> extends Scene implements NetIntercept {
    * batching.
    */
   /** Every GPU bucket's cull, one dispatch a view (`GpuTerrainCulls`). */
-  private readonly gpuTerrainCulls = new GpuTerrainCulls();
+  private readonly gpuTerrainCulls: GpuTerrainCulls;
   /** Set once the host compiles the torch-shadow programs (see
    *  `compileLocalShadowPrograms`). */
   private localShadowProgramRenderer: Renderer | null = null;
   /** Set by {@link prepareSharedGpuTerrain}: buckets made after it compile ahead. */
   private gpuTerrainRenderer: Renderer | null = null;
+  /** The last draw owns the compact light textures, with or without GPU terrain. */
+  private lightGridRenderer: Renderer | null = null;
 
   private readonly arenaSets = new Map<
     string,
@@ -943,6 +963,10 @@ export class World<T = any> extends Scene implements NetIntercept {
 
   /** How much of a long frame the streaming may take while terrain is missing (`stream-pacing.ts`). */
   private streamPacer = new StreamPacer();
+  private readonly streamCorridor?: StreamCorridor;
+  /** Temporary dispatch origin only. The last draw still owns centerChunk. */
+  private streamDestination?: Coords2;
+  private edgeWaiting = false;
 
   /** Which way the camera faced at the last {@link update}: its sections mesh first. */
   private meshView: MeshView = { x: 0, z: 0 };
@@ -1627,14 +1651,17 @@ export class World<T = any> extends Scene implements NetIntercept {
         block.isFluid,
       ].join("/");
     const drawn = new Set<string>();
+    const compiles: Promise<void>[] = [];
     for (const [bucket, arenas] of this.arenaSets) {
-      const material = this.chunkRenderer.materials.get(bucket);
-      const block = this.getBlockByIdSafe(Number(bucket));
+      const source = this.windowedFluidBuckets.get(bucket) ?? bucket;
+      const material = this.chunkRenderer.materials.get(source);
+      const block = this.getBlockByIdSafe(Number(source));
       if (arenas instanceof GpuTerrainArenas && material && block) {
         drawn.add(stateOf(material, block));
+        if (source !== bucket)
+          compiles.push(arenas.bucket.compileCulls(renderer));
       }
     }
-    const compiles: Promise<void>[] = [];
     for (const [bucket, material] of this.chunkRenderer.materials) {
       if (this.arenaSets.has(bucket)) continue;
       const voxel = Number(bucket);
@@ -1673,7 +1700,12 @@ export class World<T = any> extends Scene implements NetIntercept {
     for (const material of this.chunkRenderer.materials.values()) {
       if (material.userData.isFluid === true) fluids.push(material);
     }
-    return this.waterDepth.compileFor(renderer, camera, fluids);
+    return this.waterDepth.compileFor(
+      renderer,
+      camera,
+      fluids,
+      this.options.gpuWindowedFluids === true,
+    );
   }
 
   /**
@@ -1694,7 +1726,12 @@ export class World<T = any> extends Scene implements NetIntercept {
     // asked for by the first bucket to draw runs in the middle of that
     // pass: the renderer ends it, computes, and opens it again, and a pass
     // the size of the frame was stored and loaded back for nothing.
-    this.gpuTerrainCulls.cullFor(renderer, camera);
+    this.gpuTerrainCulls.cullFor(
+      renderer,
+      camera,
+      undefined,
+      this.orderIndependent?.terrainCullLimit(renderer, camera, target),
+    );
     if (!this.orderIndependent) {
       this.waterDepth.render(renderer, camera);
       renderer.setRenderTarget(target);
@@ -2665,6 +2702,9 @@ export class World<T = any> extends Scene implements NetIntercept {
    */
   private customMaterialBlockIds = new Set<number>();
 
+  /** Names from gpuOpaqueBlocks, resolved once when the registry lands. */
+  private readonly gpuOpaqueBlockIds = new Set<number>();
+
   /**
    * The vec4-pair table the shared cutout buckets sway by (params: speed,
    * amplitude, scale, yScale; flags: rooted, cross shading, root height in
@@ -2759,6 +2799,24 @@ export class World<T = any> extends Scene implements NetIntercept {
   constructor(options: Partial<WorldOptions> = {}) {
     super();
 
+    this.gpuTerrainCulls = new GpuTerrainCulls({
+      reuseSweep: options.reuseGpuTerrainSweep,
+    });
+    if (options.streamCorridor) {
+      this.streamCorridor = new StreamCorridor(options.streamCorridor);
+    }
+
+    const padding = options.gpuTerrainCullPadding ?? 0;
+    const bytes = options.blockAnimationCacheBytes ?? 0;
+    if (!Number.isSafeInteger(bytes) || bytes < 0) {
+      throw new RangeError("blockAnimationCacheBytes must be a nonnegative integer.");
+    }
+    if (!Number.isFinite(padding) || padding < 0) {
+      throw new RangeError(
+        `gpuTerrainCullPadding must be a finite, nonnegative distance in blocks, got ${padding}.`,
+      );
+    }
+
     // Material hooks (lazy face animation, display copies following their
     // face material) only fire under WebGPU once this is installed.
     installMaterialRenderHooks();
@@ -2841,7 +2899,9 @@ export class World<T = any> extends Scene implements NetIntercept {
       this.animatedAtlasTextures.forEach((texture) =>
         texture.flushAnimationPatches(callbackRenderer(renderer)),
       );
-      callbackRenderer(renderer).getDrawingBufferSize(drawingBuffer);
+      const active = callbackRenderer(renderer);
+      if (this.options.localLights?.compactGrid) this.lightGridRenderer = active;
+      active.getDrawingBufferSize(drawingBuffer);
       this.localLights.setRenderPixels(drawingBuffer.x * drawingBuffer.y);
     };
 
@@ -3174,7 +3234,7 @@ export class World<T = any> extends Scene implements NetIntercept {
 
     const data = {
       chunksData,
-      options: this.options,
+      options: meshJobOptions(this.options),
       min: subChunkMin,
       max: subChunkMax,
     };
@@ -3359,7 +3419,7 @@ export class World<T = any> extends Scene implements NetIntercept {
               null,
               null,
             ],
-            options: this.options,
+            options: meshJobOptions(this.options),
             min: [0, 1, 0],
             max: [band.side, band.height - 1, band.side],
             meshChunkSize: band.side,
@@ -3770,6 +3830,11 @@ export class World<T = any> extends Scene implements NetIntercept {
       generation === undefined ||
       this.meshPipeline.onJobComplete(key, generation);
     if (generation !== undefined && !accepted) {
+      // A queued upload or held border may have outlived the last dirty
+      // pass. Only now can that pass reserve the replacement job.
+      if (this.meshPipeline.shouldStartJob(key)) {
+        this.scheduleDirtyChunkProcessing();
+      }
       return;
     }
 
@@ -4404,7 +4469,12 @@ export class World<T = any> extends Scene implements NetIntercept {
       // so every client shows the same frame at the same moment.
       const atlas = mat.map as AtlasTexture;
       atlas.animationClock = () => this.shaderClock.seconds;
-      atlas.registerAnimation(face.range, realKeyframes, fadeFrames);
+      atlas.registerAnimation(
+        face.range,
+        realKeyframes,
+        fadeFrames,
+        this.options.blockAnimationCacheBytes,
+      );
       this.animatedAtlasTextures.add(atlas);
     });
 
@@ -6724,6 +6794,10 @@ export class World<T = any> extends Scene implements NetIntercept {
     }
 
     mat.setVariant(customization);
+    if (faceName === null && this.gpuOpaqueBlockIds.size) {
+      // A warmup may have checked this block before it had its own shader.
+      this.blockGpuBuckets.delete(String(this.getBlockOf(idOrName).id));
+    }
     this.replanSeeThroughTexels(mat);
 
     return mat;
@@ -6977,6 +7051,19 @@ export class World<T = any> extends Scene implements NetIntercept {
       }
     }
     this.appliedBlockOverridesKey = blockOverridesKey(this.blockOverrides);
+    this.gpuOpaqueBlockIds.clear();
+    if (this.options.regionArenas && this.options.gpuOpaqueBlocks) {
+      for (const name of this.options.gpuOpaqueBlocks) {
+        const id = this.registry.nameMap.get(name.toLowerCase());
+        if (id === undefined) {
+          console.warn(
+            `[gpuOpaqueBlocks] Unknown block "${name}". Use its registered name.`,
+          );
+          continue;
+        }
+        this.gpuOpaqueBlockIds.add(id);
+      }
+    }
 
     // The client's looks over the server's blocks, after the world's own.
     this.displayBlocks = null;
@@ -7148,6 +7235,8 @@ export class World<T = any> extends Scene implements NetIntercept {
     const startOverall = performance.now();
 
     this.isTicking = true;
+    const previousCenter = this.centerChunk;
+    this.streamDestination = undefined;
     this.centerChunk = center;
     this.centerY = position.y;
     this.updateDistantCullState();
@@ -7157,11 +7246,51 @@ export class World<T = any> extends Scene implements NetIntercept {
     const maintainChunksDuration = performance.now() - startMaintainChunks;
 
     const startRequestChunks = performance.now();
+    if (this.streamCorridor) {
+      const { chunkSize } = this.options;
+      this.streamCorridor.sample(
+        position.x,
+        position.z,
+        startRequestChunks,
+        chunkSize,
+      );
+      this.meshView.travel = this.streamCorridor.direction;
+      this.meshView.thirdColumn = this.streamCorridor.needsThirdColumn;
+      if (
+        this.edgeWaiting &&
+        (!this.meshView.travel ||
+          this.meshView.thirdColumn ||
+          previousCenter[0] !== center[0] ||
+          previousCenter[1] !== center[1])
+      ) {
+        // No further packet is guaranteed after stopping or reversing.
+        this.nextNeighbourRetryMs = 0;
+      }
+      // A single neighbour timeout can last longer than the entire
+      // two-column lead. When frames are slow, expose the edges of new
+      // sections on the path until their neighbours arrive and remesh
+      // the border. Existing geometry still waits for a complete seam.
+      this.meshView.allowOpenLead =
+        this.options.streamCorridor?.betweenFrames === true &&
+        this.options.clientOnlyMeshing &&
+        this.streamPacer.isLongFrame;
+      // A discontinuity resets travel. Work on the new centre instead
+      // of waiting a second frame to discover a reliable heading.
+      this.meshView.arrival =
+        this.meshView.allowOpenLead &&
+        !this.meshView.travel &&
+        (previousCenter[0] !== center[0] || previousCenter[1] !== center[1]);
+      this.setMeshFocus(position);
+    }
     this.requestChunks(center, direction);
     const requestChunksDuration = performance.now() - startRequestChunks;
 
     const startProcessChunks = performance.now();
     this.processChunks(center);
+    if (this.meshView.allowOpenLead) this.applyReadyLead(center);
+    // A turn may bring a deferred column under the camera even without
+    // a network delivery. Re-evaluate against the new heading now.
+    if (this.meshPipeline.dirtyCount > 0) this.advanceTravelMeshes();
     const processChunksDuration = performance.now() - startProcessChunks;
 
     this.sweepStuckMeshJobs();
@@ -7180,7 +7309,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     this.updatePhysics(delta);
     const updatePhysicsDuration = performance.now() - startUpdatePhysics;
 
-    this.localLights.update(position);
+    this.localLights.update(position, this.lightGridRenderer);
 
     const startUpdateUniforms = performance.now();
     this.updateUniforms(delta);
@@ -7437,6 +7566,16 @@ export class World<T = any> extends Scene implements NetIntercept {
           );
         });
         if (this.wantsMessagesOnArrival()) this.applySpawnWindowOnArrival();
+        else if (
+          this.canAdvanceStream() &&
+          this.chunkPipeline.getInStage("processing").size > 0
+        ) {
+          // A decode worker has already handed the packet back. Let
+          // mesh workers overlap the wait for the next animation frame.
+          // Replacements of resident chunks stay on their usual tick.
+          this.processChunks(this.streamDestination ?? this.centerChunk, true);
+          this.advanceTravelMeshes();
+        }
 
         break;
       }
@@ -7723,16 +7862,27 @@ export class World<T = any> extends Scene implements NetIntercept {
   private isFarColumnPending(cx: number, cz: number) {
     if (!this.isWithinWorld(cx, cz)) return false;
     const name = ChunkUtils.getChunkName([cx, cz]);
-    const stage = this.chunkPipeline.getStage(name);
-    const chunk =
-      stage === "loaded" ? this.chunkPipeline.getLoadedChunk(name) : undefined;
+    const chunk = this.chunkPipeline.getLoadedChunk(name);
+    if (!chunk) return true;
+    // A displayed column stays local during a border rebuild. Both
+    // visibility and the far mask ask this for the same resident disc.
+    if (
+      chunk.isReady &&
+      this.options.streamCorridor?.betweenFrames &&
+      this.options.clientOnlyMeshing &&
+      this.isReadyChunkDrawn(chunk)
+    )
+      return false;
+    const loadedAt = this.chunkPipeline.getTiming(name)?.loadedAt;
+    const loadedForMs = loadedAt == null ? 0 : performance.now() - loadedAt;
     // Owed means scheduled: a section's job waiting to be dispatched
     // or running. A generation left behind by a failed job is not
     // owed, so a stranded section never pins sky over the far layer.
     let isMeshOwed = false;
-    if (chunk) {
+    if (loadedForMs < CHUNK_PENDING_GRACE_MS) {
+      const keys = this.sectionKeysOf(chunk);
       for (let level = 0; level < this.options.subChunks; level++) {
-        const key = MeshPipeline.makeKey(cx, cz, level);
+        const key = keys[level];
         if (
           this.meshPipeline.isDirty(key) ||
           this.meshPipeline.hasInFlightJob(key)
@@ -7742,15 +7892,11 @@ export class World<T = any> extends Scene implements NetIntercept {
         }
       }
     }
-    const loadedAt = this.chunkPipeline.getTiming(name)?.loadedAt;
     return isChunkColumnPending({
-      stage,
-      isReady: !!chunk?.isReady,
+      stage: "loaded",
+      isReady: chunk.isReady,
       isMeshOwed,
-      loadedForMs:
-        loadedAt === null || loadedAt === undefined
-          ? 0
-          : performance.now() - loadedAt,
+      loadedForMs,
     });
   }
 
@@ -7879,6 +8025,12 @@ export class World<T = any> extends Scene implements NetIntercept {
 
     const [centerX, centerZ] = center;
     const candidates: ChunkRequestCandidate[] = [];
+    // A slow jump can otherwise enqueue the entire disc in one packet,
+    // ahead of the very next destination. Keep the ordinary join intact.
+    const aim =
+      this.hasSpawnWindow && this.meshView.arrival
+        ? this.streamCorridor?.arrivalAim(direction.x, direction.z)
+        : undefined;
 
     const renderRadiusSquared = renderRadius * renderRadius;
 
@@ -7897,6 +8049,15 @@ export class World<T = any> extends Scene implements NetIntercept {
         const chunkName = ChunkUtils.getChunkName([cx, cz]);
 
         const stage = this.chunkPipeline.getStage(chunkName);
+
+        // Always service retries. Only untouched columns can wait.
+        if (
+          stage === null &&
+          this.streamCorridor &&
+          !this.streamCorridor.includes(ox, oz, aim)
+        ) {
+          continue;
+        }
 
         if (stage === "loaded" || stage === "processing") {
           continue;
@@ -7951,6 +8112,16 @@ export class World<T = any> extends Scene implements NetIntercept {
       refreshBudget -= 1;
     }
 
+    this.queueColumnRequests(center, direction, toRequest, refreshBatch);
+    this.reportOverdueChunkRequests();
+  }
+
+  private queueColumnRequests(
+    center: Coords2,
+    direction: Vector3,
+    toRequest: number[][],
+    refreshBatch: number[][],
+  ) {
     if (toRequest.length || refreshBatch.length) {
       this.packets.push({
         type: "LOAD",
@@ -7974,8 +8145,129 @@ export class World<T = any> extends Scene implements NetIntercept {
         }
       });
     }
+  }
 
-    this.reportOverdueChunkRequests();
+  /** A preview and a real arrival must rank the same levels underfoot. */
+  private setMeshFocus(position: Vector3) {
+    const { chunkSize, subChunks, maxHeight } = this.options;
+    const view = this.meshView;
+    view.level = Math.max(
+      0,
+      Math.min(
+        subChunks - 1,
+        Math.floor(position.y / Math.floor(maxHeight / subChunks)),
+      ),
+    );
+    view.footprint =
+      view.allowOpenLead && (view.travel || view.arrival)
+        ? this.streamCorridor?.footprint(position.x, position.z, chunkSize)
+        : undefined;
+    // A pick from the last window may be waiting for a worker when the
+    // position changes. Re-rank without resetting the dispatch budget.
+    if (view.footprint) this.meshCandidates.length = 0;
+  }
+
+  /**
+   * Hint the next camera position between draws. Only active after a
+   * long frame in a client-meshed world with streamCorridor.betweenFrames.
+   * The first crossing per tick can start up to one batch of nine columns
+   * (centre first). No eviction, physics, camera move or extra time budget.
+   * The next update takes precedence even if it goes somewhere else.
+   *
+   * @example
+   * world.prefetchPosition(camera.position);
+   */
+  prefetchPosition(position: Vector3) {
+    if (
+      !this.isTicking ||
+      !this.hasSpawnWindow ||
+      !this.isInitialized ||
+      this.isDisposed ||
+      this.streamDestination ||
+      !this.options.streamCorridor?.betweenFrames ||
+      !this.options.clientOnlyMeshing ||
+      !this.streamPacer.canGoPastCap()
+    )
+      return;
+    const { chunkSize, maxChunkRequestsPerUpdate } = this.options;
+    const x = Math.floor(position.x / chunkSize);
+    const z = Math.floor(position.z / chunkSize);
+    if (
+      (x === this.centerChunk[0] && z === this.centerChunk[1]) ||
+      !Number.isFinite(position.y) ||
+      !this.isWithinWorld(x, z)
+    )
+      return;
+
+    const start = performance.now();
+    const center: Coords2 = [x, z];
+    this.streamDestination = center;
+    this.meshView.arrival = true;
+    this.meshView.travel = undefined;
+    this.meshView.thirdColumn = false;
+    this.meshView.allowOpenLead = true;
+    this.setMeshFocus(position);
+    this.meshCandidates.length = 0;
+    const batch: Coords2[] = [];
+    for (const [dx, dz] of DESTINATION_OFFSETS) {
+      if (batch.length >= maxChunkRequestsPerUpdate) break;
+      if (dx * dx + dz * dz > this.renderRadius ** 2) continue;
+      const coords: Coords2 = [x + dx, z + dz];
+      if (!this.isWithinWorld(...coords)) continue;
+      if (
+        this.chunkPipeline.getStage(ChunkUtils.getChunkName(coords)) === null
+      ) {
+        batch.push(coords);
+      }
+    }
+    this.queueColumnRequests(
+      center,
+      new Vector3(x - this.centerChunk[0], 0, z - this.centerChunk[1]),
+      batch,
+      [],
+    );
+    this.streamPacer.spendPastCap(performance.now() - start);
+    this.applyReadyLead(center);
+    if (this.chunkPipeline.processingCount && this.canAdvanceStream()) {
+      this.processChunks(center, true);
+    }
+    if (this.meshPipeline.dirtyCount) this.advanceTravelMeshes();
+  }
+
+  // Keep dispatch priority on the path underfoot. Once a worker has
+  // finished an upper section, though, holding it for a later RAF can
+  // keep a whole column behind the far layer for another frame.
+  private needsFirstUpload(level: number, dx: number, dz: number) {
+    return (
+      (this.meshView.allowOpenLead && dx * dx + dz * dz <= 2) ||
+      inMeshLead(level, dx, dz, this.meshView)
+    );
+  }
+
+  // The usual RAF drain may run after the next draw. Pull forward only
+  // completed first meshes that have come under the camera in the meantime.
+  private applyReadyLead([x, z]: Coords2) {
+    const fresh = this.pendingFreshMeshResults;
+    if (!fresh.length || !this.canAdvanceStream()) return;
+    let start = performance.now();
+    for (let i = 0; i < fresh.length; i++) {
+      const r = fresh[i];
+      if (!this.needsFirstUpload(r.level, r.cx - x, r.cz - z)) continue;
+      fresh.splice(i--, 1);
+      this.applyMeshResult(
+        r.cx,
+        r.cz,
+        r.level,
+        r.geometries,
+        r.connectivity,
+        r.generation,
+      );
+      const now = performance.now();
+      this.streamPacer.spendPastCap(now - start);
+      if (!this.streamPacer.canGoPastCap()) return;
+      start = now;
+    }
+    this.streamPacer.spendPastCap(performance.now() - start);
   }
 
   /**
@@ -8024,7 +8316,23 @@ export class World<T = any> extends Scene implements NetIntercept {
     );
   }
 
-  private processChunks(center: Coords2) {
+  private advanceTravelMeshes() {
+    if (!this.canAdvanceStream()) return;
+    const start = performance.now();
+    this.processDirtyChunks();
+    this.streamPacer.spendRefill(performance.now() - start);
+  }
+
+  private canAdvanceStream() {
+    return (
+      this.options.streamCorridor?.betweenFrames &&
+      (this.meshView.travel !== undefined || this.meshView.arrival) &&
+      this.options.clientOnlyMeshing &&
+      this.streamPacer.canGoPastCap()
+    );
+  }
+
+  private processChunks(center: Coords2, betweenFrames = false) {
     this.reportChunkIdReplacements();
 
     const processingSet = this.chunkPipeline.getInStage("processing");
@@ -8044,8 +8352,10 @@ export class World<T = any> extends Scene implements NetIntercept {
     }
     // A loaded chunk's new data is applied to that same chunk below: the
     // by-coords lookup still finds it, so no second chunk is built.
-    for (const [name, reload] of reloads) {
-      toProcessArray.push({ name, ...reload });
+    if (!betweenFrames) {
+      for (const [name, reload] of reloads) {
+        toProcessArray.push({ name, ...reload });
+      }
     }
 
     toProcessArray.sort((a, b) => {
@@ -8140,7 +8450,10 @@ export class World<T = any> extends Scene implements NetIntercept {
     const toProcess: typeof toProcessArray = [];
     let pastCap = 0;
     for (const item of toProcessArray) {
-      const isPastCap = toProcess.length >= maxProcessesPerUpdate;
+      // Between frames *every* ready column must pay for itself out of
+      // the share. Repeated network deliveries grant no additional time.
+      const isPastCap =
+        betweenFrames || toProcess.length >= maxProcessesPerUpdate;
       if (isPastCap) {
         if (!processingSet.has(item.name)) continue;
         if (!this.streamPacer.canGoPastCap()) break;
@@ -8394,6 +8707,15 @@ export class World<T = any> extends Scene implements NetIntercept {
         const { x, z } = procData.data;
         if ((x - centerX) ** 2 + (z - centerZ) ** 2 > deleteRadius ** 2) {
           processingToRemove.push(name);
+          // An abandoned destination can arrive after the streaming
+          // share ran out. The server is already watching that column
+          // for us even though we never built a local chunk for it.
+          if (
+            this.options.streamCorridor?.betweenFrames &&
+            this.chunkPipeline.getTiming(name)?.requestedAt != null
+          ) {
+            deleted.push([x, z]);
+          }
           this.sectionVisibility?.removeChunk(x, z);
         }
       }
@@ -9509,9 +9831,13 @@ export class World<T = any> extends Scene implements NetIntercept {
       level,
       data.connectivity ?? CONNECTIVITY_FULL,
     );
-    // Fresh meshes and arena slots default to visible; force the occlusion
-    // walk to reapply this chunk's answer instead of trusting a stale mask.
-    chunk.sectionVisibleMask = null;
+    // A replacement can land between the visibility walk and the draw.
+    // While using the previous answer, applyArenaSectionGeometry installs
+    // it on new slots and we do the same for individual meshes below.
+    const inherit =
+      this.options.reuseSectionVisibility &&
+      this.options.isCullingChunksByFrustum;
+    if (!inherit) chunk.sectionVisibleMask = null;
 
     const oldMeshes = chunk.meshes.get(level);
     if (oldMeshes) {
@@ -9700,10 +10026,16 @@ export class World<T = any> extends Scene implements NetIntercept {
     // and a mesh whose `matrixWorld` was never composed renders at the origin.
     chunk.group.updateMatrixWorld(true);
 
-    // Fresh meshes default to visible, so a chunk beyond the plant radius has
-    // to be re-asked rather than left believing it is already hidden.
-    chunk.plantsShown = null;
-    chunk.tuftsShown = null;
+    if (inherit) {
+      const visible =
+        chunk.sectionVisibleMask === null ||
+        ((chunk.sectionVisibleMask >> level) & 1) === 1;
+      this.applyMeshVisibility(chunk, meshes, visible);
+    } else {
+      // Fresh meshes default to visible. Recheck distant foliage.
+      chunk.plantsShown = null;
+      chunk.tuftsShown = null;
+    }
 
     if (!chunk.meshes.has(level)) {
       chunk.meshes.set(level, []);
@@ -9719,7 +10051,7 @@ export class World<T = any> extends Scene implements NetIntercept {
       this.setSectionReveal(cx, cz, level, pendingReveal);
     }
 
-    this.csmRenderer?.markAllCascadesForRender();
+    this.csmRenderer?.markAllCascadesForRender("terrain");
     // Cached local shadow maps that reach into this chunk baked whatever
     // geometry existed when they rendered; a new mesh means new occluders.
     this.localLights.handleChunkMeshed(cx, cz);
@@ -9826,10 +10158,13 @@ export class World<T = any> extends Scene implements NetIntercept {
     );
     if (batched.includes(bucket)) return bucket;
     if (!this.isBlockGpuBucket(bucket, geo.voxel)) return null;
-    // Water against a window keeps its own mesh: the exit pass finds the
-    // panes' sections by it.
+    // The exit pass must draw only the water near a window. Keep the
+    // sections it needs separate even when they draw from the GPU.
     if (this.fluidBuckets.has(bucket) && lightsHoldPaneFaces(geo.lights)) {
-      return null;
+      if (!this.options.gpuWindowedFluids) return null;
+      const windowed = `windowed:${bucket}`;
+      this.windowedFluidBuckets.set(windowed, bucket);
+      return windowed;
     }
     return bucket;
   }
@@ -9840,11 +10175,9 @@ export class World<T = any> extends Scene implements NetIntercept {
   >();
 
   /**
-   * Whether a see-through block's own bucket draws from the GPU
-   * (`gpu-terrain-bucket.ts`): a block-wide material (not a face's or a
-   * voxel's), not a fluid unless the blended layers accumulate, and split
-   * into a depth draw and a blended one only when they do. One draw a pass
-   * (two for a split) for every section of the block, however sparse.
+   * A block-wide material can draw all its sections in one GPU bucket.
+   * Static custom opaque materials opt in by name. A fluid or a split
+   * see-through material needs the blended layers' accumulation.
    */
   private isBlockGpuBucket(bucket: string, voxel: number) {
     const cached = this.blockGpuBuckets.get(bucket);
@@ -9870,6 +10203,31 @@ export class World<T = any> extends Scene implements NetIntercept {
       isBatched =
         this.orderIndependent !== null ||
         texelPlanOf(base, classes, canCutSolidTexels(base)) !== "split";
+    } else if (
+      block &&
+      base &&
+      this.gpuOpaqueBlockIds.has(voxel) &&
+      this.customMaterialBlockIds.has(voxel) &&
+      bucket === String(voxel)
+    ) {
+      // Keep independent and isolated faces, moving surfaces and non-solid
+      // passes on their existing paths. The cull uses the resting bounds.
+      const { kind, sway, hooks } = base.chunkOptions;
+      isBatched =
+        block.isOpaque &&
+        !block.isSeeThrough &&
+        !block.isFluid &&
+        !block.isPlant &&
+        !block.isAnimated &&
+        !block.isDynamic &&
+        !block.isEntity &&
+        !base.transparent &&
+        base.depthWrite &&
+        base.depthTest &&
+        base.colorWrite &&
+        kind === "opaque" &&
+        !sway &&
+        !hooks?.displace;
     }
     if (isBatched && block?.isPlant) this.plantBuckets.add(bucket);
     if (isBatched && block?.isFluid) this.fluidBuckets.add(bucket);
@@ -9882,6 +10240,9 @@ export class World<T = any> extends Scene implements NetIntercept {
 
   /** The GPU buckets of fluids (`registerArenaRegionMesh` gives them the water's passes). */
   private readonly fluidBuckets = new Set<string>();
+
+  /** A windowed draw resolves to the same fluid material as open water. */
+  private readonly windowedFluidBuckets = new Map<string, string>();
 
   /**
    * The buckets whose sections are plants: hidden past the plant detail
@@ -10116,7 +10477,9 @@ export class World<T = any> extends Scene implements NetIntercept {
     // for the load warmup is compiled with the scene, so it shows.
     compilesAhead = this.gpuTerrainRenderer !== null,
   ) {
-    const base = this.chunkRenderer.materials.get(bucket);
+    const base = this.chunkRenderer.materials.get(
+      this.windowedFluidBuckets.get(bucket) ?? bucket,
+    );
     if (!base) {
       throw new Error(
         "GPU terrain bucket created before chunk materials loaded.",
@@ -10135,6 +10498,9 @@ export class World<T = any> extends Scene implements NetIntercept {
         sectionCapacity: (2 * radius + 1) ** 2 * subChunks,
         positionUnits: this.chunkPositionUnits,
         culls: this.gpuTerrainCulls,
+        cullPadding: this.options.gpuTerrainCullPadding,
+        mergeUploadRanges: !!this.streamCorridor,
+        compact: this.options.compactGpuTerrain,
         beforeDraw: () => {
           if (base.version === seenVersion && base.map === seenMap) return;
           seenVersion = base.version;
@@ -10195,14 +10561,21 @@ export class World<T = any> extends Scene implements NetIntercept {
     const material = mesh.material as ChunkMaterial;
     mesh.userData.materialBucket = bucket;
     const gpu = mesh.userData.gpuTerrain as GpuTerrainBucket | undefined;
-    if (gpu && this.fluidBuckets.has(bucket) && this.orderIndependent) {
+    const windowed = this.windowedFluidBuckets.has(bucket);
+    if (
+      gpu &&
+      (windowed || this.fluidBuckets.has(bucket)) &&
+      this.orderIndependent
+    ) {
       // A fluid drawn from the GPU: blended with the water's render order,
       // its depth drawn by the water-depth pass through a stand-in that
       // culls for itself, and the frame copied for refraction when it
       // draws outside the accumulation (which hands it the scene itself).
       mesh.renderOrder = transparentChunkRenderOrder(true, material.depthWrite);
-      this.waterDepth.addGpuWater(mesh, (renderer, camera) =>
-        gpu.cullFor(renderer, camera),
+      this.waterDepth.addGpuWater(
+        mesh,
+        (renderer, camera) => gpu.cullFor(renderer, camera),
+        windowed ? gpu : undefined,
       );
       const cull = mesh.onBeforeRender;
       mesh.onBeforeRender = (...args) => {
@@ -10314,6 +10687,7 @@ export class World<T = any> extends Scene implements NetIntercept {
           Math.round(mesh.position.z / chunkSize),
         ];
       },
+      this.options.orderIndependentTransparency?.cullGpuWater,
     );
 
     // World shape and block data only exist after the server handshake, so
@@ -10400,6 +10774,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     // have to be right here, at the only creation site.
     this.csmRenderer = new CSMRenderer({
       cascades: 3,
+      outerShadowRefresh: this.options.outerShadowRefresh,
       shadowMapSize: 2048,
       farShadowMapSize: 2048,
       maxShadowDistance: 128,
@@ -10488,7 +10863,11 @@ export class World<T = any> extends Scene implements NetIntercept {
       },
       {
         distance: this.options.farTerrainDistance,
+        deferIdleWork: !!this.streamCorridor,
+        sea: this.options.farTerrainSea,
+        mergeSkyFaces: this.options.farTerrainMergeSkyFaces,
         palette: this.options.farTerrainPalette,
+        wallMaps: this.options.farTerrainWallMaps,
         faceLook: (block, side, stage) =>
           this.farTerrainFaceLook(block, side, stage),
         waterColor: this.options.farTerrainWaterColor,
@@ -10837,6 +11216,7 @@ export class World<T = any> extends Scene implements NetIntercept {
   };
 
   private lastStuckMeshSweepMs = 0;
+  private nextNeighbourRetryMs = Infinity;
 
   /**
    * The mesh pipeline's leak watchdog, run from the per-frame update on a
@@ -10849,6 +11229,13 @@ export class World<T = any> extends Scene implements NetIntercept {
    */
   private sweepStuckMeshJobs() {
     const nowMs = performance.now();
+    // A pending neighbour can go silent. Wake the queue at the first
+    // deadline without walking deferred sections on every idle frame.
+    if (nowMs >= this.nextNeighbourRetryMs) {
+      this.nextNeighbourRetryMs = Infinity;
+      this.edgeWaiting = false;
+      if (this.meshPipeline.dirtyCount) this.scheduleDirtyChunkProcessing();
+    }
     if (nowMs - this.lastStuckMeshSweepMs < 5_000) return;
     this.lastStuckMeshSweepMs = nowMs;
 
@@ -10953,30 +11340,21 @@ export class World<T = any> extends Scene implements NetIntercept {
         );
     // The nearest regular keys are picked once a window and taken from as
     // workers free up; a key started or cleaned since is skipped below.
-    if (
-      !isUrgent &&
-      (this.meshCandidates.length === 0 ||
-        now - this.meshCandidatesAt > MESH_DISPATCH_WINDOW_MS)
-    ) {
-      this.meshCandidates = this.meshPipeline.nearestDirtyKeys(
-        this.centerChunk,
-        MESH_CANDIDATES,
-        this.isSectionMeshable,
-        now,
-        this.meshView,
-      );
-      this.meshCandidatesAt = now;
-    }
     let candidates = isUrgent ? urgentKeys : this.meshCandidates;
-    let isRefreshed = false;
+    if (!isUrgent && now - this.meshCandidatesAt > MESH_DISPATCH_WINDOW_MS) {
+      candidates.length = 0;
+    }
+    // One initial pick if the cache is empty, then one refill after
+    // consuming a batch. An empty pick ends the pass immediately: another
+    // scan would probe the same pending neighbours again.
+    let picksLeft = candidates.length === 0 ? 2 : 1;
 
     for (;;) {
       if (candidates.length === 0) {
-        // The picked keys ran out with workers still free: pick again once,
-        // and stop when nothing startable is left.
-        if (isUrgent || isRefreshed) break;
+        if (isUrgent || picksLeft === 0) break;
+        picksLeft -= 1;
         this.meshCandidates = this.meshPipeline.nearestDirtyKeys(
-          this.centerChunk,
+          this.streamDestination ?? this.centerChunk,
           MESH_CANDIDATES,
           this.isSectionMeshable,
           now,
@@ -10984,7 +11362,6 @@ export class World<T = any> extends Scene implements NetIntercept {
         );
         this.meshCandidatesAt = now;
         candidates = this.meshCandidates;
-        isRefreshed = true;
         if (candidates.length === 0) {
           // Rebuilds waiting out their cooldown: nothing announces its
           // end, so the next frame's pass looks again.
@@ -11057,26 +11434,68 @@ export class World<T = any> extends Scene implements NetIntercept {
    */
   private isSectionMeshable = (cx: number, cz: number) => {
     const now = performance.now();
+    let open = false;
     for (let dx = -1; dx <= 1; dx++) {
       for (let dz = -1; dz <= 1; dz++) {
         if (dx === 0 && dz === 0) continue;
         const name = ChunkUtils.getChunkName([cx + dx, cz + dz]);
         const stage = this.chunkPipeline.getStage(name);
-        if (stage === null) continue;
-        if (stage === "loaded") {
-          if (this.chunkPipeline.getLoadedChunk(name)?.isReady !== false) {
-            continue;
-          }
-          const loadedAt = this.chunkPipeline.getTiming(name)?.loadedAt;
-          if (loadedAt != null && now - loadedAt < MESH_NEIGHBOUR_WAIT_MS) {
-            return false;
-          }
+        if (stage === null) {
+          open = true;
           continue;
         }
-        const askedAt = this.chunkPipeline.getTiming(name)?.requestedAt;
-        if (askedAt == null || now - askedAt < MESH_NEIGHBOUR_WAIT_MS) {
+        if (
+          stage === "loaded" &&
+          this.chunkPipeline.getLoadedChunk(name)?.isReady !== false
+        ) {
+          continue;
+        }
+        const timing = this.chunkPipeline.getTiming(name);
+        // Server-pushed payloads have a receipt time but no request time.
+        const since =
+          stage === "loaded"
+            ? timing?.loadedAt
+            : timing?.requestedAt ?? timing?.receivedAt;
+        if (since != null && now - since < MESH_NEIGHBOUR_WAIT_MS) {
+          this.nextNeighbourRetryMs = Math.min(
+            this.nextNeighbourRetryMs,
+            since + MESH_NEIGHBOUR_WAIT_MS,
+          );
           return false;
         }
+      }
+    }
+    // A newly loaded column here would mesh against air and re-mesh
+    // against the next row of data a moment later. Defer only the first
+    // dispatch, never a reload, an edit or a section inside the lead.
+    const wait = this.options.streamCorridor?.edgeWaitMs;
+    if (
+      open &&
+      wait &&
+      this.streamCorridor?.onLeadingEdge(
+        cx - this.centerChunk[0],
+        cz - this.centerChunk[1],
+        this.renderRadius,
+      )
+    ) {
+      const chunk = this.getChunkByCoords(cx, cz);
+      const loaded =
+        chunk && this.chunkPipeline.getTiming(chunk.name)?.loadedAt;
+      if (
+        chunk &&
+        loaded != null &&
+        now - loaded < Math.min(wait, MESH_NEIGHBOUR_WAIT_MS) &&
+        !this.sectionKeysOf(chunk).some((key) =>
+          this.meshPipeline.hasDisplayed(key),
+        ) &&
+        this.farTerrain.drawsColumn(cx, cz, this.centerChunk)
+      ) {
+        this.edgeWaiting = true;
+        this.nextNeighbourRetryMs = Math.min(
+          this.nextNeighbourRetryMs,
+          loaded + Math.min(wait, MESH_NEIGHBOUR_WAIT_MS),
+        );
+        return false;
       }
     }
     return true;
@@ -11107,7 +11526,15 @@ export class World<T = any> extends Scene implements NetIntercept {
       this.scheduleDirtyChunkProcessing();
       return;
     }
-    if (isPriority || !this.isTicking) {
+    const center = this.streamDestination ?? this.centerChunk;
+    const ahead =
+      !isPriority &&
+      this.isTicking &&
+      this.canAdvanceStream() &&
+      !this.meshPipeline.hasDisplayed(key) &&
+      this.needsFirstUpload(level, cx - center[0], cz - center[1]);
+    if (isPriority || !this.isTicking || ahead) {
+      const start = ahead ? performance.now() : 0;
       this.applyMeshResult(
         cx,
         cz,
@@ -11116,6 +11543,7 @@ export class World<T = any> extends Scene implements NetIntercept {
         result.connectivity,
         generation,
       );
+      if (ahead) this.streamPacer.spendPastCap(performance.now() - start);
     } else {
       const queue = this.meshPipeline.hasDisplayed(key)
         ? this.pendingMeshResults
@@ -11447,7 +11875,7 @@ export class World<T = any> extends Scene implements NetIntercept {
           maxChunkZ - minChunkZ + 1,
         ],
         chunkGridOffset: [minChunkX, minChunkZ],
-        options: this.options,
+        options: lightJobOptions(this.options),
       },
       buffers: arrayBuffers,
       // The jobs run one after another in the one worker.
@@ -12001,10 +12429,22 @@ export class World<T = any> extends Scene implements NetIntercept {
   private isChunkDrawn(cx: number, cz: number) {
     const chunk = this.getChunkByCoords(cx, cz);
     if (!chunk || !chunk.isReady) return true;
+    return this.isReadyChunkDrawn(chunk);
+  }
+
+  private isReadyChunkDrawn(chunk: Chunk) {
+    const [cx, cz] = chunk.coords;
     const { subChunks, maxHeight } = this.options;
     const heightPerSubChunk = Math.floor(maxHeight / subChunks);
     const floor =
       this.chunkDetailFloor.get(chunk.name) ?? this.detailFloorYFor(cx, cz);
+    if (
+      this.options.streamCorridor?.betweenFrames &&
+      this.options.clientOnlyMeshing
+    ) {
+      const first = Math.max(0, Math.floor(floor / heightPerSubChunk));
+      return this.meshPipeline.hasDisplayedColumn(chunk, first, subChunks);
+    }
     const keys = this.sectionKeysOf(chunk);
     for (let level = 0; level < subChunks; level++) {
       if (heightPerSubChunk * (level + 1) <= floor) continue;
@@ -12165,26 +12605,35 @@ export class World<T = any> extends Scene implements NetIntercept {
     );
   }
 
+  private applyMeshVisibility(chunk: Chunk, meshes: Mesh[], visible: boolean) {
+    const isPlantShown = chunk.plantsShown !== false;
+    const isTuftShown = chunk.tuftsShown !== false;
+    for (const mesh of meshes) {
+      mesh.visible =
+        visible &&
+        (isPlantShown || mesh.userData?.isPlant !== true) &&
+        (isTuftShown || mesh.userData?.isTufts !== true);
+    }
+  }
+
   /**
    * Writes one section-visibility answer onto a chunk's meshes and arena
    * slots, skipping chunks whose answer has not changed since the last walk.
    */
   private applySectionVisibility(chunk: Chunk, sectionMask: number) {
-    if (chunk.sectionVisibleMask === sectionMask) return;
+    const previous = chunk.sectionVisibleMask;
+    if (previous === sectionMask) return;
     chunk.sectionVisibleMask = sectionMask;
-
+    const changed =
+      this.options.reuseSectionVisibility && previous !== null
+        ? previous ^ sectionMask
+        : -1;
     const [cx, cz] = chunk.coords;
-    const isPlantShown = chunk.plantsShown !== false;
-    const isTuftShown = chunk.tuftsShown !== false;
 
     for (const [level, meshes] of chunk.meshes) {
+      if (((changed >> level) & 1) === 0) continue;
       const isLevelVisible = ((sectionMask >> level) & 1) === 1;
-      for (const mesh of meshes) {
-        mesh.visible =
-          isLevelVisible &&
-          (isPlantShown || mesh.userData?.isPlant !== true) &&
-          (isTuftShown || mesh.userData?.isTufts !== true);
-      }
+      this.applyMeshVisibility(chunk, meshes, isLevelVisible);
       for (const [bucket, arenas] of this.arenaSets) {
         arenas.setSectionVisible(
           cx,
@@ -12255,6 +12704,9 @@ export class World<T = any> extends Scene implements NetIntercept {
         this.chunkCullMatrix,
         fogFar,
         isOcclusionSuspended,
+        // During streaming the whole resident disc may need to stay
+        // reachable for shadows. Test planes only on first visual use.
+        !!this.options.streamCorridor,
       );
       // A walk that could not start (camera outside the loaded disc) proves
       // nothing; fall back to frustum-only culling rather than hide the world.
@@ -12286,8 +12738,11 @@ export class World<T = any> extends Scene implements NetIntercept {
       if (
         chunk.group.parent &&
         this.farTerrain.visible &&
-        this.farTerrain.hidesChunk(cx, cz, () =>
-          this.isFarColumnPending(cx, cz),
+        this.farTerrain.hidesChunk(
+          cx,
+          cz,
+          () => this.isFarColumnPending(cx, cz),
+          this.streamCorridor ? this.centerChunk : undefined,
         )
       ) {
         chunk.group.visible = false;

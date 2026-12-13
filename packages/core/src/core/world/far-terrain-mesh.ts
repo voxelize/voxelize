@@ -64,6 +64,8 @@ export type FarMeshInput = {
   tints: ArrayLike<number> | null;
   /** `(top, bottom)` per sample of floating land, or null. */
   sky: ArrayLike<number> | null;
+  /** Share horizontal faces along equal floating land spans in a row. */
+  mergeSkyFaces?: boolean;
   /**
    * Optional full-resolution faces in the floating batch. Each eight-byte
    * record holds tile-local x, absolute y, tile-local z (u16 LE), a material
@@ -1299,9 +1301,11 @@ function writeDetail(
 }
 
 /**
+/**
  * Floating land of a tile as boxy slabs, as buildFarSkyArrays lays them out:
- * a top and an underside per cell that carries sky land, a full wall where
- * the land ends, and steps where two land cells' tops or bottoms differ.
+ * a top and an underside per cell (or, with `mergeSkyFaces`, per matching
+ * run) that carries sky land, a full wall where the land ends, and steps
+ * where two land cells' tops or bottoms differ.
  * Each step stops at the opposite face of its own slab. Neighbouring
  * samples can be at disjoint heights, especially on a coarse tile, and
  * then both sides are fully exposed with open air between them.
@@ -1310,12 +1314,17 @@ function writeDetail(
  * Optional detail voxels can also stand alone in an otherwise empty tile.
  */
 export function buildFarSkyMesh(input: FarMeshInput): FarMeshData | null {
-  const { sky, size, step, skyClass, detailVoxels } = input;
+  const { sky, size, step, skyClass, detailVoxels, mergeSkyFaces } = input;
   if (!sky && !detailVoxels?.length) return null;
   const lastClass = Math.max(0, input.classCount - 1);
   const cells = size - 1;
+  // A merged edge must reproduce every cell boundary in packed positions.
+  const merge = mergeSkyFaces && Number.isInteger(step) && cells * step <= 32767;
+  // Long spans need only a few quads per row. Let QuadWriter double its
+  // scratch on fragmented tiles instead of reserving every cell up front.
+  const perRow = merge ? Math.min(8, cells * 2) : cells * 2;
   const writer = new QuadWriter(
-    (sky ? cells * cells * 2 : 0) +
+    (sky ? cells * perRow : 0) +
       (detailVoxels ? detailFaceCount(detailVoxels) : 0),
     step,
   );
@@ -1326,6 +1335,8 @@ export function buildFarSkyMesh(input: FarMeshInput): FarMeshData | null {
   const topOf = (i: number, j: number) => Math.round(sky[(j * size + i) * 2]);
   const bottomOf = (i: number, j: number) =>
     Math.round(sky[(j * size + i) * 2 + 1]);
+  const classOf = (i: number, j: number) =>
+    classes ? Math.min(classes[j * size + i], lastClass) : skyClass;
   const s = step;
   const wall = (corners: [number, number, number][], i: number, j: number) =>
     writer.quad(
@@ -1333,7 +1344,7 @@ export function buildFarSkyMesh(input: FarMeshInput): FarMeshData | null {
       OPEN,
       topOf(i, j),
       FAR_NO_WATER,
-      classes ? Math.min(classes[j * size + i], lastClass) : skyClass,
+      classOf(i, j),
       FAR_FACE_KIND.wall,
       0,
       NEUTRAL_TINT,
@@ -1341,22 +1352,38 @@ export function buildFarSkyMesh(input: FarMeshInput): FarMeshData | null {
   for (let j = 0; j < cells; j++) {
     const z0 = j * s;
     const z1 = z0 + s;
+    let runEnd = 0;
     for (let i = 0; i < cells; i++) {
       const x0 = i * s;
       const x1 = x0 + s;
       const here = has(i, j);
-      if (here) {
+      if (here && i >= runEnd) {
         const t = topOf(i, j);
         const b = bottomOf(i, j);
-        const cls = classes
-          ? Math.min(classes[j * size + i], lastClass)
-          : skyClass;
+        const cls = classOf(i, j);
+        // Every vertex shares the same class, tint and open occlusion.
+        // UVs and cover choices use world position in the fragment shader.
+        // The extra sample east of the last cell contributes walls only.
+        let endX = x1;
+        if (merge) {
+          runEnd = i + 1;
+          while (
+            runEnd < cells &&
+            has(runEnd, j) &&
+            topOf(runEnd, j) === t &&
+            bottomOf(runEnd, j) === b &&
+            classOf(runEnd, j) === cls
+          ) {
+            runEnd++;
+          }
+          endX = runEnd * s;
+        }
         writer.quad(
           [
             [x0, t, z0],
             [x0, t, z1],
-            [x1, t, z1],
-            [x1, t, z0],
+            [endX, t, z1],
+            [endX, t, z0],
           ],
           OPEN,
           t,
@@ -1368,8 +1395,8 @@ export function buildFarSkyMesh(input: FarMeshInput): FarMeshData | null {
         );
         writer.quad(
           [
-            [x1, b, z0],
-            [x1, b, z1],
+            [endX, b, z0],
+            [endX, b, z1],
             [x0, b, z1],
             [x0, b, z0],
           ],

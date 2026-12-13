@@ -4,7 +4,21 @@ description: The lighting engine upgrade - make a Voxelize game's glass, sunligh
 library: "@voxelize/core"
 library_version: "3.0.0"
 sources:
+  - packages/core/src/core/world/world-options.ts
+  - packages/core/src/core/world/stream-corridor.ts
+  - packages/physics-engine/src/rigid-body.ts
+  - packages/physics-engine/src/index.ts
+  - docs/docs/tutorials/basics/10-player-control.md
+  - packages/core/src/core/world/local-lights/clustering.ts
+  - packages/core/src/core/world/gpu-terrain-bucket.ts
+  - packages/core/src/core/world/order-independent-transparency.ts
+  - packages/core/src/core/world/water-depth.ts
   - packages/core/src/core/world/render-effects.ts
+  - packages/core/src/core/world/far-terrain.ts
+  - packages/core/src/core/world/far-terrain-materials.ts
+  - packages/core/src/core/world/far-terrain-mesh.ts
+  - packages/core/src/core/world/far-terrain-tiles.ts
+  - packages/core/src/core/world/shading/far-terrain.ts
   - packages/core/src/core/world/shading/glass.ts
   - packages/core/src/core/world/shading/shadows.ts
   - packages/core/src/core/world/csm-renderer.ts
@@ -12,12 +26,14 @@ sources:
   - packages/core/src/core/world/block-overrides.ts
   - packages/core/src/core/world/shading/foliage.ts
   - packages/core/src/utils/light-utils.ts
+  - packages/core/src/utils/uniform-uploads.ts
   - packages/core/src/core/world/index.ts
   - packages/postprocessing/src/effects/lens-flare.ts
   - packages/postprocessing/src/effects/tone-map.ts
   - packages/postprocessing/src/effects/bloom.ts
   - packages/postprocessing/src/quality.ts
   - examples/client/src/main.ts
+  - examples/client/src/world.ts
   - docs/docs/wiki/rendering/glass-and-light.md
 ---
 
@@ -47,7 +63,11 @@ const quality = VOXELIZE.parseRenderQuality(params.get("graphics")) ?? "low";
 const post = POST_QUALITY_PRESETS[quality];
 
 const world = new VOXELIZE.World({
-  orderIndependentTransparency: VOXELIZE.defaultOrderIndependentTransparencyOptions,
+  orderIndependentTransparency: {
+    ...VOXELIZE.defaultOrderIndependentTransparencyOptions,
+    cullGpuWater: true,
+    gpuSectionCullLimit: 64,
+  },
   renderEffects: VOXELIZE.WORLD_QUALITY_PRESETS[quality],
 });
 // Experimental glass panes: only with renderEffects.glass (in no preset).
@@ -73,6 +93,153 @@ if (lensFlare) world.getCelestialLight(lensFlare.light);
 | `ultra` | as `high` | as `high` |
 
 `world.setRenderEffects(...)` switches the world's half at run time. No chunk program is rebuilt, but what then draws in a new way builds once (the glass buckets' blended layer, the caster forks on the first translucent-shadow cast), so apply it at a pause such as a settings screen. The frame's buffers are made with the composer: a new frame quality applies on the next join.
+
+## Batching opaque fixtures
+
+For a static solid with a custom shader repeated across many sections,
+pass `gpuOpaqueBlocks: ["Andesite"]` to `new World`. After registry load,
+set the block's `world.customizeMaterial("Andesite", null, { hooks })`
+before the first meshes arrive. See the working pair in
+`examples/client/src/main.ts` and `examples/client/src/world.ts`.
+Each named material costs its own GPU buffers and draws once per pass.
+Check `world.regionArenaStats.buckets` by block id. Ordinary shared solids
+already batch. Per-face, animated and displaced shaders keep their usual
+path, and `regionArenas: null` disables batching entirely.
+
+## Reuse terrain culls through camera sway
+
+When small GPU section uploads dominate a moving view, try
+`new World({ compactGpuTerrain: true })`. Fresh neighbours can share
+a write per channel. Check both upload counts and relocation costs on
+the first edit that grows a section. The default keeps spare room.
+
+For GPU terrain, `new World({ gpuTerrainCullPadding: 0.125 })` lets small
+translations reuse a view's section list. Choose a finite, nonnegative
+margin in blocks. Zero keeps the default exact cull. The example client
+uses one eighth of a block. Measure dispatches with the camera swaying
+and check the extra triangles near the edges of the view. A turn, an
+edit or a visibility change still triggers a fresh cull. The margin
+does not apply to shadow cameras.
+
+## Stream detail along a fast camera path
+
+For a world with far terrain, `streamCorridor: { minSpeed: 18, halfWidth: 3 }`
+on `new World` concentrates new requests along the actual motion above
+18 horizontal blocks per second. Workers prioritize first meshes at eye
+and floor level up to two columns ahead. Increase the half width in chunks for
+frequent turns. Use at least two. Measure loaded detail under the camera
+while moving at top speed. Looking sideways can show the distant layer
+until the rider slows. The default uses the full disc at every speed.
+For client-side meshing, add `betweenFrames: true` inside the corridor
+to spend remaining streaming time after long frames on decoded arrivals
+and first meshes along the path. The latter can draw before their
+neighbours arrive, then rebuild on arrival. It defaults to false.
+Completed first meshes in the immediate 3×3 also use that allowance.
+If a long frame changes columns and loses the travel heading, try
+`aimOnArrival: true` with `betweenFrames` on client meshes. The first
+batch keeps a three-column disc plus the forward view. Test a sudden
+turn, a vertical view and the stationary fill on the following update.
+
+For a whole-column handoff add `fullHeightRadius: 2` to cover a
+four-block-wide body. With `betweenFrames` this lets first meshes at
+every height under that body start while neighbours are pending. The
+radius defaults to zero and is capped at half a chunk. Check for extra
+border work and cross a seam at an angle to test all four columns.
+Check that all levels arrive before the far layer steps aside and that
+border rebuilds of complete columns keep the local geometry visible.
+For a camera placed between ticks call `world.prefetchPosition(position)`
+after moving it. Or set `prefetchExactMoves: true` inside the corridor
+to do that automatically on `RigidControls.teleportToExact`. This takes
+at most one batch of nine columns after a long frame. Verify that
+`betweenFrames` and client-side meshing are both on.
+Set `maxContinuousSpeed` to a plausible upper speed in blocks per second
+to keep a third column ahead during long steps. With a drawn far layer,
+`edgeWaitMs: 750` can avoid meshing the outer ring twice while the next
+row loads. The wait is capped at one second and defaults to zero.
+The corridor sets `world.farTerrain.options.deferIdleWork` to true.
+This avoids scanning empty queues and repeats a request scan when the
+plan changes or a retry is due. Tile fades and chunk coverage still
+update each frame. Without a corridor the option defaults to false.
+The corridor also enables `mergeUploadRanges` for GPU terrain buckets,
+combining overlapping and adjacent edits before upload. To assess it
+compare both WebGPU write counts and bytes during streaming. Edits to
+nearby visibility flags and reveal values can trade a few extra bytes
+for fewer writes.
+See the example client and the glass and light page.
+
+For a fast physics body, terrain may still be loading when a long frame
+arrives. `controls.body.constrainVelocity = (body, dt) => { ... }` lets
+you limit the step after drag and before the collision sweep. Project
+the hull using `body.velocity` and the actual `dt` in seconds. Check
+`world.farTerrain.isHeld(cx, cz, "upcoming")` for a chunk whose local
+meshes will be hidden by a far tile in the next draw. The two-argument
+form reports the last completed coverage during physics. Reduce
+the component heading into missing terrain in place and keep motion
+parallel to the boundary. Handle zero duration. Restore the previous
+hook when dismounting. It defaults to `undefined`. The Player Control
+tutorial shows a horizontal travel limit.
+
+## Share distant directional shadow draws during continuous movement
+
+For a fast camera, try `new World({ outerShadowRefresh: [{ intervalMs: 32, maxTravel: 1.5 }, { intervalMs: 72, maxTravel: 4 }] })`.
+The first entry controls the second map. Either time or travel since its last
+draw makes a pending map eligible. Oldest eligible goes first. Check
+cascade draw counts during a long pan and inspect moving shadows at the
+first split. Reduce the interval if a silhouette lags. Omit for the default
+schedule. The nearest map keeps its usual rate.
+
+## Skip zero-share block handles
+
+Set `localLights: { skipZeroShareBlocks: true }` when large numbers of
+emitters have block profiles with `analyticShare: 0`. The scanner retains
+the section for future profile changes and omits the unused handles.
+This reduces the registered total. Verify both edits and a profile switch
+back to a positive share. Voxel lighting remains active. Off by default.
+
+## Reduce uniform writes on WebGPU
+
+When a frame issues many tiny uniform uploads, try
+`world.onDispose(coalesceUniformUploads(renderer, { maxGapBytes: 32 }))`
+from `@voxelize/core`. Compare both the number and size of queue writes.
+This opt-in lets each write span short gaps in the CPU copy of a node
+uniform group. The limit defaults to 16 bytes per gap. Releasing the
+request restores the previous behaviour on a shared renderer.
+
+## Reduce WebGPU light table uploads
+
+For native WebGPU, set `localLights: { compactGrid: true }` on the world
+to store each packed light row and weight in two bytes. This halves the
+grid and overflow textures without changing the shader or quality tier.
+A CPU copy lets the renderer skip unchanged tables as lights move. After
+the first draw, small edits update only the affected rows.
+Keep the default 32-bit tables for a WebGL fallback. See the example
+client and the glass and light page.
+
+## Skip empty water passes
+
+For worlds with long views away from water, set `cullGpuWater: true` in
+`orderIndependentTransparency` as above. Each frame the CPU checks each
+fluid bucket up to its first visible section. When no water is in view the
+engine skips the water depth and exit passes and blends the layers once.
+The default is off. Compare frame times both facing and looking away from
+the water. This checks the frustum and section visibility, so a pool fully
+hidden behind a wall can still cost a pass.
+
+## Skip empty transparent terrain draws
+
+For sparse GPU terrain materials, try `gpuSectionCullLimit: 64` in
+`orderIndependentTransparency`. Zero disables the extra work by default.
+Use a nonnegative integer. It limits how many live sections a draw can
+have before the CPU leaves it entirely to the GPU. The test stops at the
+first potentially visible section. It includes the packed view margin
+and keeps borderline sections through turns.
+
+The check runs before recording transparent cutouts and blended layers.
+An empty draw can disappear from both sides of a water pass. The water
+depth check above is independent. Opaque draws, shadow passes, XR and
+camera arrays keep their usual path. Measure CPU time and draw counts
+as small groups enter and leave view. A scene with every material visible
+can spend more time checking than it saves.
 
 ## Glass (experimental)
 
@@ -156,3 +323,39 @@ Pinned on both meshers (`crates/mesher/src/mesher/transparency_tests.rs`, `worke
 
 - Measure before you ship a default: frame time and GPU frame time at the game's default quality, the same scene, camera and render radius, with and without the change. A default that costs frames is a regression, whatever it looks like.
 - Look at it in the running game at golden hour: a stained pane's light on a pale floor, the sun through glass and over water, the sun in view for the flare, and once with the effects off (`world.setRenderEffects(VOXELIZE.WORLD_QUALITY_PRESETS.low)`) from the same pose.
+
+### Distant terrain with inland water only
+
+Use `new World({ farTerrainDistance: 384, farTerrainSea: false })` when
+the sampler supplies the ground everywhere, including beneath lakes.
+This omits the global sea plane, seabed and sea-depth updates. A tile's
+water heights and regional colours still work. Omit the option for a
+world with an ocean. See `examples/client/src/main.ts`.
+
+### Flat spans on distant floating land
+
+Use `new World({ farTerrainDistance: 384, farTerrainMergeSkyFaces: true })`
+for a sampler that supplies long rows of equal `sky` top and bottom pairs.
+The worker emits a top and underside per matching row segment. Walls,
+texel scale and lighting stay the same. Leave this off (the default) for
+heavily fragmented surfaces where little can merge and scratch buffers
+may need to grow. See `examples/client/src/main.ts`.
+
+### A luminous pattern beyond loaded chunks
+
+Use `farTerrainWallMaps` on `new World` if a material's deep wall should
+carry an image at constant world scale across far terrain levels. Supply
+`{ span: 24, maps: { 2: pixels } }` to repeat every 24 blocks on material
+class 2. By default `pixels` is a 16 × 16 RGBA8 Uint8Array, bottom row first. Alpha
+is a self-lighting mask. Avoid tiny isolated highlights. Use contiguous
+bands and let the texture array handle mipmaps. For a longer vertical
+repeat, set `panels: 2` and concatenate two panels per class, top panel
+first. Count one array layer per panel and include all the block faces
+when checking the 256-layer limit.
+
+For two texels per block, use `{ span: 16, texelsPerSide: 32, panels: 2, maps: { 2: pair } }`.
+Supply 4,096 bytes per panel (8,192 bytes in `pair`). Each mapped class uses
+the same resolution. This quadruples the shared array's base storage and
+keeps one sample per wall fragment. Omit `farTerrainWallMaps` for plain
+block faces. See the mineral vein example in `examples/client/src/main.ts`
+and the glass and light page for the server descriptor prerequisite.

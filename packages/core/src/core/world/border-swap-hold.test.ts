@@ -35,6 +35,7 @@ describe("BorderSwapHold", () => {
     const hold = new BorderSwapHold<string>();
     hold.hold({ ...result(1, 0, 0), generation: 1 });
     hold.hold({ ...result(1, 0, 0), generation: 3 });
+    hold.hold({ ...result(1, 0, 0), generation: 2 });
     expect(hold.size).toBe(1);
     expect(hold.takeAround(0, 0)[0].generation).toBe(3);
 

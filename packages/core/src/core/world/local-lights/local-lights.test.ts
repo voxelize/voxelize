@@ -148,6 +148,351 @@ const cellSlotIndices = (
   cellZ: number,
 ) => cellSlots(grid, cellX, cellY, cellZ).map((slot) => slot.index);
 
+describe("compact light storage", () => {
+  it("clears old spill without searching settled cells below capacity", () => {
+    const registry = new LightSourceRegistry(12);
+    const lights = Array.from({ length: 5 }, (_, i) =>
+      registry.add(
+        pointLight({ isStatic: true, range: 2, intensity: 8 - i }),
+        4,
+        4,
+        4,
+      ),
+    );
+    const grid = new LightClusterGrid(registry, {
+      ...defaultLocalLightsOptions,
+      compactGrid: true,
+      gridDims: [8, 6, 8],
+      maxLightsPerCell: 3,
+    });
+    const writes = vi.spyOn(
+      grid as unknown as { writeCellOverflow(cell: number): void },
+      "writeCellOverflow",
+    );
+    grid.update(4, 4, 4, makeStats(), 0);
+    expect(writes.mock.calls.length).toBe(1);
+    expect(grid["overflowData"].filter(Boolean)).toHaveLength(2);
+    const version = grid["overflowTexture"].version;
+    for (const h of lights.slice(2)) registry.remove(h);
+    grid.update(4, 4, 4, makeStats(), 400);
+    expect(writes.mock.calls.length).toBe(1);
+    expect(grid["overflowTexture"].version).toBe(version + 1);
+    expect(grid["overflowData"].some(Boolean)).toBe(false);
+    expect(cellSlots(grid, 0, 0, 0)).toHaveLength(2);
+    writes.mockRestore();
+    grid.dispose();
+  });
+
+  it("refreshes only entering offers and independent slot fades between packs", () => {
+    const registry = new LightSourceRegistry(48);
+    const lamp = (x: number, z: number, intensity = 1) =>
+      registry.add(pointLight({ isStatic: true, range: 2, intensity }), x, 4, z);
+    // One steady lamp per cell. A stronger one holds the sole slot at -4.
+    for (let z = -20; z <= 20; z += 8)
+      for (let x = -20; x <= 20; x += 8) lamp(x, z);
+    const stronger = lamp(-4, 4, 5);
+    const make = (compactGrid: boolean) =>
+      new LightClusterGrid(registry, {
+        ...defaultLocalLightsOptions,
+        compactGrid,
+        gridDims: [8, 6, 8],
+        maxLightsPerCell: 1,
+        slotFadeMs: 320,
+      });
+    const reference = make(false);
+    const compact = make(true);
+    const writes = vi.spyOn(
+      compact as unknown as { writeCellOverflow(cell: number): void },
+      "writeCellOverflow",
+    );
+    const tick = (now: number) => {
+      writes.mockClear();
+      for (const grid of [reference, compact])
+        grid.update(0, 4, 0, makeStats(), now);
+      for (const table of ["gridData", "overflowData"] as const) {
+        const original = reference[table];
+        expect(compact[table].every((v, j) => v === original[j])).toBe(true);
+      }
+      return writes.mock.calls.length;
+    };
+    tick(0);
+    tick(400);
+    // The new lamp at +4 fades in entirely in overflow. At -4 an already
+    // selected lamp wins a slot and its overflow share fades out instead.
+    lamp(4, 4, 0.25);
+    registry.remove(stronger);
+    expect(tick(416)).toBe(36);
+    expect(tick(432)).toBe(2);
+    expect(tick(576)).toBe(2);
+    expect(tick(728)).toBe(2);
+    expect(tick(736)).toBe(1);
+    expect(tick(752)).toBe(0);
+    writes.mockRestore();
+    reference.dispose();
+    compact.dispose();
+  });
+
+  it("ranks each fading cell's overflow only once per update", () => {
+    const registry = new LightSourceRegistry(160);
+    const handles = Array.from({ length: 120 }, (_, i) =>
+      registry.add(
+        pointLight({ range: 10 + (i % 3), isStatic: i >= 6 }),
+        (i % 20) * 3 - 29,
+        i % 5,
+        Math.floor(i / 20),
+      ),
+    );
+    const make = (compactGrid: boolean) =>
+      new LightClusterGrid(registry, {
+        ...defaultLocalLightsOptions,
+        compactGrid,
+        gridDims: [8, 6, 8],
+        maxLightsPerCell: 2,
+        maxClusteredLights: 32,
+        fadingRowReserve: 0,
+        slotFadeMs: 240,
+      });
+    const reference = make(false);
+    const compact = make(true);
+    const count = (grid: LightClusterGrid) =>
+      vi.spyOn(
+        grid as unknown as { writeCellOverflow(cell: number): void },
+        "writeCellOverflow",
+      );
+    const before = count(reference);
+    const after = count(compact);
+    let duplicated = 0;
+    for (let i = 0; i < 72; i++) {
+      before.mockClear();
+      after.mockClear();
+      if (i === 26) for (const h of handles.slice(6, 32)) registry.remove(h);
+      if (i % 7 === 0) registry.setPosition(handles[0], i - 30, 2, 0);
+      // Include packs, frames with only fades and an abrupt window shift.
+      const x = i < 50 ? Math.floor(i / 4) * 4 - 24 : -25;
+      for (const grid of [reference, compact])
+        grid.update(x, 2, 0, makeStats(), i * 17);
+      const writes = after.mock.calls.map(([cell]) => cell);
+      expect(new Set(writes).size).toBe(writes.length);
+      duplicated += before.mock.calls.length - writes.length;
+      for (const table of ["gridData", "overflowData"] as const) {
+        const original = reference[table];
+        expect(compact[table].every((v, j) => v === original[j])).toBe(true);
+      }
+    }
+    expect(duplicated).toBeGreaterThan(0);
+    before.mockRestore();
+    after.mockRestore();
+    reference.dispose();
+    compact.dispose();
+  });
+
+  it("patches resident rows in place across scrolling, fading and removals", () => {
+    const registry = new LightSourceRegistry(48);
+    const handles = Array.from({ length: 32 }, (_, i) =>
+      registry.add(pointLight({ range: 7 }), i - 16, 9, i % 3),
+    );
+    const grid = new LightClusterGrid(registry, {
+      ...defaultLocalLightsOptions,
+      compactGrid: true,
+      gridDims: [16, 12, 16],
+      maxLightsPerCell: 1,
+    });
+    const tables = [grid["gridTexture"], grid["overflowTexture"]];
+    const slots = [grid["gridData"], grid["overflowData"]];
+    const images = slots.map((data) => new Uint16Array(data.length));
+    let calls = 0,
+      bytes = 0,
+      resident = false;
+    const renderer = {
+      backend: {
+        isWebGPUBackend: true,
+        get: (texture: (typeof tables)[number]) => ({
+          texture: {
+            format: resident ? "r16uint" : "rgba8unorm",
+            index: tables.indexOf(texture),
+          },
+        }),
+        device: {
+          queue: {
+            writeTexture: (
+              dst: {
+                texture: { index: number };
+                origin: { x: number; y: number };
+              },
+              data: Uint32Array,
+              layout: { offset: number; bytesPerRow: number },
+              size: { width: number; height: number },
+            ) => {
+              const { index } = dst.texture;
+              expect(resident).toBe(true);
+              expect(dst.origin.x).toBe(0);
+              expect(layout.bytesPerRow).toBe(size.width * 2);
+              expect(layout.offset).toBe(dst.origin.y * layout.bytesPerRow);
+              expect(size.width).toBe(tables[index].image.width);
+              const count = size.width * size.height;
+              images[index].set(
+                new Uint16Array(
+                  data.buffer,
+                  data.byteOffset + layout.offset,
+                  count,
+                ),
+                layout.offset / 2,
+              );
+              bytes += count * 2;
+              calls++;
+            },
+          },
+        },
+      },
+    } as unknown as import("three/webgpu").Renderer;
+    const stats = makeStats();
+    for (let t = 0; t <= 80; t++) {
+      resident = t > 0;
+      if (t === 32)
+        for (const handle of handles.slice(0, 15)) registry.remove(handle);
+      if (t < 55) registry.setPosition(handles[22], t - 19, 9, -4);
+      const before = calls;
+      const versions = tables.map((texture) => texture.version);
+      grid.update(t, 9, -t / 2, stats, t * 20, renderer);
+      expect(calls - before).toBeLessThanOrEqual(32);
+      for (let k = 0; k < 2; k++) {
+        if (tables[k].version !== versions[k]) images[k].set(slots[k]);
+        expect(images[k].every((v, i) => v === slots[k][i])).toBe(true);
+      }
+    }
+    expect(calls).toBeGreaterThan(0);
+    expect(bytes).toBeLessThan((80 * 144 * 1024) / 2);
+    grid.dispose();
+  });
+
+  it("updates moving light records without resending identical slots", () => {
+    const registry = new LightSourceRegistry(8);
+    // The only occupied cell is 31, the high bit of a touched word.
+    const lamp = registry.add(
+      pointLight({ intensity: 9, range: 1 }),
+      -4,
+      12,
+      4,
+    );
+    const spill = registry.add(pointLight({ range: 1 }), -4, 12, 4);
+    const grid = new LightClusterGrid(registry, {
+      ...defaultLocalLightsOptions,
+      gridDims: [16, 12, 16],
+      maxLightsPerCell: 1,
+      compactGrid: true,
+    });
+    const stats = makeStats();
+    const versions = () => [
+      grid["gridTexture"].version,
+      grid["overflowTexture"].version,
+    ];
+    const [empty, dry] = versions();
+    grid.update(-4, 12, 4, stats, 0);
+    expect(versions()).toEqual([empty + 1, dry + 1]);
+    expect(stats.gridTextureUploads).toBe(1);
+    registry.setPosition(lamp, -4.25, 12, 4);
+    grid.update(-4, 12, 4, stats, 16);
+    registry.setColor(lamp, [1, 1, 1]);
+    grid.update(-4, 12, 4, stats, 32);
+    expect(stats.dataTextureUploads).toBe(3);
+    expect(stats.gridTextureUploads).toBe(1);
+    expect(versions()).toEqual([empty + 1, dry + 1]);
+    registry.remove(spill);
+    grid.update(-4, 12, 4, stats, 48);
+    expect(versions()).toEqual([empty + 1, dry + 2]);
+    registry.remove(lamp);
+    grid.update(-4, 12, 4, stats, 64);
+    expect(versions()).toEqual([empty + 2, dry + 2]);
+    expect(stats.gridTextureUploads).toBe(2);
+    grid.dispose();
+  });
+
+  it("resends both tables after an immediate off and on", () => {
+    const registry = new LightSourceRegistry(8);
+    registry.add(pointLight(), 0, 0, 0);
+    registry.add(pointLight(), 0, 0, 0);
+    const caps = {
+      maxClusteredLights: 8,
+      maxLightsPerCell: 1,
+      analyticRadius: 64,
+      fluidSpecularStrength: 1,
+      blockLightOwnership: 1,
+    };
+    const grid = new LightClusterGrid(registry, {
+      ...defaultLocalLightsOptions,
+      ...caps,
+      compactGrid: true,
+    });
+    grid.update(0, 0, 0, makeStats(), 0);
+    grid.setTierCaps({ ...caps, maxClusteredLights: 0 });
+    const slots = grid["gridTexture"].version;
+    const overflow = grid["overflowTexture"].version;
+    grid.setTierCaps(caps);
+    grid.update(0, 0, 0, makeStats(), 1);
+    expect(grid["gridTexture"].version).toBe(slots + 1);
+    expect(grid["overflowTexture"].version).toBe(overflow + 1);
+    grid.dispose();
+  });
+
+  it("preserves every slot across overflow, removals, fades and cell shifts", () => {
+    const registry = new LightSourceRegistry(320);
+    const lights = Array.from({ length: 255 }, (_, i) =>
+      registry.add(pointLight(), i % 16, i % 4, Math.floor(i / 16)),
+    );
+    const make = (compactGrid?: boolean) =>
+      new LightClusterGrid(registry, {
+        ...defaultLocalLightsOptions,
+        gridDims: [16, 12, 16],
+        maxClusteredLights: 255,
+        maxLightsPerCell: 3,
+        fadingRowReserve: 0,
+        compactGrid,
+      });
+    const wide = make(),
+      narrow = make(true);
+    const sizes = (grid: LightClusterGrid) =>
+      grid["gridData"].byteLength + grid["overflowData"].byteLength;
+    expect(sizes(wide)).toBe(288 * 1024);
+    expect(sizes(narrow)).toBe(144 * 1024);
+    for (const texture of ["gridTexture", "overflowTexture"] as const) {
+      expect(wide[texture].internalFormat).toBeNull();
+      expect(narrow[texture].internalFormat).toBe("r16uint");
+      expect(narrow[texture].type).toBe(wide[texture].type);
+    }
+    let overflow = false;
+    for (const [t, x] of [
+      [0, 0],
+      [360, 0],
+      [410, -9],
+      [575, -9],
+      [900, 16],
+    ]) {
+      if (t === 410)
+        for (const handle of lights.slice(0, 80)) registry.remove(handle);
+      const prior = [
+        narrow["gridData"].slice(),
+        narrow["overflowData"].slice(),
+      ];
+      const textures = [narrow["gridTexture"], narrow["overflowTexture"]];
+      const versions = textures.map((texture) => texture.version);
+      for (const grid of [wide, narrow]) grid.update(x, 2, 1, makeStats(), t);
+      const keys = ["gridData", "overflowData"] as const;
+      for (const [index, key] of keys.entries()) {
+        const original = wide[key],
+          compact = narrow[key];
+        expect(compact.length).toBe(original.length);
+        expect(original.every((slot, i) => slot === compact[i])).toBe(true);
+        const changed = compact.some((slot, i) => prior[index][i] !== slot);
+        expect(textures[index].version).toBe(versions[index] + Number(changed));
+      }
+      overflow ||= wide["overflowData"].some((slot) => slot > 255);
+    }
+    expect(overflow).toBe(true);
+    wide.dispose();
+    narrow.dispose();
+  });
+});
+
 describe("LightSourceRegistry", () => {
   it("issues stable generation-checked handles", () => {
     const registry = new LightSourceRegistry(8);
@@ -1160,6 +1505,89 @@ describe("setBlockProfile timing", () => {
     expect(lights.registry.flags[after] & LIGHT_FLAG_SHADOW_REQUEST).toBe(
       LIGHT_FLAG_SHADOW_REQUEST,
     );
+    lights.dispose();
+  });
+});
+
+describe("skipZeroShareBlocks", () => {
+  const camera = new Vector3(3, 5, 3);
+  const fixture = (skipZeroShareBlocks?: boolean) => {
+    const lights = new LocalLights(
+      { skipZeroShareBlocks, sectionRescanWindowMs: 0 },
+      () => ({
+        chunkSize: CHUNK_SIZE,
+        maxHeight: MAX_HEIGHT,
+        subChunks: SUB_CHUNKS,
+        maxLightLevel: MAX_LIGHT_LEVEL,
+      }),
+      () => [TORCH, { ...LAVA, name: "Field" }],
+    );
+    const chunk = makeChunk(0, 0);
+    lights.getLoadedChunk = () => chunk;
+    lights.setBlockProfile("Field", {
+      analyticShare: 0,
+      maxProxiesPerSection: 1,
+    });
+    lights.handleChunkLoaded(0, 0, chunk);
+    return { lights, chunk };
+  };
+
+  it("omits inert singles and proxies while keeping the nearby lamp's output", () => {
+    const sample = (skip?: boolean) => {
+      const { lights, chunk } = fixture(skip);
+      for (let x = 0; x < 12; x++) setVoxel(chunk, x, 6, 3, LAVA.id);
+      setVoxel(chunk, 1, 33, 3, LAVA.id);
+      setVoxel(chunk, 3, 5, 3, TORCH.id);
+      lights.grid.resetHysteresis();
+      lights.update(camera);
+      expect(lights.stats.registered).toBe(skip ? 1 : 3);
+      const out = {
+        color: [0, 0, 0] as [number, number, number],
+        count: 0,
+        claim: 0,
+        windowFade: 0,
+      };
+      lights.queryLocalLights(camera, out);
+      expect(out.count).toBe(1);
+      expect(out.claim).toBeGreaterThan(0);
+      // The option affects block scans only.
+      const handle = lights.add(pointLight({ analyticShare: 0 }), camera);
+      expect(lights.remove(handle)).toBe(true);
+      lights.dispose();
+      return out;
+    };
+    expect(sample(true)).toEqual(sample());
+  });
+
+  it("remembers skipped edits for future profiles and forgets unloaded sections", () => {
+    const { lights, chunk } = fixture(true);
+    lights.update(camera);
+    const revision = lights.registry.revision;
+    const notify = vi.spyOn(lights.shadows, "notifyBlockEdit");
+    const edit = (oldValue: number, newValue: number) => {
+      setVoxel(chunk, 3, 5, 3, newValue);
+      lights.handleBlockUpdate({ voxel: [3, 5, 3], oldValue, newValue, chunk });
+      lights.update(camera);
+    };
+    edit(0, LAVA.id);
+    expect(notify).toHaveBeenCalledWith(3, 5, 3);
+    expect(lights.registry.revision).toBe(revision);
+    lights.clearBlockProfile("Field");
+    lights.update(camera);
+    expect(lights.stats.registered).toBe(1);
+    lights.setBlockProfile("Field", { analyticShare: 0 });
+    lights.update(camera);
+    expect(lights.stats.registered).toBe(0);
+    edit(LAVA.id, TORCH.id);
+    expect(lights.stats.registered).toBe(1);
+    edit(TORCH.id, LAVA.id);
+    expect(lights.stats.registered).toBe(0);
+    lights.handleChunkUnloaded(0, 0);
+    const lookup = vi.fn(() => null);
+    lights.getLoadedChunk = lookup;
+    lights.clearBlockProfile("Field");
+    expect(lookup).not.toHaveBeenCalled();
+    notify.mockRestore();
     lights.dispose();
   });
 });

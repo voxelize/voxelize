@@ -6,6 +6,8 @@ import {
   FAR_LAYER_SIZE,
   FAR_MATERIAL_TEXELS,
   FAR_TINTED_LAYER,
+  FAR_WALL_LAYER,
+  farWallSpan,
   farLayerTexels,
   farMaterialFaces,
   farPaletteTable,
@@ -214,5 +216,133 @@ describe("farPaletteTable", () => {
     expect(layerColor(top)).toEqual([0, 0, 255]);
     expect(layerColor(side)).toEqual([255, 255, 255]);
     expect(layerColor(texel(table.table, 1, 0)[0])).toEqual([0, 255, 0]);
+  });
+});
+
+describe("world-scale wall maps", () => {
+  it("keeps the original graph and class table without artwork", () => {
+    expect(farWallSpan()).toBe(0);
+    expect(farWallSpan({ maps: {} })).toBe(0);
+    const base = buildFarMaterialTable([meadow], faceLook, trees);
+    expect(base.layerSize).toBe(16);
+    expect(
+      buildFarMaterialTable([meadow], faceLook, trees, { maps: {} }),
+    ).toEqual(base);
+    // A map for a class absent from this descriptor costs no array space.
+    expect(
+      buildFarMaterialTable([meadow], faceLook, trees, {
+        texelsPerSide: 32,
+        maps: { 1: new Uint8Array(4096) },
+      }),
+    ).toEqual(base);
+  });
+  it("checks dimension, density and the one-byte class range at setup", () => {
+    expect(farWallSpan({ maps: { 1: new Uint8Array(1024) } })).toBe(16);
+    expect(() => farWallSpan({ maps: { 3: new Uint8Array(1023) } })).toThrow(
+      /1024 RGBA/,
+    );
+    expect(() => farWallSpan({ maps: { 256: new Uint8Array(1024) } })).toThrow(
+      /0 to 255/,
+    );
+    for (const span of [0, NaN, Infinity, -1]) {
+      expect(() => farWallSpan({ span, maps: {} })).toThrow(/positive finite/);
+    }
+    for (const panels of [0, 1.5, NaN, 257]) {
+      expect(() => farWallSpan({ panels, maps: {} })).toThrow(/panels/);
+    }
+    expect(() =>
+      farWallSpan({ panels: 3, maps: { 0: new Uint8Array(1024) } }),
+    ).toThrow(/3072 RGBA/);
+    expect(() =>
+      // @ts-expect-error Check malformed options from JavaScript callers.
+      farWallSpan({ texelsPerSide: 24, maps: {} }),
+    ).toThrow(/texelsPerSide 24 must be 16 or 32/);
+    expect(() =>
+      farWallSpan({ texelsPerSide: 32, maps: { 0: new Uint8Array(1024) } }),
+    ).toThrow(/4096 RGBA/);
+  });
+  it("keeps the span and face art when packing dense panel sequences", () => {
+    const art = {
+      texelsPerSide: 32,
+      panels: 2,
+      maps: {
+        0: Uint8Array.from({ length: 8192 }, (_, i) => (i >> 5) ^ i),
+        2: new Uint8Array(8192).fill(71),
+      },
+    } as const;
+    expect(farWallSpan(art)).toBe(16);
+    expect(farWallSpan({ ...art, span: 24 })).toBe(24);
+    const materials = [meadow, meadow, meadow];
+    const look = (block: number): FarFaceLook => ({
+      ...faceLook(block),
+      size: 16,
+      pixels: Uint8Array.from(
+        { length: 1024 },
+        (_, i) => (i * 19 + block) ^ (i >> 3),
+      ),
+    });
+    const base = buildFarMaterialTable(materials, look, trees);
+    const result = buildFarMaterialTable(materials, look, trees, art);
+    expect(result.layerSize).toBe(32);
+    expect(result.layerCount).toBe(base.layerCount + 4);
+    const table = base.table.slice();
+    table[10] = FAR_WALL_LAYER + base.layerCount;
+    table[2 * FAR_MATERIAL_TEXELS * 4 + 10] = table[10] + 2;
+    expect(result.table).toEqual(table);
+    // Each source texel, including alpha on leaves, fills its own 2×2.
+    const source = new Uint32Array(base.layers.buffer);
+    const faces = new Uint32Array(result.layers.buffer, 0, source.length * 4);
+    expect(
+      faces.every((rgba, i) => {
+        const x = i % 32;
+        const row = Math.floor(i / 32);
+        return rgba === source[Math.floor(row / 2) * 16 + Math.floor(x / 2)];
+      }),
+    ).toBe(true);
+    expect(result.layers.slice(faces.byteLength)).toEqual(
+      Uint8Array.from([...art.maps[0], ...art.maps[2]]),
+    );
+  });
+  it("appends one vertical sequence per mapped class and preserves the original caps", () => {
+    const art = {
+      panels: 3,
+      maps: {
+        0: Uint8Array.from({ length: 3072 }, (_, i) => 1 + (i >> 10)),
+        2: new Uint8Array(3072).fill(17),
+      },
+    };
+    expect(farWallSpan(art)).toBe(16);
+    const materials = [meadow, meadow, meadow];
+    const base = buildFarMaterialTable(materials, faceLook, trees);
+    const result = buildFarMaterialTable(materials, faceLook, trees, art);
+    expect(result.layerCount).toBe(base.layerCount + 6);
+    const table = base.table.slice();
+    table[10] = FAR_WALL_LAYER + base.layerCount;
+    table[2 * FAR_MATERIAL_TEXELS * 4 + 10] = table[10] + 3;
+    expect(result.table).toEqual(table);
+    expect(result.layers.slice(base.layers.length)).toEqual(
+      Uint8Array.from([...art.maps[0], ...art.maps[2]]),
+    );
+  });
+  it("rejects panel stacks beyond the portable texture layer limit", () => {
+    expect(() =>
+      buildFarMaterialTable([meadow], faceLook, trees, {
+        panels: 256,
+        maps: { 0: new Uint8Array(256 * 1024) },
+      }),
+    ).toThrow(/including block faces/);
+  });
+  it("paints just one class below its surface without changing the underside, neighbours or trees", () => {
+    const art = Uint8Array.from({ length: 1024 }, (_, i) => (i * 19) % 256);
+    const pair = [meadow, meadow];
+    const base = buildFarMaterialTable(pair, faceLook, trees);
+    const painted = buildFarMaterialTable(pair, faceLook, trees, {
+      maps: { 1: art, 2: art },
+    });
+    expect(painted.layerCount).toBe(base.layerCount + 1);
+    expect(painted.layers.slice(base.layers.length)).toEqual(art);
+    const table = base.table.slice();
+    table[FAR_MATERIAL_TEXELS * 4 + 10] = FAR_WALL_LAYER + base.layerCount;
+    expect(painted.table).toEqual(table);
   });
 });

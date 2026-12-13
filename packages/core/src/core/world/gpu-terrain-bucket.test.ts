@@ -56,11 +56,12 @@ const section = (vertices: number, offset = 0) => {
   return geometry;
 };
 
-const make = () =>
+const make = (cullPadding?: number) =>
   new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
     vertexCapacity: 1 << 14,
     sectionCapacity: 64,
     positionUnits: UNITS,
+    cullPadding,
   });
 
 type Internals = {
@@ -317,6 +318,76 @@ describe("GpuTerrainBucket", () => {
     expect(bucket.stats.vertices).toBe(256 + 1024);
     bucket.setSectionGeometry("last", section(200), 16, 0, 0);
     expect(bucket.stats.vertices).toBe(256 + 256);
+  });
+
+  it("leaves a warmup tint untouched until real tint data arrives, then clears it on reuse", () => {
+    const bucket = new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
+      vertexCapacity: 768,
+      sectionCapacity: 64,
+      positionUnits: UNITS,
+      compact: true,
+    });
+    const tinted = section(8);
+    tinted.setAttribute(
+      "biomeTint",
+      new BufferAttribute(new Uint8Array(32).fill(127), 4, true),
+    );
+    bucket.adoptLayout(tinted);
+    const state = bucket as unknown as Internals;
+    const tint = state.attributes.get("biomeTint")!;
+    bucket.setSectionGeometry("a", section(8), 0, 0, 0);
+    expect(tint.updateRanges).toHaveLength(0);
+    bucket.setSectionGeometry("a", tinted, 0, 0, 0);
+    expect(tint.updateRanges).toHaveLength(1);
+    expect(tint.array[31]).toBe(127);
+    bucket.clearSection("a");
+    bucket.setSectionGeometry("b", section(8), 0, 0, 0);
+    expect(tint.updateRanges).toHaveLength(2);
+    expect(tint.array[31]).toBe(0);
+  });
+
+  it("keeps compact slot tags and rebased indices through growth, edits and recycling", () => {
+    const bucket = new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
+      vertexCapacity: 32,
+      sectionCapacity: 64,
+      positionUnits: UNITS,
+      compact: true,
+    });
+    const state = bucket as unknown as Internals;
+    const counts = new Map<string, number>();
+    const put = (key: string, n: number) => {
+      bucket.setSectionGeometry(key, section(n), 0, 0, 0);
+      counts.set(key, n);
+      for (const [name, size] of counts) {
+        const { id, vertexStart, indexStart } = state.slots.get(name)!;
+        expect(vertexStart % 4).toBe(0);
+        expect(indexStart).toBe(vertexStart * 1.5);
+        expect(
+          state.sectionIds.array
+            .slice(vertexStart, vertexStart + size)
+            .every((tag) => tag === id),
+        ).toBe(true);
+        expect(state.sourceIndex.array[indexStart + size * 1.5 - 1]).toBe(
+          vertexStart + size - 1,
+        );
+      }
+    };
+    put("a", 12);
+    put("b", 20);
+    expect(bucket.stats.vertices).toBe(32);
+    put("c", 16);
+    put("b", 24); // growth moves it to a roomier slot
+    const start = state.slots.get("b")!.vertexStart;
+    put("d", 20);
+    expect(state.slots.get("d")!.vertexStart).toBe(12);
+    put("b", 36);
+    expect(state.slots.get("b")!.vertexStart).toBe(start);
+    put("a", 1276);
+    put("a", 180);
+    put("e", 920);
+    put("a", 228);
+    put("a", 1060);
+    expect(bucket.stats.vertexCapacity).toBeGreaterThan(32);
   });
 
   it("holds its size over a journey whose sections change size", () => {
@@ -617,11 +688,12 @@ describe("GpuTerrainBucket", () => {
       nextGrowth: { sourceIndex: BufferAttribute } | null;
     };
 
-    const small = () =>
+    const small = (mergeUploadRanges?: boolean) =>
       new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
         vertexCapacity: 1024,
         sectionCapacity: 64,
         positionUnits: UNITS,
+        mergeUploadRanges,
       });
 
     /** What a frame that draws the bucket does to its buffers. */
@@ -635,6 +707,152 @@ describe("GpuTerrainBucket", () => {
       }
       update(state.sourceIndex as Ranged);
     };
+
+    it("reduces upload ranges for an identical sequence of arrivals, remeshes and fades", () => {
+      // Three's WebGPU backend submits one write per aligned range. Count
+      // those ranges and their bytes, independent of timing or a real GPU.
+      const measure = (mergeUploadRanges?: boolean, compact = false) => {
+        const bucket = new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
+          vertexCapacity: 8192,
+          sectionCapacity: 64,
+          positionUnits: UNITS,
+          compact,
+          mergeUploadRanges,
+        });
+        const state = bucket as unknown as State;
+        const { renderer, events, update } = gpu();
+        const camera = new PerspectiveCamera();
+        const matrix = new Matrix4();
+        const frame = () => {
+          bucket.prepareCull(renderer, camera, matrix);
+          draw(bucket, update);
+          update(state.records);
+          update(state.flags);
+          let writes = 0;
+          let bytes = 0;
+          for (const event of events) {
+            if (event.kind !== "upload") continue;
+            for (const range of event.ranges) {
+              writes += 1;
+              bytes += range.count * event.attribute.array.BYTES_PER_ELEMENT;
+            }
+          }
+          events.length = 0;
+          return { writes, bytes };
+        };
+        const mesh = section(64);
+        bucket.adoptLayout(mesh);
+        frame(); // Initialize empty GPU buffers before counting writes.
+        const put = (i: number) =>
+          bucket.setSectionGeometry(String(i), mesh, i * 16, 0, 0);
+        for (let i = 0; i < 16; i++) put(i);
+        const arrivals = frame();
+        for (let i = 0; i < 16; i++) put(i);
+        for (let i = 15; i >= 0; i--) put(i);
+        const remeshes = frame();
+        for (let i = 15; i >= 0; i--) {
+          bucket.setSectionVisible(String(i), false);
+          bucket.setSectionReveal(String(i), 0.5);
+        }
+        return [arrivals, remeshes, frame()];
+      };
+      expect(measure()).toEqual([
+        { writes: 144, bytes: 35584 },
+        { writes: 288, bytes: 71168 },
+        { writes: 32, bytes: 128 },
+      ]);
+      expect(measure(true)).toEqual([
+        { writes: 114, bytes: 35584 },
+        { writes: 114, bytes: 35584 },
+        { writes: 2, bytes: 728 },
+      ]);
+      expect(measure(false, true)).toEqual([
+        { writes: 9, bytes: 35584 },
+        { writes: 8, bytes: 31488 },
+        { writes: 2, bytes: 728 },
+      ]);
+    });
+
+    it("merges nearby reveal edits on a reused cull and leaves distant ranges apart", () => {
+      const bucket = small(true);
+      const { renderer } = gpu();
+      const state = bucket as unknown as State;
+      const camera = new PerspectiveCamera();
+      const matrix = new Matrix4();
+      for (let i = 0; i < 4; i++) {
+        bucket.setSectionGeometry(String(i), section(8), i * 16, 0, 0);
+      }
+      bucket.prepareCull(renderer, camera, matrix);
+      state.records.clearUpdateRanges();
+      for (const id of ["3", "1", "0"]) bucket.setSectionReveal(id, 0.5);
+      expect(bucket.prepareCull(renderer, camera, matrix)).toBeNull();
+      expect(state.records.updateRanges).toEqual([
+        { start: 3, count: 9 },
+        { start: 27, count: 1 },
+      ]);
+      expect(state.records.array[2 * 8 + 3]).toBe(1);
+    });
+
+    it("joins a prepared index buffer's CPU copy to the section that triggered growth", async () => {
+      const bucket = small(true);
+      const { renderer } = gpu();
+      await bucket.compileCulls(renderer);
+      // No draw yet. The old index data must upload from the array.
+      for (let i = 0; i < 5; i++) {
+        bucket.setSectionGeometry(String(i), section(128), i * 16, 0, 0);
+      }
+      bucket.prepareCull(renderer, new PerspectiveCamera(), new Matrix4());
+      const state = bucket as unknown as State;
+      const last = state.slots.get("4")!;
+      expect(state.sourceIndex.updateRanges).toEqual([
+        { start: 0, count: last.indexStart + 192 },
+      ]);
+      for (const slot of state.slots.values()) {
+        expect(state.sourceIndex.array[slot.indexStart + 1]).toBe(
+          slot.vertexStart + 1,
+        );
+      }
+    });
+
+    it("folds pending writes before GPU growth and never uploads gaps over copied sections", async () => {
+      const bucket = small(true);
+      const { renderer, events, update } = gpu();
+      await bucket.compileCulls(renderer);
+      const mesh = section(128);
+      bucket.adoptLayout(mesh);
+      draw(bucket, update);
+      const put = (i: number) =>
+        bucket.setSectionGeometry(String(i), mesh, i * 16, 0, 0);
+      for (let i = 0; i < 4; i++) put(i);
+      for (let i = 3; i >= 0; i--) put(i);
+      events.length = 0;
+      put(4);
+      // Five vertex attributes, the ids and the indices land first.
+      expect(events.findIndex((event) => event.kind === "copy")).toBe(7);
+      for (const event of events) {
+        if (event.kind === "upload") expect(event.ranges).toHaveLength(4);
+      }
+      put(1);
+      bucket.setSectionGeometry("1", section(8), 16, 0, 0);
+      bucket.prepareCull(renderer, new PerspectiveCamera(), new Matrix4());
+      const state = bucket as unknown as State;
+      const light = state.attributes.get("light")!;
+      const held = state.slots.get("2")!;
+      // The array has zeroes where the GPU still has live geometry.
+      expect(light.array[held.vertexStart]).toBe(0);
+      expect(state.sectionIds.array[held.vertexStart]).toBe(0);
+      expect(state.sourceIndex.array[held.indexStart]).toBe(0);
+      for (const attribute of [light, state.sectionIds]) {
+        expect(attribute.updateRanges).toEqual([
+          { start: 256, count: 128 },
+          { start: 1024, count: 128 },
+        ]);
+      }
+      expect(state.sourceIndex.updateRanges).toEqual([
+        { start: 384, count: 192 },
+        { start: 1536, count: 192 },
+      ]);
+    });
 
     it("makes a list only the GPU fills as an empty buffer, copying nothing in", async () => {
       const bucket = small();
@@ -762,7 +980,7 @@ describe("GpuTerrainBucket", () => {
       };
       return { renderer: renderer as never, submissions };
     };
-    const viewOf = (camera: PerspectiveCamera) =>
+    const viewOf = (camera: PerspectiveCamera | OrthographicCamera) =>
       new Matrix4().multiplyMatrices(
         camera.projectionMatrix,
         camera.matrixWorldInverse,
@@ -980,6 +1198,160 @@ describe("GpuTerrainBucket", () => {
       expect(bucket.prepareCull(renderer, camera, viewOf(camera))).toBeNull();
     });
 
+    it("keeps exact camera culls by default and at zero padding", () => {
+      for (const bucket of [make(), make(0)]) {
+        bucket.setSectionGeometry("a", section(8), 0, 0, 0);
+        const { renderer, submissions } = recorder();
+        const camera = new PerspectiveCamera();
+        camera.updateMatrixWorld();
+        bucket.cullFor(renderer, camera);
+        camera.position.x -= 0.001;
+        camera.updateMatrixWorld();
+        bucket.cullFor(renderer, camera);
+        expect(submissions).toHaveLength(2);
+      }
+    });
+
+    it("keeps a margin at the original planes through small moves in both directions", () => {
+      const bucket = make(0.125);
+      const bias = POSITION_BLOCK_BIAS;
+      // Each sphere starts just outside the right plane. Only the first
+      // falls within the original margin. It enters view on step four.
+      for (const x of [1.11, 1.18]) {
+        bucket.setSectionGeometry(
+          String(x),
+          section(4),
+          bias + x,
+          bias,
+          bias - 4,
+        );
+      }
+      const { renderer, submissions } = recorder();
+      const camera = new OrthographicCamera(-1, 1, 1, -1, 0.1, 10);
+      const move = (x: number) => {
+        camera.position.x = x;
+        camera.updateMatrixWorld();
+        bucket.cullFor(renderer, camera);
+        return bucket.countDrawnTriangles(camera, viewOf(camera));
+      };
+      for (const x of [0, -0.11, 0.04, 0.08, 0.12]) {
+        expect(move(x)).toBe(2);
+      }
+      expect(submissions).toHaveLength(1);
+      // Cumulative drift crossed the right edge. The second sphere now
+      // joins the draw, before any of its vertices can enter the view.
+      expect(move(0.16)).toBe(4);
+      expect(move(0.2)).toBe(4);
+      expect(submissions).toHaveLength(2);
+      expect(move(-0.12)).toBe(0);
+      expect(submissions).toHaveLength(3);
+    });
+
+    it("keeps the depth pass while a section stays inside a reused margin", () => {
+      const bucket = make(0.125);
+      const bias = POSITION_BLOCK_BIAS;
+      bucket.setSectionGeometry("w", section(4), bias + 1.11, bias, bias - 4);
+      const { renderer, submissions } = recorder();
+      const camera = new OrthographicCamera(-1, 1, 1, -1, 0.1, 10);
+      const move = (x: number) => {
+        camera.position.x = x;
+        camera.updateMatrixWorld();
+        bucket.cullFor(renderer, camera);
+        return bucket.hasDrawnSection(camera, viewOf(camera));
+      };
+      expect(move(0)).toBe(true);
+      expect(move(-0.11)).toBe(true);
+      expect(submissions).toHaveLength(1);
+      expect(move(-0.2)).toBe(false);
+      expect(submissions).toHaveLength(2);
+    });
+
+    it("retains a section touching the GPU plane after f32 rounding", () => {
+      const bucket = make();
+      const bias = POSITION_BLOCK_BIAS;
+      bucket.setSectionGeometry("w", section(4), bias + 1025, bias, bias - 4);
+      const camera = new OrthographicCamera(-1, 1, 1, -1, 0.1, 10);
+      camera.position.x = 1024 - 0.00001;
+      camera.updateMatrixWorld();
+      expect(Math.fround(camera.position.x + 1)).toBe(1025);
+      expect(bucket.countDrawnTriangles(camera, viewOf(camera))).toBe(0);
+      expect(bucket.hasDrawnSection(camera, viewOf(camera))).toBe(true);
+      camera.position.x -= 1;
+      camera.updateMatrixWorld();
+      expect(bucket.hasDrawnSection(camera, viewOf(camera))).toBe(false);
+    });
+
+    it("retains a large offscreen bucket without testing a partial list", () => {
+      const bucket = make();
+      const camera = new OrthographicCamera(-1, 1, 1, -1, 0.1, 10);
+      const bias = POSITION_BLOCK_BIAS;
+      bucket.setSectionGeometry("left", section(4), bias - 30, bias, bias - 4);
+      bucket.setSectionGeometry("right", section(4), bias + 30, bias, bias - 4);
+      expect(bucket.hasDrawnSection(camera, viewOf(camera), 1)).toBe(true);
+      expect(bucket.hasDrawnSection(camera, viewOf(camera), 2)).toBe(false);
+      bucket.clearSection("left");
+      expect(bucket.hasDrawnSection(camera, viewOf(camera), 1)).toBe(false);
+      camera.position.x = 30;
+      camera.updateMatrixWorld();
+      expect(bucket.hasDrawnSection(camera, viewOf(camera), 1)).toBe(true);
+    });
+
+    it("rechecks turns, projection changes and edits even within a padded view", () => {
+      const bucket = make(0.125);
+      bucket.setSectionGeometry("a", section(8), 0, 0, 0);
+      const { renderer, submissions } = recorder();
+      const camera = new PerspectiveCamera(70, 1.5, 0.1, 100);
+      const draw = () => {
+        camera.updateMatrixWorld();
+        bucket.cullFor(renderer, camera);
+        return submissions.length;
+      };
+      camera.position.set(-400000, 32, -300000);
+      camera.rotation.y = 0.45;
+      expect(draw()).toBe(1);
+      camera.position.y += 0.01;
+      expect(draw()).toBe(1);
+      // The interpolated camera is settling in JS doubles. The uniforms
+      // still carry identical f32 normals at this orientation.
+      camera.rotation.y += 1e-12;
+      expect(draw()).toBe(1);
+      camera.rotation.y += 0.00001;
+      expect(draw()).toBe(2);
+      camera.fov += 1;
+      camera.updateProjectionMatrix();
+      expect(draw()).toBe(3);
+      bucket.setSectionVisible("a", false);
+      expect(draw()).toBe(4);
+      bucket.setSectionVisible("a", true);
+      expect(draw()).toBe(5);
+      bucket.setSectionGeometry("a", section(12), 0, 0, 0);
+      expect(draw()).toBe(6);
+      bucket.setSectionReveal("a", 0.4);
+      expect(draw()).toBe(6);
+      bucket.clearSection("a");
+      expect(draw()).toBe(7);
+    });
+
+    it("keeps shadows exact and never borrows another camera's margin", () => {
+      const bucket = make(0.125);
+      bucket.setSectionGeometry("a", section(8), 0, 0, 0);
+      const { renderer, submissions } = recorder();
+      const main = new PerspectiveCamera();
+      const sun = markShadowView(new OrthographicCamera());
+      bucket.cullFor(renderer, main);
+      bucket.cullFor(renderer, sun);
+      sun.position.y = 0.01;
+      sun.updateMatrixWorld();
+      bucket.cullFor(renderer, sun);
+      expect(submissions).toHaveLength(3);
+      main.position.y = 0.01;
+      main.updateMatrixWorld();
+      bucket.cullFor(renderer, main);
+      expect(submissions).toHaveLength(3);
+      bucket.cullFor(renderer, main.clone());
+      expect(submissions).toHaveLength(4);
+    });
+
     it("repacks whole only for another camera's list or new buffers", () => {
       const bucket = make();
       const forced = () =>
@@ -1045,6 +1417,148 @@ describe("GpuTerrainBucket", () => {
       expect(geometry.index).toBe(mainList);
       // And the main view's list still holds the main view: nothing to cull.
       expect(bucket.prepareCull(renderer, camera, viewOf(camera))).toBeNull();
+    });
+
+    it("limits same-view preparation to the requesting bucket only by opt-in", () => {
+      function frame(reuseSweep?: boolean) {
+        const culls = new GpuTerrainCulls({ reuseSweep });
+        const { renderer, submissions } = recorder();
+        let checks = 0;
+        const buckets = Array.from({ length: 15 }, () => {
+          const bucket = new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
+            vertexCapacity: 512,
+            sectionCapacity: 4,
+            positionUnits: UNITS,
+            beforeDraw: () => checks++,
+            culls,
+          });
+          bucket.setSectionGeometry("s", section(4), 0, 0, -5);
+          return bucket;
+        });
+        const camera = new PerspectiveCamera();
+        culls.cullFor(renderer, camera);
+        for (let i = 0; i < 25; i++) {
+          buckets[i % buckets.length].cullFor(renderer, camera);
+        }
+        expect(submissions.map((s) => s.length)).toEqual([60]);
+        return checks;
+      }
+      expect(frame()).toBe(390);
+      expect(frame(true)).toBe(40);
+    });
+
+    it("defers packing empty transparent groups only on a bounded prepass", () => {
+      const bias = POSITION_BLOCK_BIAS;
+      for (const reuseSweep of [true, false]) {
+        const culls = new GpuTerrainCulls({ reuseSweep });
+        const { renderer, submissions } = recorder();
+        const member = (transparent: boolean, x: number) => {
+          const m = new MeshBasicNodeMaterial();
+          m.transparent = transparent;
+          const b = new GpuTerrainBucket(m, {
+            vertexCapacity: 1024,
+            sectionCapacity: 4,
+            positionUnits: UNITS,
+            cullPadding: 0.25,
+            culls,
+          });
+          b.setSectionGeometry("a", section(4), bias + x, bias, bias - 4);
+          return b;
+        };
+        const pane = member(true, 4);
+        member(false, 4);
+        member(true, 1.2); // Near enough to land inside the padded list.
+        member(true, 4).setSectionGeometry(
+          "b",
+          section(4),
+          bias + 5,
+          bias,
+          bias - 4,
+        );
+        const camera = new OrthographicCamera(-1, 1, 1, -1, 0.1, 10);
+        const prepare = () => culls.cullFor(renderer, camera, undefined, 1);
+        prepare();
+        // Opaque, within the margin, over the CPU limit.
+        expect(submissions.map((s) => s.length)).toEqual([12]);
+        expect(pane.hasDrawnSection(camera, viewOf(camera))).toBe(false);
+        // A stand-in may still explicitly request that same empty group.
+        pane.cullFor(renderer, camera);
+        expect(submissions[1]).toHaveLength(4);
+        pane.setSectionGeometry("a", section(4), bias, bias, bias - 4);
+        prepare();
+        expect(submissions[2]).toHaveLength(4);
+        expect(pane.hasDrawnSection(camera, viewOf(camera))).toBe(true);
+        pane.setSectionVisible("a", false);
+        prepare();
+        expect(submissions).toHaveLength(3);
+        // A normal sweep must clear the old list, even for the same view.
+        culls.cullFor(renderer, camera);
+        expect(submissions[3]).toHaveLength(4);
+        const shadow = markShadowView(new OrthographicCamera());
+        culls.cullFor(renderer, shadow, undefined, 1);
+        expect(submissions[4]).toHaveLength(16);
+      }
+    });
+
+    it("refreshes siblings on edits, view changes and an explicit frame", () => {
+      const culls = new GpuTerrainCulls({ reuseSweep: true });
+      const { renderer, submissions } = recorder();
+      const calls: string[] = [];
+      const member = (name: string) => {
+        const b = new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
+          vertexCapacity: 512,
+          sectionCapacity: 4,
+          positionUnits: UNITS,
+          mergeUploadRanges: true,
+          beforeDraw: () => calls.push(name),
+          culls,
+        });
+        b.setSectionGeometry("s", section(4), 0, 0, -5);
+        return b;
+      };
+      const a = member("a");
+      const b = member("b");
+      const camera = new PerspectiveCamera();
+      const draw = (expected: string, n: number) => {
+        a.cullFor(renderer, camera);
+        expect(calls.splice(0).join("")).toBe(expected);
+        expect(submissions.length).toBe(n);
+      };
+      draw("ab", 1);
+      draw("a", 1);
+      b.setSectionVisible("s", false);
+      draw("ab", 2);
+      expect(submissions[1]).toHaveLength(4);
+      b.setSectionGeometry("s", section(8), 1, 0, -5);
+      draw("ab", 3);
+      camera.position.x = 2;
+      camera.updateMatrixWorld();
+      draw("ab", 4);
+      const main = a.mesh.geometry.index;
+      const sun = markShadowView(new OrthographicCamera());
+      b.mesh.visible = false;
+      a.cullFor(renderer, sun);
+      expect(a.mesh.geometry.index).not.toBe(main);
+      expect(calls.splice(0)).toEqual(["a"]);
+      // The hidden bucket can be drawn by a stand-in in the same view.
+      b.cullFor(renderer, sun);
+      expect(calls.splice(0)).toEqual(["b"]);
+      b.mesh.visible = true;
+      draw("ab", 6);
+      expect(a.mesh.geometry.index).toBe(main);
+      const records = (a as unknown as Internals).records;
+      records.clearUpdateRanges();
+      a.setSectionReveal("s", 0.75);
+      draw("a", 6);
+      expect(records.updateRanges.length).toBeGreaterThan(0);
+      culls.cullFor(renderer, camera);
+      expect(calls.splice(0)).toEqual(["a", "b"]);
+      const c = member("c");
+      draw("abc", 7);
+      c.dispose();
+      draw("ab", 7);
+      b.clearSection("s");
+      draw("ab", 8);
     });
 
     it("culls a world's buckets in one submission a view", () => {

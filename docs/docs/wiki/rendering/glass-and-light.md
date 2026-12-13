@@ -70,6 +70,298 @@ if (lensFlare) world.getCelestialLight(lensFlare.light);
 
 `world.setRenderEffects({ glass, translucentShadows })` switches the world's half at run time. No chunk program is rebuilt (each effect is a uniform the chunk shading branches on); what a switch builds, once, is what then draws in a new way: the glass blocks' blended pane layer when `glass` turns on, the see-through materials' caster forks when `translucentShadows` first does. Apply it at a pause, such as a settings screen. The frame's buffers are made for the quality the composer was created with, so a host applies a new frame quality on its next join.
 
+## Batching custom solid lights
+
+Giving a solid block a custom shader takes it out of the shared terrain
+material. When it repeats in many sections, list it in `gpuOpaqueBlocks`
+to draw all its sections in one indirect draw per pass. The example
+client uses this for a light-emitting mineral.
+
+```ts
+const world = new VOXELIZE.World({ gpuOpaqueBlocks: ["Andesite"] });
+
+// After registry load, before the first meshes arrive.
+world.customizeMaterial("Andesite", null, {
+  hooks: {
+    key: "mineral-glow",
+    lit: ({ albedo, totalLight }) => albedo.mul(totalLight.add(0.1)),
+  },
+});
+```
+
+Names are case-insensitive. Each selected material needs separate GPU
+buffers, so start with the most common and check the section counts in
+`world.regionArenaStats.buckets` by block id. The default list is empty.
+The option applies to static, depth-writing opaque blocks with a block-wide
+shader. Independent faces, animated blocks and shaders with vertex
+displacement keep their usual rendering path. With `regionArenas: null`
+all sections keep individual meshes.
+
+## Packing streamed terrain
+
+```ts
+const world = new VOXELIZE.World({ compactGpuTerrain: true });
+```
+
+When the camera crosses several sections per frame, padding between
+sections can force a separate GPU write per section and vertex channel.
+This option packs arriving meshes in whole quads and submits adjacent
+ranges together. Rebuilding in place retains existing section ids. An
+unused biome tint channel stays at its initial zero until the first tint.
+
+The default keeps headroom in every slot. With packing on, the first edit
+that enlarges a section may move it. The new slot gets normal headroom
+for subsequent edits. Compare buffer writes and occupied vertices on a
+moving route and while building. Individual meshes and CPU arenas are
+unchanged.
+
+## Reusing a terrain draw list
+
+Camera motion as small as breathing can trigger new GPU culls for
+every terrain material. Give the main view a small margin in blocks
+to let translations reuse the previous draw list.
+
+```ts
+const world = new VOXELIZE.World({ gpuTerrainCullPadding: 0.125 });
+```
+
+The GPU includes sections a little beyond each of the six clipping
+planes. The renderer can reuse that list while it still covers the
+current view. The margin stays where the list was built. Turns, edits
+and visibility changes refresh the affected lists. Shadow cameras
+still cull against their own exact planes.
+
+The default is zero. Use a finite, nonnegative distance. A wider margin
+sends more triangles through clipping. Compare compute dispatches and
+triangle counts at a fixed view with camera sway enabled, then check
+the same costs while moving through the scene.
+
+## Reusing distant directional shadows
+
+The nearest shadow map follows the camera and nearby actors every frame it needs to.
+With a flying camera moving continuously, outer maps can compete for the same draw.
+Set `outerShadowRefresh` to give that draw to the oldest eligible map.
+
+```ts
+const world = new VOXELIZE.World({
+  outerShadowRefresh: [
+    { intervalMs: 32, maxTravel: 1.5 }, // second map
+    { intervalMs: 72, maxTravel: 4 },   // third map
+  ],
+});
+```
+
+Each pending map becomes eligible after its interval or travel limit, whichever
+comes first. Both limits start at the last actual draw. The frame budget can
+defer a grant. The map and its projection stay paired until the grant, including
+while terrain edits accumulate. Explicit invalidations skip the wait.
+Use positive finite milliseconds and blocks. Missing or invalid entries wait
+zero milliseconds. Omit the option or pass an empty list for the original
+schedule. Longer waits may show lagging shadows on moving objects.
+
+## Requesting detail during fast travel
+
+If a fast camera leaves holes in the loaded terrain while far terrain
+is available, reduce the width of the new frontier along its path.
+
+```ts
+const world = new VOXELIZE.World({
+  farTerrainDistance: 384,
+  streamCorridor: {
+    minSpeed: 18,
+    halfWidth: 3,
+    betweenFrames: true,
+    fullHeightRadius: 2,
+    aimOnArrival: true,
+    prefetchExactMoves: true,
+    maxContinuousSpeed: 48,
+    edgeWaitMs: 750,
+  },
+});
+```
+
+This keeps the full forward reach of the render radius. Above 18 horizontal
+blocks per second the client asks for columns within three chunks of the
+path ahead, including a disc of radius three at the camera. It uses
+horizontal movement, so looking sideways leaves the path unchanged.
+When workers fall behind, first meshes in the next two columns at eye
+level and one section below have priority over other heights. The
+strip includes one column on each side to cover a path along a seam.
+Resident columns, refreshes and lost requests follow the usual rules.
+On slowing below three quarters of the threshold, the client resumes
+filling the disc in all directions. Teleports reset the sample.
+
+With client-side meshing, `betweenFrames: true` also lets decoded
+arrivals reach mesh workers and completed first meshes in that strip
+land between draws. This uses the existing spare streaming time after
+frames longer than 25 ms. A first mesh at eye level or one level below
+in the two columns ahead can start while an adjacent column is still
+on the wire. Its exposed edges are rebuilt when the neighbour arrives.
+Already displayed sections keep their normal wait for complete borders.
+In the nine columns under and immediately beside the viewer, completed
+first meshes at other heights can use the same allowance. This helps
+the far layer hand off a whole column at once. A complete local column
+stays visible while its borders are rebuilt. In this mode both visibility
+and distant coverage reuse the first successful check of the displayed
+levels. Lowering the detail floor checks the additional levels, and
+unloading the column discards the result.
+At normal frame rates, when stationary, or
+with the default `false`, draws pace both operations as usual. The
+network worker still decodes packets in order. Edits keep their priority.
+
+For abrupt jumps on slow frames, `aimOnArrival` lets the first request
+batch follow the horizontal camera direction while velocity is unknown.
+A disc at least three columns deep remains around the new position, plus
+the normal forward reach. A vertical view keeps the entire disc. So do
+the initial join and the next stationary frame. Existing requests can
+still retry in any direction. This option defaults to false and requires
+`betweenFrames` with client meshing.
+
+With `betweenFrames`, use `fullHeightRadius` when handing off from a
+distant model requires the whole column. This is the half-width of a
+square in blocks around the moving camera. At a seam the square can
+touch two columns or four at a corner. The first eye and floor meshes
+there have highest streaming priority. Workers can then start the other
+heights in those columns even if neighbouring data is pending. This can
+cost extra border rebuilds. The option uses the same time and worker
+limits. The radius must be finite and nonnegative. It is capped at half
+a chunk. Zero (the default) leaves the normal eye and floor strip alone.
+
+When a camera moves between ticks, hint its new position as soon as it
+is known. With the options above, `RigidControls.teleportToExact` does
+this automatically. For a custom camera call it yourself.
+
+```ts
+camera.position.copy(nextPose);
+world.prefetchPosition(camera.position);
+```
+
+The first crossing after a long frame can request up to nine columns,
+within the usual batch size, and start the first eye and floor meshes
+around the new position. This spends remaining streaming time even if a
+jump cleared the heading. The last draw keeps its centre and the next
+update takes over normally. The hint never moves the camera or waits for
+network data. It has no effect during join, on short frames or without
+both client-side meshing and `betweenFrames`. The automatic hint is off
+by default.
+
+Set `maxContinuousSpeed` to the fastest expected horizontal velocity
+in blocks per second, including a margin for corrections. A plausible
+stride of a whole column gives a third column priority. Very long pauses
+(over two seconds) still reset heading. Omitting the speed retains the
+usual two-column and 900 ms cutoffs.
+
+`edgeWaitMs` lets the drawn far layer stand in for a first mesh on
+the leading edge while adjacent data arrives. This can save a second
+upload of the same surfaces a moment later. Only new columns on the
+outer ring of a radius of seven or more qualify. Waiting ends when
+the stencil fills, the column leaves the leading edge or the timeout
+expires (at most one second after load). Long strides bypass it. Zero
+or omission disables it. Set a value near the time to travel one column
+and measure rebuilds and coverage during turns.
+
+When steering a fast body, check which layer will draw the terrain
+beneath it. In a `constrainVelocity` callback use
+`world.farTerrain.isHeld(cx, cz, "upcoming")` with chunk coordinates.
+It returns true if the visibility pass chose a coarse replacement for
+a partially meshed chunk. The default `isHeld(cx, cz)` reports the last
+completed coverage until the far layer updates later in the frame.
+Check voxel and section availability separately. A column that has yet
+to arrive has no local geometry to hold back.
+
+Use a positive speed and a half width of at least two chunks. Allow extra
+width for quick turns. A rider looking sideways can see the coarse far
+layer in the distance until the next columns arrive. Keep the default
+(omit `streamCorridor`) for a full disc at all speeds, especially if
+there is no far terrain available. Compare pending columns and terrain
+under the camera both on a straight path and after turning across it.
+
+With a streaming corridor the engine defers the section frustum test until
+a column needs the result. A small resident disc inside the directional
+shadow range often asks only which sections are reachable. Reading the
+visibility counters can also trigger the deferred test.
+
+The corridor also enables `world.farTerrain.options.deferIdleWork` at
+construction. The far layer skips an exhausted request scan until the
+plan changes or the first retry comes due. The mesh queue wakes for
+new tiles, rebuilds and retries when a worker is available. A finest
+tile spanning a whole number of chunks needs one coverage probe per
+chunk, since its coarser ancestors share the same alignment. Fades,
+eviction checks and local mesh handoffs still run every frame.
+The option defaults to false without a corridor.
+
+The same opt-in sets `GpuTerrainBucketOptions.mergeUploadRanges` for
+terrain drawn from GPU buffers. Before a cull or a buffer resize, each
+bucket combines overlapping and adjacent pending edits. Visibility flags
+and section records may include up to 32 unchanged bytes between edits
+to reduce the number of queue writes. Vertex data, section IDs and
+indices keep every gap because a resize can leave their previous values
+only on the GPU. Compare both the number and size of buffer writes for
+the same flight path. A direct bucket defaults to separate writes.
+
+## Keeping baked emitters out of the analytical light registry
+
+When a block gets all of its light from the voxel field, a corresponding
+clustered light can never contribute. For worlds containing many such
+blocks, use the following option.
+
+```ts
+new VOXELIZE.World({ localLights: { skipZeroShareBlocks: true } });
+```
+
+This skips automatic light handles for block profiles with zero
+`analyticShare`. The default retains the handles. Voxel flood lighting and
+manually added lights are unaffected. Editing a block or changing its
+profile still invalidates the relevant sections. When comparing light counts
+expect a smaller registered total, even in a stationary scene.
+
+## Fewer uniform uploads on WebGPU
+
+When many small uniforms change at once, a separate queue call for each
+vector or scalar can cost more than sending the unchanged words between
+them. Opt in once on the renderer that draws the scene.
+
+```ts
+import { coalesceUniformUploads } from "@voxelize/core";
+
+world.onDispose(coalesceUniformUploads(renderer, { maxGapBytes: 32 }));
+```
+
+With no call, the renderer uses its normal upload policy. The helper lets
+Three combine updates within a node uniform group across gaps of up to
+16 bytes by default. A limit rounds down to whole four-byte words and caps
+at 256 bytes per gap. Zero makes no request. Only these CPU-backed
+uniforms are eligible. Storage, attributes and the WebGL fallback keep
+their original paths.
+
+The latest active request wins on a shared renderer. The returned function
+releases it. If several scenes share a canvas, release it when leaving the
+scene. Profile both bytes and calls on a representative route. Larger gaps
+can raise bandwidth without improving frame time.
+
+## Smaller light grids on WebGPU
+
+If the game requires a native WebGPU device, the two light lookup tables
+can use half as many bytes per entry.
+
+```ts
+const world = new VOXELIZE.World({ localLights: { compactGrid: true } });
+```
+
+Each light index and its fade weight fit in two bytes. Both textures
+use `r16uint` storage, sampled as unsigned integers with the usual
+shader. This affects the main grid and the overflow table. It preserves
+the light budget, cell size, fades and shadows. At the default grid
+dimensions a full upload of both tables drops from 648 to 324 KiB.
+The compact path keeps a CPU copy of those 324 KiB and a pair of
+one-bit-per-cell masks. When lights move, only tables whose final slots
+or fade weights changed need another upload. After the first scene draw
+the engine can write consecutive rows directly to a resident texture.
+Each table falls back to one full refresh when more than half the rows
+change, more than 16 runs change, or the texture is unavailable.
+Measure the queue time during movement on the target device. Leave the
+option off (the default) if the renderer can fall back to WebGL.
+
 ## Glass Panes (experimental)
 
 Glass panes are in no preset: a host opts in with `renderEffects: { glass: true }` (or `world.setRenderEffects({ glass: true })`). They are experimental work, compiled and tested but off unless asked for.
@@ -217,3 +509,100 @@ Nothing in the engine's transparency is screen-door or dithered: blended surface
 | A mosaic on water | ripples, the Snell window, rain rings, Fresnel and the glint stepped per 1/16-block texel; the water texture repeated per block | `renderEffects.smoothWater` (in no preset): a fluid program that samples them at the fragment and draws the water's mean colour |
 | Block-sized squares on water, ice or leaves where the light varies | see-through blocks are flat-lit (each face in its own voxel's light) | `BlockBuilder::smooth_light(true)` or a world's `BlockOverride::smooth_light`: light averaged at each corner |
 | Glints repeated on every block of a joined glass wall | drawing a joined sheet's inside draws the texture's glints too | `ConnectedFrame::clear_texel` (or `BlockOverride::connected_clear_texel`): the clear inside drawn sampling one clear texel |
+
+## Distant terrain without an ocean
+
+By default the far layer draws a global sea at the server descriptor's
+`waterSurface`. A sampler that supplies terrain everywhere, with only
+local lakes and rivers, can omit the sea at construction.
+
+```ts
+import { World } from "@voxelize/core";
+
+const world = new World({ farTerrainDistance: 384, farTerrainSea: false });
+```
+
+This skips the two sea and seabed meshes and the sea-depth raster.
+The far layer meshes land all the way down, even below the nominal sea
+level. Individual tiles can still carry water heights and regional
+colours. The first tile with a water colour starts the colour map.
+Loaded chunk water, the fog range and terrain shadows stay the same.
+
+## Packing flat spans on distant floating land
+
+For a server that sends long, flat stretches in `FarTerrainTile.sky`,
+enable row merging when constructing the world.
+
+```ts
+import { World } from "@voxelize/core";
+
+const world = new World({ farTerrainDistance: 384, farTerrainMergeSkyFaces: true });
+```
+
+The worker draws one top and one underside for each run along X of
+matching top and bottom heights. Gaps, height changes and tile edges end
+a run. A flat row of 32 cells takes two horizontal quads instead of 64.
+Walls keep their original steps. Textures and cover patterns still use
+world coordinates at the tile's cell scale.
+
+This reduces vertex data for flat spans within the existing draw batches.
+The worker starts with smaller scratch buffers and doubles them as needed.
+On irregular floating land the extra comparisons and buffer growth may
+outweigh the savings. The default is `false`, with a pair of horizontal
+faces per occupied cell. Ground terrain is unaffected.
+
+## Keeping detail on distant walls
+
+A far terrain column normally repeats its block face once per sampling cell.
+For an image that must hold its size as the cell spacing doubles, set
+`farTerrainWallMaps` when constructing the world. Each entry overrides one
+material class in the server's far terrain descriptor. It replaces the deep
+part of a vertical face. The cap and upper strata still use their blocks.
+
+```ts
+import { World } from "@voxelize/core";
+
+const rock = new Uint8Array(16 * 16 * 4);
+for (let y = 0; y < 16; y++) {
+  for (let x = 0; x < 16; x++) {
+    const vein = y === 5 + (x >> 3) && x > 2 && x < 13;
+    rock.set(vein ? [84, 229, 193, 180] : [61, 68, 81, 0], 4 * (16 * y + x));
+  }
+}
+const world = new World({
+  farTerrainDistance: 384,
+  farTerrainWallMaps: { span: 24, maps: { 2: rock } },
+});
+```
+
+The image runs bottom row first, 16 × 16 sRGB texels by default. Its fourth byte
+controls self-lighting. At 0 the surface takes ambient light and shadows,
+at 255 it keeps its own colour under any lighting. Fog still applies.
+The mask does not cast light. The square repeats every `span` world
+blocks on each axis (default 16), with its upper edge aligned to the
+column top. The regular material array supplies mipmaps and filtering.
+
+For a longer vertical sequence, concatenate panels from the top of the
+column downwards. Each panel still starts with its bottom row. With
+`{ span: 24, panels: 2, maps: { 2: pair } }`, `pair` holds 2,048 bytes.
+The first image covers depths 0 to 24, the second 24 to 48, then both
+repeat. The surface blocks can obscure part of the first image. Every
+mapped class uses the same panel count. Leave room in the array for
+the original block faces plus one layer per panel per class, up to 256
+layers in total. Each fragment samples just one layer. Omitting `panels`
+keeps the original single image per class.
+
+Choose `texelsPerSide: 32` for finer strokes within the same span.
+With `{ span: 16, texelsPerSide: 32, panels: 2, maps: { 2: pair } }`
+the wall carries two texels per block and repeats every 32 blocks
+vertically. Supply 4,096 RGBA bytes per panel (8,192 bytes in `pair`).
+This setting applies to all mapped classes. When a descriptor uses a
+mapped class, the whole material array grows from 16 × 16 to 32 × 32
+per layer, four times the base storage. Ordinary block faces keep
+their original grid with one 2 × 2 square per texel. The shader samples
+the same array once per wall fragment and builds its gradients from
+world coordinates across panel and tile boundaries.
+
+Omit the option to compile the original shader. Maps only affect material
+descriptors and have no effect in a palette-only world. A class with no
+map keeps its block face. Loaded voxels and collision are unchanged.

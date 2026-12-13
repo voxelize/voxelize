@@ -541,7 +541,7 @@ export class LocalLights {
    * Per-frame work: drain the bounded scan queue, then run selection and
    * packing (which no-op when nothing changed). Called from `World.update`.
    */
-  update(position: Vector3): void {
+  update(position: Vector3, renderer?: Renderer | null): void {
     if (this.isDisposed) return;
 
     const stats = this.stats;
@@ -585,7 +585,14 @@ export class LocalLights {
     this.lastCameraY = position.y;
     this.lastCameraZ = position.z;
 
-    this.grid.update(position.x, position.y, position.z, stats);
+    this.grid.update(
+      position.x,
+      position.y,
+      position.z,
+      stats,
+      undefined,
+      renderer,
+    );
     this.shadows.update(
       this.grid.selectedIndices,
       this.grid.selectedCount,
@@ -731,6 +738,7 @@ export class LocalLights {
         this.getBlocks(),
         declared,
         this.getWorldConfig().maxLightLevel,
+        this.options,
       );
     }
     return this.profileTable;

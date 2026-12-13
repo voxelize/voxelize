@@ -77,8 +77,22 @@ impl<'a> System<'a> for EntitiesMetaSystem {
         (&voxels, &jsons, &mut metadatas, &flag)
             .join()
             .for_each(|(voxel, json, metadata, _)| {
-                metadata.set("voxel", voxel);
-                metadata.set("json", json);
+                // Block entities usually keep both values for many ticks.
+                // Compare in place before allocating an array or copying
+                // a potentially large payload. A cleared map, a malformed
+                // entry or a component edit takes the ordinary write path.
+                let crate::Vec3(x, y, z) = voxel.inner();
+                let same_location = metadata
+                    .map
+                    .get("voxel")
+                    .and_then(Value::as_array)
+                    .is_some_and(|v| v.len() == 3 && v[0] == *x && v[1] == *y && v[2] == *z);
+                if !same_location {
+                    metadata.set("voxel", voxel);
+                }
+                if metadata.map.get("json").and_then(Value::as_str) != Some(json.0.as_str()) {
+                    metadata.set("json", json);
+                }
             });
     }
 }
@@ -101,6 +115,49 @@ mod tests {
         world.register::<JsonComp>();
         world.register::<MetadataComp>();
         world
+    }
+
+    #[test]
+    fn block_metadata_keeps_its_wire_shape_through_edits_and_resets() {
+        let mut world = meta_world();
+        let entity = world
+            .create_entity()
+            .with(EntityFlag)
+            .with(VoxelComp::new(-1, 4, 12))
+            .with(JsonComp::new(r#"{"a":1}"#))
+            .with(MetadataComp::new())
+            .build();
+        let check = |x, text: &str| {
+            EntitiesMetaSystem.run_now(&world);
+            let storage = world.read_storage::<MetadataComp>();
+            let map = &storage.get(entity).unwrap().map;
+            assert_eq!(map["voxel"], json!([x, 4, 12]));
+            assert_eq!(map["json"], json!(text));
+        };
+        check(-1, r#"{"a":1}"#);
+        check(-1, r#"{"a":1}"#);
+        world.write_storage::<JsonComp>().get_mut(entity).unwrap().0 = "other".into();
+        check(-1, "other");
+        world
+            .write_storage::<VoxelComp>()
+            .get_mut(entity)
+            .unwrap()
+            .inner_mut()
+            .0 = 0;
+        check(0, "other");
+        {
+            let mut storage = world.write_storage::<MetadataComp>();
+            let metadata = storage.get_mut(entity).unwrap();
+            metadata.set_value("voxel", json!([0, 4, 12, 99]));
+            metadata.set_value("json", json!(false));
+        }
+        check(0, "other");
+        world
+            .write_storage::<MetadataComp>()
+            .get_mut(entity)
+            .unwrap()
+            .reset();
+        check(0, "other");
     }
 
     fn colliders_of(world: &World, entity: specs::Entity) -> Option<Value> {

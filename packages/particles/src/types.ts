@@ -156,6 +156,21 @@ export interface ParticleConfig {
    * half-faded the whole way down.
    */
   alphaOverLife: { from: number; to: number; holdFrac?: number };
+  /**
+   * Optional near-camera fade for soft particles. Measured along the
+   * camera's forward axis to the particle centre, in world units. At or
+   * inside `start` the particle keeps simulating without drawing. Opacity
+   * rises smoothly to its full age-based value at `end`.
+   *
+   * Use finite 0 <= start < end. Each distinct range has its own layer.
+   * Omit for the ordinary unfaded layer. Incompatible with `isCutout`.
+   *
+   * @example
+   * ```ts
+   * const mist: ParticleConfig["nearFade"] = { start: 0.5, end: 1.5 };
+   * ```
+   */
+  nearFade?: { start: number; end: number };
   /** Spawn colors (sRGB hex strings); each particle picks one at random. */
   palette: readonly string[];
   /** Optional color ramp target the spawn color lerps toward over life. */

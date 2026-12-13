@@ -1,12 +1,15 @@
 import { ChunkRenderer } from "./chunk-renderer";
 import { CloudsOptions } from "./clouds";
 import type { FarTerrainStrata } from "./far-terrain";
+import type { FarWallMaps } from "./far-terrain-tiles";
 import { LocalLightsOptions } from "./local-lights/types";
 import { MemoryPressureOptions } from "./memory-pressure";
 import type { OrderIndependentTransparencyOptions } from "./order-independent-transparency";
+import type { ShadowRefresh } from "./outer-shadows";
 import type { WorldRenderEffects } from "./render-effects";
 import type { WaterSettingsInput } from "./water-settings";
 import { SkyOptions } from "./sky";
+import type { StreamCorridorOptions } from "./stream-corridor";
 import type { VolumetricCloudsOptions } from "./volumetric-clouds";
 
 /**
@@ -17,6 +20,34 @@ export type WorldClientOptions = {
    * The maximum chunk requests this world can request from the server per world update. Defaults to `12` chunks.
    */
   maxChunkRequestsPerUpdate: number;
+
+  /**
+   * Limit new requests during fast travel to a swath along horizontal
+   * motion and a disc around the player. First meshes at eye level and
+   * one section below get a short lead. Leaves resident columns, edits
+   * and retries untouched. The full radius fills back in after slowing.
+   * Also merges pending GPU terrain writes and enables FarTerrain's
+   * aligned tile probes. It skips scans of idle queues and settled tiles
+   * while still checking chunk coverage and eviction deadlines every frame.
+   * Optional, off by default. Best paired with far terrain as side views
+   * and abrupt turns can show lower detail until those chunks arrive.
+   *
+   * @example
+   * new World({ streamCorridor: { minSpeed: 18, halfWidth: 3, maxContinuousSpeed: 54, betweenFrames: true } });
+   */
+  streamCorridor?: StreamCorridorOptions;
+
+  /**
+   * Opt into fair, bounded reuse of directional shadow maps beyond
+   * the nearest cascade. Each entry gives the minimum interval (ms)
+   * until the viewer moves maxTravel blocks. The first entry controls
+   * cascade 1. A missing or invalid entry never waits. Omit the array
+   * for the original schedule. See ShadowRefresh.
+   *
+   * @example
+   * new World({ outerShadowRefresh: [{ intervalMs: 25, maxTravel: 1 }] });
+   */
+  outerShadowRefresh?: readonly ShadowRefresh[];
 
   /**
    * The maximum amount of chunks received from the server that can be processed per world update.
@@ -338,6 +369,17 @@ export type WorldClientOptions = {
   blockTextureFiltering: "nearest" | "mip-aniso";
 
   /**
+   * Pixel storage per shared atlas for decoded, immutable image keyframes
+   * passed to `applyBlockFrames`. Defaults to 0 (compose on demand). Set
+   * a byte budget to prepare padded frames once during registration and
+   * reuse them until the atlas is released. Leave off for mutable images.
+   * Uncached frames, crossfades and single-cell textures still play live.
+   * @example
+   * const world = new World({ blockAnimationCacheBytes: 1024 * 1024 });
+   */
+  blockAnimationCacheBytes?: number;
+
+  /**
    * The default dimension to a single unit of a block face texture. If any texture loaded is greater, it will be downscaled to this resolution.
    * Defaults to `8` pixels.
    */
@@ -389,6 +431,33 @@ export type WorldClientOptions = {
    * grey.
    */
   farTerrainPalette: number[];
+
+  /**
+   * World-scale RGBA maps for selected far wall classes, with alpha as
+   * their self-lighting mask. Omit to use the block faces at every level.
+   * @example
+   * new World({ farTerrainWallMaps: { maps: { 2: new Uint8Array(1024).fill(80) } } });
+   */
+  farTerrainWallMaps?: FarWallMaps;
+
+  /**
+   * Draw the far terrain's global sea and seabed. Defaults to true. Set
+   * this to false at construction on a world with only local bodies of
+   * water. The layer still draws lakes and rivers from its tile samples.
+   *
+   * @example
+   * new World({ farTerrainDistance: 384, farTerrainSea: false });
+   */
+  farTerrainSea?: boolean;
+
+  /**
+   * Join adjacent floating land cells of equal top and bottom into rows
+   * for smaller far meshes. Useful for long, flat spans. Defaults to false.
+   *
+   * @example
+   * new World({ farTerrainDistance: 384, farTerrainMergeSkyFaces: true });
+   */
+  farTerrainMergeSkyFaces?: boolean;
 
   /** The far water plane's colour. Defaults to a deep sea blue. */
   farTerrainWaterColor: string;
@@ -552,6 +621,78 @@ export type WorldClientOptions = {
   regionArenas: ChunkRegionArenasOptions | null;
 
   /**
+   * Extra blocks around each plane of the main GPU terrain cull. Small
+   * translations within this margin reuse the visible sections. A turn
+   * or a change to a section still refreshes the list. A larger value
+   * trades extra triangles at the edges for fewer compute dispatches.
+   * Must be finite and nonnegative. Defaults to 0 (exact view).
+   * @example
+   * const world = new World({ gpuTerrainCullPadding: 0.125 });
+   */
+  gpuTerrainCullPadding?: number;
+  /**
+   * Pack new GPU sections side by side so adjacent writes can be sent
+   * together. Saves upload calls during streaming. A section that grows
+   * on its first edit may have to move, then retains normal headroom.
+   * Default false. Has no effect on individual meshes or CPU arenas.
+   *
+   * @example
+   * const world = new World({ compactGpuTerrain: true });
+   */
+  compactGpuTerrain?: boolean;
+
+  /**
+   * Avoid rechecking sibling GPU terrain buckets for each draw in a
+   * prepared view. A new frame, camera or view matrix, a changed section
+   * or a bucket entering or leaving the group forces a fresh sweep.
+   * Every draw still prepares its own bucket. Useful with many materials
+   * or transparency passes. Off by default.
+   * @example
+   * const world = new World({ reuseGpuTerrainSweep: true });
+   */
+  reuseGpuTerrainSweep?: boolean;
+
+  /**
+   * Give a replacement section the column's last visibility and foliage
+   * decisions immediately, including while a distant tile covers the
+   * column. Subsequent walks only touch levels whose visibility changed.
+   * Useful for tall columns streaming a few sections at a time. Off by
+   * default, which asks the next visibility walk to update every level.
+   * Requires frustum culling.
+   * @example
+   * const world = new World({ reuseSectionVisibility: true });
+   */
+  reuseSectionVisibility?: boolean;
+
+  /**
+   * Static opaque blocks with a block-wide `customizeMaterial` shader to
+   * batch on the GPU. Each named material gets its own buffers and one
+   * indirect draw per pass across all its sections. Choose frequently
+   * repeated blocks. Names match the registry case-insensitively.
+   *
+   * Defaults to none. Shared materials already batch. Displaced, animated
+   * and per-face materials keep their usual path, as does a world with
+   * `regionArenas: null`. Set the shader before the first meshes arrive.
+   * @example
+   * const world = new World({ gpuOpaqueBlocks: ["Andesite"] });
+   */
+  gpuOpaqueBlocks?: readonly string[];
+
+  /**
+   * Batch fluid touching see-through solids in its own GPU draw per
+   * fluid. Useful for worlds with many windows into water. The separate
+   * bucket also draws the back faces that measure the water's thickness.
+   * Defaults to false. Requires region arenas and order-independent
+   * transparency. Sorted water keeps its individual meshes.
+   * @example
+   * const world = new World({
+   *   orderIndependentTransparency: defaultOrderIndependentTransparencyOptions,
+   *   gpuWindowedFluids: true,
+   * });
+   */
+  gpuWindowedFluids?: boolean;
+
+  /**
    * Slots in the shared cutout buckets' sway-profile uniform table (one
    * vec4 pair each). Slot 0 is reserved for "no sway", so a world can
    * register one fewer distinct profile than this. Defaults to `16`.
@@ -679,6 +820,8 @@ export const defaultWorldClientOptions: WorldClientOptions = {
   volumetricCloudsOptions: null,
   farTerrainDistance: 0,
   farTerrainPalette: [],
+  farTerrainSea: true,
+  farTerrainMergeSkyFaces: false,
   farTerrainWaterColor: "#2d6a9a",
   farTerrainSkyTopColor: "#6f9d4e",
   farTerrainSkySideColor: "#6e665c",

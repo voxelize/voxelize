@@ -6,6 +6,42 @@
  * unit test.
  */
 
+/**
+ * Optional repeating material for deep vertical faces beyond the chunks.
+ * Keys are indices in the server descriptor’s materials. Each image is
+ * square RGBA8, bottom row first. RGB is sRGB colour. Alpha is the fraction
+ * of light supplied by the texel itself (0 for ambient lighting, 255 for
+ * full brightness). All texels stay opaque. Mip levels are built for you.
+ *
+ * @example
+ * const art: FarWallMaps = { span: 32, maps: { 1: new Uint8Array(1024).fill(96) } };
+ */
+export type FarWallMaps = {
+  /** Width and height of one square panel in world blocks. Defaults to 16. */
+  span?: number;
+  /**
+   * Resolution of every square panel, independent of `span`. Defaults to 16.
+   * At 32, supply 4096 bytes per panel. This quadruples storage for the
+   * shared far material texture array, including ordinary block faces.
+   * @example
+   * const art: FarWallMaps = { texelsPerSide: 32, maps: { 1: new Uint8Array(4096) } };
+   */
+  texelsPerSide?: 16 | 32;
+  /**
+   * Number of panels down the wall before the first repeats (default 1).
+   * Concatenate that many square images per map, top panel first. Within
+   * each panel the bottom row still comes first. The sequence starts at
+   * the column's surface, including the ordinary cap and side depth.
+   * Each panel costs one texture layer. Keep the full array (block faces
+   * plus panels) within WebGPU's guaranteed 256 layers.
+   * @example
+   * const art: FarWallMaps = { panels: 3, maps: { 1: new Uint8Array(3072) } };
+   */
+  panels?: number;
+  /** A missing class keeps its normal deep material. */
+  maps: Readonly<Record<number, Uint8Array>>;
+};
+
 /** What the server tells every client about its far terrain (INIT options). */
 export type FarTerrainDescriptor = {
   /** Blocks between samples at the finest level; each level doubles it. */

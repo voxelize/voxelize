@@ -521,7 +521,79 @@ const CHAR_COLON = 58;
  * Which way the camera faces on the ground plane (any length; zero for no
  * way in particular). The remesh order draws what is ahead of it first.
  */
-export type MeshView = { x: number; z: number };
+export type MeshView = {
+  x: number;
+  z: number;
+  /** Fast horizontal motion can be independent of the view direction. */
+  travel?: { x: number; z: number };
+  level?: number;
+  /** Permit first meshes under the path to outrun the neighbour wait. */
+  allowOpenLead?: boolean;
+  /** Optional full-height footprint, offsets on the far side of each seam. */
+  footprint?: { x: number; z: number };
+  /** Cover another stride on frames spanning an entire column. */
+  thirdColumn?: boolean;
+  /** A newly known destination with no reliable incoming heading. */
+  arrival?: boolean;
+};
+
+function inFootprint(dx: number, dz: number, view: MeshView) {
+  const edge = view.footprint;
+  return (
+    edge !== undefined &&
+    (dx === 0 || dx === edge.x) &&
+    (dz === 0 || dz === edge.z)
+  );
+}
+
+/**
+ * A column might have many vertical sections waiting for their first
+ * mesh. At speed, finish the eye and floor sections in a short strip
+ * ahead first. Negative ranks put these before even the other levels of
+ * the current column. Bound the strip to two (on long strides three) steps ahead, one
+ * either side. No extra worker slots, and the edit lane always goes first.
+ */
+function firstMeshDistanceSq(
+  state: MeshState,
+  dx: number,
+  dz: number,
+  view: MeshView,
+) {
+  const distanceSq = dx * dx + dz * dz;
+  // The normal strip starts at -11. Keep the eye and floor immediately
+  // under the viewer first, then finish those same columns before moving
+  // down the path. A footprint reaches at most one diagonal (d² = 2).
+  if (inFootprint(dx, dz, view)) {
+    const eye = state.level === view.level || state.level + 1 === view.level;
+    return distanceSq - (eye ? 17 : 14);
+  }
+  if (inMeshLead(state.level, dx, dz, view)) {
+    return distanceSq - (view.thirdColumn ? 11 : 6);
+  }
+  return distanceSq * meshViewWeight(dx, dz, view);
+}
+
+/** @internal Keep admission and worker priority on the same short strip. */
+export function inMeshLead(
+  section: number,
+  dx: number,
+  dz: number,
+  view: MeshView,
+) {
+  const distanceSq = dx * dx + dz * dz;
+  const { level, travel } = view;
+  if (view.arrival && level !== undefined && distanceSq <= 2) {
+    return section === level || section === level - 1;
+  }
+  return (
+    travel !== undefined &&
+    level !== undefined &&
+    (section === level || section === level - 1) &&
+    distanceSq <= (view.thirdColumn ? 10 : 5) &&
+    dx * travel.x + dz * travel.z >= -0.5 &&
+    Math.abs(dx * travel.z - dz * travel.x) <= 1.25
+  );
+}
 
 /** Columns this near the centre mesh by distance alone, whichever way the camera faces. */
 export const MESH_VIEW_NEAR_COLUMNS = 2;
@@ -625,17 +697,34 @@ const REBUILD_QUOTA = 2;
 export const REBUILD_COOLDOWN_MS = 200;
 
 export class MeshPipeline {
+  // Worker jobs and budgeted uploads can outlive an unload. Never reuse a
+  // generation when the same coordinates come back into view. This avoids
+  // keeping a counter per unloaded section in an unbounded world.
+  private generation = 0;
   private coolingRebuilds = 0;
   private freshCandidates = 0;
   private states = new Map<string, MeshState>();
+  // Keep references to the keys that actually entered the pipeline.
+  // Evicting a strip can then visit only its levels, including sparse
+  // columns and jobs that haven't produced any geometry yet.
+  private columns = new Map<string, string[]>();
+  private displayedTops?: Map<string, { first: number; end: number }>;
   private dirty = new Set<string>();
   /** Urgent keys, each with when it went urgent. */
   private urgentDirty = new Map<string, number>();
 
-  private getOrCreate(key: string): MeshState {
+  private getOrCreate(
+    key: string,
+    cx: number,
+    cz: number,
+    level: number,
+  ): MeshState {
     let state = this.states.get(key);
     if (!state) {
-      const { cx, cz, level } = MeshPipeline.parseKey(key);
+      const name = `${cx},${cz}`;
+      const column = this.columns.get(name);
+      if (column) column.push(key);
+      else this.columns.set(name, [key]);
       state = {
         cx,
         cz,
@@ -669,8 +758,8 @@ export class MeshPipeline {
     nowMs: number = performance.now(),
   ): void {
     const key = MeshPipeline.makeKey(cx, cz, level);
-    const state = this.getOrCreate(key);
-    state.generation++;
+    const state = this.getOrCreate(key, cx, cz, level);
+    state.generation = ++this.generation;
     this.dirty.add(key);
     if (isUrgent && !this.urgentDirty.has(key)) {
       this.urgentDirty.set(key, nowMs);
@@ -722,17 +811,10 @@ export class MeshPipeline {
     state.inFlightGenerations.delete(jobGeneration);
     state.inFlightStartedAt.delete(jobGeneration);
 
-    if (
-      jobGeneration < state.displayedGeneration ||
-      jobGeneration < state.generation
-    ) {
-      // The voxel data moved on while this job was in flight. With
-      // single-flight dispatch there is no newer job already running, so
-      // the key must re-enter the dirty set or the chunk would stall on
-      // stale geometry forever.
-      if (jobGeneration < state.generation) {
-        this.dirty.add(key);
-      }
+    if (jobGeneration !== state.generation) {
+      // A changed section needs another pass, unless a subsequent visit
+      // already owns the key or the server supplied the latest mesh.
+      if (this.shouldStartJob(key)) this.dirty.add(key);
       return false;
     }
 
@@ -743,10 +825,8 @@ export class MeshPipeline {
     // land before the key is dispatched again. Only a dispatch takes a key
     // out of the dirty set, and none would start for a key that is current,
     // so it would hold the dirty count up for the rest of the session.
-    if (jobGeneration === state.generation) {
-      this.dirty.delete(key);
-      this.urgentDirty.delete(key);
-    }
+    this.dirty.delete(key);
+    this.urgentDirty.delete(key);
     return true;
   }
 
@@ -760,7 +840,7 @@ export class MeshPipeline {
     if (!state) return;
     state.inFlightGenerations.delete(jobGeneration);
     state.inFlightStartedAt.delete(jobGeneration);
-    this.dirty.add(key);
+    if (this.shouldStartJob(key)) this.dirty.add(key);
   }
 
   /**
@@ -800,6 +880,28 @@ export class MeshPipeline {
     return (this.states.get(key)?.displayedGeneration ?? 0) > 0;
   }
 
+  /**
+   * Has every section in [first, end) had at least one result applied?
+   * A dirty border still has its previous mesh. Only remove() can undo
+   * that first result, so repeated coverage checks can skip a proven
+   * range. Never cache a negative answer or a ready chunk by itself.
+   */
+  hasDisplayedColumn(chunk: Chunk, first: number, end: number): boolean {
+    if (first >= end) return true;
+    const tops = (this.displayedTops ??= new Map());
+    const prior = tops.get(chunk.name);
+    const until = prior?.end === end ? prior.first : end;
+    if (first >= until) return true;
+    for (let level = first; level < until; level++) {
+      const key =
+        chunk.sectionKeys?.[level] ??
+        MeshPipeline.makeKey(chunk.coords[0], chunk.coords[1], level);
+      if (!this.hasDisplayed(key)) return false;
+    }
+    tops.set(chunk.name, { first, end });
+    return true;
+  }
+
   needsRemesh(key: string): boolean {
     const state = this.states.get(key);
     if (!state) return false;
@@ -808,7 +910,8 @@ export class MeshPipeline {
 
   markFreshFromServer(cx: number, cz: number, level: number): void {
     const key = MeshPipeline.makeKey(cx, cz, level);
-    const state = this.getOrCreate(key);
+    const state = this.getOrCreate(key, cx, cz, level);
+    state.generation = ++this.generation;
     state.displayedGeneration = state.generation;
     state.inFlightGenerations.clear();
     state.inFlightStartedAt.clear();
@@ -864,7 +967,11 @@ export class MeshPipeline {
    * is a rebuild started under `REBUILD_COOLDOWN_MS` ago
    * (`hasCoolingRebuilds` then says a later pass has work). With a `view`,
    * "nearest" weighs columns outside the camera's cone as farther
-   * ({@link meshViewWeight}): what the camera faces is drawn first.
+   * ({@link meshViewWeight}). What the camera faces is drawn first.
+   *
+   * `allowOpenLead` permits first meshes under the path to start before
+   * adjacent columns arrive. Only enable this with a neighbour readiness
+   * predicate, never when the callback checks the source column itself.
    */
   nearestDirtyKeys(
     center: Coords2,
@@ -885,30 +992,44 @@ export class MeshPipeline {
     this.coolingRebuilds = 0;
     for (const key of this.dirty) {
       if (this.urgentDirty.has(key)) continue;
-      const isFresh = !this.hasDisplayed(key);
+      const state = this.states.get(key);
+      if (!state) continue;
+      const isFresh = state.displayedGeneration === 0;
       if (
         !isFresh &&
-        nowMs - (this.states.get(key)?.rebuildStartedAt ?? -Infinity) <
-          REBUILD_COOLDOWN_MS
+        nowMs - (state.rebuildStartedAt ?? -Infinity) < REBUILD_COOLDOWN_MS
       ) {
         if (this.shouldStartJob(key)) this.coolingRebuilds += 1;
         continue;
       }
       const keys = isFresh ? fresh : rebuilt;
       const distances = isFresh ? freshDistances : rebuiltDistances;
-      const distance = keyColumnDistanceSq(key, centerX, centerZ, view);
+      const dx = state.cx - centerX;
+      const dz = state.cz - centerZ;
+      const distance =
+        isFresh && (view?.travel || view?.arrival)
+          ? firstMeshDistanceSq(state, dx, dz, view)
+          : (dx * dx + dz * dz) * meshViewWeight(dx, dz, view);
       if (keys.length >= limit && distance >= distances[limit - 1]) continue;
       if (!this.shouldStartJob(key)) continue;
       if (isReady) {
         // Asked once per column: its sections share the answer.
-        const { cx, cz } = this.states.get(key) ?? MeshPipeline.parseKey(key);
+        const { cx, cz } = state;
         const column = columnKey(cx, cz);
         let isColumnReady = readyColumns.get(column);
         if (isColumnReady === undefined) {
           isColumnReady = isReady(cx, cz);
           readyColumns.set(column, isColumnReady);
         }
-        if (!isColumnReady) continue;
+        if (
+          !isColumnReady &&
+          !(
+            isFresh &&
+            view?.allowOpenLead &&
+            (inFootprint(dx, dz, view) || inMeshLead(state.level, dx, dz, view))
+          )
+        )
+          continue;
       }
       // Insertion keeps the kept keys sorted; equal distances keep the
       // dirty set's insertion order, as the full sort does.
@@ -974,13 +1095,15 @@ export class MeshPipeline {
   }
 
   remove(cx: number, cz: number): void {
-    const prefix = `${cx},${cz}:`;
-    for (const key of this.states.keys()) {
-      if (key.startsWith(prefix)) {
-        this.states.delete(key);
-        this.dirty.delete(key);
-        this.urgentDirty.delete(key);
-      }
+    const name = `${cx},${cz}`;
+    const column = this.columns.get(name);
+    if (!column) return;
+    this.columns.delete(name);
+    this.displayedTops?.delete(ChunkUtils.getChunkName([cx, cz]));
+    for (const key of column) {
+      this.states.delete(key);
+      this.dirty.delete(key);
+      this.urgentDirty.delete(key);
     }
   }
 

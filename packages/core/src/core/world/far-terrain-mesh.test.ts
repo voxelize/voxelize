@@ -866,6 +866,110 @@ describe("buildFarSkyMesh", () => {
     }
   });
 
+  it("merges flat rows up to the shared edge with both windings and texel scale intact", () => {
+    // The final shared row and column continue onto a neighbouring tile.
+    const sky = new Uint16Array(33 * 33 * 2);
+    for (let n = 0; n < sky.length; n += 2) sky.set([200, 180], n);
+    const input = inputOf(33, () => 90, { sky, skyClass: 2 });
+    expect(must(buildFarSkyMesh(input)).quads).toBe(32 * 32 * 2);
+    const mesh = must(buildFarSkyMesh({ ...input, mergeSkyFaces: true }));
+    expect(mesh.quads).toBe(32 * 2);
+    const [top, bottom] = quadsOf(mesh);
+    expect(top.kind).toBe(FAR_FACE_KIND.top);
+    expect(top.corners).toEqual([
+      [0, 200, 0],
+      [0, 200, 4],
+      [128, 200, 4],
+      [128, 200, 0],
+    ]);
+    expect(bottom.kind).toBe(FAR_FACE_KIND.bottom);
+    expect(bottom.corners).toEqual([
+      [128, 180, 0],
+      [128, 180, 4],
+      [0, 180, 4],
+      [0, 180, 0],
+    ]);
+    for (const q of [top, bottom]) {
+      expect([q.ground, q.top, q.cls]).toEqual([200, FAR_NO_WATER, 2]);
+      expect(q.occlusion).toEqual([255, 255, 255, 255]);
+    }
+    const tint = [128, 128, 128, input.step];
+    expect(mesh.tint.every((v, i) => v === tint[i % 4])).toBe(true);
+  });
+
+  it("splits both faces at a change of either height or a gap and keeps each wall", () => {
+    const sky = new Uint16Array(9 * 9 * 2);
+    for (let i = 0; i < 9; i++) {
+      if (i === 5) continue;
+      sky.set([i < 4 ? 200 : 195, i < 2 ? 170 : 180], (9 + i) * 2);
+    }
+    const input = inputOf(9, () => 90, { sky });
+    const original = must(buildFarSkyMesh(input));
+    const mesh = must(buildFarSkyMesh({ ...input, mergeSkyFaces: true }));
+    expect(walls(mesh)).toEqual(walls(original));
+    const horizontal = tops(mesh);
+    for (const kind of [FAR_FACE_KIND.top, FAR_FACE_KIND.bottom]) {
+      const runs = horizontal.filter((q) => q.kind === kind);
+      expect(
+        runs.map((q) => {
+          const xs = q.corners.map(([x]) => x);
+          return [Math.min(...xs), Math.max(...xs)];
+        }),
+      ).toEqual([
+        [0, 8],
+        [8, 16],
+        [16, 20],
+        [24, 32],
+      ]);
+    }
+  });
+
+  it("splits merged runs where the sampled class changes", () => {
+    // One flat row of eight cells whose class changes after the third.
+    const sky = new Uint16Array(9 * 9 * 2);
+    const classes = new Uint8Array(9 * 9);
+    for (let i = 0; i < 9; i++) {
+      sky.set([200, 180], (9 + i) * 2);
+      classes[9 + i] = i < 3 ? 1 : 2;
+    }
+    const input = inputOf(9, () => 90, {
+      sky,
+      classes,
+      skyClasses: true,
+      mergeSkyFaces: true,
+    });
+    const runs = tops(must(buildFarSkyMesh(input))).filter(
+      (q) => q.kind === FAR_FACE_KIND.top,
+    );
+    expect(
+      runs.map((q) => {
+        const xs = q.corners.map(([x]) => x);
+        return [Math.min(...xs), Math.max(...xs), q.cls];
+      }),
+    ).toEqual([
+      [0, 12, 1],
+      [12, 32, 2],
+    ]);
+  });
+
+  it("grows scratch without changing packed faces on 32 × 32 alternating steps", () => {
+    const sky = new Uint16Array(33 * 33 * 2);
+    for (let n = 0; n < 33 * 33; n++) {
+      sky[2 * n] = 200 + (n & 1);
+      sky[2 * n + 1] = 180 - (n & 1);
+    }
+    const input = inputOf(33, () => 90, { sky });
+    const original = must(buildFarSkyMesh(input));
+    const mesh = must(buildFarSkyMesh({ ...input, mergeSkyFaces: true }));
+    // Each cell has a top, a bottom and two steps at both owned edges.
+    expect(mesh.quads).toBe(32 * 32 * 6);
+    for (const key of ["position", "column", "material", "tint"] as const) {
+      const expected = original[key];
+      expect(mesh[key].length).toBe(expected.length);
+      expect(mesh[key].every((v, i) => v === expected[i])).toBe(true);
+    }
+  });
+
   it("makes a boxy slab: top, underside and four full walls for one island cell", () => {
     const sky = new Uint16Array(9 * 2);
     sky[(1 * 3 + 1) * 2] = 200;

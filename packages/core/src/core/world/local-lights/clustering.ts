@@ -4,11 +4,13 @@ import {
   NearestFilter,
   RedIntegerFormat,
   RGBAFormat,
+  type Renderer,
   UnsignedIntType,
   Vector3,
   Vector4,
 } from "three/webgpu";
 
+import { writeTextureRows } from "../../../utils/gpu-texture-writes";
 import {
   localLightFalloff,
   maskedWindowDistance,
@@ -48,7 +50,7 @@ export const GRID_CELLS_PER_ROW = 32;
 export const MAX_CLUSTERED_LIGHTS = 255;
 
 /**
- * A grid slot (R32UI): the light's packed data row + 1 in the low byte (0 is
+ * A grid slot: the light's packed data row + 1 in the low byte (0 is
  * an empty slot and ends the cell's list) and the slot's fade weight 0..255
  * in the high byte. Mirrored by `localLightSlot` in shader.ts.
  */
@@ -99,6 +101,97 @@ const wrapCell = (rel: number, offset: number, dim: number) => {
 const spanDistance = (p: number, lo: number, size: number) =>
   p < lo ? lo - p : p > lo + size ? p - lo - size : 0;
 
+/**
+ * A moving emitter can repack the lights without changing a single slot.
+ * Overflow even clears and rewrites cells in the same pack. Check the final
+ * bytes once, after the fades, against the last image queued for upload.
+ * Visit only touched cells, comparing a pair of compact slots per word.
+ */
+class CompactSlotChanges {
+  // Do not trade a large upload for an unbounded number of queue calls.
+  private readonly runs = new Uint32Array(16 * 2);
+  private readonly words: Uint32Array;
+  private readonly previous: Uint32Array;
+  private readonly touched: Uint32Array;
+  private readonly stride: number;
+
+  constructor(data: Uint16Array, slotsPerCell: number) {
+    this.words = new Uint32Array(data.buffer, data.byteOffset, data.length / 2);
+    this.previous = new Uint32Array(this.words.length);
+    this.stride = slotsPerCell / 2;
+    this.touched = new Uint32Array(Math.ceil(data.length / slotsPerCell / 32));
+  }
+
+  touch(cell: number) {
+    this.touched[cell >>> 5] |= 1 << (cell & 31);
+  }
+
+  /** A tier change queued an immediate upload of zeros. */
+  clear() {
+    this.previous.fill(0);
+    this.touched.fill(0);
+  }
+
+  upload(texture: DataTexture, renderer?: Renderer | null): boolean {
+    let count = 0;
+    let rows = 0;
+    const { touched, words, previous, stride } = this;
+    for (let i = 0; i < touched.length; i++) {
+      let bits = touched[i];
+      if (!bits) continue;
+      touched[i] = 0;
+      let changed = false;
+      while (bits) {
+        const bit = 31 - Math.clz32(bits);
+        bits ^= 1 << bit;
+        const base = (i * 32 + bit) * stride;
+        for (let k = base; k < base + stride; k++) {
+          if (previous[k] === words[k]) continue;
+          previous[k] = words[k];
+          changed = true;
+        }
+      }
+      if (!changed) continue;
+      // One 32-cell word covers exactly one row. Combine neighbouring
+      // rows before deciding between partial writes and a full refresh.
+      rows++;
+      if (count > this.runs.length) continue;
+      if (count && this.runs[count - 1] === i) {
+        this.runs[count - 1]++;
+      } else if (count < this.runs.length) {
+        this.runs[count++] = i;
+        this.runs[count++] = i + 1;
+      } else {
+        count = this.runs.length + 1;
+      }
+    }
+    if (!rows) return false;
+    if (renderer && count <= this.runs.length && rows * 2 <= touched.length) {
+      for (let i = 0; i < count; i += 2) {
+        const start = this.runs[i];
+        if (
+          !writeTextureRows(
+            renderer,
+            texture,
+            words,
+            texture.image.width,
+            Uint16Array.BYTES_PER_ELEMENT,
+            start,
+            this.runs[i + 1] - start,
+            "r16uint",
+          )
+        ) {
+          texture.needsUpdate = true;
+          break;
+        }
+      }
+    } else {
+      texture.needsUpdate = true;
+    }
+    return true;
+  }
+}
+
 type LightClusterGridOptions = Pick<
   LocalLightsOptions,
   | "gridCellSize"
@@ -114,6 +207,7 @@ type LightClusterGridOptions = Pick<
     Pick<
       LocalLightsOptions,
       | "slotFadeMs"
+      | "compactGrid"
       | "fadingRowReserve"
       | "windowFadeBlocks"
       | "highResolutionPixels"
@@ -196,8 +290,10 @@ export class LightClusterGrid {
   private readonly gridTexture: DataTexture;
   private readonly dataTexture: DataTexture;
   private readonly overflowTexture: DataTexture;
-  private readonly overflowData: Uint32Array;
-  private readonly gridData: Uint32Array;
+  private readonly overflowData: Uint32Array | Uint16Array;
+  private readonly gridData: Uint32Array | Uint16Array;
+  private readonly gridChanges?: CompactSlotChanges;
+  private readonly overflowChanges?: CompactSlotChanges;
   private readonly lightData: Float32Array;
   private readonly flickerData: Float32Array;
   private readonly flickerTexture: DataTexture;
@@ -229,8 +325,10 @@ export class LightClusterGrid {
   /** sampleFlicker's [scale, dx, dy, dz], reused per sample. */
   private readonly flickerScratch = new Float32Array(4);
   private nowMs = 0;
-  /** Cells the last pass offered lights to (`touchedCells[0..n)`). */
-  private lastTouchedCount = 0;
+  /** Cells whose overflow must follow entry fades (`touchedCells[0..n)`). */
+  private entryRefreshCount = 0;
+  /** Compact grids track which cells received an offer from an entering light. */
+  private readonly entryOfferStamps?: Uint32Array;
   /** Packed row per registry slot for the current pass; -1 unpacked. */
   private readonly rowOf: Int16Array;
   /** Where each light stood when last packed, to tell motion from rivalry. */
@@ -341,7 +439,8 @@ export class LightClusterGrid {
 
     const gridWidth = GRID_CELLS_PER_ROW * MAX_LIGHTS_PER_CELL;
     const gridHeight = Math.ceil(this.cellCount / GRID_CELLS_PER_ROW);
-    this.gridData = new Uint32Array(gridWidth * gridHeight);
+    const Slots = settings.compactGrid ? Uint16Array : Uint32Array;
+    this.gridData = new Slots(gridWidth * gridHeight);
     this.gridTexture = new DataTexture(
       this.gridData,
       gridWidth,
@@ -387,7 +486,7 @@ export class LightClusterGrid {
     this.flickerTexture.needsUpdate = true;
 
     const overflowWidth = GRID_CELLS_PER_ROW * OVERFLOW_SLOTS_PER_CELL;
-    this.overflowData = new Uint32Array(overflowWidth * gridHeight);
+    this.overflowData = new Slots(overflowWidth * gridHeight);
     this.overflowTexture = new DataTexture(
       this.overflowData,
       overflowWidth,
@@ -399,6 +498,26 @@ export class LightClusterGrid {
     this.overflowTexture.magFilter = NearestFilter;
     this.overflowTexture.generateMipmaps = false;
     this.overflowTexture.flipY = false;
+    if (
+      this.gridData instanceof Uint16Array &&
+      this.overflowData instanceof Uint16Array
+    ) {
+      this.gridChanges = new CompactSlotChanges(
+        this.gridData,
+        MAX_LIGHTS_PER_CELL,
+      );
+      this.overflowChanges = new CompactSlotChanges(
+        this.overflowData,
+        OVERFLOW_SLOTS_PER_CELL,
+      );
+      this.entryOfferStamps = new Uint32Array(this.cellCount);
+      // Both formats bind as texture_2d<u32>. Keep the unsigned texture
+      // type for the shader. Three's WebGPU backend takes the *storage*
+      // format verbatim, though its TS declaration lists only GL names.
+      const storage = "r16uint" as DataTexture["internalFormat"];
+      this.gridTexture.internalFormat = storage;
+      this.overflowTexture.internalFormat = storage;
+    }
     // Both integer textures upload their zeros now: the overflow texture is
     // otherwise only flagged once a cell overflows.
     this.gridTexture.needsUpdate = true;
@@ -551,6 +670,7 @@ export class LightClusterGrid {
     cameraZ: number,
     stats: LocalLightStats,
     nowMs = performance.now(),
+    renderer?: Renderer | null,
   ) {
     this.nowMs = nowMs;
     const cellSize = this.uniforms.gridCellSize.value;
@@ -602,6 +722,7 @@ export class LightClusterGrid {
         this.cellStamps.fill(0);
         this.cellVisits.fill(0);
         this.entryStamps.fill(0);
+        this.entryOfferStamps?.fill(0);
         this.passStamp = 1;
       }
 
@@ -623,8 +744,12 @@ export class LightClusterGrid {
       stats.packMs = 0;
     }
 
+    if (!isDirty && this.activeCount === 0 && this.enteringCount === 0) return;
     if (this.activeCount > 0) this.stepFades(fadeStepMs, stats, isDirty);
     if (this.enteringCount > 0) this.stepEntries(isDirty);
+    if (this.gridChanges?.upload(this.gridTexture, renderer))
+      stats.gridTextureUploads++;
+    this.overflowChanges?.upload(this.overflowTexture, renderer);
   }
 
   /**
@@ -970,8 +1095,10 @@ export class LightClusterGrid {
     // pass hands to other lights.
     this.occupiedCount = 0;
     this.gridData.fill(0);
+    this.gridChanges?.clear();
     this.gridTexture.needsUpdate = true;
     this.clearOverflow();
+    this.overflowChanges?.clear();
     this.overflowTexture.needsUpdate = true;
     this.isOverflowDirty = false;
     this.isResetPending = true;
@@ -1090,11 +1217,9 @@ export class LightClusterGrid {
     for (let k = 0; k < aliveCount; k++) {
       const i = aliveIndices[k];
       if (!this.registry.isEnabledAt(i)) continue;
-      // Inert records (analyticShare 0) stay in the registry so a dense
-      // strip field does not fall back to per-block defaults, but they
-      // contribute no clustered energy. Selecting them still occupies a
-      // cell slot and a shader loop iteration — and a strip proxy's huge
-      // range then overflows every nearby cell, crowding out real lights.
+      // Programmatic lights and block scans without skipZeroShareBlocks
+      // can register inert records. Selecting one spends a cell slot and
+      // shader iteration on zero energy, crowding out contributing lights.
       if (shares[i] <= 0) continue;
       const px = positions[i * 3];
       const py = positions[i * 3 + 1];
@@ -1267,6 +1392,7 @@ export class LightClusterGrid {
     const stamp = this.passStamp;
     const slotCap = this.slotCap();
     const cellStamps = this.cellStamps;
+    const entryOfferStamps = this.entryOfferStamps;
     const desiredCounts = this.desiredCounts;
     const reservedLights = this.reservedLights;
     const reservedImportances = this.reservedImportances;
@@ -1332,6 +1458,7 @@ export class LightClusterGrid {
       const isReachTested = !isCapsule;
       const isMasked = (registry.flags[i] & LIGHT_FLAG_MASKED) !== 0;
       const isDynamic = (registry.flags[i] & LIGHT_FLAG_STATIC) === 0;
+      const entering = this.isEntering[i] ? entryOfferStamps : undefined;
       const rangeSq = range * range;
 
       for (let cz = cellMinZ; cz <= cellMaxZ; cz++) {
@@ -1360,6 +1487,7 @@ export class LightClusterGrid {
             const importance =
               energy * localLightFalloff(windowDist, range, d2);
             this.recordOffer(cell, i, importance);
+            if (entering) entering[cell] = stamp;
             overflowed += this.offerToCell(cell, i, importance, slotCap);
             if (isDynamic) {
               const held = reservedLights[cell];
@@ -1379,17 +1507,22 @@ export class LightClusterGrid {
     }
 
     if (slotCap > 0) overflowed -= this.reserveDynamicSlots(touchedCount);
-    this.lastTouchedCount = touchedCount;
 
     // 2. Reconcile every cell touched this pass or holding slots from the
     // last one against its desired membership.
     const cellVisits = this.cellVisits;
     let visitedCount = 0;
+    let refreshCount = 0;
     for (let t = 0; t < touchedCount; t++) {
       const cell = this.touchedCells[t];
       cellVisits[cell] = stamp;
       this.visitedCells[visitedCount++] = cell;
+      // Every cell still gets its full pack. Keep only those that need
+      // entry updates between packs, including offers that won no slot.
+      if (entryOfferStamps?.[cell] === stamp)
+        this.touchedCells[refreshCount++] = cell;
     }
+    this.entryRefreshCount = entryOfferStamps ? refreshCount : touchedCount;
     for (let o = 0; o < this.occupiedCount; o++) {
       const cell = this.occupiedCells[o];
       if (cellVisits[cell] === stamp) continue;
@@ -1455,8 +1588,21 @@ export class LightClusterGrid {
     // lights.
     this.clearOverflow();
     for (let v = 0; v < visitedCount; v++) {
-      this.writeCellSlots(this.visitedCells[v]);
-      this.writeCellOverflow(this.visitedCells[v]);
+      const cell = this.visitedCells[v];
+      // Compact tables upload only at the end of update. stepFades will
+      // write both rows for every active cell, including fades ending on
+      // this frame. Avoid sorting the intermediate overflow as well.
+      if (this.gridChanges && this.isCellActive[cell]) continue;
+      this.writeCellSlots(cell);
+      // Below the cap every offer won a slot. Settled slots carry
+      // full weight, so no part of those lights can spill. The clear
+      // above already dirtied any overflow row vacated this pass.
+      if (
+        !this.gridChanges ||
+        (cellStamps[cell] === stamp && desiredCounts[cell] >= slotCap)
+      ) {
+        this.writeCellOverflow(cell);
+      }
     }
     if (this.isOverflowDirty) {
       this.overflowTexture.needsUpdate = true;
@@ -1494,9 +1640,11 @@ export class LightClusterGrid {
     stats.cellsOverflowed = overflowed;
     stats.fadingSlots = fadingSlots;
     stats.fadingLights = fadingLights;
-    this.gridTexture.needsUpdate = true;
+    if (!this.gridChanges) {
+      this.gridTexture.needsUpdate = true;
+      stats.gridTextureUploads++;
+    }
     this.dataTexture.needsUpdate = true;
-    stats.gridTextureUploads++;
     stats.dataTextureUploads++;
   }
 
@@ -1711,6 +1859,7 @@ export class LightClusterGrid {
   }
 
   private writeCellSlots(cell: number) {
+    this.gridChanges?.touch(cell);
     const gridBase = this.gridBaseOf(cell);
     const base = cell * MAX_LIGHTS_PER_CELL;
     const count = this.cellSlotCounts[cell];
@@ -1757,8 +1906,16 @@ export class LightClusterGrid {
       }
       this.cellSlotCounts[cell] = kept;
       this.writeCellSlots(cell);
-      // What a slot's fade hands back, the cell's overflow takes up.
-      this.writeCellOverflow(cell);
+      // On a frame without a pack, stepEntries refreshes overflow for
+      // cells offered an entering light. Other slots can fade separately.
+      if (
+        !this.entryOfferStamps ||
+        hasUploaded ||
+        !this.enteringCount ||
+        this.entryOfferStamps[cell] !== this.passStamp
+      ) {
+        this.writeCellOverflow(cell);
+      }
       let isFading = false;
       for (let k = 0; k < kept; k++) {
         if (this.slotWeights[base + k] !== this.slotTargets[base + k]) {
@@ -1774,8 +1931,10 @@ export class LightClusterGrid {
       }
     }
     stats.fadingSlots = fadingSlots;
-    this.gridTexture.needsUpdate = true;
-    if (!hasUploaded) stats.gridTextureUploads++;
+    if (!this.gridChanges) {
+      this.gridTexture.needsUpdate = true;
+      if (!hasUploaded) stats.gridTextureUploads++;
+    }
     if (this.isOverflowDirty) {
       this.overflowTexture.needsUpdate = true;
       this.isOverflowDirty = false;
@@ -1813,12 +1972,12 @@ export class LightClusterGrid {
 
   /**
    * While lights are still fading into the selection, their share of each
-   * cell's overflow grows every frame: rebuild the overflow of the cells the
-   * last pass offered lights to, then retire the lights whose fade is done.
+   * cell's overflow grows every frame. Refresh those cells before retiring
+   * lights so the final frame still writes their full weight.
    */
   private stepEntries(hasPacked: boolean) {
     if (!hasPacked) {
-      for (let t = 0; t < this.lastTouchedCount; t++) {
+      for (let t = 0; t < this.entryRefreshCount; t++) {
         this.writeCellOverflow(this.touchedCells[t]);
       }
       if (this.isOverflowDirty) {
@@ -1836,6 +1995,20 @@ export class LightClusterGrid {
         k++;
       }
     }
+  }
+
+  /** Compact grids wrote the target row and eased weight together just
+   * before resolving spill. Read those same two bytes, including the
+   * new fade weight on frames where the cell did not change members. */
+  private packedWeight(cell: number, row: number): number {
+    const base = this.gridBaseOf(cell);
+    const end = base + this.cellSlotCounts[cell];
+    for (let k = base; k < end; k++) {
+      const slot = this.gridData[k];
+      if ((slot & SLOT_ROW_MASK) === row + 1)
+        return (slot >>> SLOT_WEIGHT_SHIFT) / SLOT_WEIGHT_SCALE;
+    }
+    return 0;
   }
 
   /** The eased weight a cell's slot list gives light `i`, 0 when absent. */
@@ -1871,11 +2044,14 @@ export class LightClusterGrid {
       e = this.offerNext[e]
     ) {
       const i = this.offerLight[e];
-      const share = this.presenceOf(i) - this.slotWeightOf(cell, i);
-      const shareByte = Math.round(share * SLOT_WEIGHT_SCALE);
-      if (shareByte <= 0) continue;
       const row = this.rowOf[i];
       if (row < 0) continue;
+      const weight = this.gridChanges
+        ? this.packedWeight(cell, row)
+        : this.slotWeightOf(cell, i);
+      const share = this.presenceOf(i) - weight;
+      const shareByte = Math.round(share * SLOT_WEIGHT_SCALE);
+      if (shareByte <= 0) continue;
       if (count === this.overflowRows.length) {
         const rows = new Int32Array(count * 2);
         const shares = new Float32Array(count * 2);
@@ -1899,7 +2075,7 @@ export class LightClusterGrid {
       if (this.hasOverflow[cell] === 1) {
         data.fill(0, base, base + OVERFLOW_SLOTS_PER_CELL);
         this.hasOverflow[cell] = 0;
-        this.isOverflowDirty = true;
+        this.markOverflow(cell);
       }
       return;
     }
@@ -1938,7 +2114,12 @@ export class LightClusterGrid {
       this.hasOverflow[cell] = 1;
       this.overflowCells[this.overflowCount++] = cell;
     }
-    this.isOverflowDirty = true;
+    this.markOverflow(cell);
+  }
+
+  private markOverflow(cell: number) {
+    if (this.overflowChanges) this.overflowChanges.touch(cell);
+    else this.isOverflowDirty = true;
   }
 
   /** Empties every cell's overflow (the next pass rebuilds them). */
@@ -1949,7 +2130,7 @@ export class LightClusterGrid {
       const base = this.overflowBaseOf(cell);
       this.overflowData.fill(0, base, base + OVERFLOW_SLOTS_PER_CELL);
       this.hasOverflow[cell] = 0;
-      this.isOverflowDirty = true;
+      this.markOverflow(cell);
     }
     this.overflowCount = 0;
   }

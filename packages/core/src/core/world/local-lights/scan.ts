@@ -7,6 +7,7 @@ import {
   INVALID_LIGHT_HANDLE,
   LightHandle,
   LocalLightDescriptor,
+  LocalLightsOptions,
 } from "./types";
 
 /**
@@ -55,6 +56,8 @@ let nextProfileTableVersion = 1;
  */
 export class BlockProfileTable {
   readonly isLightById: Uint8Array;
+  /** Edits still need to detect these emitters, even while unregistered. */
+  readonly skipById?: Uint8Array;
   /**
    * Which build of the table this is. A section scanned under an older
    * version must treat every registered emitter as stale even when its
@@ -71,6 +74,7 @@ export class BlockProfileTable {
     blocks: Iterable<EmitterBlock>,
     declared: Map<number, BlockLightProfile>,
     maxLightLevel: number,
+    options: Pick<LocalLightsOptions, "skipZeroShareBlocks"> = {},
   ) {
     let maxId = 0;
     const list: EmitterBlock[] = [];
@@ -80,16 +84,23 @@ export class BlockProfileTable {
     }
 
     this.isLightById = new Uint8Array(maxId + 1);
+    if (options.skipZeroShareBlocks) {
+      this.skipById = new Uint8Array(maxId + 1);
+    }
     this.profiles = new Array(maxId + 1);
 
     for (const block of list) {
       if (!block.isLight) continue;
       this.isLightById[block.id] = 1;
-      this.profiles[block.id] = resolveProfile(
+      const profile = resolveProfile(
         block,
         declared.get(block.id),
         maxLightLevel,
       );
+      this.profiles[block.id] = profile;
+      if (this.skipById && profile.descriptor.analyticShare === 0) {
+        this.skipById[block.id] = 1;
+      }
     }
   }
 
@@ -232,7 +243,9 @@ export class SectionTracker {
   private readonly chunkSize: number;
   private readonly maxHeight: number;
   private readonly sectionHeight: number;
-  private readonly sections = new Map<string, SectionRecord>();
+  // A null record tracks a section with only skipped emitters. A later
+  // profile change must rescan it even though it owns no light handles.
+  private readonly sections = new Map<string, SectionRecord | null>();
 
   /** Scratch for one section scan; sections are scanned one at a time. */
   private readonly scanKeys: number[] = [];
@@ -281,8 +294,9 @@ export class SectionTracker {
   ) {
     const { chunkSize, maxHeight, sectionHeight } = this;
     const voxels = chunk.voxels.data;
-    const isLightById = table.isLightById;
+    const { isLightById, skipById } = table;
     const yStart = sectionY * sectionHeight;
+    let sawSkipped = false;
 
     const keys = this.scanKeys;
     const ids = this.scanIds;
@@ -297,6 +311,10 @@ export class SectionTracker {
           const raw = voxels[yBase + lz];
           const id = raw & 0xffff;
           if (id < isLightById.length && isLightById[id]) {
+            if (skipById?.[id]) {
+              sawSkipped = true;
+              continue;
+            }
             keys.push(packLocalKey(lx, ly, lz, chunkSize));
             // Signature keeps the rotation bits (16–23 of the raw voxel):
             // a wall torch's anchor rotates with its stick.
@@ -307,7 +325,12 @@ export class SectionTracker {
     }
 
     let record = this.sections.get(key);
-    if (keys.length === 0 && !record) return;
+    if (keys.length === 0) {
+      if (sawSkipped && record === null) return;
+      if (record !== undefined) this.releaseSection(key);
+      if (sawSkipped) this.sections.set(key, null);
+      return;
+    }
     if (!record) {
       record = {
         singles: new Map(),
@@ -437,22 +460,15 @@ export class SectionTracker {
     }
     for (const handle of reusable) this.registry.remove(handle);
     reusable.length = 0;
-
-    if (
-      record.singles.size === 0 &&
-      record.proxies.length === 0 &&
-      keys.length === 0
-    ) {
-      this.sections.delete(key);
-    }
   }
 
   releaseSection(key: string) {
     const record = this.sections.get(key);
+    if (record === undefined) return;
+    this.sections.delete(key);
     if (!record) return;
     for (const handle of record.singles.values()) this.registry.remove(handle);
     for (const handle of record.proxies) this.registry.remove(handle);
-    this.sections.delete(key);
   }
 
   releaseAll() {

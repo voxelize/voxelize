@@ -7,6 +7,37 @@ import type { ParticleBlock, ParticleWorld } from "./types";
 /** A frame longer than this (under 20 a second) sweeps by its real duration. */
 const SLOW_FRAME_SECONDS = 0.05;
 
+/** A world whose loaded chunks can answer voxel queries in world coordinates. */
+export type AmbientChunkWorld = ParticleWorld & {
+  options: { chunkSize: number };
+  getChunkByCoords(
+    cx: number,
+    cz: number,
+  ): { getVoxel(x: number, y: number, z: number): number } | undefined;
+};
+
+const chunkSweeps = new WeakMap<ParticleWorld, AmbientChunkWorld>();
+
+/**
+ * Choose how ambient site schedulers and block emitters on this world
+ * discover sources, starting with their next update. The default "voxels"
+ * calls getVoxelAt for every cell. "chunks" reads each horizontal run
+ * from its loaded chunk. Use it when chunk.getVoxel gives the same ids as
+ * world.getVoxelAt and a missing chunk is air. No chunks are retained.
+ *
+ * @example
+ * setAmbientSweepMode(world, "chunks");
+ * // Restore per-voxel queries, including for existing emitters.
+ * setAmbientSweepMode(world, "voxels");
+ */
+export function setAmbientSweepMode(
+  world: AmbientChunkWorld,
+  mode: "chunks" | "voxels",
+): void {
+  if (mode === "chunks") chunkSweeps.set(world, world);
+  else chunkSweeps.delete(world);
+}
+
 /**
  * Blocks that emit on their own, on a clock every client shares.
  *
@@ -553,6 +584,18 @@ export class AmbientSiteScheduler<TSource> {
     const x0 = Math.floor(this.centerX) - o.radiusXZ;
     const y0 = Math.floor(this.centerY) - o.radiusY;
     const z0 = Math.floor(this.centerZ) - o.radiusXZ;
+    const world = chunkSweeps.get(this.world);
+    if (
+      world &&
+      Number.isSafeInteger(x0) &&
+      Number.isSafeInteger(x0 + width) &&
+      Number.isSafeInteger(z0) &&
+      Number.isSafeInteger(volume)
+    ) {
+      this.sweepChunks(world, x0, y0, z0, width, volume, count);
+      this.stats.swept += count;
+      return;
+    }
     for (let n = 0; n < count; n += 1) {
       const i = this.sweepIndex;
       this.sweepIndex = (i + 1) % volume;
@@ -564,11 +607,56 @@ export class AmbientSiteScheduler<TSource> {
     this.stats.swept += count;
   }
 
+  /**
+   * Keep the same raster and budget, splitting a row at chunk boundaries.
+   * Read the live chunk once per run. A missing chunk still has to retire
+   * sites when an unload or replacement arrived without individual edits.
+   */
+  private sweepChunks(
+    world: AmbientChunkWorld,
+    x0: number,
+    y0: number,
+    z0: number,
+    width: number,
+    volume: number,
+    count: number,
+  ): void {
+    const size = world.options.chunkSize;
+    if (!Number.isSafeInteger(size) || size <= 0) {
+      throw new RangeError(
+        `Ambient chunk sweeps need a positive integer chunkSize, got ${size}. Use setAmbientSweepMode(world, "voxels") for unchunked worlds.`,
+      );
+    }
+    let remaining = Math.ceil(count);
+    while (remaining > 0) {
+      const i = this.sweepIndex;
+      const x = x0 + (i % width);
+      const z = z0 + (Math.floor(i / width) % width);
+      const y = y0 + Math.floor(i / (width * width));
+      const cx = Math.floor(x / size);
+      const end = Math.min(x + remaining, x0 + width, (cx + 1) * size);
+      const chunk = world.getChunkByCoords(cx, Math.floor(z / size));
+      const steps = end - x;
+      this.sweepIndex = (i + steps) % volume;
+      remaining -= steps;
+      if (!chunk && !this.sites.length) continue;
+      for (let vx = x; vx < end; vx++) {
+        const id = chunk ? chunk.getVoxel(vx, y, z) : 0;
+        if (!this.sites.length && (!id || !this.sources.has(id))) continue;
+        this.recheck(vx, y, z, id);
+      }
+    }
+  }
+
   /** Brings the tracking of one voxel in line with the world. */
-  private recheck(x: number, y: number, z: number): void {
+  private recheck(
+    x: number,
+    y: number,
+    z: number,
+    id = this.world.getVoxelAt(x, y, z),
+  ): void {
     const key = voxelKey(x, y, z);
     const tracked = this.byKey.get(key);
-    const id = this.world.getVoxelAt(x, y, z);
     const source = id === 0 ? undefined : this.sources.get(id);
     let isSite = source !== undefined;
     if (isSite && this.options.isSite) {

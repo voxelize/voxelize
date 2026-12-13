@@ -211,6 +211,26 @@ await world.applyBlockFrames(
 );
 ```
 
+### Reusing image frames
+
+For short loops of static, decoded images, give each shared atlas a
+pixel budget. The default is zero.
+
+```ts
+const world = new World({ blockAnimationCacheBytes: 1024 * 1024 });
+```
+
+During registration, each distinct image gets a padded tile for the
+atlas canvas and a second copy in GPU row order. Sharing one image
+between faces shares both copies. A padded 32 × 32 tile costs 8 KiB.
+Keep the images unchanged after registration. If an image changes in
+place, leave the option off.
+
+Frames beyond the budget, isolated textures, colours and crossfades
+use the original drawing path. Both paths follow the same clock and
+refresh the atlas mip chain together. A renderer without partial GPU
+uploads can still read the current frame from the atlas canvas.
+
 ### Color Animation
 
 ```ts title="Beacon Pulse"

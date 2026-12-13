@@ -105,7 +105,9 @@ impl BackgroundEntitiesSaver {
             id: id.to_string(),
             etype: etype.to_string(),
             is_block,
-            metadata: metadata.clone(),
+            // Only the current map goes to disk. Cached fragments and
+            // protocol-specific snapshot strings belong to the live ECS.
+            metadata: MetadataComp::from_map(metadata.map.clone()),
         };
 
         worker.submit(id.to_owned(), |waiting| PendingOp::Save {
