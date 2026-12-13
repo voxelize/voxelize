@@ -8,7 +8,7 @@
  * hundred pages a frame across the main view and the sun's cascades that
  * per-draw work was most of a WebGPU frame's render CPU. Here the CPU only
  * writes a section's own vertices when it lands and dispatches one cull per
- * pass; the GPU tests each section's sphere against the pass's frustum and
+ * pass; the GPU tests each section's bounds against the pass's frustum and
  * copies the visible sections' indices into the pass's index buffer, whose
  * length the indirect draw reads.
  *
@@ -32,10 +32,12 @@
  */
 
 import {
+  abs,
   atomicAdd,
   atomicLoad,
   atomicStore,
   dot,
+  float,
   Fn,
   If,
   instanceIndex,
@@ -326,7 +328,7 @@ type Slot = {
 
 /** What the chunk material reads a GPU-drawn section by. */
 export type GpuTerrainSections = {
-  /** Per section: (origin x, y, z, reveal), then (sphere centre, radius). */
+  /** Per section: (origin x, y, z, reveal), then centre and culling extent. */
   readonly records: { element(index: unknown): Vec4Node };
 };
 
@@ -530,6 +532,47 @@ const _matrix = new Matrix4();
 const _sphere = new Sphere();
 const GPU_PLANE_EPSILON = 16 * 2 ** -23;
 
+// Fit three outward-rounded half extents in the radius word. Every 24-bit
+// integer is exact in f32. One quarter block per unit covers sections up to
+// 127 blocks wide. Oversized geometry carries its sphere as a negative
+// radius so no axis is ever clamped.
+const EXTENT_UNITS = 4;
+function packExtents(half: Vector3, x: number, y: number, z: number) {
+  // Centre, plane and dot-product rounding can all shrink the visible set,
+  // especially for a flat sheet a long way from the world origin.
+  const guard =
+    GPU_PLANE_EPSILON *
+    (1 + Math.abs(x) + Math.abs(y) + Math.abs(z) + half.x + half.y + half.z);
+  const dx = Math.ceil((half.x + guard) * EXTENT_UNITS);
+  const dy = Math.ceil((half.y + guard) * EXTENT_UNITS);
+  const dz = Math.ceil((half.z + guard) * EXTENT_UNITS);
+  if (dx > 255 || dy > 255 || dz > 255) return -(half.length() + guard);
+  return dx | (dy << 8) | (dz << 16);
+}
+
+// The corner farthest into each plane is the centre plus the half extents
+// with the signs of the plane normal. Mirror the compute kernel's test.
+function intersectsBox(
+  x: number,
+  y: number,
+  z: number,
+  word: number,
+  margin: number,
+) {
+  const dx = (word & 255) / EXTENT_UNITS;
+  const dy = ((word >>> 8) & 255) / EXTENT_UNITS;
+  const dz = (word >>> 16) / EXTENT_UNITS;
+  for (let p = 0; p < 6; p++) {
+    const { normal: n, constant } = _frustum.planes[p];
+    const support =
+      Math.abs(n.x) * dx + Math.abs(n.y) * dy + Math.abs(n.z) * dz;
+    if (x * n.x + y * n.y + z * n.z + constant < -support - margin) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * A sphere passes a plane when dot(normal, centre) + w >= -radius.
  * With identical normals a larger w therefore admits every sphere the
@@ -566,6 +609,8 @@ export type GpuTerrainBucketOptions = {
   culls?: GpuTerrainCulls;
   /** Extra distance in blocks for main views. Zero keeps exact culling. */
   cullPadding?: number;
+  /** Cull a rigid section by its axis-aligned bounds. Off by default. */
+  tightBounds?: boolean;
   /**
    * Combine pending writes before culling or growing a bucket. Off by
    * default. A world with a streaming corridor enables it for all buckets.
@@ -811,7 +856,7 @@ export class GpuTerrainBucket {
     slot.indexCount = index.count;
 
     // The record: origin (as the arenas' section transform), reveal kept,
-    // and a sphere around the section's vertices.
+    // and bounds around the section's vertices.
     // As the arenas' section transform: quantized positions are fixed point
     // from a biased origin, float ones (the sorted transparents: water)
     // blocks from the section's corner.
@@ -837,7 +882,9 @@ export class GpuTerrainBucket {
     records[at + 4] = records[at] + ((box.min.x + box.max.x) * 0.5) / units;
     records[at + 5] = records[at + 1] + ((box.min.y + box.max.y) * 0.5) / units;
     records[at + 6] = records[at + 2] + ((box.min.z + box.max.z) * 0.5) / units;
-    records[at + 7] = half.length();
+    records[at + 7] = this.options.tightBounds
+      ? packExtents(half, records[at + 4], records[at + 5], records[at + 6])
+      : half.length();
     this.queueUpload(this.records, at, 8);
 
     const flags = this.flags.array as Uint32Array;
@@ -1209,7 +1256,7 @@ export class GpuTerrainBucket {
       camera.coordinateSystem,
       (camera as { reversedDepth?: boolean }).reversedDepth,
     );
-    // Include the extra spheres the packed list sends through clipping.
+    // Include the extra sections the packed list sends through clipping.
     const padding = this.options.cullPadding ?? 0;
     if (padding > 0 && !isShadowView(camera)) {
       const { culled, planes } = this.views.main;
@@ -1227,7 +1274,7 @@ export class GpuTerrainBucket {
   }
 
   // During preparation the camera planes are still unpadded. Expanding
-  // each sphere instead keeps those planes intact for the compute pass.
+  // each bound instead keeps those planes intact for the compute pass.
   private intersectingIndices(firstOnly: boolean, margin = 0) {
     const records = this.records.array as Float32Array;
     const flags = this.flags.array as Uint32Array;
@@ -1237,17 +1284,26 @@ export class GpuTerrainBucket {
       if ((flags[at + 2] & DRAWN_BITS) !== DRAWN_BITS) continue;
       const r = slot.id * 8 + 4;
       _sphere.center.set(records[r], records[r + 1], records[r + 2]);
-      _sphere.radius = records[r + 3] + margin;
+      const bound = records[r + 3];
+      const box = this.options.tightBounds && bound >= 0;
+      let pad = margin;
       if (firstOnly) {
         // The shader evaluates the six plane distances at f32 precision.
         // Allow for rounded planes and dot products at the sphere's world
         // coordinates. Keep a borderline draw even after a long journey.
         const { x, y, z } = _sphere.center;
-        _sphere.radius +=
+        pad +=
           GPU_PLANE_EPSILON *
-          (1 + Math.abs(x) + Math.abs(y) + Math.abs(z) + _sphere.radius);
+          (1 + Math.abs(x) + Math.abs(y) + Math.abs(z) +
+            (box ? 3 * 255 / EXTENT_UNITS : Math.abs(bound)) + margin);
       }
-      if (!_frustum.intersectsSphere(_sphere)) continue;
+      if (box) {
+        const { x, y, z } = _sphere.center;
+        if (!intersectsBox(x, y, z, bound, pad)) continue;
+      } else {
+        _sphere.radius = Math.abs(bound) + pad;
+        if (!_frustum.intersectsSphere(_sphere)) continue;
+      }
       indices += flags[at + 1];
       if (firstOnly) break;
     }
@@ -1258,7 +1314,7 @@ export class GpuTerrainBucket {
    * The cull, in four dispatches; dispatches in one pass see each other's
    * writes in order.
    *
-   * `cull`: one thread a section tests its sphere against the view (and
+   * `cull`: one thread a section tests its bounds against the view (and
    * whether it is shown and live), records the answer, lists the section
    * when it shows, and lists it as work when its copy in the list must
    * change: it shows without a current copy (none, or one older than its
@@ -1307,8 +1363,9 @@ export class GpuTerrainBucket {
     const planes = view.planes;
     const count = this.sectionCount;
     const isForced = view.isRepackForced;
-    const padded =
-      view === this.views.main && (this.options.cullPadding ?? 0) > 0;
+    const tight = this.options.tightBounds;
+    const checkRoom =
+      tight || (view === this.views.main && (this.options.cullPadding ?? 0) > 0);
     const word = (name: keyof typeof STATE) => state.element(STATE[name]);
     const INCREMENTAL = 1;
     const WHOLE = 2;
@@ -1318,14 +1375,31 @@ export class GpuTerrainBucket {
         const id = instanceIndex;
         If(id.lessThan(count), () => {
           const flag = flags.element(id);
-          const sphere = records.element(id.mul(2).add(1));
+          const bounds = records.element(id.mul(2).add(1));
+          const extents = tight ? uint(abs(bounds.w)).toVar() : null;
+          const half = extents
+            ? vec3(
+                float(extents.bitAnd(255)),
+                float(extents.shiftRight(8).bitAnd(255)),
+                float(extents.shiftRight(16)),
+              )
+                .mul(1 / EXTENT_UNITS)
+                .toVar()
+            : null;
           const isInside = flag.z.equal(DRAWN_BITS).toVar();
           for (let p = 0; p < 6; p++) {
             const plane = planes.element(p) as unknown as Vec4Node;
+            const radius = half
+              ? select(
+                  bounds.w.lessThan(0),
+                  bounds.w.negate(),
+                  dot(abs(plane.xyz), half),
+                )
+              : bounds.w;
             If(
-              dot(plane.xyz, vec3(sphere.xyz))
+              dot(plane.xyz, vec3(bounds.xyz))
                 .add(plane.w)
-                .lessThan(sphere.w.negate()),
+                .lessThan(radius.negate()),
               () => {
                 isInside.assign(false);
               },
@@ -1340,9 +1414,10 @@ export class GpuTerrainBucket {
           const isCurrent = isHeld.and(slot.z.equal(flag.w));
           // Shows without a current copy, or holds a copy it must not.
           const mustAppend = isInside.and(isCurrent.not());
-          if (padded) {
-            // This view may stay packed through many frames. Budget all
-            // appends now so an incomplete list never waits for a recull.
+          if (checkRoom) {
+            // A padded view can stay packed for many frames. A tight test
+            // can turn a whole row on at a plane. Reserve all appends now
+            // so an incomplete list never waits for a recull.
             If(mustAppend, () => {
               atomicAdd(word("append"), flag.y);
             });
@@ -1363,7 +1438,7 @@ export class GpuTerrainBucket {
         const isWhole = isForced
           .equal(1)
           .or(
-            padded
+            checkRoom
               ? overflow.or(
                   listed.add(atomicLoad(word("append"))).greaterThan(room),
                 )
@@ -1501,7 +1576,7 @@ export class GpuTerrainBucket {
         });
         atomicStore(word("work"), uint(0));
         atomicStore(word("shown"), uint(0));
-        if (padded) atomicStore(word("append"), uint(0));
+        if (checkRoom) atomicStore(word("append"), uint(0));
       })() as unknown as { computeKernel(workgroup: number[]): CullKernel }
     ).computeKernel([1]);
     finish.dispatchSize = 1;
