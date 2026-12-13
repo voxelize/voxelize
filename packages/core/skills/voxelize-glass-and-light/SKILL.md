@@ -108,6 +108,14 @@ Check `world.regionArenaStats.buckets` by block id. Ordinary shared solids
 already batch. Per-face, animated and displaced shaders keep their usual
 path, and `regionArenas: null` disables batching entirely.
 
+## Warming a measured first draw
+
+If profiling finds a graph build on a specific terrain bucket after
+loading, call `await world.prepareSharedGpuTerrain(renderer, ["Glass"])`
+before compiling the scene. Each eligible registered name warms the
+real section bindings of that bucket. Keep this list short. The default
+prepares shared buckets and one example per state to save memory.
+
 ## Grouping see-through atlas faces
 
 For many small static atlas shapes, list the registered names in

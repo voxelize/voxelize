@@ -97,6 +97,25 @@ shader. Independent faces, animated blocks and shaders with vertex
 displacement keep their usual rendering path. With `regionArenas: null`
 all sections keep individual meshes.
 
+## Preparing specific terrain draws
+
+An individually batched block reads positions from its own section
+records. Even when the rendering pipelines match, the first draw can
+build a new node graph. If profiling shows a cost at first sight, pass
+a short list of registered names during loading, after the registry and
+material overrides are ready and before compiling the scene.
+
+```ts
+await world.prepareSharedGpuTerrain(renderer, ["Glass", "Frost Ice"]);
+await renderer.compileAsync(world, camera);
+```
+
+Names are case insensitive. Each eligible block uses its real GPU buffers
+and counts as an example of its draw state. This trades some loading time
+and memory for smoother travel. The default still prepares just the shared
+draws and a representative per state. Duplicate, unknown or ineligible
+names cost no extra buffers. Disabling region arenas disables preparation.
+
 ## Grouping standalone cutouts
 
 Small static shapes can share an atlas draw across block types. For example,

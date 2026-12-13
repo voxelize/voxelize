@@ -52,7 +52,7 @@ import {
   SHARED_STANDALONE_MATERIAL_KEY,
   SHARED_TUFTS_MATERIAL_KEY,
 } from "./chunk-materials";
-import { GpuTerrainArenas } from "./gpu-terrain-bucket";
+import { GpuTerrainArenas, GpuTerrainBucket } from "./gpu-terrain-bucket";
 import { MeshPipeline } from "./pipelines";
 import type { ChunkMaterial } from "./shading/chunk-material";
 import { separatorBiasOf } from "./oit-covering";
@@ -345,6 +345,52 @@ describe("reuseSectionVisibility", () => {
     world["applySectionVisibility"](chunk, 2);
     add(0);
     expect(shown.mock.calls).toEqual([[0, 0, 0, false]]);
+  });
+});
+
+describe("prepareSharedGpuTerrain", () => {
+  it("warms exact section bindings without a redundant example of their state", async () => {
+    const makeWorld = async () => {
+      const blocks = {
+        ...registry(),
+        Amber: block(6, "Amber", {}),
+        Slate: block(7, "Slate", {}),
+      };
+      const world = new World({ gpuOpaqueBlocks: ["Stone", "Amber", "Slate"] });
+      world.onMessage(init(blocks, SHORT) as never);
+      await world.initialize();
+      for (const name of ["Stone", "Amber", "Slate"]) {
+        world.customizeMaterial(name, null, { hooks: { key: "ore" } });
+      }
+      // Skip the world-sized buffers. Keep the actual per-block draws.
+      world["batchedArenaBuckets"] = () => [];
+      return world;
+    };
+    const compile = vi
+      .spyOn(GpuTerrainBucket.prototype, "compileCulls")
+      .mockResolvedValue(undefined);
+    try {
+      const plain = await makeWorld();
+      await plain.prepareSharedGpuTerrain({} as never);
+      expect(plain["arenaSets"].has("1")).toBe(true);
+      expect(plain["arenaSets"].has("6")).toBe(false);
+      const world = await makeWorld();
+      const blocks = ["AMBER", "Slate", "amber", "unknown", "Ice"];
+      await world.prepareSharedGpuTerrain({} as never, blocks);
+      const arenas = world["arenaSets"];
+      expect(arenas.has("1")).toBe(false);
+      expect(arenas.has("4")).toBe(false);
+      for (const id of ["6", "7"]) {
+        const arena = arenas.get(id);
+        if (!(arena instanceof GpuTerrainArenas)) throw new Error("no GPU draw");
+        expect(arena.bucket.mesh.geometry.hasAttribute("sectionId")).toBe(true);
+      }
+      const initial = arenas.get("6");
+      await world.prepareSharedGpuTerrain({} as never, blocks);
+      expect(arenas.get("6")).toBe(initial);
+    } finally {
+      compile.mockRestore();
+    }
   });
 });
 

@@ -1644,11 +1644,18 @@ export class World<T = any> extends Scene implements NetIntercept {
    * warmup that then compiles their draws with the scene. Each is sized for
    * a whole world's sections; made when its first section lands, the
    * buffers were allocated and uploaded in one frame, often after the
-   * world showed (a world whose first window holds no leaves). A block's
-   * own bucket is left to its first section: there are many, most rare,
-   * and each starts small.
+   * world showed (a world whose first window holds no leaves).
+   *
+   * @param blocks Registered names of individual GPU draws to include
+   * before the scene compile. The default warms one example per state.
+   * A named bucket brings its own section bindings even when another
+   * block has the same base program. Prefer a short list of measured
+   * first-use stalls. Unknown and unbatched blocks are ignored.
    */
-  prepareSharedGpuTerrain(renderer: Renderer): Promise<unknown> {
+  prepareSharedGpuTerrain(
+    renderer: Renderer,
+    blocks: readonly string[] = [],
+  ): Promise<unknown> {
     if (!this.options.regionArenas) return Promise.resolve();
     const compiles: Promise<void>[] = [];
     for (const bucket of this.batchedArenaBuckets()) {
@@ -1673,7 +1680,7 @@ export class World<T = any> extends Scene implements NetIntercept {
         compiles.push(arenas.bucket.compileCulls(renderer));
       }
     }
-    compiles.push(...this.prepareGpuTerrainStates(renderer));
+    compiles.push(...this.prepareGpuTerrainStates(renderer, blocks));
     // Every bucket made from here on (a block's own, at its first section)
     // compiles its kernels before it draws.
     this.gpuTerrainRenderer = renderer;
@@ -1686,14 +1693,18 @@ export class World<T = any> extends Scene implements NetIntercept {
    * bucket draws a fork of its material, and the first bucket of a state
    * (its program and render state) built that state's pipelines in the
    * frame it first drew: a first stained glass or a first glowing plant
-   * met in play. Later buckets of the state reuse them. There are a few
+   * met in play. Later buckets of the state can still need their own
+   * node graph to address their section records. There are a few
    * such states among a world's hundreds of blocks; each stand-in is the
    * real bucket of its block, made small, laid out as its sections will
    * be: quantized like the shared opaque bucket's, or with the float
    * positions of the blocks the sorter rewrites (fluids, glass that writes
    * no depth), as the material says (`userData.isQuantized`).
    */
-  private prepareGpuTerrainStates(renderer: Renderer): Promise<void>[] {
+  private prepareGpuTerrainStates(
+    renderer: Renderer,
+    blocks: readonly string[],
+  ): Promise<void>[] {
     // Quantized: the shared opaque bucket's own layout once its land has
     // meshed, else the chunk stand-in's (with the climate tint), which a
     // load that reaches here before any land meshed still has. Float: the
@@ -1729,15 +1740,15 @@ export class World<T = any> extends Scene implements NetIntercept {
           compiles.push(arenas.bucket.compileCulls(renderer));
       }
     }
-    for (const [bucket, material] of this.chunkRenderer.materials) {
-      if (this.arenaSets.has(bucket)) continue;
+    const prepare = (bucket: string, material: ChunkMaterial, named: boolean) => {
+      if (this.arenaSets.has(bucket)) return;
       const voxel = Number(bucket);
       const block = Number.isInteger(voxel)
         ? this.getBlockByIdSafe(voxel)
         : null;
-      if (!block || !this.isBlockGpuBucket(bucket, voxel)) continue;
+      if (!block || !this.isBlockGpuBucket(bucket, voxel)) return;
       const state = stateOf(material, block);
-      if (drawn.has(state)) continue;
+      if (!named && drawn.has(state)) return;
       drawn.add(state);
       // Small, unless it is a fluid's: water spans oceans.
       const arenas = this.makeGpuTerrain(
@@ -1750,6 +1761,19 @@ export class World<T = any> extends Scene implements NetIntercept {
       );
       this.arenaSets.set(bucket, arenas);
       compiles.push(arenas.bucket.compileCulls(renderer));
+    };
+    // Named draws also serve as the representatives for their state.
+    // Never allocate an extra example just because it registered first.
+    const materials = this.chunkRenderer.materials;
+    for (const name of blocks) {
+      const id = this.registry.nameMap.get(name.toLowerCase());
+      if (id === undefined) continue;
+      const bucket = String(id);
+      const material = materials.get(bucket);
+      if (material) prepare(bucket, material, true);
+    }
+    for (const [bucket, material] of materials) {
+      prepare(bucket, material, false);
     }
     if (!isSharedLaidOut) quantized.dispose();
     float.dispose();
