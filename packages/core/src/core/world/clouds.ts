@@ -845,10 +845,21 @@ function createCloudMaterial(
     // low optical weight even when it faces the camera squarely.
     const height = Math.max(1, options.dimensions[1] * options.height);
     const rise = positionWorld.y.sub(options.cloudHeight).div(height);
-    const high = smoothstep(0.2, 0.8, rise);
-    const shadow = mix(shared.atmosphere.skyFogTopColor, u.cloudColor, 0.44);
+    const cumulus = options.billowProfile === "cumulus";
+    const high = cumulus
+      ? smoothstep(0.3, 0.86, rise)
+      : smoothstep(0.2, 0.8, rise);
+    const shadow = mix(
+      shared.atmosphere.skyFogTopColor,
+      u.cloudColor,
+      cumulus ? 0.32 : 0.44,
+    );
     lit = mix(shadow, u.cloudColor, high).mul(shade);
-    const mass = varying(attribute("cloudMass", "float"));
+    // A single exposed corner (0.25) stays translucent. Two dense cells
+    // along a step (0.5) should look almost as full as the flat above it,
+    // or every stair on a tall bank admits a bright stripe of sky.
+    const weight = attribute("cloudMass", "float");
+    const mass = varying(cumulus ? smoothstep(0.12, 0.52, weight) : weight);
     const [start, end] = options.billowFadeIn ?? defaultBillowFadeIn;
     const near = smoothstep(start, end, length(positionWorld.sub(cameraPosition)));
     alpha = u.cloudAlpha.mul(mass).mul(near);

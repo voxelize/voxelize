@@ -78,6 +78,19 @@ export type VolumetricCloudLayer = {
 
 export type VolumetricCloudsOptions = {
   style: VolumetricCloudStyle;
+  /**
+   * Opacity at a thin voxel edge before the near fade. Defaults to 0.8.
+   * Lower it for more translucent wisps. A thick bank still absorbs
+   * light along the ray. Ignored in the soft style. Range 0..1.
+   */
+  edgeOpacity?: number;
+  /**
+   * Tint shaded cloud with the overhead sky, from neutral white (0)
+   * to the sky's hue (1). Defaults to 0.12. Applies to both styles.
+   * @example
+   * world.setVolumetricClouds({ shadowSkyMix: 0.6, edgeOpacity: 0.5 });
+   */
+  shadowSkyMix?: number;
   /** At most two slabs. */
   layers: VolumetricCloudLayer[];
   /** Texels of the tileable noise volume. */
@@ -109,6 +122,8 @@ const defaultLayer: VolumetricCloudLayer = {
 
 export const defaultVolumetricCloudsOptions: VolumetricCloudsOptions = {
   style: "voxel",
+  edgeOpacity: 0.8,
+  shadowSkyMix: 0.12,
   layers: [defaultLayer],
   noiseSize: [128, 16, 128],
   speed: 8,
@@ -406,6 +421,13 @@ export class VolumetricClouds extends Mesh<BufferGeometry, NodeMaterial> {
     const u = this.uniforms;
 
     u.style.value = style === "soft" ? 1 : 0;
+    for (const key of ["edgeOpacity", "shadowSkyMix"] as const) {
+      const value = this.options[key];
+      u[key].value =
+        value !== undefined && Number.isFinite(value)
+          ? Math.max(0, Math.min(1, value))
+          : defaultVolumetricCloudsOptions[key]!;
+    }
     u.maxDistance.value = maxDistance;
     u.fadeStart.value = maxDistance * fadeStartRatio;
 

@@ -15,8 +15,12 @@ import { Clouds } from "./clouds";
 import { CSMRenderer } from "./csm-renderer";
 import { isMarkedNeverCaster, markNeverCaster } from "./shadow-casters";
 import { Sky } from "./sky";
+import { VolumetricClouds } from "./volumetric-clouds";
 
 vi.mock("./workers/clouds-worker.ts?worker&inline", () => ({
+  default: class {},
+}));
+vi.mock("./workers/volumetric-clouds-worker.ts?worker&inline", () => ({
   default: class {},
 }));
 vi.mock("../../libs/worker-pool", () => ({
@@ -86,6 +90,27 @@ function visibleDuringDepthPasses(
 }
 
 describe("the cloud deck in the main view", () => {
+  it("retunes voxel edges and skylight without replacing the noise field", () => {
+    const mesh = new Clouds();
+    const deck = new VolumetricClouds({}, mesh.shared);
+    const { edgeOpacity, shadowSkyMix } = deck["uniforms"];
+    const generation = deck["generation"];
+    expect(edgeOpacity.value).toBe(0.8);
+    expect(shadowSkyMix.value).toBe(0.12);
+    deck.configure({ edgeOpacity: 0.4, shadowSkyMix: 0.7 });
+    expect(edgeOpacity.value).toBe(0.4);
+    expect(shadowSkyMix.value).toBe(0.7);
+    deck.configure({ edgeOpacity: -1, shadowSkyMix: 2 });
+    expect(edgeOpacity.value).toBe(0);
+    expect(shadowSkyMix.value).toBe(1);
+    deck.configure({ edgeOpacity: NaN, shadowSkyMix: Infinity });
+    expect(edgeOpacity.value).toBe(0.8);
+    expect(shadowSkyMix.value).toBe(0.12);
+    expect(deck["generation"]).toBe(generation);
+    deck.dispose();
+    mesh.dispose();
+  });
+
   it("lets a flier widen the near fade without changing the default bank", () => {
     // Read the actual shader edges so this also catches an option that
     // gets stored on the deck but never reaches the material.
@@ -103,9 +128,15 @@ describe("the cloud deck in the main view", () => {
       });
       return edges;
     }
-    const wide = new Clouds({ billows: true, billowFadeIn: [6, 42] });
+    const wide = new Clouds({
+      billows: true,
+      billowProfile: "cumulus",
+      billowFadeIn: [6, 42],
+    });
     const standard = new Clouds({ billows: true });
     expect(fades(wide)).toContainEqual([6, 42]);
+    expect(fades(wide)).toContainEqual([0.12, 0.52]);
+    expect(fades(standard)).not.toContainEqual([0.12, 0.52]);
     expect(fades(standard)).toContainEqual([0, 8]);
     expect(wide.material.depthWrite).toBe(false);
     expect(wide.options.alpha).toBe(standard.options.alpha);

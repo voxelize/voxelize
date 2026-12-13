@@ -81,6 +81,8 @@ Set `flyThroughClouds` to true in `examples/client/src/main.ts` to try `cloudsOp
 
 Compare the overlapping crowns with the default `billowProfile: "layered"`. Cumulus uses the cull worker’s `includeValues: "corners"` to thin exposed tips. Check a cell boundary at grazing incidence. A one-cell margin lets neighbouring workers agree on the surface weights. Leave `billows` off for the original noise deck.
 
+For the volume, try `world.setVolumetricClouds({ edgeOpacity: 0.5, shadowSkyMix: 0.6 })` with classic clouds disabled. Look past a thin voxel edge at a distant object, then fly under a bank. Use the default 0.8 and 0.12 for comparison. Profile the grazing view since the ray can travel further through thinner edges. Soft uses only the shadow control.
+
 ## Glass (experimental)
 
 Glass panes are in no preset: opt in with `renderEffects: { glass: true }`. They are experimental, compiled and tested, and off unless a host asks for them; nothing below happens without the flag.

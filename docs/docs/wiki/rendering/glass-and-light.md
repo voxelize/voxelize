@@ -94,6 +94,22 @@ The default `billowProfile` is `"layered"`. Choose `"cumulus"` to grow a second 
 
 For cumulus the worker calls `cull` with `includeValues: "corners"`. Each vertex draws its opacity from the eight cells around it. A single full cell contributes a quarter, a flat surface contributes one. Keep a one-cell margin in `realMin` and `realMax` when splitting a field across meshes so both sides see the same neighbours. The mesh carries one float per vertex in either profile.
 
+## Lighting a volumetric deck
+
+Set the opacity of the thinnest voxel face and the sky colour in shadow without regenerating the noise field.
+
+```ts title="Let distant peaks show through the edges"
+import * as VOXELIZE from "@voxelize/core";
+
+const world = new VOXELIZE.World();
+world.setClassicCloudsEnabled(false);
+world.setVolumetricClouds({ edgeOpacity: 0.5, shadowSkyMix: 0.6 });
+```
+
+`edgeOpacity` defaults to 0.8. Lower values let more light through before extinction fills a voxel face. More of the ray can stay visible through thin layers, so measure at grazing angles. Soft cloud ignores this option.
+
+`shadowSkyMix` defaults to 0.12. Both styles use it to mix white (0) with the overhead sky hue (1) where direct sunlight falls away. Both controls clamp to 0–1. Pass `null` to `setVolumetricClouds` and enable classic clouds to return to the mesh.
+
 ## Glass Panes (experimental)
 
 Glass panes are in no preset: a host opts in with `renderEffects: { glass: true }` (or `world.setRenderEffects({ glass: true })`). They are experimental work, compiled and tested but off unless asked for.

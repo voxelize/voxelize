@@ -132,6 +132,8 @@ export function createVolumetricCloudUniforms() {
     frameSize: ownUniform(new Vector2(1, 1)),
     /** 0: voxel (each texel of the volume is a cloud cube), 1: soft. */
     style: ownUniform(0),
+    edgeOpacity: ownUniform(0.8),
+    shadowSkyMix: ownUniform(0.12),
     maxDistance: ownUniform(2400),
     fadeStart: ownUniform(1200),
     layerCount: ownUniform(0),
@@ -240,7 +242,7 @@ function createCloudMaterial(
   const toSun = normalize(shared.sunDirection);
   const topTint = shared.atmosphere.skyFogTopColor;
   const skyTint = topTint.div(max(max(topTint.r, max(topTint.g, topTint.b)), 1e-3));
-  const shadowColor = mix(vec3(1), skyTint, 0.12).mul(0.9);
+  const shadowColor = mix(vec3(1), skyTint, u.shadowSkyMix).mul(0.9);
 
   /**
    * How much sun reaches p through the cloud toward it, through the smooth
@@ -426,11 +428,11 @@ function createCloudMaterial(
           .mul(probe)
           .mul(1.7)
           .toVar();
-        // The outline stays a crisp cube: even a thin edge is mostly
-        // opaque, and only a little of what is behind it shows through. A
+        // The outline stays a crisp cube. Extinction fills in the
+        // bank from its thin edge to the dense cloud behind it. A
         // face right at the eye (walking into a bank) fades in, so the
         // cloud closes around you as mist instead of a wall.
-        const alpha = mix(0.8, 1, exp(thickness.negate()).oneMinus())
+        const alpha = mix(u.edgeOpacity, 1, exp(thickness.negate()).oneMinus())
           .mul(smoothstep(1, 28, t))
           .toVar();
         const absorbed = s.transmittance.mul(alpha);
