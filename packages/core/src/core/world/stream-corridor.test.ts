@@ -4,6 +4,48 @@ import { StreamCorridor } from "./stream-corridor";
 const corridor = () => new StreamCorridor({ minSpeed: 20, halfWidth: 2.5 });
 
 describe("stream corridor", () => {
+  it("paces only distant rows, without banking them, and resets on stops and jumps", () => {
+    const options = {
+      minSpeed: 18,
+      halfWidth: 2.5,
+      frontierIntervalMs: 80,
+      maxContinuousSpeed: 48,
+    };
+    for (const frontierIntervalMs of [-1, NaN, Infinity]) {
+      expect(
+        () => new StreamCorridor({ ...options, frontierIntervalMs }),
+      ).toThrow(/frontierIntervalMs/);
+    }
+    for (const interval of [undefined, 0, 80, 1000]) {
+      const c = new StreamCorridor({
+        ...options,
+        frontierIntervalMs: interval,
+      });
+      c.sample(0, 0, 0, 16);
+      expect(c.immediateRadiusSquared).toBe(Infinity);
+      c.sample(6, 0, 160, 16);
+      expect(c.immediateRadiusSquared).toBe(interval ? 16 : Infinity);
+      const row = (now: number) =>
+        Array.from({ length: 20 }, () => c.takeFrontierSlot(now)).filter(
+          Boolean,
+        ).length;
+      expect(row(160)).toBe(interval ? 5 : 20);
+      expect(row(239)).toBe(interval ? 0 : 20);
+      expect(row(240)).toBe(!interval ? 20 : interval === 80 ? 5 : 0);
+      expect(row(480)).toBe(interval ? 5 : 20);
+      c.sample(6, 0, 480, 16);
+      expect(c.immediateRadiusSquared).toBe(Infinity);
+      c.sample(6, -6, 640, 16);
+      expect(row(640)).toBe(interval ? 5 : 20);
+      c.sample(6, -26, 1140, 16);
+      expect(c.immediateRadiusSquared).toBe(Infinity);
+      c.sample(6, -32, 1300, 16);
+      expect(row(1300)).toBe(interval ? 5 : 20);
+      c.sample(199, 199, 1360, 16);
+      expect(c.immediateRadiusSquared).toBe(Infinity);
+    }
+  });
+
   it("bounds full-height work to the seams under the camera", () => {
     const options = { minSpeed: 18, halfWidth: 2, fullHeightRadius: 2 };
     const c = new StreamCorridor(options);

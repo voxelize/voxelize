@@ -297,6 +297,51 @@ describe("World requests during fast travel", () => {
     }
   });
 
+  it("paces only new outer columns already drawn across a turn", () => {
+    const world = new World({
+      streamCorridor: { minSpeed: 18, halfWidth: 2.5, frontierIntervalMs: 80 },
+      maxChunkRequestsPerUpdate: 300,
+      minChunk: [-20, -20],
+      maxChunk: [20, 20],
+    });
+    world.isInitialized = true;
+    world.renderRadius = 9;
+    now = 0;
+    world.chunkPipeline.markRequested([0, 9]);
+    const c = world["streamCorridor"]!;
+    c.sample(0, 0, (now += 6000), 16);
+    c.sample(6, 0, (now += 160), 16);
+    c.sample(6, 6, (now += 160), 16);
+    const stage = (x: number, z: number) =>
+      world.chunkPipeline.getStage(ChunkUtils.getChunkName([x, z]));
+    vi.spyOn(world["farTerrain"], "drawsColumn").mockImplementation(
+      (x, z) => x !== 1 || z !== 8,
+    );
+    const request = () => world["requestChunks"]([0, 0], new Vector3(0, 0, 1));
+    const outer = () => {
+      let n = 0;
+      for (let x = -2; x <= 2; x++)
+        for (let z = 1; z <= 9; z++)
+          if (x * x + z * z > 16 && stage(x, z) === "requested") n++;
+      return n;
+    };
+    request();
+    expect(world.chunkPipeline.getTiming("0|9")?.requestedAt).toBe(now);
+    expect(stage(0, 4)).toBe("requested");
+    expect(stage(1, 8)).toBe("requested");
+    expect(stage(0, 8)).toBeNull();
+    expect(outer()).toBe(7);
+    now += 79;
+    request();
+    expect(outer()).toBe(7);
+    now++;
+    request();
+    expect(outer()).toBe(12);
+    c.sample(6, 6, (now += 80), 16);
+    request();
+    expect(stage(0, 8)).toBe("requested");
+  });
+
   it("defers new side columns, retries lost ones and fills the disc on stop", () => {
     const world = new World({
       streamCorridor: { minSpeed: 20, halfWidth: 2 },

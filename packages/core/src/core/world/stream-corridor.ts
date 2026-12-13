@@ -60,6 +60,15 @@ export type StreamCorridorOptions = {
    * neighbour timeout (1 s). Zero (default) disables it.
    */
   edgeWaitMs?: number;
+  /**
+   * While moving, space out requests for columns already drawn by far
+   * terrain beyond four chunks and the inner disc. Each interval admits
+   * one row (ceil of twice halfWidth) in the usual request order. Nearby
+   * ground, uncovered columns, retries, stops and long strides bypass the
+   * limit. Use less than a chunk's travel time at top speed. Capped at
+   * 200 ms. Zero (default) disables pacing.
+   */
+  frontierIntervalMs?: number;
 };
 
 /**
@@ -73,6 +82,8 @@ export class StreamCorridor {
   private lastAt = -Infinity;
   private lastInterval = 0;
   private longStride = false;
+  private rowStarted = -Infinity;
+  private rowRemaining = 0;
   private readonly heading = { x: 0, z: 0 };
   private readonly edge = { x: 0, z: 0 };
   private moving = false;
@@ -95,6 +106,12 @@ export class StreamCorridor {
     ) {
       throw new RangeError(
         "streamCorridor.maxContinuousSpeed must be finite and at least minSpeed.",
+      );
+    }
+    const interval = options.frontierIntervalMs ?? 0;
+    if (!Number.isFinite(interval) || interval < 0) {
+      throw new RangeError(
+        "streamCorridor.frontierIntervalMs must be nonnegative and finite.",
       );
     }
     const wait = options.edgeWaitMs ?? 0;
@@ -158,6 +175,7 @@ export class StreamCorridor {
       this.moving &&
       ceiling !== undefined &&
       distanceSq >= chunkSize * chunkSize;
+    if (!this.moving || this.longStride) this.rowStarted = -Infinity;
     this.lastInterval = elapsed > 0 && elapsed <= 2000 ? elapsed : 0;
     this.lastAt = nowMs;
     this.lastX = x;
@@ -167,6 +185,28 @@ export class StreamCorridor {
   /** Unit displacement on the ground plane. Stops and jumps clear it. */
   get direction() {
     return this.moving ? this.heading : undefined;
+  }
+
+  /** Unrestricted radius squared. A change of direction can otherwise
+   * request the entire new frontier before the first replies arrive. */
+  get immediateRadiusSquared() {
+    if (!this.moving || this.longStride || !this.options.frontierIntervalMs)
+      return Infinity;
+    return Math.max(4, this.options.halfWidth) ** 2;
+  }
+
+  /** Spend only on an actual request, after sorting. Unspent rows never
+   * accumulate during a quiet straight run before a bend. */
+  takeFrontierSlot(nowMs: number) {
+    const interval = this.options.frontierIntervalMs;
+    if (!interval || !this.moving || this.longStride) return true;
+    if (nowMs - this.rowStarted >= Math.min(interval, 200)) {
+      this.rowStarted = nowMs;
+      this.rowRemaining = Math.ceil(this.options.halfWidth * 2);
+    }
+    if (!this.rowRemaining) return false;
+    this.rowRemaining--;
+    return true;
   }
 
   get needsThirdColumn() {

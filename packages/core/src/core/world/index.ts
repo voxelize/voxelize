@@ -8285,7 +8285,7 @@ export class World<T = any> extends Scene implements NetIntercept {
         : Math.max(ratio ** chunkLoadExponent, 0.1);
 
     const [centerX, centerZ] = center;
-    const candidates: ChunkRequestCandidate[] = [];
+    const candidates: (ChunkRequestCandidate & { fresh: boolean })[] = [];
     // A slow jump can otherwise enqueue the entire disc in one packet,
     // ahead of the very next destination. Keep the ordinary join intact.
     const aim =
@@ -8345,7 +8345,13 @@ export class World<T = any> extends Scene implements NetIntercept {
           !hasDirection ||
           this.isChunkInView(center, [cx, cz], direction, angleThreshold);
 
-        candidates.push({ cx, cz, distanceSquared, isInView });
+        candidates.push({
+          cx,
+          cz,
+          distanceSquared,
+          isInView,
+          fresh: stage === null,
+        });
       }
     }
 
@@ -8356,9 +8362,25 @@ export class World<T = any> extends Scene implements NetIntercept {
     const requestLimit = this.streamPacer.requestLimit(
       maxChunkRequestsPerUpdate,
     );
-    const toRequest = candidates
-      .slice(0, requestLimit)
-      .map(({ cx, cz }) => [cx, cz]);
+    const toRequest: number[][] = [];
+    const corridor = this.streamCorridor;
+    const immediate = corridor?.immediateRadiusSquared ?? Infinity;
+    let rowTime: number | undefined;
+    for (const { cx, cz, distanceSquared, fresh } of candidates) {
+      if (toRequest.length >= requestLimit) break;
+      // Never mark a deferred column as requested. The next frame
+      // reconsiders it in the new view and travel direction.
+      if (
+        fresh &&
+        distanceSquared > immediate &&
+        corridor &&
+        this.farTerrain.drawsColumn(cx, cz, center) &&
+        !corridor.takeFrontierSlot((rowTime ??= performance.now()))
+      ) {
+        continue;
+      }
+      toRequest.push([cx, cz]);
+    }
 
     // Drain rejoin refreshes with the same per-update budget. These chunks
     // keep their local data; the request only re-registers server-side
