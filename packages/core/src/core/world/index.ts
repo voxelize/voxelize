@@ -8387,6 +8387,16 @@ export class World<T = any> extends Scene implements NetIntercept {
   }
 
   /**
+   * Whether the last update measured fast travel in a configured
+   * streamCorridor. Applications can pause speculative work until
+   * this clears. Uses the same speed hysteresis as chunk requests.
+   * Clears after a stop or jump. Always false without a corridor.
+   */
+  get isStreamingAhead(): boolean {
+    return this.streamCorridor?.direction !== undefined;
+  }
+
+  /**
    * Hint the next camera position between draws. Only active after a
    * long frame in a client-meshed world with streamCorridor.betweenFrames.
    * An active fullHeightRadius can retarget workers inside the same column.

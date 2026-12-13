@@ -214,6 +214,25 @@ describe("travel work charged between frames", () => {
       });
   }
 
+  it("signals sustained travel to background work until a stop or jump", () => {
+    expect(joiningWorld().isStreamingAhead).toBe(false);
+    const world = joiningWorld(false);
+    const travel = world["streamCorridor"]!;
+    travel.sample(0, 0, 0, 2);
+    expect(world.isStreamingAhead).toBe(false);
+    travel.sample(4, 0, 200, 2);
+    expect(world.isStreamingAhead).toBe(true);
+    // 15 blocks/s falls inside the hysteresis band below the 18 cutoff.
+    travel.sample(7, 0, 400, 2);
+    expect(world.isStreamingAhead).toBe(true);
+    travel.sample(7, 0, 600, 2);
+    expect(world.isStreamingAhead).toBe(false);
+    travel.sample(7, 4, 800, 2);
+    expect(world.isStreamingAhead).toBe(true);
+    travel.sample(7, 60, 1000, 2);
+    expect(world.isStreamingAhead).toBe(false);
+  });
+
   it("hands only new arrivals to workers while charged time remains", () => {
     const world = flight();
     world.onMessage(load([1, 0], [2, 1]));

@@ -344,6 +344,12 @@ layer in the distance until the next columns arrive. Keep the default
 there is no far terrain available. Compare pending columns and terrain
 under the camera both on a straight path and after turning across it.
 
+Use `world.isStreamingAhead` after the update to let background work
+yield during fast travel. This flag follows the corridor's measured
+speed, including its hysteresis. It clears on stops and jumps and stays
+false without `streamCorridor`. Check the mesh queue separately if you
+need to know whether terrain is ready.
+
 With a streaming corridor the engine defers the section frustum test until
 a column needs the result. A small resident disc inside the directional
 shadow range often asks only which sections are reachable. Reading the
