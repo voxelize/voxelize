@@ -348,6 +348,75 @@ describe("reuseSectionVisibility", () => {
   });
 });
 
+describe("compactGpuTerrain", () => {
+  it("touches only the section's own draws through edits, fading and eviction", async () => {
+    const world = new World({
+      compactGpuTerrain: true,
+      gpuOpaqueBlocks: ["Stone", "Ice"],
+      reuseSectionVisibility: true,
+    });
+    world.onMessage(init(registry(), SHORT) as never);
+    await world.initialize();
+    for (const name of ["Stone", "Ice"]) {
+      world.customizeMaterial(name, null, { hooks: { key: "test" } });
+    }
+    const { chunk, quad } = stoneSection(world);
+    const replace = (level: number, ...ids: number[]) =>
+      world["buildChunkMesh"](0, 0, {
+        level,
+        geometries: ids.map((voxel) => ({ ...quad, voxel })),
+      });
+    replace(0, 1);
+    world["applySectionVisibility"](chunk, 1);
+    const stone = world["arenaSets"].get("1");
+    if (!(stone instanceof GpuTerrainArenas)) throw new Error("no stone draw");
+    const clear = vi.spyOn(stone, "clearSection");
+    const shown = vi.spyOn(stone, "setSectionVisible");
+    const fade = vi.spyOn(stone, "setSectionReveal");
+
+    replace(1, 4);
+    const ice = world["arenaSets"].get("4");
+    if (!(ice instanceof GpuTerrainArenas)) throw new Error("no ice draw");
+    const iceShown = vi.spyOn(ice, "setSectionVisible");
+    world["applySectionVisibility"](chunk, 3);
+    world["applySectionVisibility"](chunk, 1);
+    expect(iceShown.mock.calls).toEqual([
+      [0, 0, 1, true],
+      [0, 0, 1, false],
+    ]);
+    expect(world.setSectionReveal(0, 0, 1, 0.5)).toBe(true);
+    expect(clear).not.toHaveBeenCalled();
+    expect(shown).not.toHaveBeenCalled();
+    expect(fade).not.toHaveBeenCalled();
+
+    // The new slot inherits the last mask and pending reveal. The old
+    // slot survives until the remesh that actually removes its faces.
+    replace(1, 4, 1);
+    expect(shown.mock.calls).toEqual([[0, 0, 1, false]]);
+    expect(fade.mock.calls).toEqual([[0, 0, 1, 0.5, "0,0,1"]]);
+    expect(ice.stats.sections).toBe(1);
+    replace(1, 1);
+    expect(ice.stats.sections).toBe(0);
+    expect(stone.stats.sections).toBe(2);
+    expect(clear).not.toHaveBeenCalled();
+    replace(1);
+    expect(clear.mock.calls).toEqual([[0, 0, 1]]);
+    expect(stone.stats.sections).toBe(1);
+    expect(world.setSectionReveal(0, 0, 1, 0.75)).toBe(false);
+    expect(fade.mock.calls).toHaveLength(2);
+
+    world["maintainChunks"]([100, 100]);
+    expect(stone.stats.sections).toBe(0);
+    expect(world["sectionArenas"]?.has(chunk)).toBe(false);
+    fade.mockClear();
+    const fresh = stoneSection(world).chunk;
+    replace(1, 1);
+    expect(fresh.meshes.has(1)).toBe(true);
+    expect(fade).not.toHaveBeenCalled();
+    expect(stone.stats.sections).toBe(1);
+  });
+});
+
 describe("prepareSharedGpuTerrain", () => {
   it("warms exact section bindings without a redundant example of their state", async () => {
     const makeWorld = async () => {

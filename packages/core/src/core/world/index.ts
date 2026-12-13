@@ -475,6 +475,8 @@ const GPU_TERRAIN_BUCKETS: ReadonlySet<string> = new Set([
   SHARED_TUFTS_MATERIAL_KEY,
 ]);
 
+type SectionArenas = Map<string, ChunkRegionArenas | GpuTerrainArenas>;
+
 /**
  * Vertices a GPU terrain bucket starts with: about what a large world holds at a
  * render radius of 8 chunks, with room for remeshes (a bucket grows past it, at
@@ -868,10 +870,14 @@ export class World<T = any> extends Scene implements NetIntercept {
   /** The last draw owns the compact light textures, with or without GPU terrain. */
   private lightGridRenderer: Renderer | null = null;
 
-  private readonly arenaSets = new Map<
-    string,
-    ChunkRegionArenas | GpuTerrainArenas
-  >();
+  private readonly arenaSets: SectionArenas = new Map();
+  /**
+   * Compact terrain tracks the few buckets a section actually uses. A
+   * material stays in arenaSets after leaving the view, so probing every
+   * bucket on each edit, reveal and visibility change grows with travel.
+   * A reload keeps its Chunk and its slots. Eviction clears both.
+   */
+  private readonly sectionArenas?: WeakMap<Chunk, SectionArenas[]>;
 
   /** Whether tufts draw at all ({@link setTuftsShown}). */
   private tuftsShown = true;
@@ -2964,6 +2970,9 @@ export class World<T = any> extends Scene implements NetIntercept {
     this.gpuTerrainCulls = new GpuTerrainCulls({
       reuseSweep: options.reuseGpuTerrainSweep,
     });
+    if (options.compactGpuTerrain && options.regionArenas !== null) {
+      this.sectionArenas = new WeakMap();
+    }
     if (options.streamCorridor) {
       this.streamCorridor = new StreamCorridor(options.streamCorridor);
     }
@@ -3159,7 +3168,10 @@ export class World<T = any> extends Scene implements NetIntercept {
     this.oldBlocks.clear();
     this.lightJobsCompleteResolvers.splice(0).forEach((resolve) => resolve());
 
-    this.chunkPipeline.forEachLoaded((chunk) => chunk.dispose());
+    this.chunkPipeline.forEachLoaded((chunk) => {
+      this.sectionArenas?.delete(chunk);
+      chunk.dispose();
+    });
     for (const arenas of this.arenaSets.values()) arenas.dispose();
     this.arenaSets.clear();
     this.sectionReveals.clear();
@@ -9035,9 +9047,13 @@ export class World<T = any> extends Scene implements NetIntercept {
         this.sectionVisibility?.removeChunk(x, z);
         this.localLights.handleChunkUnloaded(x, z);
         this.wideBlocks.handleChunkUnloaded(x, z);
-        for (const level of chunk.meshes.keys()) {
+        // A compact level can still be fading after an edit has removed
+        // its last face and hence its entry in chunk.meshes.
+        const levels = this.sectionArenas?.get(chunk) ?? chunk.meshes;
+        for (const level of levels.keys()) {
           this.sectionReveals.delete(`${x},${z},${level}`);
         }
+        this.sectionArenas?.delete(chunk);
         this.remove(chunk.group);
         chunk.dispose();
         this.meshPipeline.remove(x, z);
@@ -10263,19 +10279,41 @@ export class World<T = any> extends Scene implements NetIntercept {
         if (list) list.push(geo);
         else arenaGeometries.set(bucket, [geo]);
       }
-      // The shared buckets, the blocks' own buckets this section lands in,
-      // and any it held before (cleared when it no longer has their faces).
+      // A compact section owns its list across remeshes. Otherwise the
+      // world checks all arenas for a previously installed slot.
+      let occupied: SectionArenas | undefined;
+      if (this.sectionArenas) {
+        let levels = this.sectionArenas.get(chunk);
+        if (!levels) {
+          levels = [];
+          this.sectionArenas.set(chunk, levels);
+        }
+        levels[level] ??= new Map();
+        occupied = levels[level];
+      }
+      // Shared buckets keep their draw creation order. The others follow
+      // the order of their first face in the section.
+      const previous = occupied ?? this.arenaSets;
       const buckets = new Set<string>(ARENA_BUCKETS);
       for (const bucket of arenaGeometries.keys()) buckets.add(bucket);
-      for (const bucket of this.arenaSets.keys()) buckets.add(bucket);
+      for (const bucket of previous.keys()) buckets.add(bucket);
       for (const bucket of buckets) {
-        this.applyArenaSectionGeometry(
+        const parts = arenaGeometries.get(bucket);
+        if (!parts) {
+          // Retire old slots even on an empty result or a material change.
+          previous.get(bucket)?.clearSection(cx, cz, level);
+          occupied?.delete(bucket);
+          continue;
+        }
+        const arenas = this.applyArenaSectionGeometry(
           bucket,
           chunk,
           level,
-          arenaGeometries.get(bucket) ?? [],
+          parts,
           heightPerSubChunk,
         );
+        if (arenas) occupied?.set(bucket, arenas);
+        else occupied?.delete(bucket);
       }
     }
 
@@ -10676,10 +10714,6 @@ export class World<T = any> extends Scene implements NetIntercept {
     heightPerSubChunk: number,
   ) {
     const [cx, cz] = chunk.coords;
-    if (geometries.length === 0) {
-      this.arenaSets.get(bucket)?.clearSection(cx, cz, level);
-      return;
-    }
     const arenas = this.ensureRegionArenas(bucket);
 
     // The slot copies the merge at once, so it is written into scratch
@@ -10719,6 +10753,7 @@ export class World<T = any> extends Scene implements NetIntercept {
       level,
       this.isArenaSectionShown(bucket, chunk, level, chunk.sectionVisibleMask),
     );
+    return arenas;
   }
 
   /** Scratch arrays the region arena merges write into (see applyArenaSectionGeometry). */
@@ -10780,14 +10815,16 @@ export class World<T = any> extends Scene implements NetIntercept {
     }
 
     let isApplied = false;
-    for (const arenas of this.arenaSets.values()) {
+    const chunk = this.getChunkByCoords(cx, cz);
+    const occupied = chunk && this.sectionArenas?.get(chunk)?.[level];
+    for (const arenas of (occupied ?? this.arenaSets).values()) {
       // One key for the lot: a fading section is set every frame, in
       // every bucket.
       if (arenas.setSectionReveal(cx, cz, level, clamped, key)) {
         isApplied = true;
       }
     }
-    const meshes = this.getChunkByCoords(cx, cz)?.meshes.get(level);
+    const meshes = chunk?.meshes.get(level);
     if (meshes) {
       for (const mesh of meshes) {
         if (!mesh) continue;
@@ -13051,12 +13088,13 @@ export class World<T = any> extends Scene implements NetIntercept {
         ? previous ^ sectionMask
         : -1;
     const [cx, cz] = chunk.coords;
+    const levels = this.sectionArenas?.get(chunk);
 
     for (const [level, meshes] of chunk.meshes) {
       if (((changed >> level) & 1) === 0) continue;
       const isLevelVisible = ((sectionMask >> level) & 1) === 1;
       this.applyMeshVisibility(chunk, meshes, isLevelVisible);
-      for (const [bucket, arenas] of this.arenaSets) {
+      for (const [bucket, arenas] of levels?.[level] ?? this.arenaSets) {
         arenas.setSectionVisible(
           cx,
           cz,

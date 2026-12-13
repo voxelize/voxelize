@@ -626,7 +626,9 @@ export type WorldClientOptions = {
    * Pack new GPU sections side by side so adjacent writes can be sent
    * together. Saves upload calls during streaming. A section that grows
    * on its first edit may have to move, then retains normal headroom.
-   * Default false. Has no effect on individual meshes or CPU arenas.
+   * Tracks the material buckets used by each section so an edit, visibility
+   * change or fade skips unrelated draws. The index lasts until eviction.
+   * Default false. Does not change how individual meshes are drawn.
    *
    * @example
    * const world = new World({ compactGpuTerrain: true });
