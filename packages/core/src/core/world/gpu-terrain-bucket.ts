@@ -323,9 +323,32 @@ type Slot = {
   capacity: number;
   indexStart: number;
   indexCount: number;
+  /** Layout in which the section last wrote every index into the CPU array. */
+  indexLayout: number;
   /** Leading vertices already marked with this id, even after a shrink. */
   tagged: number;
 };
+
+// An in-place remesh can change every light without changing the list
+// the GPU packed. Compare the rebased indices exactly up to the first
+// mismatch, then copy the remaining suffix once. Fresh sections take
+// only the copy loop.
+function writeIndices(
+  source: ArrayLike<number>,
+  count: number,
+  indices: Uint32Array,
+  start: number,
+  base: number,
+  changed: boolean,
+) {
+  let i = 0;
+  if (!changed) {
+    while (i < count && indices[start + i] === source[i] + base) i++;
+    if (i === count) return false;
+  }
+  for (; i < count; i++) indices[start + i] = source[i] + base;
+  return true;
+}
 
 /** What the chunk material reads a GPU-drawn section by. */
 export type GpuTerrainSections = {
@@ -631,7 +654,7 @@ export type GpuTerrainBucketOptions = {
    * new World({ streamCorridor: { minSpeed: 18, halfWidth: 3 } });
    */
   mergeUploadRanges?: boolean;
-  /** Pack fresh sections together and coalesce adjacent writes. */
+  /** Pack fresh sections together, coalesce writes and retain unchanged indices on remesh. */
   compact?: boolean;
 };
 
@@ -881,26 +904,44 @@ export class GpuTerrainBucket {
       slot.tagged = vertexCount;
     }
 
-    // Indices into the bucket's vertices.
+    // A grow may carry the old indices on the GPU alone. Only compare
+    // against a CPU range written in full since the most recent grow.
     const indices = this.sourceIndex.array as Uint32Array;
+    let indicesChanged =
+      !this.options.compact ||
+      slot.indexCount !== index.count ||
+      slot.indexLayout !== this.layout;
     if ("parts" in index) {
       let base = slot.vertexStart;
       let out = slot.indexStart;
       for (const part of index.parts) {
         const source = part.indices;
-        for (let i = 0; i < source.length; i++) {
-          indices[out++] = source[i] + base;
-        }
+        indicesChanged = writeIndices(
+          source,
+          source.length,
+          indices,
+          out,
+          base,
+          indicesChanged,
+        );
+        out += source.length;
         base += part.positions.length / 3;
       }
     } else {
-      const source = index.array;
-      for (let i = 0; i < index.count; i++) {
-        indices[slot.indexStart + i] = source[i] + slot.vertexStart;
-      }
+      indicesChanged = writeIndices(
+        index.array,
+        index.count,
+        indices,
+        slot.indexStart,
+        slot.vertexStart,
+        indicesChanged,
+      );
     }
-    this.queueUpload(this.sourceIndex, slot.indexStart, index.count);
-    slot.indexCount = index.count;
+    if (indicesChanged) {
+      this.queueUpload(this.sourceIndex, slot.indexStart, index.count);
+      slot.indexCount = index.count;
+      slot.indexLayout = this.layout;
+    }
 
     // The record: origin (as the arenas' section transform), reveal kept,
     // and bounds around the section's vertices.
@@ -913,13 +954,6 @@ export class GpuTerrainBucket {
     const bias = isQuantized ? POSITION_BLOCK_BIAS : 0;
     const records = this.records.array as Float32Array;
     const at = slot.id * 8;
-    // A remesh in place keeps the section's reveal; a section new to its
-    // slot starts drawn as itself.
-    const reveal = isFresh ? 1 : records[at + 3];
-    records[at] = x - bias;
-    records[at + 1] = y - bias;
-    records[at + 2] = z - bias;
-    records[at + 3] = reveal;
     // Only the immediate compact merge owns bounds valid for this write.
     // A caller may have edited an ordinary geometry since its last use.
     const compact =
@@ -932,14 +966,45 @@ export class GpuTerrainBucket {
     const half = (compact?.halfSize ?? new Vector3())
       .subVectors(box.max, box.min)
       .multiplyScalar(0.5 / units);
-    records[at + 4] = records[at] + ((box.min.x + box.max.x) * 0.5) / units;
-    records[at + 5] = records[at + 1] + ((box.min.y + box.max.y) * 0.5) / units;
-    records[at + 6] = records[at + 2] + ((box.min.z + box.max.z) * 0.5) / units;
-    records[at + 7] = this.options.tightBounds
-      ? packExtents(half, records[at + 4], records[at + 5], records[at + 6])
-      : half.length();
-    this.queueUpload(this.records, at, 8);
+    // Match the precision of the record read by the shader, including
+    // rounding the origin before adding the centre's local offset.
+    const ox = Math.fround(x - bias);
+    const oy = Math.fround(y - bias);
+    const oz = Math.fround(z - bias);
+    const cx = Math.fround(ox + ((box.min.x + box.max.x) * 0.5) / units);
+    const cy = Math.fround(oy + ((box.min.y + box.max.y) * 0.5) / units);
+    const cz = Math.fround(oz + ((box.min.z + box.max.z) * 0.5) / units);
+    const extent = Math.fround(
+      this.options.tightBounds ? packExtents(half, cx, cy, cz) : half.length(),
+    );
+    const recordChanged =
+      !this.options.compact ||
+      isFresh ||
+      records[at] !== ox ||
+      records[at + 1] !== oy ||
+      records[at + 2] !== oz ||
+      records[at + 4] !== cx ||
+      records[at + 5] !== cy ||
+      records[at + 6] !== cz ||
+      records[at + 7] !== extent;
+    if (recordChanged) {
+      records[at] = ox;
+      records[at + 1] = oy;
+      records[at + 2] = oz;
+      if (isFresh) records[at + 3] = 1;
+      records[at + 4] = cx;
+      records[at + 5] = cy;
+      records[at + 6] = cz;
+      records[at + 7] = extent;
+      this.queueUpload(this.records, at, 8);
+    }
 
+    // A moved bound needs a fresh visibility test. Only a changed index
+    // list needs a new stamp and another copy in the packed buffer.
+    if (!indicesChanged) {
+      if (recordChanged) this.sectionsChanged();
+      return;
+    }
     const flags = this.flags.array as Uint32Array;
     const flagAt = slot.id * 4;
     flags[flagAt] = slot.indexStart;
@@ -1767,6 +1832,7 @@ export class GpuTerrainBucket {
       capacity,
       indexStart: vertexStart * INDEX_PER_VERTEX,
       indexCount: 0,
+      indexLayout: -1,
       tagged: 0,
     };
   }
