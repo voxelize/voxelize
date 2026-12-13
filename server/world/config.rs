@@ -248,6 +248,16 @@ pub struct WorldConfig {
     /// Whether chunk geometry should only be built by clients. Default is true.
     pub client_only_meshing: bool,
 
+    /// Stream block entities only to clients subscribed to their chunk.
+    /// Off by default, so clients see all block entities from join onwards.
+    /// When enabled, clients get a full CREATE on entering a chunk and a
+    /// local DELETE on leaving it. A DELETE then means "release this view"
+    /// and is not evidence that the server removed the block. A block with
+    /// no voxel address waits until its metadata supplies one. Persistence,
+    /// simulation and full-world transport snapshots are unaffected.
+    #[serde(skip)]
+    pub chunk_scoped_block_entities: bool,
+
     /// Radius in blocks within which an entity enters a client's interest set
     /// and starts streaming to that client. Default is 24 chunks worth of blocks.
     pub entity_visible_radius: f32,
@@ -497,6 +507,7 @@ pub struct WorldConfigBuilder {
     save_entities: bool,
     save_pristine_chunks: bool,
     client_only_meshing: bool,
+    chunk_scoped_block_entities: bool,
     entity_visible_radius: f32,
     entity_release_radius: f32,
     entity_keep_alive_interval: u64,
@@ -566,6 +577,7 @@ impl WorldConfigBuilder {
             save_entities: true,
             save_pristine_chunks: DEFAULT_SAVE_PRISTINE_CHUNKS,
             client_only_meshing: DEFAULT_CLIENT_ONLY_MESHING,
+            chunk_scoped_block_entities: false,
             entity_visible_radius: 0.0,
             entity_release_radius: 0.0,
             entity_keep_alive_interval: DEFAULT_ENTITY_KEEP_ALIVE_INTERVAL,
@@ -898,6 +910,18 @@ impl WorldConfigBuilder {
         self
     }
 
+    /// Follow chunk subscriptions for block entity replication. See
+    /// [`WorldConfig::chunk_scoped_block_entities`] for the client lifecycle.
+    ///
+    /// ```
+    /// let config = voxelize::WorldConfig::new().chunk_scoped_block_entities(true).build();
+    /// assert!(config.chunk_scoped_block_entities);
+    /// ```
+    pub fn chunk_scoped_block_entities(mut self, enabled: bool) -> Self {
+        self.chunk_scoped_block_entities = enabled;
+        self
+    }
+
     pub fn entity_visible_radius(mut self, entity_visible_radius: f32) -> Self {
         self.entity_visible_radius = entity_visible_radius;
         self
@@ -1142,6 +1166,7 @@ impl WorldConfigBuilder {
             save_entities: self.save_entities,
             save_pristine_chunks: self.save_pristine_chunks,
             client_only_meshing: self.client_only_meshing,
+            chunk_scoped_block_entities: self.chunk_scoped_block_entities,
             entity_visible_radius,
             entity_release_radius,
             entity_keep_alive_interval: self.entity_keep_alive_interval,

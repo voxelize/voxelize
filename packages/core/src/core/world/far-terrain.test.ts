@@ -2,7 +2,8 @@ import { DataTexture, Vector3 } from "three/webgpu";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ChunkRenderer } from "./chunk-renderer";
-import type { FarTerrainUniforms } from "./shading/far-terrain";
+import { FAR_NO_SEA, type FarTerrainUniforms } from "./shading/far-terrain";
+import { FAR_SHADOW_NONE } from "./far-terrain-shadow";
 import {
   FAR_TERRAIN_METHOD,
   FarBuiltTile,
@@ -14,6 +15,7 @@ import {
 import {
   buildFarLandMesh,
   buildFarSkyMesh,
+  FAR_QUAD_VERTICES,
   FarMeshInput,
 } from "./far-terrain-mesh";
 import { FarFaceLook, FarTerrainDescriptor } from "./far-terrain-tiles";
@@ -48,18 +50,18 @@ const world = {
   isChunkPending: () => false,
 };
 
-const tileReply = (tx = 0, tz = 0) => {
-  const heights = new Uint8Array(9 * 2);
-  for (let i = 0; i < 9; i++) heights[i * 2] = 100;
+const tileReply = (tx = 0, tz = 0, size = 3) => {
+  const heights = new Uint8Array(size * size * 2);
+  for (let i = 0; i < size * size; i++) heights[i * 2] = 100;
   const b64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes));
   return JSON.stringify({
     level: 0,
     tx,
     tz,
     step: 2,
-    size: 3,
+    size,
     heights: b64(heights),
-    colors: b64(new Uint8Array(9)),
+    colors: b64(new Uint8Array(size * size)),
   });
 };
 
@@ -74,6 +76,9 @@ const landMeshes = (far: FarTerrain) =>
   far.tileSlots().filter((slot) => slot.name.startsWith("far-terrain-0:"));
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+const uniformsOf = (far: FarTerrain) =>
+  (far as unknown as { uniforms: FarTerrainUniforms }).uniforms;
 
 const must = <T>(value: T | null | undefined): T => {
   if (value === null || value === undefined)
@@ -118,6 +123,26 @@ describe("a far face's tint", () => {
 describe("FarTerrain materials", () => {
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it("uploads one mipmapped array for three block faces and two dense panels", async () => {
+    const far = new FarTerrain(shared(), {
+      distance: 256,
+      buildMesh: syncBuild,
+      faceLook: () => grass,
+      wallMaps: {
+        texelsPerSide: 32,
+        panels: 2,
+        maps: { 0: new Uint8Array(8192) },
+      },
+    });
+    far.configure(descriptor);
+    await far.warmLooks();
+    expect(uniformsOf(far).layers.value).toMatchObject({
+      image: { width: 32, height: 32, depth: 5 },
+      generateMipmaps: true,
+    });
+    far.dispose();
   });
 
   it("builds no tile until every face its materials name is readable", async () => {
@@ -194,6 +219,56 @@ describe("FarTerrain materials", () => {
 });
 
 describe("FarTerrain detail", () => {
+  it("opts in to detail-only geometry through the existing floating batch", async () => {
+    const bytes = Uint8Array.from([2, 0, 8, 1, 1, 0, 0, 63]);
+    for (const enabled of [false, true]) {
+      const inputs: FarMeshInput[] = [];
+      const far = new FarTerrain(shared(), {
+        distance: 256,
+        floatingOnly: true,
+        ...(enabled ? { detailVoxels: true } : {}),
+        faceLook: () => grass,
+        buildMesh: (input) => {
+          inputs.push(input);
+          return syncBuild(input);
+        },
+      });
+      far.configure(descriptor);
+      far.onMethodReply(FAR_TERRAIN_METHOD, {
+        ...JSON.parse(tileReply(-1)),
+        detailVoxels: btoa(String.fromCharCode(...bytes)),
+      });
+      await settle(far, () => far.stats.tilesBuilt === 1);
+      expect(inputs).toHaveLength(1);
+      expect(inputs[0].originX).toBe(-4);
+      expect(inputs[0].detailVoxels).toEqual(enabled ? bytes : null);
+      const slots = far.tileSlots();
+      expect(slots).toHaveLength(enabled ? 1 : 0);
+      if (enabled) expect(slots[0].name).toBe("far-terrain-sky-0:-1:0");
+      far.dispose();
+    }
+  });
+
+  it("passes independent canopy and slab material options to the tile builder", async () => {
+    for (const options of [{}, { skyCanopy: true }, { skyClasses: true }]) {
+      const inputs: FarMeshInput[] = [];
+      const far = new FarTerrain(shared(), {
+        distance: 256,
+        faceLook: () => grass,
+        buildMesh: (input) => {
+          inputs.push(input);
+          return syncBuild(input);
+        },
+        ...options,
+      });
+      far.configure(descriptor);
+      far.onMethodReply(FAR_TERRAIN_METHOD, tileReply());
+      await settle(far, () => inputs.length > 0);
+      expect(inputs[0].skyCanopy).toBe(options.skyCanopy ?? false);
+      expect(inputs[0].skyClasses).toBe(options.skyClasses ?? false);
+    }
+  });
+
   it("draws a tile that lands where nothing is shown", async () => {
     const far = new FarTerrain(shared(), {
       distance: 256,
@@ -334,6 +409,228 @@ describe("FarTerrain detail", () => {
   });
 });
 
+describe("FarTerrain with deferred idle work", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const create = (options: Partial<FarTerrainOptions> = {}) =>
+    new FarTerrain(shared(), {
+      deferIdleWork: true,
+      distance: 1,
+      buildMesh: syncBuild,
+      fadeMs: 0,
+      requestIntervalMs: 0,
+      pendingGuardRadius: 0,
+      ...options,
+    });
+
+  it("sleeps only after a full scan and preserves budgets, retry order and replans", () => {
+    let now = 1000;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const far = create({ retryAfterMs: 10, budgetHeadroom: 0 });
+    far.configure({
+      ...descriptor,
+      levels: 2,
+      budget: { tilesPerSecond: 1000, burst: 1, maxTilesPerRequest: 2 },
+    });
+    const ask = (ms: number, x = 2) => {
+      now = 1000 + ms;
+      far.update(new Vector3(x, 120, 2), world);
+      return far
+        .takePackets()
+        .flatMap(
+          (packet) =>
+            JSON.parse(
+              (packet as { method: { payload: string } }).method.payload,
+            ).tiles as number[][],
+        );
+    };
+    expect(ask(0)).toEqual([[1, 0, 0]]);
+    expect(ask(0)).toEqual([]);
+    expect(ask(1)).toEqual([[0, 0, 0]]);
+    expect(ask(2)).toEqual([]);
+    const probes = vi.spyOn(far["resident"], "has");
+    expect(ask(9)).toEqual([]);
+    expect(probes).not.toHaveBeenCalled();
+    expect(ask(10)).toEqual([[1, 0, 0]]);
+    expect(ask(11)).toEqual([[0, 0, 0]]);
+    expect(ask(12)).toEqual([]);
+    expect(ask(13, 10)).toEqual([[1, 1, 0]]);
+    far.clearTiles();
+    expect(ask(14, 10)).toEqual([[1, 1, 0]]);
+  });
+
+  it("wakes the build queue on worker release, failure, class changes and arrivals", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    // The last queued tile fails, so no outstanding work wakes its retry.
+    const build = vi
+      .fn(syncBuild)
+      .mockImplementationOnce(syncBuild)
+      .mockResolvedValueOnce(null);
+    const far = create({ maxBuildsInFlight: 1, buildMesh: build });
+    far.configure({ ...descriptor, materials: undefined });
+    const frame = () => far.update(new Vector3(4, 120, 2), world);
+    far.onMethodReply(FAR_TERRAIN_METHOD, tileReply());
+    far.onMethodReply(FAR_TERRAIN_METHOD, tileReply(1));
+    frame();
+    const scans = vi.spyOn(far["resident"], "values");
+    frame();
+    expect(scans).not.toHaveBeenCalled();
+    await flush();
+    frame();
+    await flush();
+    frame();
+    await flush();
+    expect(build).toHaveBeenCalledTimes(3);
+    expect(far.stats.tilesBuilt).toBe(2);
+    scans.mockClear();
+    frame();
+    expect(scans).not.toHaveBeenCalled();
+    far.setPalette([1, 0, 0, 0, 1, 0]);
+    frame();
+    await flush();
+    frame();
+    await flush();
+    expect(far.stats.tilesBuilt).toBe(4);
+    far.onMethodReply(FAR_TERRAIN_METHOD, tileReply());
+    frame();
+    await flush();
+    expect(far.stats.tilesBuilt).toBe(5);
+  });
+
+  it("probes once on aligned negative tiles and requires both sides of a split column", async () => {
+    const far = create();
+    const land = async (at: Vector3, tx: number, tz: number, size: number) => {
+      far.onMethodReply(FAR_TERRAIN_METHOD, tileReply(tx, tz, size));
+      far.update(at, world);
+      await flush();
+      far.update(at, world);
+    };
+    far.configure({ ...descriptor, tileSamples: 17 });
+    await land(new Vector3(-8, 120, -8), -1, -1, 17);
+    const probes = vi.spyOn(far["standIns"], "has");
+    expect(far.drawsColumn(-2, -1)).toBe(true);
+    expect(probes).toHaveBeenCalledTimes(1);
+    expect(far.drawsColumn(-3, -1)).toBe(false);
+
+    // A tile edge at x = 24 bisects the column from 16 to 32.
+    const at = new Vector3(24, 120, 8);
+    far.configure({ ...descriptor, tileSamples: 13 });
+    await land(at, 0, 0, 13);
+    expect(far.drawsColumn(1, 0)).toBe(false);
+    expect(far.hidesChunk(1, 0, () => true)).toBe(false);
+    await land(at, 1, 0, 13);
+    expect(far.drawsColumn(1, 0)).toBe(true);
+    expect(far.hidesChunk(1, 0, () => true)).toBe(true);
+  });
+
+  it("updates coverage between tile scans and rescans on reach changes and replies", async () => {
+    vi.spyOn(performance, "now").mockReturnValue(1000);
+    const far = create();
+    const home = new Vector3(8, 120, 8);
+    far.configure({ ...descriptor, tileSamples: 9 });
+    const reply = () =>
+      far.onMethodReply(FAR_TERRAIN_METHOD, tileReply(0, 0, 9));
+    reply();
+    far.update(home, world);
+    await flush();
+    far.update(home, world);
+    expect(far.drawsColumn(0, 0)).toBe(true);
+    const scans = vi.spyOn(far["drawnIds"], "has");
+    // Lower sections arrive after the first one. Near terrain takes over
+    // exactly when the last lands, without a change to the far detail plan.
+    let pending = true;
+    const chunks = {
+      ...world,
+      loadedGeneration: 1,
+      forEachMeshedChunk: (add: (x: number, z: number) => void) => add(0, 0),
+      isChunkPending: (x: number, z: number) => pending && x === 0 && z === 0,
+    };
+    expect(far.hidesChunk(0, 0, () => pending)).toBe(true);
+    far.update(home, chunks);
+    expect(far.isHeld(0, 0)).toBe(true);
+    pending = false;
+    chunks.loadedGeneration++;
+    expect(far.hidesChunk(0, 0, () => pending)).toBe(false);
+    far.update(home, chunks);
+    expect(far.isHeld(0, 0)).toBe(false);
+    const masks = far.stats.maskRebuilds;
+    chunks.renderRadius++;
+    far.update(home, chunks);
+    expect(far.stats.maskRebuilds).toBe(masks + 1);
+    expect(scans).not.toHaveBeenCalled();
+
+    far.distance = 2;
+    far.update(home, chunks);
+    expect(scans).toHaveBeenCalledTimes(1);
+    reply();
+    far.update(home, chunks);
+    expect(far.stats.meshes).toBe(0);
+    await flush();
+    far.update(home, chunks);
+    expect(far.stats.meshes).toBe(1);
+    expect(scans).toHaveBeenCalledTimes(3);
+    far.dispose();
+  });
+
+  it("runs a fade from zero elapsed time and observes the live resident cap", async () => {
+    let now = 1000;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const far = create({ fadeMs: 100 });
+    far.configure(descriptor);
+    const home = new Vector3(2, 120, 2);
+    const away = new Vector3(82, 120, 2);
+    far.onMethodReply(FAR_TERRAIN_METHOD, tileReply());
+    far.update(home, world);
+    await flush();
+    far.update(home, world);
+    const slot = must(landMeshes(far)[0]);
+    far.update(away, world);
+    expect(slot.opacity).toBe(1);
+    now += 50;
+    far.update(away, world);
+    expect(slot.opacity).toBe(0.5);
+    now += 50;
+    far.update(away, world);
+    expect(slot.visible).toBe(false);
+    expect(far.stats.tilesResident).toBe(1);
+    far.options.maxResidentTiles = 0;
+    far.update(away, world);
+    expect(far.stats.tilesResident).toBe(0);
+    far.dispose();
+  });
+
+  it("continues idle eviction and requests the lost tile on return", async () => {
+    let now = 1000;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const far = create({ evictAfterMs: 50 });
+    far.configure(descriptor);
+    const home = new Vector3(2, 120, 2);
+    const away = new Vector3(82, 120, 2);
+    far.onMethodReply(FAR_TERRAIN_METHOD, tileReply());
+    far.update(home, world);
+    await flush();
+    far.update(home, world);
+    const scans = vi.spyOn(far["drawnIds"], "has");
+    now += 40;
+    far.update(home, world);
+    expect(scans).not.toHaveBeenCalled();
+    far.update(away, world);
+    now += 49;
+    far.update(away, world);
+    expect(scans).toHaveBeenCalledTimes(1);
+    expect(far.stats.tilesResident).toBe(1);
+    now += 1;
+    far.update(away, world);
+    expect(far.stats.tilesResident).toBe(0);
+    far.takePackets();
+    far.update(home, world);
+    expect(far.takePackets()).toHaveLength(1);
+    far.dispose();
+  });
+});
+
 describe("FarTerrain coverage", () => {
   // Two levels of 9-sample tiles: a level-0 tile is one chunk column, and
   // the viewer stands in column (0, 0), the one still on its way.
@@ -394,10 +691,15 @@ describe("FarTerrain coverage", () => {
     };
     // One frame as the world runs it: its visibility pass asks which
     // chunks in the scene to hide, then the far layer updates.
-    const frame = () => {
+    const frame = (viewer?: [number, number]) => {
       isShown = false;
       chunks.forEachMeshedChunk((cx, cz) => {
-        isShown = !far.hidesChunk(cx, cz, () => chunks.isChunkPending(cx, cz));
+        isShown = !far.hidesChunk(
+          cx,
+          cz,
+          () => chunks.isChunkPending(cx, cz),
+          viewer,
+        );
       });
       far.update(at, chunks);
     };
@@ -425,6 +727,8 @@ describe("FarTerrain coverage", () => {
     };
     return {
       far,
+      at,
+      frame,
       coveredAt,
       reply,
       run,
@@ -435,6 +739,58 @@ describe("FarTerrain coverage", () => {
       update: () => far.update(at, chunks),
     };
   };
+
+  it("lets physics check both sides of a handoff before coverage uploads", async () => {
+    const { far, at, reply, run, landPart, update } = coverage({
+      pendingGuardRadius: 1,
+    });
+    at.x = 24;
+    reply(1);
+    await run(() => far.stats.pendingStoodIn === 1);
+    landPart();
+    expect(far.isHeld(0, 0, "upcoming")).toBe(true);
+
+    at.x = 8;
+    far.hidesChunk(0, 0, () => true, [0, 0]);
+    expect(far.isHeld(0, 0)).toBe(true);
+    expect(far.isHeld(0, 0, "upcoming")).toBe(false);
+    update();
+    expect(far.isHeld(0, 0)).toBe(false);
+
+    at.x = 24;
+    far.hidesChunk(0, 0, () => true, [1, 0]);
+    expect(far.isHeld(0, 0)).toBe(false);
+    expect(far.isHeld(0, 0, "upcoming")).toBe(true);
+    update();
+    expect(far.isHeld(0, 0)).toBe(true);
+    far.distance = 0;
+    update();
+    expect(far.isHeld(0, 0, "upcoming")).toBe(false);
+  });
+
+  it("shows a partial column on the very frame the viewer flies into it", async () => {
+    const { far, at, reply, run, landPart, frame, isShown, coveredAt } =
+      coverage({
+        pendingGuardRadius: 1,
+      });
+    at.x = 24;
+    reply(1);
+    await run(() => far.stats.pendingStoodIn === 1);
+    landPart();
+    expect(far.isHeld(0, 0)).toBe(true);
+    expect(coveredAt(0, 0)).toBe(0);
+
+    at.x = 8;
+    frame([0, 0]);
+    expect(coveredAt(0, 0)).toBe(255);
+    expect(isShown()).toBe(true);
+    expect(far.isHeld(0, 0)).toBe(false);
+
+    at.x = 24;
+    frame([1, 0]);
+    expect(coveredAt(0, 0)).toBe(0);
+    expect(isShown()).toBe(false);
+  });
 
   it("stands in for a chunk on its way with any tile it draws", async () => {
     const { far, coveredAt, reply, run, land } = coverage({
@@ -598,7 +954,169 @@ describe("FarTerrain coverage", () => {
   });
 });
 
+describe("FarTerrain floating land", () => {
+  it("submits one pair of horizontal quads per row only when requested", async () => {
+    for (const merge of [false, true]) {
+      const far = new FarTerrain(shared(), {
+        distance: 256,
+        buildMesh: syncBuild,
+        faceLook: () => grass,
+        ...(merge ? { mergeSkyFaces: true } : {}),
+      });
+      far.configure({ ...descriptor, skyMaterial: 0 });
+      far.onMethodReply(FAR_TERRAIN_METHOD, {
+        ...JSON.parse(tileReply()),
+        sky: btoa("\xc8\x00\xb4\x00".repeat(9)),
+      });
+      await settle(far, () => far.stats.tilesBuilt === 1);
+      const sky = far
+        .tileSlots()
+        .find((slot) => slot.name.startsWith("far-terrain-sky-"));
+      expect(must(sky).vertexCount).toBe((merge ? 4 : 8) * FAR_QUAD_VERTICES);
+      far.dispose();
+    }
+  });
+});
+
 describe("FarTerrain water", () => {
+  it("omits the far sea and its bed while floating land and trees cast shadows", async () => {
+    const casts: Float32Array[] = [];
+    const inputs: FarMeshInput[] = [];
+    const far = new FarTerrain(shared(), {
+      distance: 256,
+      floatingOnly: true,
+      castShadow: async ({ heights }) => {
+        casts.push(heights);
+        return null;
+      },
+      buildMesh: (input) => {
+        inputs.push(input);
+        return syncBuild(input);
+      },
+      faceLook: () => grass,
+    });
+    far.configure(descriptor);
+    const { uniforms } = far as unknown as { uniforms: FarTerrainUniforms };
+    const depth = uniforms.depthMap.value as DataTexture;
+    const version = depth.version;
+    // A forested slab, an exposed slab, and a crown with no slab. Keep
+    // each in a separate shadow texel. Ground at 100 is absent throughout.
+    for (const [tx, top, crown] of [
+      [0, 200, 12],
+      [4, 150, 0],
+      [8, 0, 12],
+    ]) {
+      const sky = new Uint8Array(9 * 4);
+      const canopy = new Uint8Array(9 * 4);
+      if (top) sky.set([top, 0, top - 20, 0]);
+      if (crown) canopy.set([crown, 7, 255, 0x80]);
+      far.onMethodReply(
+        FAR_TERRAIN_METHOD,
+        JSON.stringify({
+          ...JSON.parse(tileReply(tx)),
+          sky: btoa(String.fromCharCode(...sky)),
+          canopy: btoa(String.fromCharCode(...canopy)),
+        }),
+      );
+    }
+    await settle(far, () => inputs.length > 0 && casts.length > 0);
+    expect(inputs[0].floatingOnly).toBe(true);
+    expect(inputs[0].skyCanopy).toBe(true);
+    expect(inputs[0].skyClasses).toBe(false);
+    expect(inputs[0].waterSurface).toBeNull();
+    expect(new Set(casts[0])).toEqual(new Set([FAR_SHADOW_NONE, 212, 150]));
+    expect(uniforms.seaLevel.value).toBe(FAR_NO_SEA);
+    expect(depth.version).toBe(version);
+    const visible: string[] = [];
+    far.traverseVisible((node) => visible.push(node.name));
+    expect(visible).not.toContain("far-terrain-water");
+    expect(visible).not.toContain("far-terrain-seabed");
+    far.dispose();
+  });
+
+  it("retains low land, fog reach and shadow heights without a sea", async () => {
+    const inputs: FarMeshInput[] = [];
+    let hasHeight = false;
+    const far = new FarTerrain(shared(), {
+      distance: 256,
+      sea: false,
+      buildMesh: (input) => {
+        inputs.push(input);
+        return syncBuild(input);
+      },
+      castShadow: async ({ heights }) => {
+        hasHeight = heights.includes(100);
+        return null;
+      },
+      faceLook: () => grass,
+    });
+    // The sampler's entire surface would lie below the deep sea floor.
+    far.configure({ ...descriptor, waterSurface: 180.625 });
+    const u = uniformsOf(far);
+    const depth = u.depthMap.value as DataTexture;
+    const look = u.lookMap.value as DataTexture;
+    const versions = [depth.version, look.version];
+    far.onMethodReply(FAR_TERRAIN_METHOD, tileReply());
+    await settle(far, () => far.stats.tilesDrawn === 1);
+    expect(far.getObjectByName("far-terrain-water")).toBeUndefined();
+    expect(far.getObjectByName("far-terrain-seabed")).toBeUndefined();
+    expect(u.seaLevel.value).toBe(FAR_NO_SEA);
+    expect(u.waterDip.value).toBe(0.375);
+    expect(far.reach).toBe(256);
+    expect(inputs[0].waterSurface).toBeNull();
+    expect(landMeshes(far)).toHaveLength(1);
+    expect(hasHeight).toBe(true);
+    // A later arrival and a move far enough to recenter both maps.
+    far.onMethodReply(FAR_TERRAIN_METHOD, tileReply(1));
+    far.update(new Vector3(300, 120, 2), world);
+    expect(depth.image.width).toBe(1);
+    expect([depth.version, look.version]).toEqual(versions);
+    far.dispose();
+  });
+
+  it("keeps local water heights and regional colour with the sea off", async () => {
+    const inputs: FarMeshInput[] = [];
+    const far = new FarTerrain(shared(), {
+      distance: 256,
+      sea: false,
+      buildMesh: (input) => {
+        inputs.push(input);
+        return syncBuild(input);
+      },
+      faceLook: () => grass,
+    });
+    far.configure({ ...descriptor, levels: 2 });
+    far.update(new Vector3(2, 120, 2), world);
+    const u = uniformsOf(far);
+    const depth = u.depthMap.value as DataTexture;
+    const before = depth.version;
+    // The first tile has no regional colour. A coarser patch covers
+    // it and its neighbour. Only the neighbour should take the tint.
+    far.onMethodReply(FAR_TERRAIN_METHOD, tileReply());
+    for (const tx of [0, 1]) {
+      far.onMethodReply(FAR_TERRAIN_METHOD, {
+        ...JSON.parse(tileReply(tx)),
+        level: 1,
+        step: 4,
+        water: btoa("\x69\x00".repeat(9)),
+        waters: btoa("\x55".repeat(9 * 4)),
+      });
+    }
+    await settle(far, () => far.stats.tilesBuilt === 3);
+    const lake = must(inputs.find((input) => input.originX === 8));
+    expect(lake.waterTops?.[0]).toBe(105);
+    const look = (u.lookMap.value as DataTexture).image.data as Uint8Array;
+    const w = u.depthWindow.value;
+    const at = (x: number) =>
+      4 * (Math.floor(-w.y / w.z) * w.w + Math.floor((x - w.x) / w.z));
+    expect(look[at(0)]).toBe(0);
+    expect(look[at(8)]).toBe(85);
+    expect(depth.version).toBe(before);
+    far.clearTiles();
+    expect(look[at(8)]).toBe(0);
+    far.dispose();
+  });
+
   it("knows how deep the sea is wherever a tile has said", async () => {
     const far = new FarTerrain(shared(), {
       distance: 256,
@@ -626,11 +1144,10 @@ describe("FarTerrain water", () => {
     // Tiles here are 4 blocks wide and a texel 8: the dry one well away.
     far.onMethodReply(FAR_TERRAIN_METHOD, tileReply(10, 0));
     // What the far water reads: the depth map and its window.
-    const uniforms = (
-      far as unknown as {
-        uniforms: FarTerrainUniforms;
-      }
-    ).uniforms;
+    const uniforms = uniformsOf(far);
+    expect(far.getObjectByName("far-terrain-water")?.visible).toBe(true);
+    expect(far.getObjectByName("far-terrain-seabed")?.visible).toBe(true);
+    expect(uniforms.seaLevel.value).toBe(descriptor.waterSurface);
     const window = uniforms.depthWindow.value;
     const map = uniforms.depthMap.value as DataTexture;
     const depth = map.image.data as Uint8Array;

@@ -398,6 +398,33 @@ describe("ChunkPipeline.getTiming", () => {
   });
 });
 
+describe("MeshPipeline displayed columns", () => {
+  it("checks new levels below the detail floor and drops proof on eviction", () => {
+    const jobs = new MeshPipeline();
+    const column = makeChunk([-3, 8]);
+    const covers = (from: number, end = 4) =>
+      jobs.hasDisplayedColumn(column, from, end);
+    for (const i of [2, 3]) jobs.markFreshFromServer(-3, 8, i);
+    expect(covers(1)).toBe(false);
+    expect(covers(2)).toBe(true);
+    const scan = vi.spyOn(jobs, "hasDisplayed");
+    jobs.onVoxelChange(-3, 8, 2);
+    jobs.startJob("-3,8:2");
+    expect(covers(2)).toBe(true);
+    expect(covers(3)).toBe(true);
+    expect(scan).not.toHaveBeenCalled();
+    jobs.markFreshFromServer(-3, 8, 0);
+    expect(covers(0)).toBe(false);
+    jobs.markFreshFromServer(-3, 8, 1);
+    expect(covers(0)).toBe(true);
+    expect(covers(0, 5)).toBe(false);
+    jobs.remove(-3, 8);
+    expect(covers(2)).toBe(false);
+    jobs.markFreshFromServer(-3, 8, 2);
+    expect(covers(2)).toBe(false);
+  });
+});
+
 describe("MeshPipeline voxel-change remesh", () => {
   it("marks dirty immediately so remesh can run before light workers finish", () => {
     const pipeline = new MeshPipeline();
@@ -427,6 +454,59 @@ describe("MeshPipeline voxel-change remesh", () => {
     expect(pipeline.needsRemesh("1,1:0")).toBe(true);
     expect(pipeline.onJobComplete("1,1:0", generation)).toBe(false);
     expect(pipeline.getDirtyKeys()).toEqual(["1,1:0"]);
+  });
+
+  it("evicts sparse levels in all lanes without touching similar coordinates", () => {
+    const pipeline = new MeshPipeline();
+    for (const z of [-2, -21]) {
+      pipeline.markFreshFromServer(-12, z, 5);
+      for (let step = 0; step < 5; step++)
+        pipeline.onVoxelChange(-12, z, 7, true);
+      pipeline.onVoxelChange(-12, z, 2);
+      pipeline.startJob(`-12,${z}:2`);
+    }
+    for (let i = 0; i < 2; i++) pipeline.remove(-12, -2);
+    expect(pipeline.hasDisplayed("-12,-2:5")).toBe(false);
+    expect(pipeline.hasDisplayed("-12,-21:5")).toBe(true);
+    expect(pipeline.getDirtyKeys()).toEqual(["-12,-21:7"]);
+    expect(pipeline.inFlightJobCount()).toBe(1);
+    expect(pipeline.isUrgent("-12,-2:7")).toBe(false);
+    expect(pipeline.isUrgent("-12,-21:7")).toBe(true);
+    pipeline.remove(-12, -21);
+    expect(pipeline.dirtyCount).toBe(0);
+    expect(pipeline.hasAnyInFlightJobs()).toBe(false);
+    expect(pipeline["columns"].size).toBe(0);
+  });
+
+  it("rejects a former visit's mesh even after flying back to the same key", () => {
+    for (const updates of [1, 3]) {
+      const pipeline = new MeshPipeline();
+      const key = "1,-2:0";
+      for (let i = 0; i < updates; i++) pipeline.onVoxelChange(1, -2, 0);
+      const old = pipeline.startJob(key);
+      pipeline.remove(1, -2);
+      pipeline.onVoxelChange(1, -2, 0);
+      const current = pipeline.startJob(key);
+      expect(pipeline.onJobComplete(key, old)).toBe(false);
+      expect(pipeline.hasDisplayed(key)).toBe(false);
+      expect(pipeline.hasInFlightJob(key)).toBe(true);
+      expect(pipeline.onJobComplete(key, current)).toBe(true);
+      pipeline.failJob(key, old);
+      expect(pipeline.onJobComplete(key, old)).toBe(false);
+      expect(pipeline.dirtyCount).toBe(0);
+    }
+  });
+
+  it("keeps a server mesh when an older local job arrives", () => {
+    const pipeline = new MeshPipeline();
+    const key = "0,0:0";
+    pipeline.markFreshFromServer(0, 0, 0);
+    expect(pipeline.hasDisplayed(key)).toBe(true);
+    pipeline.onVoxelChange(0, 0, 0);
+    const old = pipeline.startJob(key);
+    pipeline.markFreshFromServer(0, 0, 0);
+    expect(pipeline.onJobComplete(key, old)).toBe(false);
+    expect(pipeline.dirtyCount).toBe(0);
   });
 
   it("knows whether a section has ever shown a mesh", () => {
@@ -648,6 +728,164 @@ describe("MeshPipeline voxel-change remesh", () => {
     expect(
       pipeline.nearestDirtyKeys([0, 0], 10, undefined, 0, { x: 0, z: 0 }),
     ).toEqual(pipeline.nearestDirtyKeys([0, 0], 10, undefined, 0));
+  });
+
+  it("opens only first meshes in the travel strip while neighbours are pending", () => {
+    const pipeline = new MeshPipeline();
+    const view = { x: 0, z: 0, level: 2, travel: { x: 0, z: -1 } };
+    pipeline.markFreshFromServer(1, -1, 2);
+    for (const z of [-2, -1, 1]) {
+      for (const level of [0, 1, 2, 3]) pipeline.onVoxelChange(1, z, level);
+    }
+    const blocked = () => false;
+    const centre: Coords2 = [0, 0];
+    expect(pipeline.nearestDirtyKeys(centre, 12, blocked, 1, view)).toEqual([]);
+    const open = { ...view, allowOpenLead: true };
+    // The rebuild, levels above and below and the column behind stay held.
+    expect(pipeline.nearestDirtyKeys(centre, 12, blocked, 1, open)).toEqual([
+      "1,-1:1",
+      "1,-2:1",
+      "1,-2:2",
+    ]);
+    expect(
+      pipeline.nearestDirtyKeys(centre, 12, blocked, 1, {
+        ...open,
+        travel: undefined,
+      }),
+    ).toEqual([]);
+    expect(
+      pipeline.nearestDirtyKeys(centre, 12, () => true, 1, open),
+    ).toHaveLength(12);
+  });
+
+  it("finishes just the touched stacks when the next row of data is late", () => {
+    const p = new MeshPipeline();
+    const center: Coords2 = [0, 2];
+    // Four columns under a viewer just over both seams. Every height
+    // except the eye and floor would normally wait for neighbours.
+    for (let x = -1; x <= 1; x++)
+      for (let z = 1; z <= 5; z++)
+        for (let level = 0; level < 7; level++) p.onVoxelChange(x, z, level);
+    p.markFreshFromServer(-1, 2, 4);
+    p.onVoxelChange(-1, 2, 4);
+    p.onVoxelChange(9, 9, 1, true);
+    const moving = {
+      x: 0,
+      z: 1,
+      level: 2,
+      travel: { x: 0, z: 1 },
+      thirdColumn: true,
+      allowOpenLead: true,
+      footprint: { x: -1, z: -1 },
+    };
+    for (const view of [
+      moving,
+      { ...moving, travel: undefined, arrival: true },
+    ]) {
+      const keys = p.nearestDirtyKeys(center, 64, () => false, 10, view);
+      expect(keys.shift()).toBe("9,9:1");
+      const touched = keys.splice(0, 27);
+      expect(touched.slice(0, 8).every((k) => /:[12]$/.test(k))).toBe(true);
+      for (const x of [-1, 0])
+        for (const z of [1, 2])
+          for (let h = 0; h < 7; h++)
+            expect(touched.includes(MeshPipeline.makeKey(x, z, h))).toBe(
+              x !== -1 || z !== 2 || h !== 4,
+            );
+      expect(keys.length).toBeGreaterThan(0);
+      expect(keys.every((k) => /:[12]$/.test(k))).toBe(true);
+    }
+  });
+
+  it("extends the first two levels on a long stride without opening other edges", () => {
+    const pipeline = new MeshPipeline();
+    for (const x of [-3, 2, 3, 4]) {
+      for (const level of [0, 1, 2]) pipeline.onVoxelChange(x, 1, level);
+    }
+    pipeline.onVoxelChange(0, 0, 3);
+    const view = {
+      x: -1,
+      z: 0,
+      level: 2,
+      travel: { x: 1, z: 0 },
+      allowOpenLead: true,
+      thirdColumn: true,
+    };
+    const first = ["2,1:1", "2,1:2", "3,1:1", "3,1:2"];
+    expect(pipeline.nearestDirtyKeys([0, 0], 16, () => false, 1, view)).toEqual(
+      first,
+    );
+    expect(pipeline.nearestDirtyKeys([0, 0], 5, undefined, 0, view)).toEqual([
+      ...first,
+      "0,0:3",
+    ]);
+    view.thirdColumn = false;
+    expect(pipeline.nearestDirtyKeys([0, 0], 16, () => false, 1, view)).toEqual(
+      first.slice(0, 2),
+    );
+  });
+
+  it("turns a short eye and floor lead with travel, even when looking sideways", () => {
+    const pipeline = new MeshPipeline();
+    const center: Coords2 = [-7, 12];
+    for (let x = -3; x <= 3; x++)
+      for (let z = -3; z <= 3; z++)
+        for (let level = 0; level < 7; level++)
+          pipeline.onVoxelChange(center[0] + x, center[1] + z, level);
+    pipeline.onVoxelChange(9, 9, 5, true);
+
+    const pick = (travel?: { x: number; z: number }) =>
+      pipeline.nearestDirtyKeys(center, 19, undefined, 0, {
+        x: 0,
+        z: 1,
+        level: 2,
+        travel,
+      });
+    // A 7x7x7 queue. Neither a change of direction nor an edit can
+    // leave the previous heading at the front of the next selection.
+    for (const [x, z] of [
+      [1, 0],
+      [0, -1],
+      [-1, 0],
+      [0, 1],
+    ]) {
+      const keys = pick({ x, z });
+      expect(keys.shift()).toBe("9,9:5");
+      const strip = [];
+      for (let along = 0; along <= 2; along++)
+        for (let side = -1; side <= 1; side++)
+          for (const level of [1, 2])
+            strip.push(
+              MeshPipeline.makeKey(
+                center[0] + x * along + z * side,
+                center[1] + z * along - x * side,
+                level,
+              ),
+            );
+      // Other heights still follow this short strip, including unseen ones.
+      expect(keys.pop()).toBe("-7,12:0");
+      expect(keys.sort()).toEqual(strip.sort());
+    }
+    // Restore the ordinary order at rest, without losing any work.
+    expect(pick()).toEqual(
+      pipeline.nearestDirtyKeys(center, 19, undefined, 0, { x: 0, z: 1 }),
+    );
+    expect(pick()[1]).toBe("-7,12:0");
+    expect(pipeline.dirtyCount).toBe(344);
+  });
+
+  it("keeps the travel strip ahead of rebuilds and respects neighbouring data", () => {
+    const p = new MeshPipeline();
+    p.onVoxelChange(0, 0, 3);
+    p.onJobComplete("0,0:3", p.startJob("0,0:3"));
+    p.onVoxelChange(0, 0, 3);
+    for (let x = 1; x <= 3; x++) p.onVoxelChange(x, 0, 0);
+    const view = { x: -1, z: 0, travel: { x: 1, z: 0 }, level: 0 };
+    expect(p.nearestDirtyKeys([0, 0], 3, (x) => x !== 1, 100, view)).toEqual([
+      "2,0:0",
+      "0,0:3",
+      "3,0:0",
+    ]);
   });
 
   it("weighs a column by the camera's cone: ahead within 60 degrees, the rest as twice as far", () => {

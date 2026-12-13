@@ -6,12 +6,12 @@ import init, {
 
 import { Coords3 } from "../../../types";
 import { type BranchShape, type BranchSocket } from "../branch";
-import { type WorldOptions } from "../index";
 import { type SerializedChunkPayload } from "../raw-chunk";
 import { Registry } from "../registry";
 import {
   isMainThreadSortedBlock,
   positionUnitsPerBlock,
+  type SectionExtentOptions,
 } from "../vertex-quantization";
 
 import { WORKER_READY_MESSAGE_TYPE } from "./worker-ready";
@@ -302,7 +302,7 @@ onmessage = async function (e) {
   }
 
   const { chunksData, min, max } = e.data;
-  const options = e.data.options as WorldOptions;
+  const options = e.data.options as SectionExtentOptions;
   // A free-standing voxel box rides as one chunk as wide as itself; its
   // geometry still quantizes on the world's own section scale.
   const chunkSize: number = e.data.meshChunkSize ?? options.chunkSize;

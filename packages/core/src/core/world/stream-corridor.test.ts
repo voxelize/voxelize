@@ -1,0 +1,119 @@
+import { describe, expect, it } from "vitest";
+import { StreamCorridor } from "./stream-corridor";
+
+const corridor = () => new StreamCorridor({ minSpeed: 20, halfWidth: 2.5 });
+
+describe("stream corridor", () => {
+  it("bounds full-height work to the seams under the camera", () => {
+    const options = { minSpeed: 18, halfWidth: 2, fullHeightRadius: 2 };
+    const c = new StreamCorridor(options);
+    expect(corridor().footprint(0.5, 0.5, 16)).toBeUndefined();
+    expect(c.footprint(0.5, 0.5, 16)).toEqual({ x: -1, z: -1 });
+    expect(c.footprint(-0.5, -31, 16)).toEqual({ x: 1, z: -1 });
+    expect(c.footprint(14, 8, 16)).toEqual({ x: 1, z: 0 });
+    expect(c.footprint(-14, 45, 16)).toEqual({ x: 0, z: 0 });
+    expect(c.footprint(3.5, 2.5, 2)).toEqual({ x: 1, z: -1 });
+    for (const fullHeightRadius of [-1, Infinity, NaN])
+      expect(
+        () => new StreamCorridor({ ...options, fullHeightRadius }),
+      ).toThrow(/fullHeightRadius/);
+  });
+  it("keeps the initial disc, then limits a new frontier without shortening it", () => {
+    const c = corridor();
+    c.sample(-4, 1, 40, 16);
+    expect(c.includes(0, 9)).toBe(true);
+    c.sample(4, 1, 240, 16);
+    expect(c.includes(9, 0)).toBe(true);
+    expect(c.includes(8, 2)).toBe(true);
+    expect(c.includes(-2, -1)).toBe(true);
+    expect(c.includes(8, -3)).toBe(false);
+    expect(c.includes(-4, 0)).toBe(false);
+    expect(c.includes(0, 3)).toBe(false);
+  });
+  it("tracks diagonal travel and reversals", () => {
+    const c = corridor();
+    c.sample(0, 0, 0, 16);
+    c.sample(-3, 3, 200, 16);
+    expect(c.includes(-5, 6)).toBe(true);
+    expect(c.includes(-6, 1)).toBe(false);
+    expect(c.includes(6, -6)).toBe(false);
+    c.sample(1, -1, 400, 16);
+    expect(c.includes(-5, 6)).toBe(false);
+    expect(c.includes(6, -6)).toBe(true);
+  });
+  it("smooths small steps and restores side fill when slowing", () => {
+    const c = corridor();
+    c.sample(0, 0, 0, 16);
+    for (let i = 1; i <= 10; i++) c.sample(i * 0.36, 0, i * 20, 16);
+    expect(c.includes(0, 8)).toBe(true);
+    c.sample(9, 0, 400, 16);
+    expect(c.direction).toEqual({ x: 1, z: 0 });
+    expect(c.includes(0, 8)).toBe(false);
+    c.sample(12.6, 0, 600, 16);
+    expect(c.includes(0, 8)).toBe(false);
+    c.sample(12.6, 0, 800, 16);
+    expect(c.direction).toBeUndefined();
+    expect(c.includes(0, 8)).toBe(true);
+  });
+  it("starts over after a jump or a long pause", () => {
+    const c = corridor();
+    c.sample(0, 0, 0, 16);
+    c.sample(6, 0, 200, 16);
+    c.sample(46, 0, 203, 16);
+    expect(c.includes(0, -5)).toBe(true);
+    c.sample(52, 0, 403, 16);
+    expect(c.includes(0, -5)).toBe(false);
+    c.sample(78, 0, 1503, 16);
+    expect(c.includes(0, -5)).toBe(true);
+  });
+  it("retains a plausible slow-frame heading and both seams on a sharp turn", () => {
+    const c = new StreamCorridor({
+      minSpeed: 17,
+      halfWidth: 2.5,
+      maxContinuousSpeed: 48,
+    });
+    c.sample(0, 0, 0, 16);
+    c.sample(-35, 0, 902, 16);
+    expect(c.direction).toEqual({ x: -1, z: 0 });
+    expect(c.needsThirdColumn).toBe(true);
+    expect(c.includes(1, 3)).toBe(true);
+    expect(c.includes(-1, -3)).toBe(true);
+    expect(c.includes(-5, 3)).toBe(false);
+    // A pose advanced just after the preceding update.
+    c.sample(-35, 34, 1380, 16);
+    expect(c.direction).toEqual({ x: 0, z: 1 });
+    expect(c.includes(1, 8)).toBe(true);
+    c.sample(-35, 45, 1670, 16);
+    expect(c.needsThirdColumn).toBe(false);
+    expect(c.includes(3, 1)).toBe(false);
+    c.sample(-35, 86, 1930, 16);
+    expect(c.direction).toBeUndefined();
+    c.sample(-35, 124, 4200, 16);
+    expect(c.direction).toBeUndefined();
+    c.sample(-35, 190, 4450, 16);
+    expect(c.direction).toBeUndefined();
+  });
+  it("rejects nonfinite values, nonpositive speed and too narrow a swath", () => {
+    for (const edgeWaitMs of [-1, NaN, Infinity])
+      expect(
+        () => new StreamCorridor({ minSpeed: 1, halfWidth: 2, edgeWaitMs }),
+      ).toThrow(/edgeWaitMs/);
+    for (const minSpeed of [0, -1, NaN, Infinity])
+      expect(() => new StreamCorridor({ minSpeed, halfWidth: 2 })).toThrow(
+        /minSpeed/,
+      );
+    for (const halfWidth of [1.5, NaN, Infinity])
+      expect(() => new StreamCorridor({ minSpeed: 1, halfWidth })).toThrow(
+        /halfWidth/,
+      );
+    for (const maxContinuousSpeed of [0, 17, NaN, Infinity])
+      expect(
+        () =>
+          new StreamCorridor({
+            minSpeed: 18,
+            halfWidth: 2,
+            maxContinuousSpeed,
+          }),
+      ).toThrow(/maxContinuousSpeed/);
+  });
+});

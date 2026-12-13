@@ -4,6 +4,9 @@ description: Water 2.0 - one physically consistent water model in Voxelize, wher
 library: "@voxelize/core"
 library_version: "3.0.0"
 sources:
+  - packages/core/src/core/world/index.ts
+  - packages/core/src/core/world/world-options.ts
+  - packages/core/src/core/world/water-depth.ts
   - packages/core/src/core/world/water-settings.ts
   - packages/core/src/core/world/water-waves.ts
   - packages/core/src/core/world/water-optics.ts
@@ -11,6 +14,7 @@ sources:
   - packages/core/src/core/world/shading/water-view.ts
   - packages/core/src/core/world/render-effects.ts
   - examples/client/src/water.ts
+  - examples/client/src/main.ts
   - docs/docs/wiki/rendering/water.md
 ---
 
@@ -39,6 +43,16 @@ console.log(world.water.waterline.enabled);
 `VOXELIZE.WORLD_QUALITY_PRESETS[quality].water` is `VOXELIZE.WATER_QUALITY_PRESETS[quality]`, so `world.setRenderEffects(VOXELIZE.WORLD_QUALITY_PRESETS.high)` switches the world's effects and its water together. Every switch is a uniform: nothing rebuilds.
 
 Sections: `waves` (amplitude 0..3, speed 0..4), `ripples` (enabled, strength), `caustics` (enabled, strength 0..2), `reflections` (screenSpace, underside), `waterline` (enabled, lensDepth, meniscus), `foam` (enabled, contactWidth, strength), `falls` (enabled, foam). The docs page has every field's meaning, range and default.
+
+## Repeated windows into fluid
+
+With order-independent transparency, pass `gpuWindowedFluids: true` to
+`new World` to batch sections where fluid touches a pane. Each fluid uses
+an extra GPU bucket for these sections so the exit depth still comes
+from their back faces. This trades buffer space for fewer calls in each
+pass. Check `world.regionArenaStats.buckets` for `windowed:<block id>`.
+The default is off. Sorted transparency or `regionArenas: null` keeps
+the individual meshes. See `examples/client/src/main.ts`.
 
 ## Feed it the camera and the splashes
 

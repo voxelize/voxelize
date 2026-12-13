@@ -37,6 +37,46 @@ composer.render();
 
 See the full implementation in `examples/client/src/main.ts`; `?transparency=sorted` switches it back to the sorted pipeline for comparison.
 
+## Skip empty water passes
+
+When the world holds GPU fluid sections outside the camera's view, their
+shared mesh can still trigger water depth draws and a second accumulation of
+the blended layers. To skip that work, enable the per-section check.
+
+```ts
+const world = new VOXELIZE.World({
+  orderIndependentTransparency: {
+    ...VOXELIZE.defaultOrderIndependentTransparencyOptions,
+    cullGpuWater: true,
+    gpuSectionCullLimit: 64,
+  },
+});
+```
+
+The check defaults to off. The CPU tests live section bounds each frame
+until it finds one visible section per fluid bucket. The test includes
+the GPU terrain cull margin and keeps borderline sections. A body of water
+behind a wall can still be inside the frustum. Individual water meshes
+retain their usual checks. When no water is in view, the engine skips the
+depth and exit draws and blends once. Compare frame costs looking toward
+and away from water at the same render distance.
+
+## Skip empty transparent terrain draws
+
+For sparse GPU terrain materials, try `gpuSectionCullLimit: 64` in
+`orderIndependentTransparency`. Zero disables the extra work by default.
+Use a nonnegative integer. It limits how many live sections a draw can
+have before the CPU leaves it entirely to the GPU. The test stops at the
+first potentially visible section. It includes the packed view margin
+and keeps borderline sections through turns.
+
+The check runs before recording transparent cutouts and blended layers.
+An empty draw can disappear from both sides of a water pass. The water
+depth check above is independent. Opaque draws, shadow passes, XR and
+camera arrays keep their usual path. Measure CPU time and draw counts
+as small groups enter and leave view. A scene with every material visible
+can spend more time checking than it saves.
+
 ## Warming Shaders
 
 Each blended material is wrapped with an encoder the first time the world sees it, which changes its program. Adopt materials before a warmup compiles them, and compile the texel forks it returns:

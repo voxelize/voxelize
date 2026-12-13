@@ -11,6 +11,7 @@ import {
   AmbientSiteScheduler,
   type AmbientSiteSchedulerOptions,
   planSiteBeats,
+  setAmbientSweepMode,
 } from "./ambient-site-scheduler";
 import type { ParticleBlock, ParticleWorld } from "./types";
 
@@ -153,6 +154,117 @@ const settled = (log: Emission[], after: number) =>
     .sort((a, b) => a.key.localeCompare(b.key));
 
 afterEach(() => setAmbientParticleDensity(1));
+
+describe("ambient chunk sweeps", () => {
+  function chunkWorld() {
+    const base = fakeWorld();
+    const size = 16;
+    const counts = { lookups: 0, worldReads: 0, chunkReads: 0 };
+    const world = Object.assign(base, {
+      options: { ...base.options, chunkSize: size },
+      counts,
+      unloaded: false,
+      getChunkByCoords(cx: number, cz: number) {
+        counts.lookups++;
+        if (this.unloaded) return undefined;
+        const data = base.voxels;
+        return {
+          getVoxel(x: number, y: number, z: number) {
+            if (Math.floor(x / size) !== cx || Math.floor(z / size) !== cz) {
+              throw new Error("read outside the current chunk");
+            }
+            counts.chunkReads++;
+            return data.size ? data.get(`${x},${y},${z}`) ?? 0 : 0;
+          },
+        };
+      },
+      getVoxelAt(x: number, y: number, z: number) {
+        counts.worldReads++;
+        return this.unloaded ? 0 : base.voxels.get(`${x},${y},${z}`) ?? 0;
+      },
+    });
+    return world;
+  }
+
+  it("resolves six chunk runs per row across negative coordinates, independently per world", () => {
+    const center = new Vector3(0.5, 62, 0.5);
+    const volume = 81 * 81 * 49;
+    const options = { radiusXZ: 40, radiusY: 24, maxSweepPerFrame: volume };
+    const a = chunkWorld();
+    const b = chunkWorld();
+    const first = makeScheduler(a, [], options);
+    setAmbientSweepMode(a, "chunks");
+    const other = makeScheduler(b, [], options);
+    first.update(center, 1);
+    other.update(center, 1);
+    expect(first.stats.swept).toBe(volume);
+    expect(a.counts).toEqual({
+      lookups: 6 * 81 * 49,
+      worldReads: 0,
+      chunkReads: volume,
+    });
+    expect(b.counts).toEqual({ lookups: 0, worldReads: volume, chunkReads: 0 });
+    setAmbientSweepMode(a, "voxels");
+    first.update(center, 1);
+    expect(a.counts.worldReads).toBe(volume);
+    expect(a.counts.chunkReads).toBe(volume);
+  });
+
+  it("keeps the exact sweep order and beat sequence with partial rows and moving centres", () => {
+    const a = chunkWorld();
+    const b = chunkWorld();
+    populate(a);
+    populate(b);
+    const logA: Emission[] = [];
+    const logB: Emission[] = [];
+    const options = {
+      maxSweepPerFrame: 97,
+      maxSites: 5,
+      prefillSeconds: 1,
+      emitChance: 1,
+      now: () => 0,
+    };
+    setAmbientSweepMode(a, "chunks");
+    const first = makeScheduler(a, logA, options);
+    const other = makeScheduler(b, logB, options);
+    const center = new Vector3(0.5, 62, 0.5);
+    for (let i = 0; i < 340; i++) {
+      if (i === 135) center.x = -4.5;
+      a.clockValue = b.clockValue = i / 60;
+      first.update(center, 1 / 60);
+      other.update(center, 1 / 60);
+      expect(first.stats).toEqual(other.stats);
+    }
+    expect(logA.length).toBeGreaterThan(0);
+    expect(logA).toEqual(logB);
+    expect(first.sites).toEqual(other.sites);
+  });
+
+  it("sees adjacent edits immediately and drops unloaded or silently replaced sites", () => {
+    const world = chunkWorld();
+    const center = new Vector3(-0.5, 62, -0.5);
+    setAmbientSweepMode(world, "chunks");
+    const scheduler = makeScheduler(world, [], {
+      isSite: ({ vx, vy, vz }) => world.getVoxelAt(vx + 1, vy, vz) === 0,
+    });
+    world.set(-1, 62, -1, EMITTER_ID);
+    const tracked = () => scheduler.siteAt(-1, 62, -1);
+    expect(tracked()).toBeDefined();
+    world.set(0, 62, -1, COVER_ID);
+    expect(tracked()).toBeUndefined();
+    world.set(0, 62, -1, 0);
+    expect(tracked()).toBeDefined();
+    world.unloaded = true;
+    scheduler.update(center, 1);
+    expect(tracked()).toBeUndefined();
+    world.unloaded = false;
+    scheduler.update(center, 1);
+    expect(tracked()).toBeDefined();
+    world.voxels = new Map();
+    scheduler.update(center, 1);
+    expect(tracked()).toBeUndefined();
+  });
+});
 
 describe("ambient site beats", () => {
   it("emits the same things at the same beats on two clients that joined apart", () => {

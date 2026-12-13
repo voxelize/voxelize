@@ -3,10 +3,11 @@ import { BlockUtils } from "../../../utils/block-utils";
 import { ChunkUtils } from "../../../utils/chunk-utils";
 import { LightColor, LightUtils } from "../../../utils/light-utils";
 import { Block, BlockRotation } from "../block";
-import type { LightNode, WorldOptions } from "../index";
+import type { LightNode } from "../index";
 import { unpackLightSeeds } from "../light-seeds";
 import { RawChunk } from "../raw-chunk";
 import { Registry } from "../registry";
+import type { LightJobOptions } from "./job-options";
 
 let registry: Registry;
 
@@ -302,7 +303,7 @@ function floodLight(
   color: LightColor,
   min: Coords3 | undefined,
   max: Coords3 | undefined,
-  options: WorldOptions,
+  options: LightJobOptions,
 ): LightNode[] {
   const { maxHeight, minChunk, maxChunk, maxLightLevel, chunkSize } = options;
 
@@ -476,7 +477,7 @@ function removeLightsBatch(
   color: LightColor,
   min: Coords3 | undefined,
   max: Coords3 | undefined,
-  options: WorldOptions,
+  options: LightJobOptions,
   continuation: LightNode[] = [],
 ): { fill: LightNode[]; pendingRemovals: LightNode[] } {
   if (!voxels.length && !continuation.length)
@@ -630,7 +631,7 @@ type LightWorkerJob = {
 function runLightJob(
   job: LightWorkerJob,
   space: BoundedSpace,
-  options: WorldOptions,
+  options: LightJobOptions,
 ) {
   const { jobId, color, boundingBox, lightOps } = job;
 

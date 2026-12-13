@@ -43,6 +43,7 @@ import {
   farMaterialFaces,
   FarMaterialTable,
   farPaletteTable,
+  farWallSpan,
 } from "./far-terrain-materials";
 import {
   FAR_FACE_KIND,
@@ -59,6 +60,7 @@ import {
   FarFaceSide,
   FarTerrainDescriptor,
   type FarTerrainMaterial,
+  type FarWallMaps,
   FarTileData,
   farTileId,
   FarTileKey,
@@ -66,6 +68,7 @@ import {
   meanLinearRgb,
   pendingChunksWithin,
 } from "./far-terrain-tiles";
+import { resolveFarStrata, type FarTerrainStrata } from "./shading/far-strata";
 import {
   createFarLandMaterial,
   createFarSeabedMaterial,
@@ -124,6 +127,7 @@ const PLAN_MAX_AGE_MS = 500;
 const EDGE_MAX_LEVEL = 1;
 
 export type { FarTerrainSharedUniforms };
+export type { FarTerrainStrata };
 export {
   CHUNK_DAYLIGHT,
   CHUNK_WATER_FRESNEL,
@@ -148,6 +152,8 @@ export type FarTerrainOptions = {
    * palette draws grey.
    */
   palette: ArrayLike<number>;
+  /** Construction-time deep wall art for descriptor material classes. */
+  wallMaps?: FarWallMaps;
   /**
    * What a block face looks like from afar, texels included (the world
    * reads them off the atlas), or null while its texture is not painted
@@ -161,6 +167,22 @@ export type FarTerrainOptions = {
    * says so, rather than never drawing.
    */
   faceLookTimeoutMs: number;
+  /**
+   * Build the global sea plane and seabed. Defaults to true. Set false
+   * at construction to keep only water described by individual tiles.
+   *
+   * @example
+   * new World({ farTerrainDistance: 384, farTerrainSea: false });
+   */
+  sea?: boolean;
+  /**
+   * Merge horizontal faces along rows of identical floating land cells.
+   * Set at construction. Defaults to false.
+   *
+   * @example
+   * new World({ farTerrainDistance: 384, farTerrainMergeSkyFaces: true });
+   */
+  mergeSkyFaces?: boolean;
   /** The far water plane's colour. */
   waterColor: Color | string | number;
   /**
@@ -169,6 +191,42 @@ export type FarTerrainOptions = {
    */
   skyTopColor: Color | string | number;
   skySideColor: Color | string | number;
+  /**
+   * Anchor the tile's canopy offsets and trunks to the top of floating
+   * land, skipping cells with no floating land. Defaults to `false` for
+   * trees rooted at the tile's terrain heights.
+   * @example
+   * new FarTerrain(shared, { distance: 384, skyCanopy: true });
+   */
+  skyCanopy?: boolean;
+  /**
+   * Apply the tile's per-sample material classes to floating land too.
+   * Defaults to false, using the descriptor's single `skyMaterial`.
+   * @example
+   * new FarTerrain(shared, { distance: 384, skyClasses: true });
+   */
+  skyClasses?: boolean;
+  /**
+   * Include sparse unit voxels supplied by the server alongside the coarse
+   * samples. Uses the existing tile batch and chunk coverage mask. Off by
+   * default. Does not add collision geometry.
+   * @example
+   * new FarTerrain(shared, { distance: 384, detailVoxels: true });
+   */
+  detailVoxels?: boolean;
+  /**
+   * Layer the deep material on distant cliffs. Off by default.
+   * @example
+   * new FarTerrain(shared, { distance: 384, strata: true });
+   */
+  strata?: boolean | FarTerrainStrata;
+  /**
+   * Draw only floating land and its canopy, omitting the ground and far
+   * water plane including the seabed. Implies `skyCanopy`. Defaults to false.
+   * @example
+   * new FarTerrain(shared, { distance: 384, floatingOnly: true });
+   */
+  floatingOnly?: boolean;
   /**
    * The outer share of the reach across which the layer thins into the
    * haze, reaching it at the reach, so its edge never cuts against the sky.
@@ -195,6 +253,17 @@ export type FarTerrainOptions = {
    * holes of fog right ahead of anyone flying faster than chunks load.
    */
   pendingGuardRadius: number;
+  /**
+   * Skip repeat scans of exhausted request and build queues. After all tile
+   * fades settle, scan resident tiles again on a new detail plan or when
+   * eviction is due. Chunk coverage still follows each frame's visibility.
+   * A chunk inside a single aligned tile needs just one stand-in probe.
+   * Off by default. The world enables this with a streaming corridor.
+   *
+   * @example
+   * new World({ farTerrainDistance: 384, streamCorridor: { minSpeed: 18, halfWidth: 3 } });
+   */
+  deferIdleWork?: boolean;
   /** Tile builds in flight at once. */
   maxBuildsInFlight: number;
   /**
@@ -239,15 +308,23 @@ const DEFAULT_OPTIONS: FarTerrainOptions = {
   palette: [],
   faceLook: null,
   faceLookTimeoutMs: 10000,
+  sea: true,
+  mergeSkyFaces: false,
   waterColor: "#2d6a9a",
   skyTopColor: "#6f9d4e",
   skySideColor: "#6e665c",
+  skyCanopy: false,
+  skyClasses: false,
+  detailVoxels: false,
+  strata: false,
+  floatingOnly: false,
   edgeBand: 0.1,
   lod: DEFAULT_FAR_LOD,
   fadeMs: 450,
   maxResidentTiles: 640,
   evictAfterMs: 60_000,
   pendingGuardRadius: 1,
+  deferIdleWork: false,
   maxBuildsInFlight: 4,
   buildMesh: null,
   castShadow: null,
@@ -547,6 +624,15 @@ export class FarTerrain extends Group {
   private lastRequestAt = -Infinity;
 
   /**
+   * Oldest unanswered request in the current plan after scanning it in
+   * full. Infinity if all tiles are resident, null until the scan finishes.
+   */
+  private oldestPlanRequestAt: number | null = null;
+
+  /** A tile arrived, needs a retry or rebuild, or did not get a worker. */
+  private hasBuildCandidates = false;
+
+  /**
    * The server's budget for this client mirrored as its token bucket: the
    * tiles still to ask for, and when it last refilled. Null until the first
    * request under a descriptor that names a budget.
@@ -589,13 +675,9 @@ export class FarTerrain extends Group {
 
   private landMaterial: NodeMaterial;
 
-  private waterMaterial: NodeMaterial;
+  private water: Mesh<PlaneGeometry, NodeMaterial> | null = null;
 
-  private water: Mesh;
-
-  private seabedMaterial: NodeMaterial;
-
-  private seabed: Mesh;
+  private seabed: Mesh<PlaneGeometry, NodeMaterial> | null = null;
 
   private waterSpan = 0;
 
@@ -627,8 +709,13 @@ export class FarTerrain extends Group {
   private readonly drawnIds = new Set<string>();
   private readonly keepIds = new Set<string>();
 
-  /** Resident tiles hidden and faded out, gathered each frame. */
+  /** Resident tiles eligible for eviction, oldest first after a scan. */
   private readonly idleTiles: [string, ResidentTile][] = [];
+
+  /** Every resident tile reached the opacity requested by `idsPlan`. */
+  private areTilesSettled = false;
+  /** Last frame the drawn tiles shared a timestamp instead of a scan. */
+  private deferredDrawAt: number | null = null;
 
   /** Bumped whenever `standIns` changes, so the mask follows it. */
   private standInGeneration = 0;
@@ -649,7 +736,7 @@ export class FarTerrain extends Group {
   private isHoldChanged = false;
 
   /** Sea depth per texel (0 dry, 255 at DEPTH_RANGE or deeper), around the viewer. */
-  private depth = new Uint8Array(DEPTH_TEXELS * DEPTH_TEXELS).fill(255);
+  private depth: Uint8Array;
 
   /** The level of the tile each depth texel came from (255 none), so a coarser one never overwrites a finer. */
   private depthLevel = new Uint8Array(DEPTH_TEXELS * DEPTH_TEXELS).fill(255);
@@ -661,6 +748,8 @@ export class FarTerrain extends Group {
    */
   private look = new Uint8Array(DEPTH_TEXELS * DEPTH_TEXELS * 4);
   private lookTexture: DataTexture;
+  /** A sea-free layer only needs the regional map once a tile supplies it. */
+  private hasWaterLook = false;
 
   /**
    * The highest surface per depth-map texel, ground or canopy, from the
@@ -736,6 +825,9 @@ export class FarTerrain extends Group {
     super();
     this.name = "far-terrain";
     this.options = { ...DEFAULT_OPTIONS, ...options };
+    const strata = resolveFarStrata(this.options.strata);
+    if (this.options.floatingOnly) this.options.skyCanopy = true;
+    const wallSpan = farWallSpan(options.wallMaps);
     this.shared = shared;
     this.palette = Float32Array.from(this.options.palette);
     this.skyTop = colorTriple(this.options.skyTopColor);
@@ -758,10 +850,14 @@ export class FarTerrain extends Group {
     shared.farCover.value.set(0, 0, this.chunkSize, COVERAGE_SIZE);
     shared.farSeam.value = 0;
 
+    // The land shader can read a lake's regional colour. Only the sea
+    // reads its depth, so a single texel fills that slot without a sea.
+    const depthSize = options.sea === false ? 1 : DEPTH_TEXELS;
+    this.depth = new Uint8Array(depthSize * depthSize).fill(255);
     this.depthTexture = new DataTexture(
       this.depth,
-      DEPTH_TEXELS,
-      DEPTH_TEXELS,
+      depthSize,
+      depthSize,
       RedFormat,
       UnsignedByteType,
     );
@@ -823,15 +919,20 @@ export class FarTerrain extends Group {
     this.waterColor.value.set(this.options.waterColor);
     this.uniforms.waterTexture.value.set(this.options.waterColor);
 
-    this.landMaterial = createFarLandMaterial(shared, this.uniforms);
-    this.batch = new FarBatch(this.landMaterial);
-    this.add(this.batch.root);
-    this.waterMaterial = createFarWaterMaterial(
+    this.landMaterial = createFarLandMaterial(
       shared,
       this.uniforms,
-      DEPTH_RANGE,
+      strata,
+      wallSpan,
+      options.wallMaps?.panels,
     );
-    this.water = new Mesh(new PlaneGeometry(1, 1), this.waterMaterial);
+    this.batch = new FarBatch(this.landMaterial);
+    this.add(this.batch.root);
+    if (options.sea === false) return;
+    this.water = new Mesh(
+      new PlaneGeometry(1, 1),
+      createFarWaterMaterial(shared, this.uniforms, DEPTH_RANGE),
+    );
     this.water.name = "far-terrain-water";
     this.water.rotation.x = -Math.PI / 2;
     this.water.castShadow = false;
@@ -839,10 +940,12 @@ export class FarTerrain extends Group {
     this.water.frustumCulled = false;
     this.water.visible = false;
     this.add(this.water);
-    this.seabedMaterial = createFarSeabedMaterial(shared, this.uniforms);
     // Rides the water plane, `FAR_SEABED_DROP` below it (the plane's local
     // z is world up).
-    this.seabed = new Mesh(this.water.geometry, this.seabedMaterial);
+    this.seabed = new Mesh(
+      this.water.geometry,
+      createFarSeabedMaterial(shared, this.uniforms),
+    );
     this.seabed.name = "far-terrain-seabed";
     this.seabed.position.z = -FAR_SEABED_DROP;
     this.seabed.castShadow = false;
@@ -953,6 +1056,7 @@ export class FarTerrain extends Group {
     this.chunkSize = world.chunkSize;
     if (!descriptor || this.options.distance <= 0) {
       this.visible = false;
+      this.areTilesSettled = false;
       this.hiddenChunks = null;
       this.stats.isActive = false;
       this.stats.rings = 0;
@@ -990,6 +1094,7 @@ export class FarTerrain extends Group {
         (key) => this.reliefs.get(farTileId(key)) ?? null,
       );
       this.plan = plan;
+      this.oldestPlanRequestAt = null;
       this.plannedVersion = this.planVersion;
       this.plannedAt.set(position.x, position.z);
       this.plannedTime = started;
@@ -1000,7 +1105,9 @@ export class FarTerrain extends Group {
     this.updateCoverage(position, world);
     this.updateDepth(position);
     this.updateShadow(started);
-    this.updateWater(position, descriptor);
+    // The seabed is a child of the water mesh, so the pair stays hidden
+    // together. The land shader keeps FAR_NO_SEA from clearTiles().
+    if (!this.options.floatingOnly) this.updateWater(position, descriptor);
     this.farEdge.value.set(
       this.options.distance * (1 - this.options.edgeBand),
       this.options.distance,
@@ -1030,7 +1137,10 @@ export class FarTerrain extends Group {
   /** A method reply to hand over; ignored unless it is a far-terrain tile. */
   onMethodReply(name: string, payload: unknown) {
     if (name !== FAR_TERRAIN_METHOD) return;
-    const tile = decodeFarTerrainReply(payload);
+    const tile = decodeFarTerrainReply(payload, {
+      detailVoxels: this.options.detailVoxels === true,
+      materialCount: this.descriptor?.materials?.length || undefined,
+    });
     if (!tile) {
       this.stats.tilesRejected += 1;
       return;
@@ -1042,9 +1152,16 @@ export class FarTerrain extends Group {
     if (!this.descriptor) return;
     const existing = this.resident.get(id);
     if (existing) this.disposeTile(existing);
+    if (!this.water && !this.hasWaterLook && tile.waters) {
+      // Rebuild once from all tiles. An earlier, finer tile with plain
+      // water must still win over this tile's coarser coloured sample.
+      this.hasWaterLook = true;
+      this.depthCenter = null;
+    }
     if (this.depthCenter) this.writeDepth(tile);
     this.reliefs.set(id, reliefOf(tile));
     this.planVersion += 1;
+    this.hasBuildCandidates = true;
     this.resident.set(id, {
       data: tile,
       land: null,
@@ -1081,6 +1198,10 @@ export class FarTerrain extends Group {
   clearTiles() {
     for (const tile of this.resident.values()) this.disposeTile(tile);
     this.resident.clear();
+    this.idleTiles.length = 0;
+    this.areTilesSettled = false;
+    this.deferredDrawAt = null;
+    this.hasBuildCandidates = false;
     this.reliefs.clear();
     this.planVersion += 1;
     this.pending.clear();
@@ -1092,7 +1213,13 @@ export class FarTerrain extends Group {
     this.stats.triangles = 0;
     this.stats.meshBytes = 0;
     this.stats.buildsInFlight = 0;
-    this.water.visible = false;
+    if (this.water) this.water.visible = false;
+    if (this.hasWaterLook) {
+      this.hasWaterLook = false;
+      this.look.fill(0);
+      this.lookTexture.needsUpdate = true;
+      this.depthCenter = null;
+    }
     this.uniforms.seaLevel.value = FAR_NO_SEA;
   }
 
@@ -1100,9 +1227,9 @@ export class FarTerrain extends Group {
     this.clearTiles();
     this.batch.dispose();
     this.landMaterial.dispose();
-    this.waterMaterial.dispose();
-    this.seabedMaterial.dispose();
-    this.water.geometry.dispose();
+    this.water?.material.dispose();
+    this.seabed?.material.dispose();
+    this.water?.geometry.dispose();
     this.coverageTexture.dispose();
     this.layersTexture.dispose();
     this.materialsTexture.dispose();
@@ -1120,6 +1247,15 @@ export class FarTerrain extends Group {
       this.budgetAllowance(now),
     );
     if (cap < 1) return;
+    // Keep refilling the token bucket at the usual times. Once every tile
+    // was accounted for, only a new plan or a retry can require another ask.
+    if (
+      this.options.deferIdleWork &&
+      this.oldestPlanRequestAt !== null &&
+      now - this.oldestPlanRequestAt < this.options.retryAfterMs
+    )
+      return;
+    let oldest = Infinity;
     const tiles: [number, number, number][] = [];
     for (const keys of [plan.fallback, plan.wanted]) {
       for (const key of keys) {
@@ -1127,12 +1263,22 @@ export class FarTerrain extends Group {
         const id = farTileId(key);
         if (this.resident.has(id)) continue;
         const askedAt = this.pending.get(id);
-        if (askedAt !== undefined && now - askedAt < this.options.retryAfterMs)
+        if (
+          askedAt !== undefined &&
+          now - askedAt < this.options.retryAfterMs
+        ) {
+          oldest = Math.min(oldest, askedAt);
           continue;
+        }
         tiles.push([key.level, key.tx, key.tz]);
         this.pending.set(id, now);
+        oldest = Math.min(oldest, now);
       }
     }
+    // At the cap the loop may have stopped early, including between the
+    // fallback and wanted lists. Leave the next scan eligible in that case.
+    this.oldestPlanRequestAt =
+      this.options.deferIdleWork && tiles.length < cap ? oldest : null;
     if (tiles.length === 0) return;
     if (this.budgetTokens !== null) this.budgetTokens -= tiles.length;
     this.lastRequestAt = now;
@@ -1173,15 +1319,29 @@ export class FarTerrain extends Group {
    * seconds. Pending asks no plan wants any more are forgotten too.
    */
   private applyDrawn(plan: FarLodPlan, now: number, elapsed: number) {
-    // The ids a plan draws and keeps only change with the plan: taken once
-    // per plan, not once per frame.
+    // Replies, rebuilds, evictions and reach changes all invalidate the
+    // plan. Chunk edits and near-radius changes still reach updateCoverage
+    // after this step even when the far tiles need no work.
+    const idle = this.idleTiles;
     if (this.idsPlan !== plan) {
       this.idsPlan = plan;
       this.takePlanIds(plan);
       for (const id of this.pending.keys()) {
         if (!this.keepIds.has(id)) this.pending.delete(id);
       }
+    } else if (
+      this.options.deferIdleWork &&
+      this.areTilesSettled &&
+      (!idle.length ||
+        (this.resident.size <= this.options.maxResidentTiles &&
+          now - idle[0][1].lastDrawnAt < this.options.evictAfterMs))
+    ) {
+      this.deferredDrawAt = now;
+      return;
     }
+    const deferredDrawAt = this.deferredDrawAt;
+    this.deferredDrawAt = null;
+    let settled = true;
     const { drawnIds, keepIds } = this;
     const step = this.options.fadeMs > 0 ? elapsed / this.options.fadeMs : 1;
     const levels = this.stats.levelCounts;
@@ -1196,7 +1356,6 @@ export class FarTerrain extends Group {
     quads.skirts = 0;
     quads.crowns = 0;
     quads.seams = 0;
-    const idle = this.idleTiles;
     idle.length = 0;
     const standIns = this.nextStandIns;
     standIns.clear();
@@ -1212,6 +1371,10 @@ export class FarTerrain extends Group {
           quads.crowns += tile.counts.crowns;
           quads.seams += tile.counts.seams;
         }
+      } else if (tile.isDrawn && deferredDrawAt !== null) {
+        // Leaving the drawn set starts the idle clock at the last frame
+        // it drew, even if the last full scan was many frames earlier.
+        tile.lastDrawnAt = deferredDrawAt;
       }
       tile.isDrawn = isDrawn;
       // With nothing of its ground on screen there is nothing to dissolve
@@ -1224,6 +1387,7 @@ export class FarTerrain extends Group {
         1,
         Math.max(0, tile.opacity + (isDrawn ? step : -step)),
       );
+      if (tile.opacity !== (isDrawn ? 1 : 0)) settled = false;
       // A stand-in keeps standing in while it dissolves out under what
       // replaces it: together the two draw every pixel of their ground.
       if (
@@ -1277,6 +1441,7 @@ export class FarTerrain extends Group {
     let rings = 0;
     for (const count of levels) if (count > 0) rings += 1;
     this.stats.rings = rings;
+    this.areTilesSettled = settled;
   }
 
   /**
@@ -1376,6 +1541,7 @@ export class FarTerrain extends Group {
       (block, side, stage) =>
         this.faceLooks.get(farFaceKey(block, side, stage)) ?? GREY_LOOK,
       trees,
+      this.options.wallMaps,
     );
     const seabed = this.descriptor?.seabedMaterial;
     if (seabed !== undefined && materials[seabed]) {
@@ -1423,8 +1589,8 @@ export class FarTerrain extends Group {
     this.layersTexture.dispose();
     const layers = new DataArrayTexture(
       table.layers,
-      FAR_LAYER_SIZE,
-      FAR_LAYER_SIZE,
+      table.layerSize,
+      table.layerSize,
       table.layerCount,
     );
     layers.format = RGBAFormat;
@@ -1460,7 +1626,7 @@ export class FarTerrain extends Group {
     if (sameClasses) return;
     for (const tile of this.resident.values()) {
       tile.isBuilt = false;
-      this.planVersion += 1;
+      this.hasBuildCandidates = true;
       this.planVersion += 1;
       tile.isBuilding = false;
     }
@@ -1470,6 +1636,12 @@ export class FarTerrain extends Group {
   private dispatchBuilds() {
     const table = this.materialTable;
     if (!table) return;
+    if (
+      this.options.deferIdleWork &&
+      (!this.hasBuildCandidates ||
+        this.stats.buildsInFlight >= this.options.maxBuildsInFlight)
+    )
+      return;
     const build = this.options.buildMesh ?? workerBuild;
     const center = this.ringCenter.value;
     const queue = Array.from(this.resident.values())
@@ -1482,8 +1654,12 @@ export class FarTerrain extends Group {
       .sort(
         (a, b) => this.tileDistance(a, center) - this.tileDistance(b, center),
       );
+    this.hasBuildCandidates = false;
     for (const tile of queue) {
-      if (this.stats.buildsInFlight >= this.options.maxBuildsInFlight) break;
+      if (this.stats.buildsInFlight >= this.options.maxBuildsInFlight) {
+        this.hasBuildCandidates = true;
+        break;
+      }
       const { data } = tile;
       const span = (data.size - 1) * data.step;
       const input: FarMeshInput = {
@@ -1495,14 +1671,22 @@ export class FarTerrain extends Group {
         classes: data.colors,
         tints: data.tints,
         sky: data.sky,
+        detailVoxels: data.detailVoxels,
+        mergeSkyFaces: this.options.mergeSkyFaces,
         canopy: data.canopy,
-        waterTops: data.water,
-        afloat: data.afloat,
+        skyCanopy: this.options.skyCanopy,
+        skyClasses: this.options.skyClasses,
+        floatingOnly: this.options.floatingOnly,
+        waterTops: this.options.floatingOnly ? null : data.water,
+        afloat: this.options.floatingOnly ? null : data.afloat,
         classCount: table.treeClass,
         smooth: this.smoothClasses,
         treeClass: table.treeClass,
         skyClass: this.skyClass,
-        waterSurface: this.descriptor?.waterSurface ?? null,
+        waterSurface:
+          this.water && !this.options.floatingOnly
+            ? (this.descriptor?.waterSurface ?? null)
+            : null,
         seamEvery: data.key.level <= EDGE_MAX_LEVEL ? this.chunkSize : null,
         submergedDepth: FAR_SEABED_DROP,
       };
@@ -1522,6 +1706,7 @@ export class FarTerrain extends Group {
               `[far-terrain] tile ${id} failed to build ${tile.failedBuilds} times; its coarser tile stands in for it`,
             );
           } else {
+            this.hasBuildCandidates = true;
             console.warn(
               `[far-terrain] tile ${id} failed to build; trying again`,
             );
@@ -1713,10 +1898,20 @@ export class FarTerrain extends Group {
   /**
    * Whether a loaded chunk is still being held back for the far layer:
    * landed where the far layer draws and not every section meshed yet, as
-   * of the last `update`.
+   * of the last `update`. During a physics step pass "upcoming" to use
+   * this frame's visibility decisions, which precede the coverage upload.
+   * Outside that interval both phases use the last completed coverage.
    */
-  isHeld(cx: number, cz: number) {
-    return this.visible && this.heldColumns.has(`${cx},${cz}`);
+  isHeld(
+    cx: number,
+    cz: number,
+    phase: "presented" | "upcoming" = "presented",
+  ) {
+    const columns =
+      phase === "upcoming" && this.hiddenChunks
+        ? this.hiddenChunks
+        : this.heldColumns;
+    return this.visible && columns.has(`${cx},${cz}`);
   }
 
   /**
@@ -1728,9 +1923,16 @@ export class FarTerrain extends Group {
    * being drawn twice: a chunk shown the frame it landed, before the next
    * update held it, flashed through the stand-in, and one that finished
    * without a mesh landing (its grace out, a stranded job swept) drew over
-   * the stand-in until the mask's next recheck.
+   * the stand-in until the mask's next recheck. An optional viewer
+   * chunk moves the near guard in lockstep with the upcoming update.
+   * Otherwise the guard uses the last coverage centre.
    */
-  hidesChunk(cx: number, cz: number, isPending: () => boolean): boolean {
+  hidesChunk(
+    cx: number,
+    cz: number,
+    isPending: () => boolean,
+    viewer?: [number, number],
+  ): boolean {
     if (!this.visible) return false;
     if (!this.hiddenChunks) {
       this.hiddenChunks = this.hiddenChunksScratch;
@@ -1738,7 +1940,9 @@ export class FarTerrain extends Group {
     }
     const key = `${cx},${cz}`;
     const hides =
-      !this.settledColumns.has(key) && this.drawsColumn(cx, cz) && isPending();
+      !this.settledColumns.has(key) &&
+      this.drawsColumn(cx, cz, viewer) &&
+      isPending();
     if (hides) this.hiddenChunks.add(key);
     if (hides !== this.heldColumns.has(key)) this.isHoldChanged = true;
     return hides;
@@ -1749,12 +1953,12 @@ export class FarTerrain extends Group {
    * column still on its way outside the guard radius. A chunk landing
    * there replaces terrain already on screen, so a host can land it as
    * itself rather than reveal it out of the fog, which would flash over
-   * that terrain.
+   * that terrain. Pass this frame's viewer chunk to match hidesChunk.
    */
-  drawsColumn(cx: number, cz: number) {
+  drawsColumn(cx: number, cz: number, viewer?: [number, number]) {
     return (
       this.visible &&
-      !this.isGuarded(cx, cz) &&
+      !this.isGuarded(cx, cz, viewer) &&
       this.isStoodIn(cx, cz, this.chunkSize)
     );
   }
@@ -1783,8 +1987,7 @@ export class FarTerrain extends Group {
   }
 
   /** Whether a column lies within `pendingGuardRadius` of the viewer's. */
-  private isGuarded(cx: number, cz: number) {
-    const center = this.coverageCenter;
+  private isGuarded(cx: number, cz: number, center = this.coverageCenter) {
     if (!center) return true;
     const dx = cx - center[0];
     const dz = cz - center[1];
@@ -1800,7 +2003,17 @@ export class FarTerrain extends Group {
   private isStoodIn(cx: number, cz: number, chunkSize: number) {
     const descriptor = this.descriptor;
     if (!descriptor || this.standIns.size === 0) return false;
-    const step = Math.min(chunkSize, farTileSpan(descriptor, 0));
+    const span = farTileSpan(descriptor, 0);
+    // Coarser spans double. With chunk-aligned boundaries every sample
+    // below addresses the same tile at every level, even west of zero.
+    if (this.options.deferIdleWork && span % chunkSize === 0) {
+      return this.hasStandInAt(
+        cx * chunkSize + 0.5,
+        cz * chunkSize + 0.5,
+        descriptor,
+      );
+    }
+    const step = Math.min(chunkSize, span);
     const offsets: number[] = [];
     for (let offset = 0.5; offset < chunkSize - 0.5; offset += step) {
       offsets.push(offset);
@@ -1810,21 +2023,27 @@ export class FarTerrain extends Group {
       for (const oz of offsets) {
         const x = cx * chunkSize + ox;
         const z = cz * chunkSize + oz;
-        let isDrawn = false;
-        for (let level = 0; level < descriptor.levels && !isDrawn; level++) {
-          const span = farTileSpan(descriptor, level);
-          isDrawn = this.standIns.has(
-            farTileId({
-              level,
-              tx: Math.floor(x / span),
-              tz: Math.floor(z / span),
-            }),
-          );
-        }
-        if (!isDrawn) return false;
+        if (!this.hasStandInAt(x, z, descriptor)) return false;
       }
     }
     return true;
+  }
+
+  private hasStandInAt(x: number, z: number, descriptor: FarTerrainDescriptor) {
+    for (let level = 0; level < descriptor.levels; level++) {
+      const span = farTileSpan(descriptor, level);
+      if (
+        this.standIns.has(
+          farTileId({
+            level,
+            tx: Math.floor(x / span),
+            tz: Math.floor(z / span),
+          }),
+        )
+      )
+        return true;
+    }
+    return false;
   }
 
   /**
@@ -1854,9 +2073,11 @@ export class FarTerrain extends Group {
       DEPTH_BLOCKS_PER_TEXEL,
       DEPTH_TEXELS,
     );
-    this.depth.fill(255);
-    this.depthLevel.fill(255);
-    this.look.fill(0);
+    if (!this.options.floatingOnly && (this.water || this.hasWaterLook)) {
+      this.depth.fill(255);
+      this.depthLevel.fill(255);
+      this.look.fill(0);
+    }
     this.heights.fill(FAR_SHADOW_NONE);
     this.heightLevel.fill(255);
     this.heightsVersion += 1;
@@ -1907,6 +2128,7 @@ export class FarTerrain extends Group {
   /** A tile's sea depths and heights into the maps, over each sample's own cell. */
   private writeDepth(tile: FarTileData) {
     this.writeHeights(tile);
+    if (this.options.floatingOnly || (!this.water && !this.hasWaterLook)) return;
     const surface = this.descriptor?.waterSurface;
     if (surface === undefined) return;
     const { x: originX, y: originZ } = this.depthWindow.value;
@@ -1949,7 +2171,7 @@ export class FarTerrain extends Group {
           for (let tx = tx0; tx < tx1; tx++) {
             const at = tz * DEPTH_TEXELS + tx;
             if (this.depthLevel[at] < tile.key.level) continue;
-            this.depth[at] = value;
+            if (this.water) this.depth[at] = value;
             this.depthLevel[at] = tile.key.level;
             if (isLookSample) {
               for (let c = 0; c < 4; c++) {
@@ -1962,7 +2184,7 @@ export class FarTerrain extends Group {
       }
     }
     if (touched) {
-      this.depthTexture.needsUpdate = true;
+      if (this.water) this.depthTexture.needsUpdate = true;
       this.lookTexture.needsUpdate = true;
     }
   }
@@ -1996,10 +2218,22 @@ export class FarTerrain extends Group {
         );
         if (tx0 >= tx1) continue;
         const sample = j * tile.size + i;
-        let height = tile.heights[sample];
+        let height = this.options.floatingOnly
+          ? FAR_SHADOW_NONE
+          : tile.heights[sample];
+        // Only the upper face and the crowns above it can cast shadows
+        // in a world without a terrain floor. Empty cells stay open.
+        const slab = this.options.skyCanopy ? tile.sky?.[sample * 2] ?? 0 : 0;
+        if (slab > 0) height = Math.max(height, slab);
         const canopy = tile.canopy;
         if (canopy && canopy[sample * 4] > 0 && canopy[sample * 4 + 2] >= 128) {
-          height += canopy[sample * 4];
+          // Match the root used by the mesher. A tree can cast a shadow
+          // above the terrain without changing the sea depth below it.
+          if (this.options.skyCanopy) {
+            if (slab > 0) height = Math.max(height, slab + canopy[sample * 4]);
+          } else {
+            height += canopy[sample * 4];
+          }
         }
         for (let tz = tz0; tz < tz1; tz++) {
           for (let tx = tx0; tx < tx1; tx++) {
@@ -2021,6 +2255,10 @@ export class FarTerrain extends Group {
   }
 
   private updateWater(position: Vector3, descriptor: FarTerrainDescriptor) {
+    // Per-column fresh water also uses the descriptor's sub-block dip.
+    this.uniforms.waterDip.value =
+      Math.ceil(descriptor.waterSurface) - descriptor.waterSurface || 0.125;
+    if (!this.water || !this.seabed) return;
     const span =
       (this.options.distance + farTileSpan(descriptor, descriptor.levels - 1)) *
       2;
@@ -2033,8 +2271,6 @@ export class FarTerrain extends Group {
     this.water.position.set(position.x, descriptor.waterSurface, position.z);
     this.water.visible = true;
     this.uniforms.seaLevel.value = descriptor.waterSurface;
-    this.uniforms.waterDip.value =
-      Math.ceil(descriptor.waterSurface) - descriptor.waterSurface || 0.125;
   }
 
   private disposeTile(tile: ResidentTile) {

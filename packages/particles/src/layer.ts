@@ -331,9 +331,9 @@ export class ParticleLayer {
     }
   }
 
-  markDirty(): void {
-    markDrawDirty(this.dry);
-    if (this.wet) markDrawDirty(this.wet);
+  markDirty(cullEmpty = false): void {
+    markDrawDirty(this.dry, cullEmpty);
+    if (this.wet) markDrawDirty(this.wet, cullEmpty);
   }
 
   /** Swap-remove keeps live particles packed so `mesh.count` can clip draw. */
@@ -462,8 +462,9 @@ function makeDraw(
  * an empty draw, which draws nothing. Whole-capacity uploads of every layer
  * each frame cost milliseconds of buffer writes for a handful of particles.
  */
-function markDrawDirty(draw: LayerDraw): void {
+function markDrawDirty(draw: LayerDraw, cullEmpty: boolean): void {
   draw.mesh.count = draw.count;
+  if (cullEmpty) draw.mesh.visible = draw.count > 0;
   if (draw.count === 0) return;
   const upload = (attribute: InstancedBufferAttribute) => {
     attribute.clearUpdateRanges();

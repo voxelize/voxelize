@@ -475,19 +475,31 @@ impl World {
         let mut entities = vec![];
         let mut entity_ids = vec![];
 
-        for (id, etype, metadata) in (&ids, &etypes, &metadatas).join() {
+        // A retried join can already own chunks. Include their snapshots
+        // again, even if those entities are already tracked by this session.
+        let subscriptions = (config.chunk_scoped_block_entities && !is_for_transport)
+            .then(|| self.chunk_interest());
+        for (entity_id, etype, metadata) in (&ids, &etypes, &metadatas).join() {
             let is_block_entity = etype.0.starts_with("block::");
 
             if !is_block_entity && (!is_for_transport || metadata.is_empty()) {
                 continue;
             }
+            if let Some(interests) = &subscriptions {
+                if !interests
+                    .block_subscribers(metadata, config.chunk_size)
+                    .is_some_and(|clients| clients.contains(id))
+                {
+                    continue;
+                }
+            }
 
             let j_str = metadata.to_string();
 
-            entity_ids.push(id.0.to_owned());
+            entity_ids.push(entity_id.0.to_owned());
             entities.push(EntityProtocol {
                 operation: EntityOperation::Update,
-                id: id.0.to_owned(),
+                id: entity_id.0.to_owned(),
                 r#type: etype.0.to_owned(),
                 metadata: Some(j_str),
                 motion: None,

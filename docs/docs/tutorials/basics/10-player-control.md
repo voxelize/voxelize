@@ -71,6 +71,36 @@ inputs.bind("f", rigidControls.toggleFly);
 - Press `F` to toggle flying
 - Press `G` to toggle ghost mode (no-clip)
 
+## Limit a long step
+
+A stall can carry a fast body past the terrain it checked on the last
+frame. To bound its movement, set `constrainVelocity` on the body. This
+example limits horizontal travel to two blocks per step and leaves the
+vertical component alone.
+
+```javascript title="main.js"
+const previous = rigidControls.body.constrainVelocity;
+rigidControls.body.constrainVelocity = (body, dt) => {
+  previous?.(body, dt);
+  const v = body.velocity;
+  const distance = Math.hypot(v[0], v[2]) * dt;
+  if (distance > 2) {
+    v[0] *= 2 / distance;
+    v[2] *= 2 / distance;
+  }
+};
+```
+
+The callback runs on each active physics step after forces, impulses,
+friction and drag. `dt` is the step duration in seconds, which can be zero.
+Adjust only the velocity components in place. The normal collision sweep
+uses that velocity and handles any obstacles. For bodies you create,
+`world.physics.addBody({ constrainVelocity })` accepts the same callback.
+
+Restore `rigidControls.body.constrainVelocity = previous` when leaving the
+mode. The default is `undefined`. This limits local prediction only.
+Multiplayer servers still need to validate movement.
+
 ## Full Code
 
 ```javascript title="main.js"

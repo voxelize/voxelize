@@ -26,8 +26,10 @@ import {
   type Camera,
   Color,
   CustomBlending,
+  DoubleSide,
   HalfFloatType,
   type Material,
+  Matrix4,
   Mesh,
   MeshBasicNodeMaterial,
   NearestFilter,
@@ -54,6 +56,7 @@ import {
   type PassClears,
   renderClearing,
 } from "./clearing-render";
+import type { GpuTerrainBucket } from "./gpu-terrain-bucket";
 import { exemptFromLightCones } from "./light-cones";
 import {
   OIT_COVERING_ALPHA,
@@ -62,6 +65,7 @@ import {
   separatorBiasOf,
 } from "./oit-covering";
 import { perspectiveDepthToViewZ } from "./shading/conventions";
+import type { ChunkMaterial } from "./shading/chunk-material";
 import { GLASS_LAYER_ALPHA_BASE } from "./shading/transmittance-blending";
 import type { Vec4Node } from "./shading/types";
 import { passUniform, textureSlot } from "./shading/uniforms";
@@ -92,6 +96,57 @@ export type OrderIndependentWeights = {
  * another that is in front of it. See `World.prepareTransparency`.
  */
 export type OrderIndependentTransparencyOptions = {
+  /**
+   * Test live GPU fluid sections before drawing their depth. With no
+   * water in view the blended layers then draw once. Costs a CPU scan
+   * up to the first visible section in each fluid bucket. Default false.
+   *
+   * @example
+   * ```ts
+   * const world = new World({
+   *   orderIndependentTransparency: {
+   *     ...defaultOrderIndependentTransparencyOptions,
+   *     cullGpuWater: true,
+   *   },
+   * });
+   * ```
+   */
+  cullGpuWater?: boolean;
+  /**
+   * Skip transparent GPU terrain draws whose live sections all miss
+   * the current view, including their index packing in the main view's
+   * prepass. Maximum sections per CPU test at preparation and draw.
+   * Larger buckets always take the usual GPU path. Default 0 (off).
+   *
+   * @example
+   * ```ts
+   * const world = new World({
+   *   orderIndependentTransparency: {
+   *     ...defaultOrderIndependentTransparencyOptions,
+   *     gpuSectionCullLimit: 64,
+   *   },
+   * });
+   * ```
+   */
+  gpuSectionCullLimit?: number;
+  /**
+   * Submit both sides of a double-sided GPU terrain layer together during
+   * weighted accumulation. Only for side-independent materials without
+   * depth or stencil writes. Sorted rendering, cutouts and water surfaces
+   * keep their usual passes. Half-float sums can round differently.
+   * Defaults to false.
+   *
+   * @example
+   * ```ts
+   * const world = new World({
+   *   orderIndependentTransparency: {
+   *     ...defaultOrderIndependentTransparencyOptions,
+   *     singlePassGpuLayers: true,
+   *   },
+   * });
+   * ```
+   */
+  singlePassGpuLayers?: boolean;
   /**
    * The texel alpha at or above which a see-through block's texel is solid:
    * it draws with the cutouts and writes depth instead of blending.
@@ -316,6 +371,9 @@ export class OrderIndependentTransparency {
     { frame: number; isMember: boolean }
   >();
   private frame = 0;
+  private readonly gpuSectionCullLimit: number;
+  private readonly singlePassGpuLayers: boolean;
+  private readonly terrainView?: Matrix4;
 
   /** The scene pass's kept draws, reused frame to frame. */
   private readonly blended: RecordedDraw[] = [];
@@ -394,6 +452,13 @@ export class OrderIndependentTransparency {
       onVolumeThickness?: (isDrawn: boolean) => void;
     } = {},
   ) {
+    const limit = options.gpuSectionCullLimit ?? 0;
+    if (!Number.isSafeInteger(limit) || limit < 0) {
+      throw new RangeError("gpuSectionCullLimit must be a nonnegative integer");
+    }
+    this.gpuSectionCullLimit = limit;
+    this.singlePassGpuLayers = options.singlePassGpuLayers === true;
+    if (limit) this.terrainView = new Matrix4();
     this.setWeights(options.weights);
     this.uniforms.separatorBias.value = hooks.separator?.bias ?? 0;
     this.encoder = this.createEncoder();
@@ -486,6 +551,21 @@ export class OrderIndependentTransparency {
       : OIT_AFTER_RENDER_ORDER;
   }
 
+  /** No speculative skips on views that might fall back to sorted draws. */
+  terrainCullLimit(
+    renderer: Renderer,
+    camera: Camera,
+    target: RenderTarget | null,
+  ) {
+    return this.terrainView &&
+      !(camera as { isArrayCamera?: boolean }).isArrayCamera &&
+      !renderer.xr?.isPresenting &&
+      renderer.coordinateSystem === camera.coordinateSystem &&
+      !skipReasonOf(renderer, target, camera)
+      ? this.gpuSectionCullLimit
+      : 0;
+  }
+
   /**
    * Draws `scene` from `camera` into `target` (which must hold a depth
    * texture), its blended layers order-independent. A target that cannot
@@ -516,6 +596,9 @@ export class OrderIndependentTransparency {
       this.blendedCount = 0;
       this.afterCount = 0;
       const frame = this.frame;
+      const view = this.terrainCullLimit(renderer, camera, target)
+        ? this.terrainView
+        : undefined;
       const draw: RenderObjectFunction = (
         object,
         drawScene,
@@ -527,6 +610,26 @@ export class OrderIndependentTransparency {
         clippingContext,
         passId,
       ) => {
+        // Check at recording time so neither a depth-writing cutout nor
+        // a replay (including both sides of a separator) draws an empty
+        // bucket. Use the camera matrices after renderer.render updates
+        // them. Other views and ordinary transparent meshes are untouched.
+        if (
+          view &&
+          material.transparent &&
+          drawScene === scene &&
+          drawCamera === camera
+        ) {
+          const gpu: GpuTerrainBucket | undefined = object.userData.gpuTerrain;
+          if (gpu?.hasDrawnSection) {
+            view.multiplyMatrices(
+              camera.projectionMatrix,
+              camera.matrixWorldInverse,
+            );
+            if (!gpu.hasDrawnSection(camera, view, this.gpuSectionCullLimit))
+              return;
+          }
+        }
         const band = material.transparent
           ? this.bandOf(object, material)
           : undefined;
@@ -822,17 +925,37 @@ export class OrderIndependentTransparency {
       if (object !== marker) return;
       for (let i = 0; i < count; i++) {
         const d = list[i];
-        renderer.renderObject(
-          d.object,
-          d.scene,
-          camera,
-          d.geometry,
-          d.material,
-          d.group,
-          d.lightsNode,
-          d.clippingContext,
-          d.passId,
-        );
+        // Three normally emits back and front separately for source-over
+        // blending. Here both sides just add to the same two sums. Scope
+        // the change to the accumulation itself: even the same material
+        // may also appear in a sorted fallback or another scene.
+        const m = d.material as ChunkMaterial;
+        const together =
+          this.singlePassGpuLayers &&
+          list === this.blended &&
+          m.side === DoubleSide &&
+          m.forceSinglePass === false &&
+          m.drawsGpuSections &&
+          m.isSideAgnosticProgram &&
+          !m.stencilWrite &&
+          !m.depthWrite &&
+          !d.scene.overrideMaterial;
+        if (together) m.forceSinglePass = true;
+        try {
+          renderer.renderObject(
+            d.object,
+            d.scene,
+            camera,
+            d.geometry,
+            d.material,
+            d.group,
+            d.lightsNode,
+            d.clippingContext,
+            d.passId,
+          );
+        } finally {
+          if (together) m.forceSinglePass = false;
+        }
       }
     });
     try {

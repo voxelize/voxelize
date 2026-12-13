@@ -85,6 +85,7 @@ describe("blendedKindOf", () => {
 type Draw = {
   object: Object3D;
   material: Material;
+  singlePass?: boolean;
   target: RenderTarget | null;
   mrt: unknown;
   phase: number;
@@ -129,6 +130,7 @@ function fakeRenderer(oit: () => OrderIndependentTransparency) {
       draws.push({
         object,
         material,
+        singlePass: material.forceSinglePass,
         target,
         mrt,
         phase: oit().uniforms.phase.value,
@@ -177,13 +179,21 @@ function sceneTarget(width = 64, height = 32) {
   });
 }
 
-function harness(separatorDepth: DepthTexture | null = null) {
+function harness(
+  separatorDepth: DepthTexture | null = null,
+  gpuSectionCullLimit?: number,
+  singlePassGpuLayers?: boolean,
+) {
   const scene = new Scene();
   const opened: RenderTarget[] = [];
   const beforeComposite = vi.fn();
   const oit: OrderIndependentTransparency = new OrderIndependentTransparency(
     scene,
-    defaultOrderIndependentTransparencyOptions,
+    {
+      ...defaultOrderIndependentTransparencyOptions,
+      gpuSectionCullLimit,
+      singlePassGpuLayers,
+    },
     {
       onOpen: (_renderer, target) => opened.push(target),
       beforeComposite,
@@ -280,6 +290,84 @@ describe("OrderIndependentTransparency adoption", () => {
 });
 
 describe("OrderIndependentTransparency render", () => {
+  it("skips empty terrain before cutouts and both replays, then draws it on re-entry", () => {
+    const { oit, scene, camera, fake, item } = harness(
+      new DepthTexture(64, 32),
+      8,
+    );
+    const target = sceneTarget();
+    const renderer = fake.renderer;
+    Object.assign(renderer, { coordinateSystem: camera.coordinateSystem });
+    const cutout = item(blended({ depthWrite: true }));
+    const glass = item(blended({ side: DoubleSide }));
+    const ground = item(new MeshBasicNodeMaterial());
+    const pane = item(blended());
+    const hasDrawnSection = vi.fn(() => false);
+    for (const mesh of [cutout, glass, ground])
+      mesh.userData.gpuTerrain = { hasDrawnSection };
+    const count = (mesh: Mesh) =>
+      fake.draws.filter((d) => d.object === mesh).length;
+    oit.render(renderer, scene, camera, target);
+    expect([count(ground), count(cutout), count(glass), count(pane)]).toEqual([
+      1, 0, 0, 2,
+    ]);
+    expect(hasDrawnSection).toHaveBeenCalledWith(
+      camera,
+      camera.projectionMatrix,
+      8,
+    );
+    camera.position.x = 12;
+    camera.updateMatrixWorld();
+    hasDrawnSection.mockReturnValue(true);
+    oit.render(renderer, scene, camera, target);
+    expect(hasDrawnSection).toHaveBeenLastCalledWith(
+      camera,
+      camera.projectionMatrix.clone().multiply(camera.matrixWorldInverse),
+      8,
+    );
+    expect([count(ground), count(cutout), count(glass), count(pane)]).toEqual([
+      2, 1, 2, 4,
+    ]);
+  });
+
+  it("retains terrain preparation on the canvas and sorted fallback paths", () => {
+    const { oit, camera, fake } = harness(null, 21);
+    Object.assign(fake.renderer, { coordinateSystem: camera.coordinateSystem });
+    const target = sceneTarget();
+    expect(oit.terrainCullLimit(fake.renderer, camera, target)).toBe(21);
+    expect(oit.terrainCullLimit(fake.renderer, camera, null)).toBe(0);
+    target.samples = 4;
+    expect(oit.terrainCullLimit(fake.renderer, camera, target)).toBe(0);
+    Object.assign(fake.renderer, { logarithmicDepthBuffer: true });
+    expect(oit.terrainCullLimit(fake.renderer, camera, sceneTarget())).toBe(0);
+  });
+
+  it("keeps ordinary submission by default and for views the renderer can replace", () => {
+    for (const kind of ["off", "array", "xr", "projection"]) {
+      const { oit, scene, camera, fake, item } = harness(
+        null,
+        kind === "off" ? undefined : 64,
+      );
+      Object.assign(fake.renderer, {
+        coordinateSystem: kind === "projection" ? -1 : camera.coordinateSystem,
+        xr: { isPresenting: kind === "xr" },
+      });
+      Object.assign(camera, { isArrayCamera: kind === "array" });
+      const glass = item(blended());
+      const hasDrawnSection = vi.fn(() => false);
+      glass.userData.gpuTerrain = { hasDrawnSection };
+      expect(oit.terrainCullLimit(fake.renderer, camera, sceneTarget())).toBe(
+        0,
+      );
+      oit.render(fake.renderer, scene, camera, sceneTarget());
+      expect(hasDrawnSection).not.toHaveBeenCalled();
+      expect(fake.draws.some((d) => d.object === glass)).toBe(true);
+    }
+    for (const limit of [NaN, -1, Infinity, 0.5]) {
+      expect(() => harness(null, limit)).toThrow(/gpuSectionCullLimit/);
+    }
+  });
+
   it("keeps the blended band out of the scene pass and accumulates it against the scene's depth", () => {
     const { oit, scene, camera, fake, opened, ground, cutout, glass, spark } =
       populated();
@@ -348,6 +436,61 @@ describe("OrderIndependentTransparency render", () => {
     const pane = item(blended({ side: DoubleSide }));
     oit.render(fake.renderer, scene, camera, sceneTarget());
     expect(fake.draws.filter((draw) => draw.object === pane)).toHaveLength(1);
+  });
+
+  it("joins both sides only inside an opted-in layer on each side of water", () => {
+    for (const enabled of [undefined, true]) {
+      const { oit, scene, camera, fake, item } = harness(
+        new DepthTexture(64, 32),
+        undefined,
+        enabled,
+      );
+      const layer = (options = {}) =>
+        item(
+          Object.assign(blended({ side: DoubleSide }), {
+            drawsGpuSections: true,
+            isSideAgnosticProgram: true,
+            ...options,
+          }),
+        );
+      const pane = layer();
+      const others = [
+        layer({ depthWrite: true }),
+        layer({ stencilWrite: true }),
+        layer({ drawsGpuSections: false }),
+        layer({ isSideAgnosticProgram: false }),
+        layer({ blending: AdditiveBlending }),
+      ];
+      oit.render(fake.renderer, scene, camera, sceneTarget());
+      const passes = (o: Object3D) =>
+        fake.draws.filter((d) => d.object === o).map((d) => d.singlePass);
+      expect(passes(pane)).toEqual([!!enabled, !!enabled]);
+      expect(pane.material.forceSinglePass).toBe(false);
+      for (const object of others) {
+        expect(passes(object).length).toBeGreaterThan(0);
+        expect(passes(object)).not.toContain(true);
+      }
+    }
+  });
+
+  it("restores the pass count if the renderer fails in a layer", () => {
+    const { oit, scene, camera, fake, item } = harness(null, undefined, true);
+    const pane = item(
+      Object.assign(blended({ side: DoubleSide }), {
+        drawsGpuSections: true,
+        isSideAgnosticProgram: true,
+      }),
+    );
+    const draw = fake.renderer.renderObject;
+    fake.renderer.renderObject = (...args) => {
+      if (args[0] === pane && pane.material.forceSinglePass)
+        throw new Error("layer failed");
+      return draw.apply(fake.renderer, args);
+    };
+    expect(() => oit.render(fake.renderer, scene, camera, sceneTarget())).toThrow(
+      "layer failed",
+    );
+    expect(pane.material.forceSinglePass).toBe(false);
   });
 
   it("keeps the scene's depth texture when the accumulation is rebuilt", () => {

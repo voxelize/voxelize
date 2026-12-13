@@ -1,4 +1,5 @@
 import { EntityProtocol, MessageProtocol } from "@voxelize/protocol";
+import { Vector3 } from "three";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { Coords2 } from "../../types";
@@ -32,8 +33,10 @@ vi.mock("../../libs/workers/interval-worker?worker&inline", () => ({
 }));
 
 import { Block } from "./block";
+import { Chunk } from "./chunk";
 
 import { BlockEntityUpdateData, World } from "./index";
+import { REBUILD_COOLDOWN_MS } from "./pipelines";
 
 type WorldInternals = {
   maintainChunks: (center: Coords2) => void;
@@ -82,6 +85,244 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+describe("World light uploads", () => {
+  it("uses the drawing renderer even without a GPU terrain warmup", () => {
+    for (const compactGrid of [true, false]) {
+      const world = new World({ localLights: { compactGrid } });
+      const draw = world.onBeforeRender as unknown as (renderer: object) => void;
+      for (const size of [320, 720]) {
+        const renderer = {
+          getDrawingBufferSize: (out: { x: number; y: number }) => {
+            out.x = size;
+            out.y = size;
+          },
+        };
+        draw(renderer);
+        expect(world["gpuTerrainRenderer"]).toBeNull();
+        expect(world["lightGridRenderer"]).toBe(compactGrid ? renderer : null);
+      }
+    }
+  });
+});
+
+describe("World requests during fast travel", () => {
+  it("scans blocked sections once and dispatches at the neighbour deadline", () => {
+    const world = joinedWorld();
+    const retry = vi.fn();
+    world["scheduleDirtyChunkProcessing"] = retry;
+    const dispatch = vi.fn(() => new Promise<never>(() => {}));
+    world["dispatchMeshWorker"] = dispatch;
+    const pick = vi.spyOn(world.meshPipeline, "nearestDirtyKeys");
+    world.chunkPipeline.markRequested([0, 1]);
+    for (let y = 0; y < 3; y++) world.meshPipeline.onVoxelChange(0, 0, y);
+
+    world["processDirtyChunks"]();
+    expect(pick).toHaveBeenCalledTimes(1);
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(retry).not.toHaveBeenCalled();
+    now = 1000;
+    world["sweepStuckMeshJobs"]();
+    expect(retry).toHaveBeenCalledTimes(1);
+    world["processDirtyChunks"]();
+    expect(dispatch).toHaveBeenCalledTimes(3);
+    expect(world.meshPipeline.dirtyCount).toBe(0);
+  });
+
+  it("still requests a later pass when the only rebuild is cooling", () => {
+    const world = joinedWorld();
+    const pipeline = world.meshPipeline;
+    const retry = vi.fn();
+    world["scheduleDirtyChunkProcessing"] = retry;
+    const pick = vi.spyOn(pipeline, "nearestDirtyKeys");
+    pipeline.markFreshFromServer(0, 0, 0);
+    pipeline.onVoxelChange(0, 0, 0);
+    const key = "0,0:0";
+    pipeline.onJobComplete(key, pipeline.startJob(key));
+    pipeline.onVoxelChange(0, 0, 0);
+
+    now = REBUILD_COOLDOWN_MS - 1;
+    world["processDirtyChunks"]();
+    expect(pick).toHaveBeenCalledTimes(1);
+    expect(retry).toHaveBeenCalledTimes(1);
+    expect(pipeline.dirtyCount).toBe(1);
+  });
+
+  it("lets a drawn far tile cover the first outer dispatch for a bounded time", () => {
+    for (const edgeWaitMs of [undefined, 700, 2000]) {
+      const world = new World({
+        streamCorridor: { minSpeed: 20, halfWidth: 2, edgeWaitMs },
+        chunkSize: 16,
+        maxHeight: 32,
+        subChunks: 2,
+        minChunk: [-20, -20],
+        maxChunk: [20, 20],
+      });
+      world.isInitialized = true;
+      world.renderRadius = 9;
+      const travel = world["streamCorridor"]!;
+      travel.sample(0, 0, 0, 16);
+      travel.sample(7, 0, 200, 16);
+      now = 100;
+      const column = new Chunk("fringe", [8, 0], {
+        size: 16,
+        maxHeight: 32,
+        subChunks: 2,
+        maxLightLevel: 15,
+      });
+      world.chunkPipeline.markLoaded([8, 0], column);
+      const ready = () => world["isSectionMeshable"](8, 0);
+      expect(ready()).toBe(true);
+      vi.spyOn(world["farTerrain"], "drawsColumn").mockReturnValue(true);
+      expect(ready()).toBe(!edgeWaitMs);
+      if (!edgeWaitMs) continue;
+      world["centerChunk"] = [1, 0];
+      expect(ready()).toBe(true);
+      world["centerChunk"] = [0, 0];
+      travel.sample(0, 0, 400, 16);
+      expect(ready()).toBe(true);
+      travel.sample(7, 0, 600, 16);
+      expect(ready()).toBe(false);
+      const retry = vi.fn();
+      world["scheduleDirtyChunkProcessing"] = retry;
+      world.meshPipeline.onVoxelChange(8, 0, 1);
+      now += Math.min(edgeWaitMs, 1000) - 1;
+      world["sweepStuckMeshJobs"]();
+      expect(retry).not.toHaveBeenCalled();
+      now++;
+      world["sweepStuckMeshJobs"]();
+      expect(retry).toHaveBeenCalledTimes(1);
+      expect(ready()).toBe(true);
+      world.chunkPipeline.markLoaded([8, 0], column);
+      world.meshPipeline.markFreshFromServer(8, 0, 0);
+      // A refresh of an already drawn column does not wait.
+      expect(ready()).toBe(true);
+    }
+  });
+
+  it("reschedules the last changed section when a deferred result lets go", () => {
+    const world = joinedWorld();
+    const retry = vi.fn();
+    world["scheduleDirtyChunkProcessing"] = retry;
+    const pipeline = world.meshPipeline;
+    const key = "0,0:1";
+    pipeline.onVoxelChange(0, 0, 1);
+    const first = pipeline.startJob(key);
+    pipeline.onVoxelChange(0, 0, 1);
+    expect(pipeline.shouldStartJob(key)).toBe(false);
+    world["applyMeshResult"](0, 0, 1, [], 0, first);
+    expect(pipeline.hasDisplayed(key)).toBe(false);
+    expect(pipeline.shouldStartJob(key)).toBe(true);
+    expect(retry).toHaveBeenCalledTimes(1);
+    pipeline.remove(0, 0);
+    world["applyMeshResult"](0, 0, 1, [], 0, first);
+    expect(retry).toHaveBeenCalledTimes(1);
+  });
+
+  it("wakes a deferred mesh once if its neighbour never answers", () => {
+    for (const requested of [true, false]) {
+      const world = joinedWorld();
+      const retry = vi.fn();
+      world["scheduleDirtyChunkProcessing"] = retry;
+      now = 0;
+      if (requested) world.chunkPipeline.markRequested([0, 1]);
+      else
+        world.chunkPipeline.markProcessing([0, 1], "load", {
+          x: 0,
+          z: 1,
+          id: "north",
+          meshes: [],
+          voxels: new Uint32Array(),
+          lights: new Uint32Array(),
+        });
+      world.meshPipeline.onVoxelChange(0, 0, 1);
+      const ready = () => world["isSectionMeshable"](0, 0);
+      expect(ready()).toBe(false);
+      now = 999;
+      world["sweepStuckMeshJobs"]();
+      expect(ready()).toBe(false);
+      expect(retry).not.toHaveBeenCalled();
+      now = 1000;
+      world["sweepStuckMeshJobs"]();
+      expect(ready()).toBe(true);
+      now = 2000;
+      world["sweepStuckMeshJobs"]();
+      expect(retry).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it("limits a discontinuous arrival without starving retries, the join, or the next still frame", () => {
+    for (const [enabled, joined, x] of [
+      [true, true, 0.05],
+      [true, false, 1],
+      [true, true, 0],
+      [false, true, 1],
+    ] as const) {
+      const world = new World({
+        streamCorridor: {
+          minSpeed: 17,
+          halfWidth: 2.5,
+          betweenFrames: true,
+          aimOnArrival: enabled,
+        },
+        maxChunkRequestsPerUpdate: 300,
+        minChunk: [-20, -20],
+        maxChunk: [20, 20],
+      });
+      world.isInitialized = true;
+      world.renderRadius = 9;
+      world["hasSpawnWindow"] = joined;
+      world["meshView"].arrival = true;
+      const c = world["streamCorridor"]!;
+      now = 0;
+      c.sample(0, 0, now, 16);
+      world.chunkPipeline.markRequested([0, 8]);
+      c.sample(128, 0, (now += 6000), 16);
+      const stage = (dx: number, dz: number) =>
+        world.chunkPipeline.getStage(ChunkUtils.getChunkName([dx, dz]));
+      const request = () =>
+        world["requestChunks"]([0, 0], new Vector3(x, -1, 0));
+      request();
+      const narrow = enabled && joined && x > 0;
+      expect(stage(-8, 0)).toBe(narrow ? null : "requested");
+      expect(stage(7, 3)).toBe(narrow ? null : "requested");
+      expect(stage(9, 0)).toBe("requested");
+      expect(stage(1, -3)).toBe("requested");
+      expect(world.chunkPipeline.getTiming("0|8")?.requestedAt).toBe(now);
+      expect(c.direction).toBeUndefined();
+      world["meshView"].arrival = false;
+      request();
+      expect(stage(-8, 0)).toBe("requested");
+    }
+  });
+
+  it("defers new side columns, retries lost ones and fills the disc on stop", () => {
+    const world = new World({
+      streamCorridor: { minSpeed: 20, halfWidth: 2 },
+      maxChunkRequestsPerUpdate: 200,
+      minChunk: [-20, -20],
+      maxChunk: [20, 20],
+    });
+    world.isInitialized = true;
+    world.renderRadius = 6;
+    world.chunkPipeline.markRequested([0, 4]);
+    now = 6000;
+    const corridor = world["streamCorridor"]!;
+    corridor.sample(0, 0, now, 16);
+    corridor.sample(6, 0, (now += 200), 16);
+    const request = () => world["requestChunks"]([0, 0], new Vector3(0, 0, -1));
+    request();
+    const pending = (x: number, z: number) =>
+      world.chunkPipeline.getStage(ChunkUtils.getChunkName([x, z]));
+    expect(pending(6, 0)).toBe("requested");
+    expect(pending(0, -6)).toBeNull();
+    expect(pending(0, -2)).toBe("requested");
+    expect(world.chunkPipeline.getTiming("0|4")?.requestedAt).toBe(now);
+    corridor.sample(6, 0, (now += 200), 16);
+    request();
+    expect(pending(0, -6)).toBe("requested");
+  });
 });
 
 describe("World requests past the render radius", () => {

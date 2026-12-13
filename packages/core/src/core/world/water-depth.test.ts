@@ -9,11 +9,14 @@ import {
   type Texture,
   Scene,
   Vector2,
+  WebGLCoordinateSystem,
+  WebGPUCoordinateSystem,
 } from "three/webgpu";
 import { describe, expect, it } from "vitest";
 
 import { TRANSPARENT_OVER_FLUID_RENDER_ORDER } from "../../common";
 
+import { GpuTerrainBucket } from "./gpu-terrain-bucket";
 import {
   ChunkMaterial,
   type ChunkMaterialKind,
@@ -67,12 +70,29 @@ const sectionMesh = (scene: Scene, cx: number, level: number, cz: number) => {
   return mesh;
 };
 
-const passOver = (state = uniforms()) =>
-  new WaterDepthPass(state, (mesh) => [
-    Math.round(mesh.position.x / SECTION.width),
-    Math.round(mesh.position.y / SECTION.height),
-    Math.round(mesh.position.z / SECTION.width),
-  ]);
+const passOver = (state = uniforms(), cullGpuWater?: boolean) =>
+  new WaterDepthPass(
+    state,
+    (mesh) => [
+      Math.round(mesh.position.x / SECTION.width),
+      Math.round(mesh.position.y / SECTION.height),
+      Math.round(mesh.position.z / SECTION.width),
+    ],
+    cullGpuWater,
+  );
+
+const fluidBucket = (scene: Scene, pass: WaterDepthPass, windowed = false) => {
+  const material = chunkMaterial("fluid");
+  material.drawsGpuSections = true;
+  const terrain = new GpuTerrainBucket(material, {
+    vertexCapacity: 1024,
+    sectionCapacity: 16,
+    positionUnits: 8,
+  });
+  scene.add(terrain.mesh);
+  pass.addGpuWater(terrain.mesh, () => {}, windowed ? terrain : undefined);
+  return terrain;
+};
 
 const FLUID_BIT = 1 << 18;
 const FLUID_PANE_BIT = 1 << 19;
@@ -96,6 +116,7 @@ const fakeRenderer = () => {
     renders: 0,
     sides: [] as number[][],
     autoClear: true,
+    coordinateSystem: WebGLCoordinateSystem,
     info: { frame: 0 },
     getRenderTarget: () => null,
     setRenderTarget: () => {},
@@ -311,6 +332,186 @@ describe("WaterDepthPass", () => {
 });
 
 describe("where the water held by a window ends", () => {
+  it("draws a GPU window's exit with adjacent meshes and leaves open water out", () => {
+    const scene = new Scene();
+    const state = uniforms();
+    const pass = passOver(state);
+    const windows = sectionMesh(scene, 1, 1, 0);
+    const open = sectionMesh(scene, 3, 1, 0);
+    for (const mesh of [windows, open]) {
+      mesh.material = chunkMaterial("fluid");
+      mesh.material.drawsGpuSections = true;
+    }
+    const keys = new Set(["1,0,1"]);
+    const bucket = {
+      hasSection: (key: string) => keys.has(key),
+      get stats() {
+        return { sections: keys.size, vertices: 4, vertexCapacity: 4 };
+      },
+    };
+    windows.userData.gpuTerrain = bucket;
+    pass.addGpuWater(open, () => {});
+    pass.addGpuWater(windows, () => {}, bucket);
+    pass.addWater(lit(sectionMesh(scene, 2, 1, 0), FLUID_BIT));
+    pass.addWater(lit(sectionMesh(scene, -2, 1, 0), FLUID_BIT));
+    const renderer = fakeRenderer();
+    const camera = cameraOver(16, 280, 16);
+    const draw = () =>
+      pass.render(renderer as unknown as Renderer, camera, "all");
+
+    draw();
+    expect(renderer.sides).toEqual([
+      [DoubleSide, DoubleSide, DoubleSide, DoubleSide],
+      [BackSide, BackSide],
+    ]);
+    expect(state.waterExitReady.value).toBe(1);
+    const stand = pass["buckets"].get(windows)!;
+    expect(stand.userData.gpuTerrain).toBe(bucket);
+    expect(stand.userData.exitMaterial.drawsGpuSections).toBe(true);
+    expect(stand.material).toBe(stand.userData.depthMaterial);
+
+    // Growing swaps the buffers. A remesh that loses its last window
+    // retires the exit pass even while the GPU buffers are still allocated.
+    windows.geometry = new BoxGeometry();
+    draw();
+    expect(stand.geometry).toBe(windows.geometry);
+    expect(renderer.sides[3]).toEqual([BackSide, BackSide]);
+    keys.clear();
+    draw();
+    expect(state.waterExitReady.value).toBe(0);
+    expect(renderer.renders).toBe(5);
+    keys.add("1,0,1");
+    pass.removeGpuWater(windows);
+    draw();
+    expect(renderer.renders).toBe(6);
+    expect(state.waterExitReady.value).toBe(0);
+  });
+
+  it("keeps the depth passes by default and across a renderer projection switch", () => {
+    const scene = new Scene();
+    const renderer = fakeRenderer();
+    const camera = cameraOver(-48, 48, -80);
+    for (const enabled of [undefined, true]) {
+      const pass = passOver(uniforms(), enabled);
+      const bucket = fluidBucket(scene, pass, true);
+      bucket.setSectionGeometry("above", new BoxGeometry(), -48, 192, -80);
+      const draw = {
+        ...renderer,
+        coordinateSystem: enabled
+          ? WebGPUCoordinateSystem
+          : WebGLCoordinateSystem,
+      };
+      pass.render(draw as unknown as Renderer, camera, "all");
+      pass.dispose();
+      bucket.dispose();
+    }
+    expect(renderer.sides).toEqual([
+      [DoubleSide],
+      [BackSide],
+      [DoubleSide],
+      [BackSide],
+    ]);
+  });
+
+  it("can skip both GPU depths and retire the separator on turns, edits and unloads", () => {
+    const scene = new Scene();
+    const state = uniforms();
+    const pass = passOver(state, true);
+    const bucket = fluidBucket(scene, pass, true);
+    const surface = new BoxGeometry(8, 1, 8);
+    bucket.setSectionGeometry("-2,-3,3", surface, -48, 192, -80);
+    const renderer = fakeRenderer();
+    const camera = cameraOver(-48, 48, -80);
+    const draw = (wet: boolean) => {
+      const before = renderer.renders;
+      pass.render(renderer as unknown as Renderer, camera, "all");
+      expect(renderer.renders - before).toBe(wet ? 2 : 0);
+      expect(pass.depthTexture !== null).toBe(wet);
+      expect(state.waterDepthState.value).toBe(
+        wet ? WATER_DEPTH_DRAWN : WATER_DEPTH_DRY,
+      );
+      expect(state.waterExitReady.value).toBe(wet ? 1 : 0);
+    };
+    draw(false);
+    camera.lookAt(-48, 192, -79);
+    draw(true);
+    bucket.setSectionVisible("-2,-3,3", false);
+    draw(false);
+    bucket.setSectionVisible("-2,-3,3", true);
+    draw(true);
+    camera.position.x += 500;
+    draw(false);
+    bucket.setSectionGeometry("-2,-3,3", surface, 452, 192, -80);
+    draw(true);
+    bucket.clearSection("-2,-3,3");
+    draw(false);
+    pass.dispose();
+    bucket.dispose();
+  });
+
+  it("drops only the offscreen bucket and keeps individual water in the split", () => {
+    const scene = new Scene();
+    const state = uniforms();
+    const pass = passOver(state, true);
+    const windows = fluidBucket(scene, pass, true);
+    const open = fluidBucket(scene, pass);
+    windows.setSectionGeometry("0,0,3", new BoxGeometry(), 16, 192, 16);
+    open.setSectionGeometry("0,0,0", new BoxGeometry(), 16, 8, 16);
+    const renderer = fakeRenderer();
+    const camera = cameraOver(16, 48, 16);
+    const draw = () => {
+      pass.render(renderer as unknown as Renderer, camera, "all");
+      expect(state.waterDepthState.value).toBe(WATER_DEPTH_DRAWN);
+      expect(state.waterExitReady.value).toBe(0);
+    };
+    draw();
+    pass.addWater(lit(sectionMesh(scene, 0, 0, 0), FLUID_BIT));
+    draw();
+    open.clearSection("0,0,0");
+    draw();
+    expect(renderer.sides).toEqual([
+      [DoubleSide],
+      [DoubleSide, DoubleSide],
+      [DoubleSide],
+    ]);
+    pass.dispose();
+    open.dispose();
+    windows.dispose();
+  });
+
+  it("warms GPU depth and exit using the live layout without disposing it", async () => {
+    const pass = passOver();
+    const water = sectionMesh(new Scene(), 0, 0, 0);
+    water.material = chunkMaterial("fluid");
+    water.material.drawsGpuSections = true;
+    water.userData.gpuTerrain = {};
+    pass.addGpuWater(water, () => {});
+    let disposed = false;
+    water.geometry.addEventListener("dispose", () => {
+      disposed = true;
+    });
+    const sides: number[] = [];
+    const renderer = {
+      ...fakeRenderer(),
+      compileAsync: async (warm: Scene) => {
+        for (const child of warm.children) {
+          const stand = child as Mesh;
+          expect(stand.geometry).toBe(water.geometry);
+          expect(stand.userData.gpuTerrain).toBe(water.userData.gpuTerrain);
+          sides.push((stand.material as ChunkMaterial).side);
+        }
+      },
+    };
+    await pass.compileFor(
+      renderer as unknown as Renderer,
+      cameraOver(16, 100, -20),
+      [],
+      true,
+    );
+    expect(sides).toEqual([DoubleSide, BackSide]);
+    expect(disposed).toBe(false);
+  });
+
   it("tells a water mesh with a face against a window by its packed light", () => {
     const scene = new Scene();
     expect(

@@ -1,6 +1,8 @@
 // @ts-ignore
 import { Noise } from "noisejs";
 
+import { fillCloudBillows } from "../cloud-billows";
+
 function set(arr, x, y, z, stride, value) {
   arr[x * stride[0] + y * stride[1] + z * stride[2]] = value;
 }
@@ -59,6 +61,13 @@ onmessage = function (e) {
   const yScale = verticalNoiseScale ?? noiseScale;
 
   instance.seed(seed);
+
+  if (e.data.configs.billows) {
+    fillCloudBillows(data, instance, e.data.configs);
+    // @ts-ignore
+    postMessage(data, [data.buffer]);
+    return;
+  }
 
   const [startX, startY, startZ] = min;
   const [endX, endY, endZ] = max;

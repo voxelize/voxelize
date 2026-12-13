@@ -243,6 +243,91 @@ describe("buildFarLandMesh", () => {
     ).toBe(false);
   });
 
+  it("anchors crowns, seams and trunks to floating land without changing the ground", () => {
+    const sky = new Uint16Array(4 * 4 * 2);
+    // The two adjoining cells span a chunk line at local x = 4.
+    sky.set([200, 180, 200, 180], (4 + 1) * 2);
+    const input = inputOf(4, () => 43, {
+      step: 2,
+      seamEvery: 4,
+      sky,
+      skyCanopy: true,
+      canopy: canopyOf(4, () => [12, 7, 255, 0x81]),
+    });
+    const quads = quadsOf(must(buildFarLandMesh(input)));
+    const trees = (q: Quad) =>
+      q.kind === FAR_FACE_KIND.crown ||
+      q.kind === FAR_FACE_KIND.crownSeam ||
+      q.kind === FAR_FACE_KIND.trunk;
+    expect(quads.filter((q) => !trees(q))).toEqual(
+      quadsOf(must(buildFarLandMesh({ ...input, canopy: null }))),
+    );
+    expect(quads.filter((q) => q.kind === FAR_FACE_KIND.trunk)).toHaveLength(8);
+    expect(
+      quads.filter((q) => q.kind === FAR_FACE_KIND.crownSeam),
+    ).toHaveLength(1);
+    for (const q of quads.filter(trees)) {
+      expect(q.ground).toBe(200);
+      expect(q.cls).toBe(TREE_CLASS + 1);
+      const trunk = q.kind === FAR_FACE_KIND.trunk;
+      expect(q.top).toBe(trunk ? 207 : 212);
+      const ys = q.corners.map(([, y]) => y);
+      expect(Math.min(...ys)).toBeGreaterThanOrEqual(trunk ? 200 : 207);
+      expect(Math.max(...ys)).toBeLessThanOrEqual(trunk ? 207 : 212);
+    }
+    // A submerged terrain bed must not cull trees on the islands above it.
+    const wet = buildFarLandMesh({ ...input, waterSurface: 80 });
+    expect(quadsOf(must(wet)).filter(trees)).toEqual(quads.filter(trees));
+    expect(
+      buildFarLandMesh({ ...input, sky: null, waterSurface: 80 }),
+    ).toBeNull();
+  });
+
+  it("builds only trees in the land pass for a world of floating slabs", () => {
+    const sky = new Uint16Array(4 * 4 * 2);
+    sky.set([200, 180, 200, 180], 10);
+    const input = inputOf(4, (i, j) => 260 + i + j, {
+      step: 2,
+      seamEvery: 4,
+      sky,
+      floatingOnly: true,
+      // These would produce ground quads, water, risers and skirts.
+      smooth: [1],
+      waterSurface: 250,
+      waterTops: new Uint16Array(16).fill(270),
+      afloat: new Uint8Array(16).fill(1),
+      canopy: canopyOf(4, () => [12, 7, 255, 0x80]),
+    });
+    const mesh = must(buildFarLandMesh(input));
+    expect(mesh.counts.crowns).toBeGreaterThan(0);
+    expect(mesh.counts.seams).toBe(1);
+    expect(mesh.counts.crowns + mesh.counts.seams).toBe(mesh.quads);
+    expect([mesh.minY, mesh.maxY]).toEqual([200, 212]);
+    expect(buildFarLandMesh({ ...input, sky: null })).toBeNull();
+    expect(buildFarLandMesh({ ...input, sky: new Uint16Array(32) })).toBeNull();
+    expect(buildFarLandMesh({ ...input, canopy: null })).toBeNull();
+    expect(buildFarSkyMesh(input)).toEqual(
+      buildFarSkyMesh({ ...input, floatingOnly: false }),
+    );
+  });
+
+  it("keeps trees on the terrain by default even under floating land", () => {
+    const input = inputOf(3, () => 75, {
+      step: 2,
+      canopy: canopyOf(3, () => [10, 3, 255, 0x80]),
+    });
+    const sky = new Uint16Array(3 * 3 * 2);
+    sky.set([200, 180]);
+    const plain = must(buildFarLandMesh(input));
+    expect(buildFarLandMesh({ ...input, sky })).toEqual(plain);
+    expect(buildFarLandMesh({ ...input, sky, skyCanopy: false })).toEqual(
+      plain,
+    );
+    const trunks = quadsOf(plain).filter((q) => q.kind === FAR_FACE_KIND.trunk);
+    expect(trunks).toHaveLength(16);
+    expect(trunks.every((q) => q.ground === 75)).toBe(true);
+  });
+
   it("keeps a crown in a cell trees cover only partly at that share", () => {
     const crowned = (cover: number) => {
       const canopy = canopyOf(33, () => [14, 9, cover, 0]);
@@ -667,6 +752,224 @@ describe("buildFarSkyMesh", () => {
     expect(buildFarSkyMesh(empty)).toBeNull();
   });
 
+  it("winds the six unit faces of a detail-only tile outward at full resolution", () => {
+    // An unaligned slice exercises byte order and each high byte. The
+    // positive Y and Z faces reach the height and tile limits exactly.
+    const detailVoxels = new Uint8Array([
+      99, 5, 1, 254, 127, 255, 1, 1, 63, 99,
+    ]).subarray(1, 9);
+    const input = inputOf(33, () => 0, {
+      step: 16,
+      originX: -512,
+      originZ: 512,
+      floatingOnly: true,
+      detailVoxels,
+    });
+    const mesh = must(buildFarSkyMesh(input));
+    expect(mesh.quads).toBe(6);
+    expect([mesh.minY, mesh.maxY]).toEqual([32766, 32767]);
+    const origin = [261, 32766, 511];
+    const { wall, bottom, top } = FAR_FACE_KIND;
+    const faces = quadsOf(mesh);
+    expect(faces.map((q) => q.kind)).toEqual([
+      wall,
+      wall,
+      bottom,
+      top,
+      wall,
+      wall,
+    ]);
+    for (const [side, q] of faces.entries()) {
+      expect([q.cls, q.ground, q.top]).toEqual([1, 32767, FAR_NO_WATER]);
+      const axis = side >> 1;
+      const u = (axis + 1) % 3;
+      const v = (axis + 2) % 3;
+      const offset = side & 1;
+      const [a, b, c, d] = q.corners;
+      for (const p of q.corners) {
+        expect(p[axis]).toBe(origin[axis] + offset);
+        expect([0, 1]).toContain(p[u] - origin[u]);
+        expect([0, 1]).toContain(p[v] - origin[v]);
+      }
+      // The projected signed area of each triangle gives the normal.
+      for (const [p, r] of [
+        [b, c],
+        [c, d],
+      ]) {
+        const area =
+          (p[u] - a[u]) * (r[v] - a[v]) - (p[v] - a[v]) * (r[u] - a[u]);
+        expect(area).toBe(offset ? 1 : -1);
+      }
+    }
+  });
+
+  it("honours exposed face masks and keeps the sampled slab unchanged", () => {
+    const sky = new Uint16Array(18);
+    sky.set([200, 180], 8);
+    const input = inputOf(3, () => 0, { sky });
+    const slab = must(buildFarSkyMesh(input));
+    for (const detailVoxels of [null, new Uint8Array()])
+      expect(buildFarSkyMesh({ ...input, detailVoxels })).toEqual(slab);
+    // Two blocks on opposite edges. Only their outward walls show.
+    const detailVoxels = new Uint8Array([
+      0, 0, 210, 0, 3, 0, 1, 1, 7, 0, 215, 0, 4, 0, 255, 2,
+    ]);
+    const mesh = must(buildFarSkyMesh({ ...input, detailVoxels }));
+    expect(mesh.quads).toBe(slab.quads + 2);
+    const [west, east, ...rest] = quadsOf(mesh);
+    expect(rest).toEqual(quadsOf(slab));
+    expect([west.cls, east.cls]).toEqual([1, TREE_CLASS - 1]);
+    expect(west.corners.every(([x]) => x === 0)).toBe(true);
+    expect(east.corners.every(([x]) => x === 8)).toBe(true);
+    expect([mesh.minY, mesh.maxY]).toEqual([180, 216]);
+    for (let v = 0; v < mesh.quads * FAR_QUAD_VERTICES; v++)
+      expect(mesh.tint[4 * v + 3]).toBe(v < 2 * FAR_QUAD_VERTICES ? 1 : 4);
+  });
+
+  it("opts into the sampled material on all six faces without changing geometry", () => {
+    const sky = new Uint16Array(18);
+    sky.set([200, 180], 4 * 2);
+    const classes = new Uint8Array(9);
+    classes[4] = 1;
+    const input = inputOf(3, () => 90, { sky, classes, skyClass: 2 });
+    const uniform = must(buildFarSkyMesh(input));
+    expect(quadsOf(uniform).every((q) => q.cls === 2)).toBe(true);
+    const sampled = must(buildFarSkyMesh({ ...input, skyClasses: true }));
+    expect(sampled).toEqual(buildFarSkyMesh({ ...input, skyClass: 1 }));
+    expect(sampled.position).toEqual(uniform.position);
+  });
+
+  it("uses the exposed column's class for both steps at a shared tile edge", () => {
+    for (const axis of [0, 2]) {
+      const sky = new Uint16Array(18);
+      const classes = new Uint8Array(9);
+      // At the east or south edge the last sample supplies the higher
+      // step. Its invalid class clamps below the first tree material.
+      const next = axis === 0 ? 5 : 7;
+      sky.set([200, 160], 4 * 2);
+      sky.set([210, 180], next * 2);
+      classes[4] = 1;
+      classes[next] = 255;
+      const input = inputOf(3, () => 0, {
+        floatingOnly: true,
+        skyClasses: true,
+        sky,
+        classes,
+      });
+      const edge = walls(must(buildFarSkyMesh(input))).filter((q) =>
+        q.corners.every((p) => p[axis] === 2 * input.step),
+      );
+      expect(edge.map((q) => [q.ground, q.cls])).toEqual([
+        [210, TREE_CLASS - 1],
+        [200, 1],
+      ]);
+    }
+  });
+
+  it("merges flat rows up to the shared edge with both windings and texel scale intact", () => {
+    // The final shared row and column continue onto a neighbouring tile.
+    const sky = new Uint16Array(33 * 33 * 2);
+    for (let n = 0; n < sky.length; n += 2) sky.set([200, 180], n);
+    const input = inputOf(33, () => 90, { sky, skyClass: 2 });
+    expect(must(buildFarSkyMesh(input)).quads).toBe(32 * 32 * 2);
+    const mesh = must(buildFarSkyMesh({ ...input, mergeSkyFaces: true }));
+    expect(mesh.quads).toBe(32 * 2);
+    const [top, bottom] = quadsOf(mesh);
+    expect(top.kind).toBe(FAR_FACE_KIND.top);
+    expect(top.corners).toEqual([
+      [0, 200, 0],
+      [0, 200, 4],
+      [128, 200, 4],
+      [128, 200, 0],
+    ]);
+    expect(bottom.kind).toBe(FAR_FACE_KIND.bottom);
+    expect(bottom.corners).toEqual([
+      [128, 180, 0],
+      [128, 180, 4],
+      [0, 180, 4],
+      [0, 180, 0],
+    ]);
+    for (const q of [top, bottom]) {
+      expect([q.ground, q.top, q.cls]).toEqual([200, FAR_NO_WATER, 2]);
+      expect(q.occlusion).toEqual([255, 255, 255, 255]);
+    }
+    const tint = [128, 128, 128, input.step];
+    expect(mesh.tint.every((v, i) => v === tint[i % 4])).toBe(true);
+  });
+
+  it("splits both faces at a change of either height or a gap and keeps each wall", () => {
+    const sky = new Uint16Array(9 * 9 * 2);
+    for (let i = 0; i < 9; i++) {
+      if (i === 5) continue;
+      sky.set([i < 4 ? 200 : 195, i < 2 ? 170 : 180], (9 + i) * 2);
+    }
+    const input = inputOf(9, () => 90, { sky });
+    const original = must(buildFarSkyMesh(input));
+    const mesh = must(buildFarSkyMesh({ ...input, mergeSkyFaces: true }));
+    expect(walls(mesh)).toEqual(walls(original));
+    const horizontal = tops(mesh);
+    for (const kind of [FAR_FACE_KIND.top, FAR_FACE_KIND.bottom]) {
+      const runs = horizontal.filter((q) => q.kind === kind);
+      expect(
+        runs.map((q) => {
+          const xs = q.corners.map(([x]) => x);
+          return [Math.min(...xs), Math.max(...xs)];
+        }),
+      ).toEqual([
+        [0, 8],
+        [8, 16],
+        [16, 20],
+        [24, 32],
+      ]);
+    }
+  });
+
+  it("splits merged runs where the sampled class changes", () => {
+    // One flat row of eight cells whose class changes after the third.
+    const sky = new Uint16Array(9 * 9 * 2);
+    const classes = new Uint8Array(9 * 9);
+    for (let i = 0; i < 9; i++) {
+      sky.set([200, 180], (9 + i) * 2);
+      classes[9 + i] = i < 3 ? 1 : 2;
+    }
+    const input = inputOf(9, () => 90, {
+      sky,
+      classes,
+      skyClasses: true,
+      mergeSkyFaces: true,
+    });
+    const runs = tops(must(buildFarSkyMesh(input))).filter(
+      (q) => q.kind === FAR_FACE_KIND.top,
+    );
+    expect(
+      runs.map((q) => {
+        const xs = q.corners.map(([x]) => x);
+        return [Math.min(...xs), Math.max(...xs), q.cls];
+      }),
+    ).toEqual([
+      [0, 12, 1],
+      [12, 32, 2],
+    ]);
+  });
+
+  it("grows scratch without changing packed faces on 32 × 32 alternating steps", () => {
+    const sky = new Uint16Array(33 * 33 * 2);
+    for (let n = 0; n < 33 * 33; n++) {
+      sky[2 * n] = 200 + (n & 1);
+      sky[2 * n + 1] = 180 - (n & 1);
+    }
+    const input = inputOf(33, () => 90, { sky });
+    const original = must(buildFarSkyMesh(input));
+    const mesh = must(buildFarSkyMesh({ ...input, mergeSkyFaces: true }));
+    // Each cell has a top, a bottom and two steps at both owned edges.
+    expect(mesh.quads).toBe(32 * 32 * 6);
+    for (const key of ["position", "column", "material", "tint"] as const) {
+      const expected = original[key];
+      expect(mesh[key].length).toBe(expected.length);
+      expect(mesh[key].every((v, i) => v === expected[i])).toBe(true);
+    }
+  });
+
   it("makes a boxy slab: top, underside and four full walls for one island cell", () => {
     const sky = new Uint16Array(9 * 2);
     sky[(1 * 3 + 1) * 2] = 200;
@@ -702,5 +1005,75 @@ describe("buildFarSkyMesh", () => {
         Math.max(...q.corners.map(([, y]) => y)) === 180,
     );
     expect(step).toHaveLength(1);
+  });
+
+  // The wall keeps its owner's top for shading. Check both directions
+  // on both axes, even where two separate slabs occupy one shared edge.
+  const expectEdge = (
+    a: [top: number, bottom: number],
+    b: [top: number, bottom: number],
+    spans: [low: number, high: number, ownerTop: number][],
+  ) => {
+    for (const axis of [0, 2]) {
+      for (const reversed of [false, true]) {
+        const sky = new Uint16Array(16 * 2);
+        const here = 4 + 1;
+        const next = here + (axis === 0 ? 1 : 4);
+        sky.set(reversed ? b : a, 2 * here);
+        sky.set(reversed ? a : b, 2 * next);
+        const input = inputOf(4, () => 0, { sky });
+        const edge = walls(must(buildFarSkyMesh(input)))
+          .filter((q) => q.corners.every((p) => p[axis] === 2 * input.step))
+          .map((q) => {
+            const ys = q.corners.map(([, y]) => y);
+            return [Math.min(...ys), Math.max(...ys), q.ground];
+          })
+          .sort((left, right) => left[0] - right[0]);
+        expect(edge).toEqual(spans);
+      }
+    }
+  };
+
+  it("leaves air between disjoint slabs", () => {
+    expectEdge(
+      [110, 90],
+      [190, 160],
+      [
+        [90, 110, 110],
+        [160, 190, 190],
+      ],
+    );
+  });
+
+  it("keeps each full side next to air or a touching slab", () => {
+    expectEdge([110, 90], [0, 0], [[90, 110, 110]]);
+    expectEdge(
+      [110, 90],
+      [160, 110],
+      [
+        [90, 110, 110],
+        [110, 160, 160],
+      ],
+    );
+  });
+
+  it("exposes only the steps outside the overlap", () => {
+    expectEdge(
+      [110, 90],
+      [150, 100],
+      [
+        [90, 100, 110],
+        [110, 150, 150],
+      ],
+    );
+    expectEdge(
+      [110, 90],
+      [105, 95],
+      [
+        [90, 95, 110],
+        [105, 110, 110],
+      ],
+    );
+    expectEdge([110, 90], [110, 90], []);
   });
 });

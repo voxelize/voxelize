@@ -1,0 +1,56 @@
+# Ambient particle sweeps
+
+Ambient site schedulers and ambient block emitters use `world.getVoxelAt` by
+default. On a chunked world, resolve consecutive reads in a row together.
+
+```ts
+import { setAmbientSweepMode } from "@voxelize/particles";
+
+setAmbientSweepMode(world, "chunks");
+// Restore individual world queries at any time.
+setAmbientSweepMode(world, "voxels");
+```
+
+This setting takes effect for all schedulers on that world at their next
+update. Use chunk mode when `world.options.chunkSize` is a positive integer,
+`world.getChunkByCoords(cx, cz)` returns a loaded chunk or undefined, and
+`chunk.getVoxel(x, y, z)` takes world coordinates and returns the same id as
+`world.getVoxelAt(x, y, z)`. A missing chunk must mean air.
+
+At a radius of 40 horizontally and 24 vertically, centred on x = 0 with
+16-wide chunks, the sweep reads 321,489 cells through 23,814 chunk lookups.
+The order, frame budget and emission clock stay the same. Each run reads a
+fresh chunk reference so the next sweep sees replacements and unloads.
+Block edits still recheck the voxel and its six neighbours immediately.
+
+## Fading soft particles near the camera
+
+To walk through a plume without a single sprite filling the view, set
+`ParticleConfig.nearFade` on its look and prewarm it as usual.
+
+```ts
+import type { ParticleConfig, ParticleSystem } from "@voxelize/particles";
+
+function prepareMist(system: ParticleSystem, smoke: ParticleConfig) {
+  const mist = { ...smoke, isCutout: false, nearFade: { start: 0.5, end: 1.5 } };
+  system.prewarm(mist);
+  return mist;
+}
+```
+
+Distance is the centre's depth along the camera's forward axis in world
+units. Within `start` the particle keeps moving but skips drawing. Opacity
+ramps smoothly up to its ordinary life-based value at `end`. Use finite
+values with `0 <= start < end` and soft particles only. Each distinct
+range owns a separate layer and capacity. Omitting the option retains the
+ordinary layer, with no per-particle depth calculation or shader change.
+
+## Skipping empty draws
+
+By default the renderer sees all particle meshes, even those with zero
+instances. Leave them visible while compiling shaders. Once warmup has
+finished, call `system.setCullEmptyDraws(true)` to keep unused meshes out
+of render lists and transparency sorting. The system controls mesh
+visibility in this mode. Each update wakes the air and water draws
+independently when they have particles to show. Call
+`system.setCullEmptyDraws(false)` before warming shaders again.

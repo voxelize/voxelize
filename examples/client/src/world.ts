@@ -244,6 +244,15 @@ export async function setupWorld(world: VOXELIZE.World) {
   //   300
   // );
 
+  // Keep the veins of the green light source legible in darkness. Each
+  // placement shares a GPU draw with all the others (see gpuOpaqueBlocks).
+  world.customizeMaterial("Andesite", null, {
+    hooks: {
+      key: "mineral-glow",
+      lit: ({ albedo, totalLight }) => albedo.mul(totalLight.add(0.1)),
+    },
+  });
+
   world.customizeMaterial(
     "Grass",
     null,

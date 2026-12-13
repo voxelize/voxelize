@@ -64,8 +64,77 @@ const isFoliageOn =
 const isFixtureShadowsOn =
   new URLSearchParams(window.location.search).get("fixtureshadows") === "1";
 
+// For a server that streams a far-terrain materials descriptor. A deep
+// wall of class 2 alternates two seams over 32 blocks at two texels per block.
+// This option is inert when the server sends no far terrain.
+const veinWall = new Uint8Array(2 * 32 * 32 * 4);
+for (let y = 0; y < 32; y++) {
+  for (let x = 0; x < 32; x++) {
+    const vein = y === 10 + (x >> 3) && x > 4 && x < 26;
+    veinWall.set(
+      vein ? [84, 229, 193, 180] : [61, 68, 81, 0],
+      4 * (32 * y + x),
+    );
+    veinWall.set(
+      y === 24 - (x >> 2) ? [163, 135, 88, 64] : [61, 68, 81, 0],
+      4 * (1024 + 32 * y + x),
+    );
+  }
+}
+
 const world = new VOXELIZE.World({
+  // setupWorld gives this light-emitting solid its own shader.
+  gpuOpaqueBlocks: ["Andesite"],
+  // Pool walls share their own draw while transparency accumulates.
+  gpuWindowedFluids: true,
+  // Let a small camera sway reuse the main view's terrain draw list.
+  gpuTerrainCullPadding: 0.125,
+  // Stream adjacent sections in a single upload per vertex channel.
+  compactGpuTerrain: true,
+  // Share outer shadow draws on a long flight, leaving the nearest map alone.
+  outerShadowRefresh: [
+    { intervalMs: 32, maxTravel: 1.5 },
+    { intervalMs: 72, maxTravel: 4 },
+  ],
+  // Prepare fixed image sequences while the atlas loads.
+  blockAnimationCacheBytes: 1024 * 1024,
+  farTerrainDistance: 384,
+  // For a sampler with inland lakes and no global sea.
+  farTerrainSea: false,
+  // Pack flat rows together when a tile carries floating land.
+  farTerrainMergeSkyFaces: true,
+  // Keep the full forward reach and mesh the next steps underfoot first.
+  // Also enables farTerrain.options.deferIdleWork and mergeUploadRanges
+  // for streamed GPU terrain.
+  streamCorridor: {
+    minSpeed: 18,
+    halfWidth: 3,
+    betweenFrames: true,
+    // Finish the columns touched by a four-block-wide moving camera.
+    fullHeightRadius: 2,
+    aimOnArrival: true,
+    prefetchExactMoves: true,
+    maxContinuousSpeed: 48,
+    edgeWaitMs: 750,
+  },
+  farTerrainWallMaps: {
+    span: 16,
+    texelsPerSide: 32,
+    panels: 2,
+    maps: { 2: veinWall },
+  },
   textureUnitDimension: 8,
+  // For floating worlds, keep only islands and their trees. Use
+  // farTerrainSkyCanopy instead to keep ground and sea beneath the islands.
+  // Worlds without a tile sampler draw no far terrain.
+  farTerrainDistance: 384,
+  farTerrainFloatingOnly: true,
+  // Use the sampler's material index at each floating column.
+  farTerrainSkyClasses: true,
+  // Preserve thin features if the sampler supplies full-size voxels.
+  farTerrainDetailVoxels: true,
+  // Carry the broad rock beds across tile edges at every detail level.
+  farTerrainStrata: { period: 20, thickness: 4, contrast: 0.24 },
   renderEffects: {
     ...VOXELIZE.WORLD_QUALITY_PRESETS[graphicsQuality],
     glass: isGlassOn,
@@ -73,12 +142,20 @@ const world = new VOXELIZE.World({
     fixtureShadows: isFixtureShadowsOn,
   },
   // Sized for the local-lights benchmark scenes (10k registered emitters).
-  localLights: { maxRegisteredLights: 12288 },
+  localLights: {
+    maxRegisteredLights: 12288,
+    compactGrid: true,
+    skipZeroShareBlocks: true,
+  },
   // `?transparency=sorted` draws the sorted pipeline instead, for A/B.
   orderIndependentTransparency:
     new URLSearchParams(window.location.search).get("transparency") === "sorted"
       ? null
-      : VOXELIZE.defaultOrderIndependentTransparencyOptions,
+      : {
+          ...VOXELIZE.defaultOrderIndependentTransparencyOptions,
+          cullGpuWater: true,
+          gpuSectionCullLimit: 64,
+        },
 });
 // Glass panes (experimental): refracted, mirrored, sunlit, while the
 // blended layers accumulate.
@@ -123,6 +200,8 @@ renderer.setPixelRatio(1);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 // Nothing draws until the device is up (`start` waits on it).
 const rendererReady = renderer.init();
+// Allow a few unchanged uniform words per write during this world's use.
+world.onDispose(VOXELIZE.coalesceUniformUploads(renderer));
 
 // resize window event listener found inside start() function
 
@@ -214,6 +293,17 @@ const controls = new VOXELIZE.RigidControls(
     // stepHeight: 1,
   },
 );
+
+// Limit any one step after resuming a background tab to a column.
+// Normal movement still uses the full force, drag and collision model.
+controls.body.constrainVelocity = ({ velocity }, dt) => {
+  const travel = Math.hypot(velocity[0], velocity[2]) * dt;
+  if (travel > world.options.chunkSize) {
+    const fraction = world.options.chunkSize / travel;
+    velocity[0] *= fraction;
+    velocity[2] *= fraction;
+  }
+};
 
 controls.connect(inputs, "in-game");
 

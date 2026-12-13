@@ -1,11 +1,11 @@
 /**
  * The client's copy of the world's block entities.
  *
- * The server sends every block entity once at join and pushes changes and
- * deletes after that; it never re-sends one because its chunk came back
- * into view. Whatever the client holds is therefore the only copy it will
- * get, and it lives for the whole session — a chunk unloading does not
- * prune it. An entry whose chunk had no voxel data when its update arrived
+ * By default a server sends every block entity at join and pushes
+ * subsequent changes and deletions. A server with chunk-scoped block
+ * entities sends DELETE when a subscription ends and a fresh CREATE when
+ * it resumes. In either mode only an explicit deletion clears the entry.
+ * An entry whose chunk had no voxel data when its update arrived
  * is held as pending and handed to the listeners when the chunk lands,
  * however long that takes: a paint dropped on a timer left the block's
  * face on the missing-texture checker for good, with nothing to bring it
