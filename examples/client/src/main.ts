@@ -99,6 +99,8 @@ const world = new VOXELIZE.World({
   indexedBlockScans: true,
   // Stream adjacent sections in a single upload per vertex channel.
   compactGpuTerrain: true,
+  // Diffuse nights. The moon keeps its light but casts no sharp shadows.
+  moonShadows: false,
   // Share outer shadow draws on a long flight, leaving the nearest map alone.
   outerShadowRefresh: [
     { intervalMs: 32, maxTravel: 1.5 },

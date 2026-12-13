@@ -1,5 +1,5 @@
 import { EntityProtocol, MessageProtocol } from "@voxelize/protocol";
-import { Vector3 } from "three";
+import { PerspectiveCamera, Vector3 } from "three";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { Coords2 } from "../../types";
@@ -85,6 +85,59 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+describe("World moon shadows", () => {
+  it("sleeps only the night pass and restores the same dawn and daylight", () => {
+    const camera = new PerspectiveCamera(70, 1, 0.1, 512);
+    const at = new Vector3(12, 64, 7);
+    const cycle = (moonShadows?: boolean) => {
+      const world = new World({ timePerDay: 1000, moonShadows });
+      const lights = world.chunkRenderer.shaderLightingUniforms;
+      return [500, 740, 760, 900, 0, 240, 260, 500].map((time) => {
+        world.time = time;
+        world.updateShaderLighting(camera, at);
+        const strength = lights.shadowStrength.value;
+        expect(world.csmRenderer?.getDebugState().currentShadowStrength).toBe(
+          strength,
+        );
+        return { strength, direction: lights.sunDirection.value.toArray() };
+      });
+    };
+    const full = cycle();
+    expect(cycle(true)).toEqual(full);
+    expect(full[0].strength).toBe(1);
+    expect(full[3].strength).toBe(0.6);
+    expect(cycle(false)).toEqual(
+      full.map((sample, i) =>
+        i >= 2 && i <= 5 ? { ...sample, strength: 0 } : sample,
+      ),
+    );
+  });
+
+  it("keeps the previous day's stained glass out of night and twilight", () => {
+    const world = new World({ timePerDay: 1000, moonShadows: false });
+    const camera = new PerspectiveCamera();
+    const { translucentShadowStrength: tint } =
+      world.chunkRenderer.shaderLightingUniforms;
+    const at = (time: number) => {
+      world.time = time;
+      world.updateShaderLighting(camera, camera.position);
+      return tint.value;
+    };
+    world.setRenderEffects({ translucentShadows: true });
+    expect(at(500)).toBe(1);
+    expect(at(0)).toBe(0);
+    world.setRenderEffects({ glass: true });
+    expect(tint.value).toBe(0);
+    expect(at(250)).toBe(0);
+    expect(at(300)).toBeGreaterThan(0);
+    expect(tint.value).toBeLessThan(1);
+    expect(at(500)).toBe(1);
+    world.setRenderEffects({ translucentShadows: false });
+    expect(at(0)).toBe(0);
+    expect(at(500)).toBe(0);
+  });
 });
 
 describe("World light uploads", () => {

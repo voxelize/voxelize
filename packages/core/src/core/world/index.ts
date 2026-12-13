@@ -1215,6 +1215,9 @@ export class World<T = any> extends Scene implements NetIntercept {
   private displayBlocks: DisplayBlocks | null = null;
   /** By chunk name: the voxels holding a block a display override changed. */
   private readonly displayVoxelsByChunk = new Map<string, Coords3[]>();
+  // Glass receivers share the same cascades as opaque geometry.
+  private translucentShadowWeight = 1;
+
   /** The optional effects on now (`setRenderEffects`). */
   private renderEffectsState: WorldRenderEffects = {
     ...DEFAULT_WORLD_RENDER_EFFECTS,
@@ -2116,7 +2119,7 @@ export class World<T = any> extends Scene implements NetIntercept {
       this.renderEffectsState.fixtureShadows === true,
     );
     this.chunkRenderer.shaderLightingUniforms.translucentShadowStrength.value =
-      translucentShadows && this.csmRenderer ? 1 : 0;
+      translucentShadows && this.csmRenderer ? this.translucentShadowWeight : 0;
     this.csmRenderer?.setTranslucentCasters(
       translucentShadows ? this.translucentCasters : null,
     );
@@ -9385,6 +9388,24 @@ export class World<T = any> extends Scene implements NetIntercept {
       lightY = Math.max(minElevation, sunY * (1 - smoothT) + moonY * smoothT);
       const dip = 1.0 - Math.sin(smoothT * Math.PI);
       shadowStrength = (0.3 * (1 - smoothT) + 0.6 * smoothT) * dip;
+    }
+
+    // The existing handoff dips to zero exactly at the horizon. Hold
+    // that value on the moon side so casters and receivers agree, and
+    // a sleeping cascade can never project its last daytime shadow.
+    if (this.options.moonShadows === false) {
+      if (sunY <= 0) shadowStrength = 0;
+      // A stained pane has an independent strength. Bring its tint
+      // back only after the sun owns the maps again.
+      this.translucentShadowWeight = ThreeMathUtils.smoothstep(
+        sunY,
+        horizonThreshold,
+        shadowFadeThreshold,
+      );
+      if (this.renderEffectsState.translucentShadows && this.csmRenderer) {
+        this.chunkRenderer.shaderLightingUniforms.translucentShadowStrength.value =
+          this.translucentShadowWeight;
+      }
     }
 
     sunDirection.value.set(lightX, lightY, 0.3);

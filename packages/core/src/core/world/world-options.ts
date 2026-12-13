@@ -49,6 +49,17 @@ export type WorldClientOptions = {
   outerShadowRefresh?: readonly ShadowRefresh[];
 
   /**
+   * Cast directional shadows from the moon below the horizon handoff.
+   * Defaults to true. Set false for nights with diffuse illumination:
+   * the sun still fades at dusk, then the cascades sleep until dawn.
+   * The sky, light direction, voxel lighting and local shadows are unchanged.
+   *
+   * @example
+   * new World({ moonShadows: false });
+   */
+  moonShadows?: boolean;
+
+  /**
    * The maximum amount of chunks received from the server that can be processed per world update.
    * By process, it means to be turned into a `Chunk` instance. Defaults to `8` chunks.
    */

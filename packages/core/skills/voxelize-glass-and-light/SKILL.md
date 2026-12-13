@@ -243,6 +243,14 @@ parallel to the boundary. Handle zero duration. Restore the previous
 hook when dismounting. It defaults to `undefined`. The Player Control
 tutorial shows a horizontal travel limit.
 
+## Diffuse nights
+
+Use `new World({ moonShadows: false })` to let the directional cascades
+sleep at night. By default the moon casts shadows. Check the same wall
+behind a stained pane at noon, midnight and after dawn. The pane should
+cast colour again after sunrise. Local lamps keep their own shadows.
+An explicit warmup still exercises the depth programs.
+
 ## Share distant directional shadow draws during continuous movement
 
 For a fast camera, try `new World({ outerShadowRefresh: [{ intervalMs: 32, maxTravel: 1.5 }, { intervalMs: 72, maxTravel: 4 }] })`.
