@@ -89,7 +89,7 @@ export class StreamCorridor {
   private moving = false;
   private readonly surveyed = new ResidentWindow();
   private readonly requested = new ResidentWindow();
-  private resident = new Uint8Array(0);
+  private readonly resident = { offsets: new Uint8Array(0), reset: false };
 
   /** Only the loaded stage is stable between changes of loadedGeneration.
    * Request timeouts, pending loads and abandoned jobs still run each frame. */
@@ -100,16 +100,20 @@ export class StreamCorridor {
   /**
    * One byte per offset in the render square. Mark only loaded entries,
    * never pending or filtered candidates. A turn can change the latter
-   * without crossing a boundary. Growth and eviction both reset the map.
+   * without crossing a boundary. The generation must change on eviction.
+   * The result is reused. On reset the caller can seed it from an index.
    */
   residentOffsets(x: number, z: number, radius: number, generation: number) {
     if (radius > 256 || !Number.isInteger(radius) || radius < 0) return;
-    if (this.requested.changed(x, z, radius, generation)) {
+    const resident = this.resident;
+    resident.reset = this.requested.changed(x, z, radius, generation);
+    if (resident.reset) {
       const count = (radius * 2 + 1) ** 2;
-      if (count > this.resident.length) this.resident = new Uint8Array(count);
-      else this.resident.fill(0, 0, count);
+      if (count > resident.offsets.length)
+        resident.offsets = new Uint8Array(count);
+      else resident.offsets.fill(0, 0, count);
     }
-    return this.resident;
+    return resident;
   }
 
   constructor(private readonly options: StreamCorridorOptions) {

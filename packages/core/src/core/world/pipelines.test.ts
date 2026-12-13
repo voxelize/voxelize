@@ -36,6 +36,25 @@ const protocolFor = (coords: Coords2): ChunkProtocol => ({
 describe.each([false, true])(
   "indexedChunkLookups = %s",
   (indexedChunkLookups) => {
+    it("invalidates membership only when a loaded address leaves", () => {
+      const pipeline = new ChunkPipeline({ indexedChunkLookups });
+      const a: Coords2 = [-2, 1];
+      const b: Coords2 = [0, 0];
+      pipeline.markLoaded(a, makeChunk(a));
+      pipeline.markLoaded(b, makeChunk(b));
+      pipeline.markProcessing(a, "load", protocolFor(a));
+      pipeline.markLoaded(a, makeChunk(a));
+      expect(pipeline.loadedGeneration).toBe(3);
+      expect(pipeline.evictionGeneration).toBe(0);
+      pipeline.markRequested(b);
+      expect(pipeline.evictionGeneration).toBe(1);
+      pipeline.resyncForRejoin();
+      expect(pipeline.evictionGeneration).toBe(1);
+      pipeline.remove("-2|1");
+      expect(pipeline.evictionGeneration).toBe(2);
+      expect(pipeline.loadedGeneration).toBe(5);
+    });
+
     it("tracks the exact live set through replacement, refresh and rejoin", () => {
       const pipeline = new ChunkPipeline({ indexedChunkLookups });
       const addresses: Coords2[] = [

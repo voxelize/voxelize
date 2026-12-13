@@ -8322,12 +8322,20 @@ export class World<T = any> extends Scene implements NetIntercept {
 
     const renderRadiusSquared = renderRadius * renderRadius;
 
-    const resident = this.streamCorridor?.residentOffsets(
+    const indexed = this.options.indexedChunkLookups;
+    const cache = this.streamCorridor?.residentOffsets(
       centerX,
       centerZ,
       renderRadius,
-      this.chunkPipeline.loadedGeneration,
+      indexed
+        ? this.chunkPipeline.evictionGeneration
+        : this.chunkPipeline.loadedGeneration,
     );
+    const resident = cache?.offsets;
+    // Seed positives without building names for most of a moving disc.
+    // On subsequent frames only pending or new columns need a stage lookup.
+    const seed =
+      indexed && loadedCount > 0 && cache?.reset ? resident : undefined;
     const side = 2 * renderRadius + 1;
     for (let ox = -renderRadius; ox <= renderRadius; ox++) {
       for (let oz = -renderRadius; oz <= renderRadius; oz++) {
@@ -8340,6 +8348,11 @@ export class World<T = any> extends Scene implements NetIntercept {
         const cz = centerZ + oz;
 
         if (!this.isWithinWorld(cx, cz)) {
+          continue;
+        }
+
+        if (seed && this.chunkPipeline.getLoadedByCoords(cx, cz)) {
+          seed[offset] = 1;
           continue;
         }
 

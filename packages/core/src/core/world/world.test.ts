@@ -419,15 +419,16 @@ describe("World requests during fast travel", () => {
     }
   });
 
-  it("only skips stable loaded columns, invalidating on movement, eviction, radius and late arrivals", () => {
+  const residentWorld = (indexedChunkLookups: boolean, radius: number) => {
     const world = new World({
+      indexedChunkLookups,
       streamCorridor: { minSpeed: 20, halfWidth: 2 },
       maxChunkRequestsPerUpdate: 300,
       minChunk: [-20, -20],
       maxChunk: [20, 20],
     });
     world.isInitialized = true;
-    world.renderRadius = 2;
+    world.renderRadius = radius;
     const pipe = world.chunkPipeline;
     const add = (coords: Coords2) =>
       pipe.markLoaded(
@@ -439,6 +440,11 @@ describe("World requests during fast travel", () => {
           maxLightLevel: 15,
         }),
       );
+    return { world, pipe, add };
+  };
+
+  it("only skips stable loaded columns, invalidating on movement, eviction, radius and late arrivals", () => {
+    const { world, pipe, add } = residentWorld(false, 2);
     const direction = new Vector3(1, 0, 0);
     const ask = (x = 0) => world["requestChunks"]([x, 0], direction);
     const sweep = (x = 0) => internals(world).maintainChunks([x, 0]);
@@ -484,6 +490,47 @@ describe("World requests during fast travel", () => {
     world.renderRadius = 2;
     ask();
     expect(pipe.isInStage("-2|0", "requested")).toBe(true);
+  });
+
+  it("seeds indexed residents once and preserves retries and rejoin", () => {
+    const { world, pipe, add } = residentWorld(true, 1);
+    const ask = () => world["requestChunks"]([-2, 1], new Vector3(1, 0, 0));
+    const numeric = vi.spyOn(pipe, "getLoadedByCoords");
+    const stages = vi.spyOn(pipe, "getStage");
+    add([-2, 1]);
+    ask();
+    expect(numeric).toHaveBeenCalledWith(-2, 1);
+    expect(stages).not.toHaveBeenCalledWith("-2|1");
+    expect(stages).toHaveBeenCalledWith("-1|1");
+
+    // One late arrival need not invalidate loaded neighbours or double
+    // the lookups on still-pending addresses.
+    numeric.mockClear();
+    stages.mockClear();
+    add([-3, 1]);
+    now = 7000;
+    ask();
+    expect(numeric).not.toHaveBeenCalled();
+    expect(stages).not.toHaveBeenCalledWith("-2|1");
+    expect(pipe.getTiming("-1|1")?.requestedAt).toBe(now);
+    stages.mockClear();
+    ask();
+    expect(stages).not.toHaveBeenCalledWith("-3|1");
+
+    world.packets.length = 0;
+    world["resyncChunkStagesAfterRejoin"]();
+    ask();
+    expect(world.packets).toMatchObject([
+      {
+        type: "LOAD",
+        json: { chunks: expect.arrayContaining([[-2, 1], [-3, 1]]) },
+      },
+    ]);
+    expect(pipe.getStage("-2|1")).toBe("loaded");
+    pipe.remove("-2|1");
+    ask();
+    expect(pipe.getStage("-2|1")).toBe("requested");
+    expect(numeric).toHaveBeenCalledWith(-3, 1);
   });
 
   it("limits a discontinuous arrival without starving retries, the join, or the next still frame", () => {

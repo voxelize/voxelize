@@ -169,6 +169,14 @@ export class ChunkPipeline {
   public loadedGeneration = 0;
 
   /**
+   * Invalidates positive membership checks only. Adding a column or
+   * replacing its data cannot make a previously loaded address absent.
+   * Caches of actual chunks must still use loadedGeneration.
+   * @internal
+   */
+  public evictionGeneration = 0;
+
+  /**
    * Data that arrived for a chunk that is already loaded (a rejoin refresh,
    * a server re-mesh, the answer to a re-issued request), waiting to be
    * applied to that same chunk. The chunk stays loaded meanwhile, so
@@ -187,7 +195,10 @@ export class ChunkPipeline {
     const old = this.states.get(name);
     if (old) {
       this.indices[old.stage].delete(name);
-      if (old.stage === "loaded") this.unindex(name);
+      if (old.stage === "loaded") {
+        this.unindex(name);
+        if (stage.stage !== "loaded") this.evictionGeneration++;
+      }
     }
     this.states.set(name, stage);
     this.indices[stage.stage].add(name);
@@ -207,6 +218,7 @@ export class ChunkPipeline {
       if (old.stage === "loaded") {
         this.unindex(name);
         this.loadedGeneration++;
+        this.evictionGeneration++;
       }
     }
   }
