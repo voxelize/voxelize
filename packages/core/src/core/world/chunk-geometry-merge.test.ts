@@ -269,12 +269,15 @@ describe("mergeSectionGeometries", () => {
           mergeSectionGeometries(input, opts, ownMergeStorage),
         );
         const merged = must(
-          mergeSectionGeometries(input, opts, scratch.take, scratch.compact),
+          mergeSectionGeometries(input, opts, scratch.take, scratch.forGpuSlot),
         );
         const box = merged.boundingBox;
         reference.setSectionGeometry(key, ordinary, -32512, 32, 89300);
         const expectedBox = must(ordinary.boundingBox).clone();
+        expect(merged.getIndex()).toBeNull();
+        expect(scratch.forGpuSlot.pendingIndices?.parts).toBe(input);
         bucket.setSectionGeometry(key, merged, -32512, 32, 89300);
+        expect(scratch.forGpuSlot.pendingIndices).toBeUndefined();
         // The ordinary scan overwrites the geometry's box with its scratch.
         if (box) expect(merged.boundingBox).toBe(box);
         expect(merged.boundingBox).toEqual(expectedBox);
@@ -285,6 +288,58 @@ describe("mergeSectionGeometries", () => {
       put("a", parts, { ...extras, isSwayAnchored: (id) => id === 9 });
       put("b", [parts[0]]);
       reference.dispose();
+      bucket.dispose();
+    }
+  });
+
+  it("writes wide and float section indices at a nonzero GPU base", () => {
+    for (const floating of [false, true]) {
+      const bucket = new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
+        compact: true,
+        tightBounds: true,
+        vertexCapacity: 102400,
+        sectionCapacity: 16,
+        positionUnits: UNITS,
+      });
+      const scratch = new ScratchMergeStorage();
+      const fragment = (n: number) => {
+        const data = part(9, n, 7);
+        if (floating) {
+          data.positions = new Float32Array(data.positions);
+          data.uvs = new Float32Array(data.uvs);
+          data.normals = new Float32Array(must(data.normals));
+        }
+        return data;
+      };
+      const put = (key: string, input: GeometryProtocol[]) => {
+        const mesh = must(
+          mergeSectionGeometries(
+            input,
+            extras,
+            scratch.take,
+            scratch.forGpuSlot,
+          ),
+        );
+        bucket.setSectionGeometry(key, mesh, 0, 0, 0);
+        const slot = must(bucket["slots"].get(key));
+        const source = must(
+          mergeSectionGeometries(input, extras, ownMergeStorage),
+        );
+        const index = must(source.getIndex());
+        expect(slot.indexCount).toBe(index.count);
+        const actual = bucket["sourceIndex"].array;
+        expect(
+          index.array.every(
+            (v, i) => actual[slot.indexStart + i] === v + slot.vertexStart,
+          ),
+        ).toBe(true);
+        return slot.vertexStart;
+      };
+      put("first", [fragment(7)]);
+      expect(
+        put("second", [fragment(1), fragment(16384), fragment(3)]),
+      ).toBeGreaterThan(0);
+      expect(put("second", [fragment(2), fragment(1)])).toBeGreaterThan(0);
       bucket.dispose();
     }
   });

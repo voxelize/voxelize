@@ -650,6 +650,8 @@ export type WorldClientOptions = {
    * on its first edit may have to move, then retains normal headroom.
    * Tracks the material buckets used by each section so an edit, visibility
    * change or fade skips unrelated draws. The index lasts until eviction.
+   * The GPU merge also writes triangle indices directly at their final
+   * vertex offsets, saving an intermediate copy for each section.
    * Default false. Does not change how individual meshes are drawn.
    *
    * @example

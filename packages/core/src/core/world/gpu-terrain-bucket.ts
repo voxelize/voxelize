@@ -802,7 +802,10 @@ export class GpuTerrainBucket {
     z: number,
   ) {
     const vertexCount = geometry.getAttribute("position").count;
-    const index = geometry.getIndex();
+    const index =
+      geometry instanceof CompactMergeGeometry
+        ? geometry.takeIndex()
+        : geometry.getIndex();
     if (vertexCount === 0 || !index || index.count === 0) {
       this.clearSection(key);
       return;
@@ -861,9 +864,21 @@ export class GpuTerrainBucket {
 
     // Indices into the bucket's vertices.
     const indices = this.sourceIndex.array as Uint32Array;
-    const source = index.array;
-    for (let i = 0; i < index.count; i++) {
-      indices[slot.indexStart + i] = source[i] + slot.vertexStart;
+    if ("parts" in index) {
+      let base = slot.vertexStart;
+      let out = slot.indexStart;
+      for (const part of index.parts) {
+        const source = part.indices;
+        for (let i = 0; i < source.length; i++) {
+          indices[out++] = source[i] + base;
+        }
+        base += part.positions.length / 3;
+      }
+    } else {
+      const source = index.array;
+      for (let i = 0; i < index.count; i++) {
+        indices[slot.indexStart + i] = source[i] + slot.vertexStart;
+      }
     }
     this.queueUpload(this.sourceIndex, slot.indexStart, index.count);
     slot.indexCount = index.count;

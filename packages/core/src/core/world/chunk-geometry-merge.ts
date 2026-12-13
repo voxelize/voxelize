@@ -39,6 +39,19 @@ export const ownMergeStorage: MergeStorage = (_name, kind, length) =>
 export class CompactMergeGeometry extends BufferGeometry {
   readonly packedBox = new Box3();
   readonly halfSize = new Vector3();
+  // Only a synchronous arena write may borrow the protocol arrays.
+  // The slot can then add both vertex offsets in one pass.
+  pendingIndices?: { parts: readonly GeometryProtocol[]; count: number };
+
+  constructor(readonly indexAtSlot = false) {
+    super();
+  }
+
+  takeIndex() {
+    const index = this.pendingIndices ?? this.getIndex();
+    this.pendingIndices = undefined;
+    return index;
+  }
 }
 
 /**
@@ -56,9 +69,15 @@ export class ScratchMergeStorage {
    */
   private arrays = new Map<string, Map<unknown, TypedArray>>();
   private geometry?: CompactMergeGeometry;
+  private direct?: CompactMergeGeometry;
 
   get compact() {
     return (this.geometry ??= new CompactMergeGeometry());
+  }
+
+  /** Consumable once, by a GPU bucket in the same call stack. */
+  get forGpuSlot() {
+    return (this.direct ??= new CompactMergeGeometry(true));
   }
 
   readonly take: MergeStorage = (name, kind, length) => {
@@ -193,8 +212,9 @@ export function mergeSectionGeometries(
   const tints = extras.biomeCorners
     ? storage("biomeTint", Uint8Array, vertexCount * BYTE_VECTOR_STRIDE)
     : null;
-  const indices =
-    vertexCount > 65535
+  const indices = compact?.indexAtSlot
+    ? null
+    : vertexCount > 65535
       ? storage("index32", Uint32Array, indexCount)
       : storage("index16", Uint16Array, indexCount);
 
@@ -279,16 +299,18 @@ export function mergeSectionGeometries(
         extras.waterCorners,
       );
     }
-    const source = part.indices;
-    if (vertex === 0) {
-      // The first part's indices are already the merged ones.
-      indices.set(source, index);
-    } else {
-      for (let i = 0; i < source.length; i++) {
-        indices[index + i] = source[i] + vertex;
+    if (indices) {
+      const source = part.indices;
+      if (vertex === 0) {
+        // The first part's indices are already the merged ones.
+        indices.set(source, index);
+      } else {
+        for (let i = 0; i < source.length; i++) {
+          indices[index + i] = source[i] + vertex;
+        }
       }
+      index += source.length;
     }
-    index += source.length;
     vertex += count;
   }
 
@@ -315,6 +337,7 @@ export function mergeSectionGeometries(
       new BufferAttribute(tints, BYTE_VECTOR_STRIDE, true),
     );
   }
-  geometry.setIndex(new BufferAttribute(indices, 1));
+  if (indices) geometry.setIndex(new BufferAttribute(indices, 1));
+  else if (compact) compact.pendingIndices = { parts, count: indexCount };
   return geometry;
 }
