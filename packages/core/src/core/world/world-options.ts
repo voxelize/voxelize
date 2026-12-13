@@ -674,7 +674,9 @@ export type WorldClientOptions = {
   /**
    * Give a replacement section the column's last visibility and foliage
    * decisions immediately, including while a distant tile covers the
-   * column. Subsequent walks only touch levels whose visibility changed.
+   * column. Reuse the reached mask inside the shadow-safe ring until
+   * the eye section or connectivity changes. Frustum and fog are still
+   * evaluated per view. Only touch levels whose visibility changed.
    * Useful for tall columns streaming a few sections at a time. Off by
    * default, which asks the next visibility walk to update every level.
    * Requires frustum culling.

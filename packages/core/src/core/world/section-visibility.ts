@@ -106,10 +106,18 @@ type SectionNode = {
   entryMask: number;
 };
 
+type SectionColumn = (SectionNode | undefined)[] & {
+  reachedAt?: number;
+  mask?: number;
+};
+
 export type SectionVisibilityGraphOptions = {
   subChunks: number;
   chunkSize: number;
   maxHeight: number;
+  /** Keep shadow-safe column answers across frames of the same traversal.
+   * Off by default. Frustum and fog decisions are always per view. */
+  reuseSectionVisibility?: boolean;
 };
 
 /**
@@ -132,7 +140,7 @@ export class SectionVisibilityGraph {
    * the way down: the cull pass asks about every section of every loaded chunk
    * every frame, and a string key per question was a steady stream of garbage.
    */
-  private columns = new Map<number, Map<number, (SectionNode | undefined)[]>>();
+  private columns = new Map<number, Map<number, SectionColumn>>();
   private nodeCount = 0;
   /**
    * Both the FIFO and the list kept for frustum tests. Keep the array's
@@ -297,7 +305,14 @@ export class SectionVisibilityGraph {
     const column = this.columns.get(cx)?.get(cz);
     if (!column) return all;
     if (!isReached && this.visibilityPending) this.testVisibility();
+    // A new node can replace a missing level between a walk and a
+    // query. Skip both reads and writes until the graph catches up.
+    const reusable =
+      isReached &&
+      this.options.reuseSectionVisibility &&
+      this.walkedVersion === this.topologyVersion;
     const reachedGeneration = this.reachedGeneration;
+    if (reusable && column.reachedAt === reachedGeneration) return column.mask!;
     const visibleGeneration = this.visibleGeneration;
     let mask = 0;
     for (let level = 0; level < levels; level++) {
@@ -310,6 +325,10 @@ export class SectionVisibilityGraph {
       ) {
         mask |= 1 << level;
       }
+    }
+    if (reusable) {
+      column.reachedAt = reachedGeneration;
+      column.mask = mask;
     }
     return mask;
   }

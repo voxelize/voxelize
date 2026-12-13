@@ -7469,6 +7469,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     // the client defaults would never find the camera's own section.
     this.sectionVisibility = this.options.isCullingChunksByOcclusion
       ? new SectionVisibilityGraph({
+          reuseSectionVisibility: this.options.reuseSectionVisibility,
           subChunks: this.options.subChunks,
           chunkSize: this.options.chunkSize,
           maxHeight: this.options.maxHeight,
