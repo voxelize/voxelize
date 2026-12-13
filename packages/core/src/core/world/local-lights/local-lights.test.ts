@@ -150,6 +150,79 @@ const cellSlotIndices = (
 ) => cellSlots(grid, cellX, cellY, cellZ).map((slot) => slot.index);
 
 describe("compact light storage", () => {
+  it("shares one entry fade across cells through row swaps, wrap and slot reuse", () => {
+    const registry = new LightSourceRegistry(16);
+    const lamp = (x: number, intensity: number) =>
+      registry.add(pointLight({ range: 16, intensity }), x, 0, 0);
+    const moving = lamp(2, 4);
+    const make = (compactGrid: boolean) =>
+      new LightClusterGrid(registry, {
+        ...defaultLocalLightsOptions,
+        compactGrid,
+        gridDims: [5, 4, 5],
+        maxLightsPerCell: 1,
+        slotFadeMs: 320,
+      });
+    const full = make(false);
+    const compact = make(true);
+    const reads = vi.spyOn(
+      compact as unknown as { presenceByte(index: number): number },
+      "presenceByte",
+    );
+    let spill = false;
+    const update = (t: number, x: number) => {
+      reads.mockClear();
+      for (const grid of [full, compact]) grid.update(x, 0, 0, makeStats(), t);
+      expect(reads.mock.calls.length).toBeLessThanOrEqual(
+        compact.selectedCount,
+      );
+      for (const key of ["gridData", "overflowData", "lightData"] as const)
+        expect(full[key].every((v, i) => compact[key][i] === v)).toBe(true);
+      spill ||= compact["overflowData"].some((v) => v > 255 && v < 0xff00);
+    };
+    update(0, -2);
+    const first = lamp(-3, 2);
+    lamp(4, 3);
+    update(16, -2);
+    update(80, -2);
+    registry.setPosition(moving, 14, 1, 1);
+    update(96, 9);
+    registry.remove(first);
+    lamp(-3, 2);
+    update(112, 9);
+    update(160, -9);
+    update(208, -9);
+    for (const grid of [full, compact]) grid.resetHysteresis();
+    update(240, -9);
+    update(560, -9);
+    expect(spill).toBe(true);
+    reads.mockRestore();
+    full.dispose();
+    compact.dispose();
+  });
+
+  it("gives new overflow sources full brightness when fades are disabled", () => {
+    for (const compactGrid of [false, true]) {
+      const registry = new LightSourceRegistry(8);
+      const grid = new LightClusterGrid(registry, {
+        ...defaultLocalLightsOptions,
+        compactGrid,
+        gridDims: [4, 4, 4],
+        maxLightsPerCell: 1,
+        slotFadeMs: 0,
+      });
+      const lamp = () => registry.add(pointLight({ range: 2 }), 4, 4, 4);
+      lamp();
+      grid.update(4, 4, 4, makeStats(), 0);
+      lamp();
+      grid.update(4, 4, 4, makeStats(), 16);
+      expect(grid["overflowData"].filter(Boolean).map((v) => v >> 8)[0]).toBe(
+        255,
+      );
+      grid.dispose();
+    }
+  });
+
   it("clears old spill without searching settled cells below capacity", () => {
     const registry = new LightSourceRegistry(12);
     const lights = Array.from({ length: 5 }, (_, i) =>
