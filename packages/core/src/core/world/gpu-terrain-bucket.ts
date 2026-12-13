@@ -533,6 +533,17 @@ const _matrix = new Matrix4();
 const _sphere = new Sphere();
 const GPU_PLANE_EPSILON = 16 * 2 ** -23;
 
+// Allocated only on the first deferred transparent draw. This answers
+// hasDrawnSection alone. It says nothing about the GPU's packed list.
+class EmptyPrepass {
+  readonly viewProjection = new Matrix4();
+  camera: Camera | null = null;
+  coordinateSystem?: Camera["coordinateSystem"];
+  reversedDepth?: boolean;
+  version = -1;
+  padding = 0;
+}
+
 // Fit three outward-rounded half extents in the radius word. Every 24-bit
 // integer is exact in f32. One quarter block per unit covers sections up to
 // 127 blocks wide. Oversized geometry carries its sphere as a negative
@@ -683,6 +694,7 @@ export class GpuTerrainBucket {
    * hidden or freed, the buffers grown); a reveal moves only the shading.
    */
   private version = 0;
+  private emptyPrepass?: EmptyPrepass;
   /** Bumped when the buffers are replaced (a grow): every list repacks. */
   private layout = 0;
   /** The renderer the culls dispatch on, once one has (for compiles ahead). */
@@ -1035,10 +1047,11 @@ export class GpuTerrainBucket {
     const unchanged =
       culled.camera === camera && culled.version === this.version;
     if (unchanged && culled.viewProjection.equals(viewProjection)) return null;
+    const reversedDepth = (camera as { reversedDepth?: boolean }).reversedDepth;
     _frustum.setFromProjectionMatrix(
       viewProjection,
       camera.coordinateSystem,
-      (camera as { reversedDepth?: boolean }).reversedDepth,
+      reversedDepth,
     );
     const padding =
       view === this.views.main ? this.options.cullPadding ?? 0 : 0;
@@ -1059,9 +1072,21 @@ export class GpuTerrainBucket {
       view === this.views.main &&
       !Array.isArray(this.mesh.material) &&
       this.mesh.material.transparent &&
+      padding >= 0 &&
       this.intersectingIndices(true, padding) === 0
     ) {
+      const empty = (this.emptyPrepass ??= new EmptyPrepass());
+      empty.camera = camera;
+      empty.viewProjection.copy(viewProjection);
+      empty.coordinateSystem = camera.coordinateSystem;
+      empty.reversedDepth = reversedDepth;
+      empty.version = this.version;
+      empty.padding = padding;
       return null;
+    }
+    // A new packed margin can retain sections outside that test.
+    if (this.emptyPrepass && view === this.views.main) {
+      this.emptyPrepass.camera = null;
     }
     // Another camera's list, or new buffers: repack whole. The same camera
     // with sections changed or the view moved: the GPU patches the list
@@ -1246,10 +1271,21 @@ export class GpuTerrainBucket {
    * section limit, conservatively keep larger buckets without a scan.
    */
   hasDrawnSection(camera: Camera, viewProjection: Matrix4, limit = Infinity) {
-    return (
-      this.slots.size > limit ||
-      this.drawnIndices(camera, viewProjection, true) > 0
-    );
+    if (this.slots.size > limit) return true;
+    const empty = this.emptyPrepass;
+    if (
+      empty?.camera === camera &&
+      empty.version === this.version &&
+      empty.padding === (this.options.cullPadding ?? 0) &&
+      empty.coordinateSystem === camera.coordinateSystem &&
+      empty.reversedDepth ===
+        (camera as { reversedDepth?: boolean }).reversedDepth &&
+      !isShadowView(camera) &&
+      empty.viewProjection.equals(viewProjection)
+    ) {
+      return false;
+    }
+    return this.drawnIndices(camera, viewProjection, true) > 0;
   }
 
   private drawnIndices(

@@ -8,9 +8,10 @@ import {
   OrthographicCamera,
   PerspectiveCamera,
   Vector3,
+  WebGPUCoordinateSystem,
   WGSLNodeBuilder,
 } from "three/webgpu";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   GpuTerrainArenas,
@@ -70,6 +71,7 @@ const make = (cullPadding?: number, tightBounds?: boolean) =>
   });
 
 type Internals = {
+  intersectingIndices(firstOnly: boolean, margin?: number): number;
   attributes: Map<string, BufferAttribute>;
   sectionIds: BufferAttribute;
   sourceIndex: BufferAttribute;
@@ -1625,6 +1627,80 @@ describe("GpuTerrainBucket", () => {
         culls.cullFor(renderer, shadow, undefined, 1);
         expect(submissions[4]).toHaveLength(16);
       }
+    });
+
+    it("shares a negative scan only with the matching transparent view", () => {
+      const bias = POSITION_BLOCK_BIAS;
+      const material = new MeshBasicNodeMaterial();
+      material.transparent = true;
+      const options = {
+        vertexCapacity: 1024,
+        sectionCapacity: 4,
+        positionUnits: UNITS,
+        cullPadding: 0.25,
+      };
+      const bucket = new GpuTerrainBucket(material, options);
+      const scan = vi.spyOn(
+        bucket as unknown as Internals,
+        "intersectingIndices",
+      );
+      const { renderer, submissions } = recorder();
+      const camera = new OrthographicCamera(-1, 1, 1, -1, 0.1, 10);
+      const view = viewOf(camera);
+      const defer = () => {
+        expect(bucket.prepareCull(renderer, camera, view, 1)).toBeNull();
+      };
+      const place = (x: number) =>
+        bucket.setSectionGeometry("a", section(4), bias + x, bias, bias - 4);
+      place(1.4);
+      defer();
+      expect(bucket.hasDrawnSection(camera, view.clone(), 1)).toBe(false);
+      expect(bucket.hasDrawnSection(camera, view, 0)).toBe(true);
+      expect(scan).toHaveBeenCalledTimes(1);
+      expect(bucket.countDrawnTriangles(camera, view)).toBe(0);
+      expect(bucket.hasDrawnSection(camera.clone(), view)).toBe(false);
+      options.cullPadding = 0.5;
+      expect(bucket.hasDrawnSection(camera, view)).toBe(true);
+      options.cullPadding = 0.25;
+      expect(scan).toHaveBeenCalledTimes(4);
+
+      // A caller reuses its scratch matrix, then a stand-in packs a
+      // shifted list whose margin still covers the original view.
+      camera.position.x = 0.2;
+      camera.updateMatrixWorld();
+      view.copy(viewOf(camera));
+      expect(bucket.hasDrawnSection(camera, view)).toBe(true);
+      bucket.cullFor(renderer, camera);
+      expect(submissions[0]).toHaveLength(4);
+      camera.position.x = 0;
+      camera.updateMatrixWorld();
+      view.copy(viewOf(camera));
+      expect(bucket.hasDrawnSection(camera, view)).toBe(true);
+
+      place(4);
+      defer();
+      place(0);
+      expect(bucket.hasDrawnSection(camera, view)).toBe(true);
+      bucket.setSectionVisible("a", false);
+      defer();
+      bucket.setSectionVisible("a", true);
+      expect(bucket.hasDrawnSection(camera, view)).toBe(true);
+
+      place(4);
+      defer();
+      scan.mockClear();
+      const system = camera.coordinateSystem;
+      camera.coordinateSystem = WebGPUCoordinateSystem;
+      expect(bucket.hasDrawnSection(camera, view)).toBe(false);
+      camera.coordinateSystem = system;
+      Object.defineProperty(camera, "reversedDepth", {
+        value: true,
+        configurable: true,
+      });
+      expect(bucket.hasDrawnSection(camera, view)).toBe(false);
+      Reflect.deleteProperty(camera, "reversedDepth");
+      expect(bucket.hasDrawnSection(markShadowView(camera), view)).toBe(false);
+      expect(scan).toHaveBeenCalledTimes(3);
     });
 
     it("refreshes siblings on edits, view changes and an explicit frame", () => {
