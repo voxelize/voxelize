@@ -14,6 +14,18 @@ import type { VolumetricCloudsOptions } from "./volumetric-clouds";
  */
 export type WorldClientOptions = {
   /**
+   * Optional upper bound on the time integrated by client rigid bodies
+   * per frame, in seconds. Match this to a controller's own step limit
+   * so a long frame cannot apply its forces for longer than intended.
+   * Excess time is discarded for physics only. World time, network
+   * handling and visual effects retain the full elapsed time.
+   * Omitted or non-positive means no limit, the default.
+   * @example
+   * new World({ maxPhysicsStepSeconds: 0.1 });
+   */
+  maxPhysicsStepSeconds?: number;
+
+  /**
    * The maximum chunk requests this world can request from the server per world update. Defaults to `12` chunks.
    */
   maxChunkRequestsPerUpdate: number;
