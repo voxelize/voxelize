@@ -627,7 +627,8 @@ export class AmbientSiteScheduler<TSource> {
         width,
         volume,
         count,
-        sweep.packed,
+        // Fractional vertical radii need getVoxel's coordinate conversion.
+        sweep.packed && Number.isSafeInteger(y0),
       );
       this.stats.swept += count;
       return;
@@ -684,7 +685,8 @@ export class AmbientSiteScheduler<TSource> {
       const steps = end - x;
       this.sweepIndex = (i + steps) % volume;
       remaining -= steps;
-      if (!chunk && !this.sites.length) continue;
+      const tracked = rows ? rows[y & 127] & (1 << (z & 31)) : this.sites.length;
+      if (!chunk && !tracked) continue;
       if (
         rows &&
         chunk?.voxels?.data instanceof Uint32Array &&
@@ -700,13 +702,12 @@ export class AmbientSiteScheduler<TSource> {
           if (ly >= 0 && ly < shape[1]) {
             const dx = stride[0];
             let at = offset + lx * dx + ly * stride[1] + lz * stride[2];
-            const tracked = rows[y & 127] & (1 << (z & 31));
             for (let vx = x; vx < end; vx++, at += dx) {
               const id = data[at] & 0xffff;
               if (!tracked && (!id || !this.sources.has(id))) continue;
               this.recheck(vx, y, z, id);
             }
-          } else if (this.sites.length) {
+          } else if (tracked) {
             for (let vx = x; vx < end; vx++) this.recheck(vx, y, z, 0);
           }
           continue;

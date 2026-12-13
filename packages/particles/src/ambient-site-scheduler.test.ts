@@ -1,5 +1,5 @@
 import { Vector3 } from "three/webgpu";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   AmbientBlockEmitter,
@@ -305,6 +305,54 @@ describe("ambient chunk sweeps", () => {
     expect(logA.length).toBeGreaterThan(0);
     expect(logA).toEqual(logB);
     expect(first.sites).toEqual(other.sites);
+  });
+
+  function shallowWorld() {
+    const world = chunkWorld();
+    const data = new Uint32Array(16 * 2 * 16);
+    data[0] = EMITTER_ID;
+    world.set(0, 60, 0, EMITTER_ID);
+    const chunk = {
+      min: [0, 60, 0],
+      voxels: { data, offset: 0, stride: [32, 16, 1], shape: [16, 2, 16] },
+      getVoxel(x: number, y: number, z: number) {
+        return world.getVoxelAt(x, y | 0, z);
+      },
+    };
+    world.getChunkByCoords = () => (world.unloaded ? undefined : chunk);
+    return world;
+  }
+
+  it.each([true, false])(
+    "retires only tracked rows outside packed storage (unloaded: %s)",
+    (unloaded) => {
+      const world = shallowWorld();
+      setAmbientSweepMode(world, "packed");
+      const scheduler = makeScheduler(world, [], { radiusXZ: 1, radiusY: 1 });
+      // A former site disappeared on a silent chunk replacement or unload.
+      world.set(2, 66, 1, EMITTER_ID);
+      expect(scheduler.sites).toHaveLength(1);
+      world.voxels.delete("2,66,1");
+      world.unloaded = unloaded;
+      const reads = vi.spyOn(scheduler["byKey"], "get");
+      scheduler.update(new Vector3(1.5, 65, 1.5), 1);
+      expect(scheduler.stats.swept).toBe(27);
+      expect(reads).toHaveBeenCalledTimes(3);
+      expect(scheduler.sites).toHaveLength(0);
+    },
+  );
+
+  it("matches chunk coordinate conversion at fractional heights", () => {
+    const sites = (mode: "chunks" | "packed") => {
+      const world = shallowWorld();
+      setAmbientSweepMode(world, mode);
+      const scheduler = makeScheduler(world, [], { radiusXZ: 0, radiusY: 0.5 });
+      scheduler.update(new Vector3(0.5, 61, 0.5), 1);
+      return scheduler.sites;
+    };
+    const expected = sites("chunks");
+    expect(expected).toHaveLength(1);
+    expect(sites("packed")).toEqual(expected);
   });
 
   it("sees adjacent edits immediately and drops unloaded or silently replaced sites", () => {
