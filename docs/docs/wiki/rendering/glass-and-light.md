@@ -701,6 +701,15 @@ level. Individual tiles can still carry water heights and regional
 colours. The first tile with a water colour starts the colour map.
 Loaded chunk water, the fog range and terrain shadows stay the same.
 
+## Timing distant detail changes
+
+By default a change in tile resolution dissolves over 450 milliseconds.
+A fast turn can interrupt that dissolve. To swap tile sets in one frame,
+use `new World({ farTerrainDistance: 384, farTerrainFadeMs: 0 })`.
+Expect sharper steps in the distant silhouette. The option accepts any
+finite nonnegative duration in milliseconds. It leaves the local mesh
+coverage mask and the fog at the horizon alone.
+
 ## Packing flat spans on distant floating land
 
 For a server that sends long, flat stretches in `FarTerrainTile.sky`,

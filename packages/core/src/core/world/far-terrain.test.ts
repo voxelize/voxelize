@@ -853,6 +853,36 @@ describe("FarTerrain coverage", () => {
     expect(far.stats.pendingCovered).toBe(0);
   });
 
+  it("can switch detail twice in consecutive frames with no partial stand-in", async () => {
+    const { far, reply, run, frame, landPart, land, isShown } = coverage({
+      deferIdleWork: true,
+      pendingGuardRadius: 0,
+      fadeMs: 0,
+    });
+    reply(1);
+    await run(() => far.drawsColumn(0, 0));
+    landPart();
+    reply(0);
+    await run(() => far.stats.levelCounts[0] === 1);
+    const lod = far.options.lod;
+    for (const fine of [false, true, false]) {
+      far.options.lod = fine ? lod : { ...lod, splitFactor: 0 };
+      far.distance = fine ? 1 : 2;
+      frame();
+      expect(far.stats.levelCounts).toEqual(fine ? [1, 0] : [0, 1]);
+      expect(far.drawsColumn(0, 0)).toBe(true);
+      expect(far.isHeld(0, 0)).toBe(true);
+      expect(isShown()).toBe(false);
+      const drawn = far.tileSlots().filter((slot) => slot.visible);
+      expect(drawn).toHaveLength(1);
+      expect(drawn[0].opacity).toBe(1);
+    }
+    land();
+    expect(far.isHeld(0, 0)).toBe(false);
+    expect(isShown()).toBe(true);
+    far.dispose();
+  });
+
   it("keeps sky over a chunk on its way right by the viewer", async () => {
     const { far, coveredAt, reply, run } = coverage({});
     reply(0);

@@ -113,6 +113,8 @@ const world = new VOXELIZE.World({
   farTerrainSea: false,
   // Pack flat rows together when a tile carries floating land.
   farTerrainMergeSkyFaces: true,
+  // Switch distant tile detail in one frame during a flight.
+  farTerrainFadeMs: 0,
   // Keep the full forward reach and mesh the next steps underfoot first.
   // Also enables farTerrain.options.deferIdleWork and mergeUploadRanges
   // for streamed GPU terrain.

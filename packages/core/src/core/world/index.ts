@@ -2980,6 +2980,12 @@ export class World<T = any> extends Scene implements NetIntercept {
       this.streamCorridor = new StreamCorridor(options.streamCorridor);
     }
 
+    const fade = options.farTerrainFadeMs;
+    if (fade !== undefined && (!Number.isFinite(fade) || fade < 0)) {
+      throw new RangeError(
+        `farTerrainFadeMs must be a finite, nonnegative duration in milliseconds, got ${fade}.`,
+      );
+    }
     const padding = options.gpuTerrainCullPadding ?? 0;
     const bytes = options.blockAnimationCacheBytes ?? 0;
     if (!Number.isSafeInteger(bytes) || bytes < 0) {
@@ -11322,6 +11328,9 @@ export class World<T = any> extends Scene implements NetIntercept {
       },
       {
         distance: this.options.farTerrainDistance,
+        ...(this.options.farTerrainFadeMs !== undefined && {
+          fadeMs: this.options.farTerrainFadeMs,
+        }),
         deferIdleWork: !!this.streamCorridor,
         sea: this.options.farTerrainSea,
         mergeSkyFaces: this.options.farTerrainMergeSkyFaces,

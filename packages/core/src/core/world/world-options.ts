@@ -469,6 +469,17 @@ export type WorldClientOptions = {
    */
   farTerrainMergeSkyFaces?: boolean;
 
+  /**
+   * Duration of the dissolve between distant tile resolutions in
+   * milliseconds (default 450). Use zero to switch complete tiles in
+   * one frame during fast travel. This can make detail changes more
+   * apparent. Does not change the handoff to local chunk meshes.
+   *
+   * @example
+   * new World({ farTerrainDistance: 384, farTerrainFadeMs: 0 });
+   */
+  farTerrainFadeMs?: number;
+
   /** The far water plane's colour. Defaults to a deep sea blue. */
   farTerrainWaterColor: string;
 

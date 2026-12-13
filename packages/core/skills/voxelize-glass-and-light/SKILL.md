@@ -404,6 +404,15 @@ This omits the global sea plane, seabed and sea-depth updates. A tile's
 water heights and regional colours still work. Omit the option for a
 world with an ocean. See `examples/client/src/main.ts`.
 
+### Switching distant tile detail
+
+Use `new World({ farTerrainDistance: 384, farTerrainFadeMs: 0 })` if the
+viewer can cross several detail boundaries during a single dissolve.
+Each complete replacement then appears in one frame. Watch a distant
+ridge during a turn. If a step in its silhouette is too abrupt, try
+180 ms or omit the option for the default 450 ms. See
+`examples/client/src/main.ts`.
+
 ### Flat spans on distant floating land
 
 Use `new World({ farTerrainDistance: 384, farTerrainMergeSkyFaces: true })`

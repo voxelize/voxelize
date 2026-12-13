@@ -87,6 +87,19 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe("World distant tile timing", () => {
+  it("preserves the default and forwards zero without coercing it", () => {
+    expect(new World().farTerrain.options.fadeMs).toBe(450);
+    for (const farTerrainFadeMs of [0, 180]) {
+      const world = new World({ farTerrainFadeMs });
+      expect(world.farTerrain.options.fadeMs).toBe(farTerrainFadeMs);
+    }
+    for (const farTerrainFadeMs of [-1, Infinity, NaN]) {
+      expect(() => new World({ farTerrainFadeMs })).toThrow(/farTerrainFadeMs/);
+    }
+  });
+});
+
 describe("World moon shadows", () => {
   it("sleeps only the night pass and restores the same dawn and daylight", () => {
     const camera = new PerspectiveCamera(70, 1, 0.1, 512);
