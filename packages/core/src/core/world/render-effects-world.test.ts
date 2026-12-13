@@ -457,6 +457,18 @@ describe("prepareSharedGpuTerrain", () => {
       const initial = arenas.get("6");
       await world.prepareSharedGpuTerrain({} as never, blocks);
       expect(arenas.get("6")).toBe(initial);
+
+      // The initial mesh can win the race against warmup. The name still
+      // requests its kernels, even when the draw already has its buffers.
+      const early = await makeWorld();
+      const resident = early["ensureRegionArenas"]("6");
+      if (!(resident instanceof GpuTerrainArenas))
+        throw new Error("no GPU draw");
+      const warm = vi.fn(async () => {});
+      resident.bucket.compileCulls = warm;
+      await early.prepareSharedGpuTerrain({} as never, blocks);
+      expect(early["arenaSets"].get("6")).toBe(resident);
+      expect(warm.mock.calls).toHaveLength(1);
     } finally {
       compile.mockRestore();
     }

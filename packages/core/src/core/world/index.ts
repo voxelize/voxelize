@@ -1737,6 +1737,13 @@ export class World<T = any> extends Scene implements NetIntercept {
         block.isPlant,
         block.isFluid,
       ].join("/");
+    // A section can arrive before warmup creates its stand-in. Include
+    // those real bindings too, once per requested block even for aliases.
+    const namedBuckets = new Set<string>();
+    for (const name of blocks) {
+      const id = this.registry.nameMap.get(name.toLowerCase());
+      if (id !== undefined) namedBuckets.add(String(id));
+    }
     const drawn = new Set<string>();
     const compiles: Promise<void>[] = [];
     for (const [bucket, arenas] of this.arenaSets) {
@@ -1745,7 +1752,7 @@ export class World<T = any> extends Scene implements NetIntercept {
       const block = this.getBlockByIdSafe(Number(source));
       if (arenas instanceof GpuTerrainArenas && material && block) {
         drawn.add(stateOf(material, block));
-        if (source !== bucket)
+        if (source !== bucket || namedBuckets.has(bucket))
           compiles.push(arenas.bucket.compileCulls(renderer));
       }
     }
@@ -1774,10 +1781,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     // Named draws also serve as the representatives for their state.
     // Never allocate an extra example just because it registered first.
     const materials = this.chunkRenderer.materials;
-    for (const name of blocks) {
-      const id = this.registry.nameMap.get(name.toLowerCase());
-      if (id === undefined) continue;
-      const bucket = String(id);
+    for (const bucket of namedBuckets) {
       const material = materials.get(bucket);
       if (material) prepare(bucket, material, true);
     }
