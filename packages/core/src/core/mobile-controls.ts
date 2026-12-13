@@ -3,6 +3,24 @@ import { Euler, PerspectiveCamera, Quaternion } from "three/webgpu";
 import { RigidControls, RigidControlsOptions } from "./controls";
 import { World } from "./world";
 
+export type MobileRigidControlsOptions = Partial<RigidControlsOptions> & {
+  /**
+   * Continue touch drags from the current view target, including a
+   * direction supplied through setDirection or reset. Defaults to false
+   * to keep a separate touch heading across scripted view changes.
+   *
+   * @example
+   * ```ts
+   * const controls = new MobileRigidControls(camera, canvas, world, {
+   *   followViewChanges: true,
+   * });
+   * controls.setDirection(1, 0, 0);
+   * controls.setLookDirection(2, 0);
+   * ```
+   */
+  followViewChanges?: boolean;
+};
+
 /**
  * Mobile-specific rigid body controls for touch-based input.
  * Extends RigidControls but removes pointer lock and keyboard bindings,
@@ -12,7 +30,7 @@ import { World } from "./world";
  */
 export class MobileRigidControls extends RigidControls {
   private mobileEuler = new Euler(0, 0, 0, "YXZ");
-  private mobileQuaternion = new Quaternion();
+  private readonly mobileQuaternion: Quaternion;
 
   /**
    * Construct mobile rigid body controls with touch-based input.
@@ -26,10 +44,15 @@ export class MobileRigidControls extends RigidControls {
     camera: PerspectiveCamera,
     domElement: HTMLElement,
     world: World,
-    options: Partial<RigidControlsOptions> = {},
+    { followViewChanges = false, ...options }: MobileRigidControlsOptions = {},
   ) {
     super(camera, domElement, world, options);
 
+    // Several touch events can arrive before the next frame. Start from
+    // the target quaternion so none of their deltas are lost to easing.
+    this.mobileQuaternion = followViewChanges
+      ? this.quaternion
+      : new Quaternion();
     this.isLocked = true;
     this.options.alwaysSprint = true;
   }
@@ -82,7 +105,8 @@ export class MobileRigidControls extends RigidControls {
 
     this.mobileQuaternion.setFromEuler(this.mobileEuler);
 
-    (this as any).quaternion.copy(this.mobileQuaternion);
+    if (this.quaternion !== this.mobileQuaternion)
+      this.quaternion.copy(this.mobileQuaternion);
   };
 
   /**

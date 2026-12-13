@@ -5,6 +5,8 @@ library: "@voxelize/core"
 library_version: "3.0.0"
 sources:
   - packages/core/src/libs/perspective.ts
+  - packages/core/src/core/mobile-controls.ts
+  - examples/client/src/touch-look.ts
   - examples/client/src/main.ts
   - packages/core/src/libs/motion/stride-gait.ts
   - packages/core/src/libs/motion/damp-position.ts
@@ -24,6 +26,12 @@ Presentation only: the server decides where an entity is, whether it attacked, w
 ## When an entity carries the camera
 
 If the last interpolated pose moves the viewer after `perspective.update()`, call `perspective.clampToSightline()` after the pose and before culling. It tests one ray from the new eye to the actual lens in second and third person, including any vertical offset. A blocked view shortens immediately and eases back through the regular update. Skip this step when nothing moves after that update. See the update loop in `examples/client/src/main.ts`.
+
+To point a mobile viewer along a moving entity's heading once, construct
+`MobileRigidControls` with `{ followViewChanges: true }` and call
+`controls.setDirection(dx, dy, dz)` when boarding. The next touch drag
+continues from that heading. The default keeps the previous touch heading.
+See `examples/client/src/touch-look.ts` for a canvas binding.
 
 ## Walking: `StrideGait`
 
