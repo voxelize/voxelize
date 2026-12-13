@@ -1,5 +1,13 @@
 import { EntityProtocol, MessageProtocol } from "@voxelize/protocol";
-import { PerspectiveCamera, Vector3 } from "three";
+import {
+  Group,
+  LineSegments,
+  Mesh,
+  PerspectiveCamera,
+  Points,
+  Sprite,
+  Vector3,
+} from "three";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { Coords2 } from "../../types";
@@ -85,6 +93,79 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+describe("World hidden draw leaves", () => {
+  it("catches up on the first visible walk after both local and parent edits", () => {
+    for (const deferHiddenLeafMatrices of [undefined, false, true]) {
+      const world = new World({ deferHiddenLeafMatrices });
+      const leaves = [
+        new Mesh(),
+        new Sprite(),
+        new Points(),
+        new LineSegments(),
+      ];
+      world.add(...leaves);
+      for (const leaf of leaves) {
+        leaf.visible = false;
+        leaf.position.x = 3;
+      }
+      world.position.x = 12;
+      world.updateMatrix();
+      world.updateMatrixWorld();
+      for (const leaf of leaves) {
+        expect(leaf.matrixWorld.elements[12]).toBe(
+          deferHiddenLeafMatrices ? 0 : 15,
+        );
+        leaf.visible = true;
+      }
+      world.updateMatrixWorld();
+      for (const leaf of leaves) expect(leaf.matrixWorld.elements[12]).toBe(15);
+      const fixed = leaves[0];
+      fixed.matrixAutoUpdate = false;
+      fixed.visible = false;
+      world.position.x = 21;
+      world.updateMatrix();
+      world.updateMatrixWorld();
+      fixed.visible = true;
+      world.updateMatrixWorld();
+      expect(fixed.matrixWorld.elements[12]).toBe(24);
+    }
+  });
+  it("leaves cameras, groups, nested props and overrides on their own paths", () => {
+    const world = new World({ deferHiddenLeafMatrices: true });
+    const prop = new Mesh();
+    const parent = new Mesh();
+    parent.add(prop);
+    const hidden = new Group();
+    const nested = new Sprite();
+    hidden.add(nested);
+    const camera = new PerspectiveCamera();
+    const customised = new Mesh();
+    const walk = vi.spyOn(customised, "updateMatrixWorld");
+    const managed = new Mesh();
+    const compose = vi.spyOn(managed, "updateMatrix");
+    for (const root of [parent, hidden, camera, customised, managed]) {
+      root.visible = false;
+      root.position.y = 2;
+      world.add(root);
+    }
+    nested.visible = false;
+    world.updateMatrixWorld(true);
+    for (const node of [
+      parent,
+      prop,
+      nested,
+      hidden,
+      camera,
+      customised,
+      managed,
+    ]) {
+      expect(node.matrixWorld.elements[13]).toBe(2);
+    }
+    expect(walk).toHaveBeenCalledOnce();
+    expect(compose).toHaveBeenCalledOnce();
+  });
 });
 
 describe("World culling camera", () => {

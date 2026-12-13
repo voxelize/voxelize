@@ -88,6 +88,7 @@ import {
   ThreeUtils,
   findSimilar,
   formatSuggestion,
+  updateShownMatrixWorld,
 } from "../../utils";
 
 /** Flat normals from `positions`, three-wide (a quantized geometry's
@@ -752,6 +753,14 @@ export class World<T = any> extends Scene implements NetIntercept {
    * The options to create the world.
    */
   public options: WorldOptions;
+
+  override updateMatrixWorld(force?: boolean): void {
+    if (this.options?.deferHiddenLeafMatrices) {
+      updateShownMatrixWorld(this, force, "drawLeaves");
+    } else {
+      super.updateMatrixWorld(force);
+    }
+  }
 
   /**
    * The block registry that holds all block data, such as texture and block properties.

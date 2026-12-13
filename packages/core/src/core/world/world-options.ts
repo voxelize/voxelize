@@ -694,6 +694,18 @@ export type WorldClientOptions = {
   updateCameraChildrenOnCull?: boolean;
 
   /**
+   * Defer the scene walk of invisible mesh, sprite, line and points
+   * leaves attached directly to the world. Defaults to false. Custom
+   * matrix hooks, cameras and objects with children keep updating.
+   * A deferred leaf catches up on the first walk after it becomes
+   * visible. Keep the default when reading hidden matrixWorld values
+   * directly, or call updateWorldMatrix(true, false) before such a read.
+   * @example
+   * const world = new World({ deferHiddenLeafMatrices: true });
+   */
+  deferHiddenLeafMatrices?: boolean;
+
+  /**
    * Static opaque blocks with a block-wide `customizeMaterial` shader to
    * batch on the GPU. Each named material gets its own buffers and one
    * indirect draw per pass across all its sections. Choose frequently
