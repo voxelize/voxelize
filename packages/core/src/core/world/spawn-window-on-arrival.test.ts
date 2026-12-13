@@ -37,8 +37,9 @@ import type { Block } from "./block";
 import { World } from "./index";
 
 /** A world past its handshake (its bounds are the server's), standing in chunk (0, 0). */
-const joiningWorld = (betweenFrames?: boolean) => {
+const joiningWorld = (betweenFrames?: boolean, indexedChunkLookups = false) => {
   const world = new World({
+    indexedChunkLookups,
     ...(betweenFrames === undefined
       ? {}
       : {
@@ -709,6 +710,24 @@ describe("travel work charged between frames", () => {
     expect(w["meshCandidates"]).toEqual([]);
     expect(w["processDirtyChunks"]).not.toHaveBeenCalled();
     expect(w.packets).toHaveLength(0);
+  });
+
+  it("revisits numeric column lookups after removal and arrival", () => {
+    const world = joiningWorld(true, true);
+    expect(world.getChunkByCoords(1, 0)).toBeUndefined();
+    world.onMessage(load([1, 0]));
+    const first = world.getChunkByCoords(1, 0);
+    expect(first).toBeTruthy();
+    world.meshPipeline.markFreshFromServer(1, 0, 0);
+    expect(world["isFarColumnPending"](1, 0)).toBe(false);
+    expect(world.chunkPipeline.remove("1|0")).toBe(first);
+    expect(world.getChunkByCoords(1, 0)).toBeUndefined();
+    expect(world["isFarColumnPending"](1, 0)).toBe(true);
+    world.onMessage(load([1, 0]));
+    const replacement = world.getChunkByCoords(1, 0);
+    expect(replacement).toBeTruthy();
+    expect(replacement).not.toBe(first);
+    expect(replacement).toBe(world.getChunkByName("1|0"));
   });
 
   it("keeps a complete column local while a border rebuild waits", () => {

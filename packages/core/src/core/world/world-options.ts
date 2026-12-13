@@ -704,6 +704,16 @@ export type WorldClientOptions = {
    * const world = new World({ deferHiddenLeafMatrices: true });
    */
   deferHiddenLeafMatrices?: boolean;
+  /**
+   * Maintain an ordered list and a numeric address index of live chunks.
+   * Useful when many independent bodies sample different columns each frame.
+   * Trades a few references per loaded chunk and work on load and eviction
+   * for fewer temporary strings and map probes. Off by default.
+   *
+   * @example
+   * const world = new World({ indexedChunkLookups: true });
+   */
+  indexedChunkLookups?: boolean;
 
   /**
    * Static opaque blocks with a block-wide `customizeMaterial` shader to

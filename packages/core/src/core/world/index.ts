@@ -4919,7 +4919,9 @@ export class World<T = any> extends Scene implements NetIntercept {
     if (memo.cx === cx && memo.cz === cz && memo.generation === generation) {
       return memo.chunk;
     }
-    const chunk = this.getChunkByName(`${cx}|${cz}`);
+    const chunk = this.options.indexedChunkLookups
+      ? this.chunkPipeline.getLoadedByCoords(cx, cz)
+      : this.getChunkByName(`${cx}|${cz}`);
     memo.cx = cx;
     memo.cz = cz;
     memo.generation = generation;
@@ -8148,8 +8150,7 @@ export class World<T = any> extends Scene implements NetIntercept {
   // failing never pins sky over the far layer.
   private isFarColumnPending(cx: number, cz: number) {
     if (!this.isWithinWorld(cx, cz)) return false;
-    const name = ChunkUtils.getChunkName([cx, cz]);
-    const chunk = this.chunkPipeline.getLoadedChunk(name);
+    const chunk = this.chunkPipeline.getLoadedByCoords(cx, cz);
     if (!chunk) return true;
     // A displayed column stays local during a border rebuild. Both
     // visibility and the far mask ask this for the same resident disc.
@@ -8160,7 +8161,7 @@ export class World<T = any> extends Scene implements NetIntercept {
       this.isReadyChunkDrawn(chunk)
     )
       return false;
-    const loadedAt = this.chunkPipeline.getTiming(name)?.loadedAt;
+    const loadedAt = this.chunkPipeline.getTiming(chunk.name)?.loadedAt;
     const loadedForMs = loadedAt == null ? 0 : performance.now() - loadedAt;
     // Owed means scheduled: a section's job waiting to be dispatched
     // or running. A generation left behind by a failed job is not
@@ -11104,7 +11105,9 @@ export class World<T = any> extends Scene implements NetIntercept {
     this.items = new ItemRegistry();
     this.items.setWorld(this);
     this.loader = new Loader();
-    this.chunkPipeline = new ChunkPipeline();
+    this.chunkPipeline = new ChunkPipeline({
+      indexedChunkLookups: this.options.indexedChunkLookups,
+    });
     this.meshPipeline = new MeshPipeline();
     this.chunkRenderer = new ChunkRenderer();
     this.refractionCapture = makeSceneColorTexture();

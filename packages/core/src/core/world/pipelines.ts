@@ -129,6 +129,30 @@ const mergeChunkData = (
 });
 
 export class ChunkPipeline {
+  // Optional projections of the loaded stage only. A nested numeric map
+  // avoids packed-coordinate limits. The ordered map lets a visibility
+  // walk visit live chunks directly, in exactly the stage set's order.
+  private readonly loaded?: {
+    ordered: Map<string, Chunk>;
+    columns: Map<number, Map<number, Chunk>>;
+  };
+
+  constructor({
+    indexedChunkLookups = false,
+  }: { indexedChunkLookups?: boolean } = {}) {
+    if (indexedChunkLookups) {
+      this.loaded = { ordered: new Map(), columns: new Map() };
+    }
+  }
+
+  private unindex(name: string) {
+    const index = this.loaded;
+    if (!index) return;
+    index.ordered.delete(name);
+    const [cx, cz] = ChunkUtils.parseChunkName(name);
+    const row = index.columns.get(cx);
+    if (row?.delete(cz) && !row.size) index.columns.delete(cx);
+  }
   private states = new Map<string, ChunkStage>();
   private recentRoundTrips: ChunkRoundTrip[] = [];
   private indices: Record<StageType, Set<string>> = {
@@ -163,6 +187,7 @@ export class ChunkPipeline {
     const old = this.states.get(name);
     if (old) {
       this.indices[old.stage].delete(name);
+      if (old.stage === "loaded") this.unindex(name);
     }
     this.states.set(name, stage);
     this.indices[stage.stage].add(name);
@@ -180,6 +205,7 @@ export class ChunkPipeline {
       this.indices[old.stage].delete(name);
       this.states.delete(name);
       if (old.stage === "loaded") {
+        this.unindex(name);
         this.loadedGeneration++;
       }
     }
@@ -370,6 +396,13 @@ export class ChunkPipeline {
       receivedAt: existing?.stage === "processing" ? existing.receivedAt : null,
       loadedAt,
     });
+    if (this.loaded) {
+      const [cx, cz] = coords;
+      let row = this.loaded.columns.get(cx);
+      if (!row) this.loaded.columns.set(cx, (row = new Map()));
+      row.set(cz, chunk);
+      this.loaded.ordered.set(name, chunk);
+    }
   }
 
   /**
@@ -418,6 +451,12 @@ export class ChunkPipeline {
     return state?.stage === "loaded" ? state.chunk : undefined;
   }
 
+  /** Resolve a loaded chunk by integer column coordinates. */
+  getLoadedByCoords(cx: number, cz: number): Chunk | undefined {
+    if (this.loaded) return this.loaded.columns.get(cx)?.get(cz);
+    return this.getLoadedChunk(`${cx}|${cz}`);
+  }
+
   getProcessingData(
     name: string,
   ): { source: "update" | "load"; data: ChunkProtocol } | undefined {
@@ -463,6 +502,10 @@ export class ChunkPipeline {
   }
 
   forEachLoaded(callback: (chunk: Chunk, name: string) => void): void {
+    if (this.loaded) {
+      this.loaded.ordered.forEach((chunk, name) => callback(chunk, name));
+      return;
+    }
     for (const name of this.indices.loaded) {
       const chunk = this.getLoadedChunk(name);
       if (chunk) callback(chunk, name);
