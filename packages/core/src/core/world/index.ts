@@ -147,6 +147,7 @@ import {
 import {
   ChunkMaterial,
   SEE_THROUGH_ALPHA_TEST,
+  SHARED_BLENDED_MATERIAL_KEY,
   SHARED_CUTOUT_CUBE_MATERIAL_KEY,
   SHARED_CUTOUT_PLANT_MATERIAL_KEY,
   SHARED_OPAQUE_MATERIAL_KEY,
@@ -1233,12 +1234,18 @@ export class World<T = any> extends Scene implements NetIntercept {
     // The face casters draw every texel of a face (`castsMean`,
     // `castsLattice`), so a see-through split's translucent child, which
     // draws the same faces from the same buffers, would cast them twice.
+    // The blended group has no single transmission. When shadows turn
+    // on, its occupied sections switch to per-block casters as they land.
     materialFor: (object, material) =>
-      object.userData?.isSeeThroughLayer
+      object.userData?.isSeeThroughLayer ||
+      object.userData?.materialBucket === SHARED_BLENDED_MATERIAL_KEY
         ? null
         : this.transmittanceForkOf(material),
     latticeMaterialFor: (object, material) =>
-      object.userData?.isSeeThroughLayer ? null : this.latticeForkOf(material),
+      object.userData?.isSeeThroughLayer ||
+      object.userData?.materialBucket === SHARED_BLENDED_MATERIAL_KEY
+        ? null
+        : this.latticeForkOf(material),
     beginLattice: (frame) => {
       const lighting = this.chunkRenderer.shaderLightingUniforms;
       lighting.translucentLatticeOrigin.value.copy(frame.origin);
@@ -1518,10 +1525,18 @@ export class World<T = any> extends Scene implements NetIntercept {
       return cached.classes;
     }
     const classes: TexelClasses = { solid: false, translucent: false };
-    for (const block of this.blocksInBucket(bucket)) {
+    // A live material override can leave old faces in the blended draw
+    // until their replacement arrives. Keep the original atlas coverage
+    // so a newly all-solid group cannot depth-write those blended faces.
+    const sharedBlend = bucket === SHARED_BLENDED_MATERIAL_KEY;
+    const members = sharedBlend
+      ? this.blendedAtlasBlocks
+      : this.blocksInBucket(bucket);
+    for (const block of members) {
       // A glass block's clear texels draw as panes in the blended layer,
       // while the effect is on (off, the block draws as it always did).
       if (
+        !sharedBlend &&
         this.orderIndependent &&
         this.renderEffectsState.glass &&
         this.glassOpticsOf(block)
@@ -1556,6 +1571,9 @@ export class World<T = any> extends Scene implements NetIntercept {
         // A tufted block also draws in the tufts' bucket.
         const keys = [makeChunkMaterialKey(this, block.id)];
         if (block.tufts) keys.push(SHARED_TUFTS_MATERIAL_KEY);
+        // Movable voxel boxes keep each blended material of their own.
+        if (keys[0] === SHARED_BLENDED_MATERIAL_KEY)
+          keys.push(String(block.id));
         for (const key of keys) {
           const blocks = buckets.get(key);
           if (blocks) blocks.push(block);
@@ -1610,10 +1628,16 @@ export class World<T = any> extends Scene implements NetIntercept {
         compiles.push(arenas.bucket.compileCulls(renderer));
       }
     }
-    // This named group uses the same texel split as a single block.
-    // Warm its real draw before any of the sparse sections arrive.
-    if (this.chunkRenderer.materials.has(SHARED_STANDALONE_MATERIAL_KEY)) {
-      const arenas = this.ensureRegionArenas(SHARED_STANDALONE_MATERIAL_KEY);
+    // Named groups use the same texel split as a single block. Warm
+    // their real draws before any of the sparse sections arrive.
+    for (const bucket of [
+      SHARED_STANDALONE_MATERIAL_KEY,
+      SHARED_BLENDED_MATERIAL_KEY,
+    ]) {
+      if (!this.chunkRenderer.materials.has(bucket)) continue;
+      if (bucket === SHARED_BLENDED_MATERIAL_KEY && !this.hasBlendedBlocks)
+        continue;
+      const arenas = this.ensureRegionArenas(bucket);
       if (arenas instanceof GpuTerrainArenas) {
         compiles.push(arenas.bucket.compileCulls(renderer));
       }
@@ -1997,6 +2021,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     // A preset's water half (`WATER_QUALITY_PRESETS`), laid over the water.
     if (effects.water) this.setWater(effects.water);
     const { glass, translucentShadows } = this.renderEffectsState;
+    if (translucentShadows) this.releaseBlendedBlocks();
     // Smooth water is a program of its own on the fluid materials, built
     // when first switched on, never while off.
     applySmoothWaterVariant(
@@ -2418,6 +2443,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     const materials = this.chunkRenderer.materials;
     for (const block of this.registry.blocksById.values()) {
       const optics = this.glassOpticsOf(block);
+      if (optics) this.releaseBlendedBlocks(block.id);
       const material = materials.get(`${block.id}`);
       if (!isChunkMaterial(material)) continue;
       if (optics && (!block.isSeeThrough || material.kind !== "seeThrough")) {
@@ -2717,6 +2743,8 @@ export class World<T = any> extends Scene implements NetIntercept {
   /** Names from gpuOpaqueBlocks, resolved once when the registry lands. */
   private readonly gpuOpaqueBlockIds = new Set<number>();
   private readonly standaloneCutoutIds = new Set<number>();
+  private readonly blendedBlockIds = new Set<number>();
+  private readonly blendedAtlasBlocks: Block[] = [];
 
   /** The registry has at least one eligible standalone cutout. */
   get hasStandaloneCutouts() {
@@ -2730,6 +2758,55 @@ export class World<T = any> extends Scene implements NetIntercept {
       !this.hasCustomBlockMaterial(block.id) &&
       !this.glassOpticsOf(block)
     );
+  }
+
+  /** @internal The registry has an eligible blended atlas group. */
+  get hasBlendedBlocks() {
+    return this.blendedBlockIds.size !== 0;
+  }
+
+  /** @internal Whether this block still draws with the blended atlas group. */
+  sharesBlendedBlock(block: Block): boolean {
+    return this.blendedBlockIds.has(block.id);
+  }
+
+  private captureBlendedAtlasMembers() {
+    this.blendedAtlasBlocks.length = 0;
+    for (const id of this.blendedBlockIds)
+      this.blendedAtlasBlocks.push(this.getBlockById(id));
+  }
+
+  /**
+   * A per-block shader, glass or transmitted sunlight needs the original
+   * material back. A queued mesh already takes the new grouping on apply.
+   * Leave those jobs (especially urgent edits) and their generations alone.
+   */
+  private releaseBlendedBlocks(id?: number) {
+    if (!this.hasBlendedBlocks) return;
+    if (id === undefined) this.blendedBlockIds.clear();
+    else if (!this.blendedBlockIds.delete(id)) return;
+    this.blockGpuBuckets.clear();
+    this.bucketBlocks = null;
+    this.bucketTexelClasses.clear();
+    this.seeThroughPlanGeneration = -1;
+    const arena = this.arenaSets.get(SHARED_BLENDED_MATERIAL_KEY);
+    if (!(arena instanceof GpuTerrainArenas) || !arena.stats.sections) {
+      // Setup-time exclusions cannot leave a split draw behind.
+      this.captureBlendedAtlasMembers();
+      return;
+    }
+    let added = false;
+    arena.forEachSection((cx, cz, level) => {
+      const key = MeshPipeline.makeKey(cx, cz, level);
+      if (
+        this.meshPipeline.isDirty(key) ||
+        this.meshPipeline.hasInFlightJob(key)
+      )
+        return;
+      this.meshPipeline.onVoxelChange(cx, cz, level);
+      added = true;
+    });
+    if (added) this.scheduleDirtyChunkProcessing();
   }
 
   /**
@@ -3547,11 +3624,21 @@ export class World<T = any> extends Scene implements NetIntercept {
       >();
       for (const geo of geometries) {
         const at = geo.at && geo.at.length ? geo.at : undefined;
+        // A movable box outlives a terrain remesh. Keep its per-block
+        // transmission when translucent shadows are enabled later.
+        const terrain = this.getChunkMaterialBucket(
+          geo.voxel,
+          geo.faceName,
+          at,
+        );
+        const blended = terrain === SHARED_BLENDED_MATERIAL_KEY;
+        const key = blended ? String(geo.voxel) : terrain;
         // An isolated face draws a texture of its own for one voxel (a
         // display): it has no shared material for a box to borrow.
-        const material = this.getBlockFaceMaterial(geo.voxel, geo.faceName, at);
+        const material = blended
+          ? this.chunkRenderer.materials.get(key)
+          : this.getBlockFaceMaterial(geo.voxel, geo.faceName, at);
         if (!material) continue;
-        const key = this.getChunkMaterialBucket(geo.voxel, geo.faceName, at);
         const bucket = buckets.get(key) ?? {
           material: ownMaterial(material),
           pieces: [],
@@ -6801,7 +6888,9 @@ export class World<T = any> extends Scene implements NetIntercept {
     // reads this set, and a block-level customization on a shared-bucket
     // block must land on the block's own material, never the shared one.
     if (faceName === null) {
-      this.customMaterialBlockIds.add(this.getBlockOf(idOrName).id);
+      const id = this.getBlockOf(idOrName).id;
+      this.customMaterialBlockIds.add(id);
+      this.releaseBlendedBlocks(id);
     }
 
     let mat = this.getBlockFaceMaterial(idOrName, faceName);
@@ -7107,36 +7196,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     }
 
     this.standaloneCutoutIds.clear();
-    if (
-      this.options.regionArenas &&
-      this.orderIndependent &&
-      this.options.gpuStandaloneCutouts
-    ) {
-      for (const name of this.options.gpuStandaloneCutouts) {
-        const id = this.registry.nameMap.get(name.toLowerCase());
-        const block =
-          id === undefined ? undefined : this.registry.blocksById.get(id);
-        if (!block) {
-          console.warn(
-            `[gpuStandaloneCutouts] Unknown block "${name}". Use its registered name.`,
-          );
-          continue;
-        }
-        if (
-          block.isSeeThrough &&
-          block.transparentStandalone &&
-          !block.isFluid &&
-          !block.isPlant &&
-          !block.isAnimated &&
-          !block.isDynamic &&
-          !block.isEntity &&
-          !blockCastsShadow(block) &&
-          !block.faces.some(isOwnTextureFace) &&
-          sharedCutoutMaterialKeyFor(block) === null
-        )
-          this.standaloneCutoutIds.add(block.id);
-      }
-    }
+    this.resolveAtlasGroup("gpuStandaloneCutouts", this.standaloneCutoutIds);
 
     // The client's looks over the server's blocks, after the world's own.
     this.displayBlocks = null;
@@ -7159,6 +7219,65 @@ export class World<T = any> extends Scene implements NetIntercept {
         if (displayBlocks.serverBlocks.size > 0) {
           this.displayBlocks = displayBlocks;
         }
+      }
+    }
+    this.blendedBlockIds.clear();
+    // A later material change must be able to rebuild the loaded
+    // sections without asking the server for a voxel edit.
+    if (
+      this.options.clientOnlyMeshing &&
+      !this.renderEffectsState.translucentShadows
+    ) {
+      this.resolveAtlasGroup("gpuBlendedBlocks", this.blendedBlockIds);
+    }
+    this.captureBlendedAtlasMembers();
+  }
+
+  /**
+   * The static atlas groups share culling and shadow rules, but differ
+   * in depth writes and the vertex layout baked into the material.
+   */
+  private resolveAtlasGroup(
+    option: "gpuStandaloneCutouts" | "gpuBlendedBlocks",
+    ids: Set<number>,
+  ) {
+    const names = this.options[option];
+    if (!this.options.regionArenas || !this.orderIndependent || !names) return;
+    for (const name of names) {
+      const id = this.registry.nameMap.get(name.toLowerCase());
+      const block =
+        id === undefined ? undefined : this.registry.blocksById.get(id);
+      if (!block) {
+        console.warn(
+          `[${option}] Unknown block "${name}". Use its registered name.`,
+        );
+        continue;
+      }
+      if (
+        !block.isSeeThrough ||
+        block.isFluid ||
+        block.isPlant ||
+        block.isAnimated ||
+        block.isDynamic ||
+        block.isEntity ||
+        blockCastsShadow(block) ||
+        sharedCutoutMaterialKeyFor(block) !== null
+      )
+        continue;
+      if (option === "gpuStandaloneCutouts") {
+        if (block.transparentStandalone && !block.faces.some(isOwnTextureFace))
+          ids.add(block.id);
+      } else if (
+        isMainThreadSortedBlock(block) &&
+        !block.dynamicPatterns?.length &&
+        !block.branch &&
+        !block.branchShell &&
+        !everyFaceOf(block).some(isOwnTextureFace) &&
+        (block as { connected?: unknown }).connected == null &&
+        !this.hasCustomBlockMaterial(block.id) &&
+        !this.glassOpticsOf(block)
+      ) {
+        ids.add(block.id);
       }
     }
   }
@@ -10635,7 +10754,14 @@ export class World<T = any> extends Scene implements NetIntercept {
       gpu.bucket.adoptLayout(layout);
       layout.dispose();
     }
-    if (compilesAhead && this.gpuTerrainRenderer) {
+    // A late material change swaps a visible slot in the same frame.
+    // Those few replacements need their first cull on first use. Hiding
+    // them during compilation would leave holes where the old faces were.
+    if (
+      compilesAhead &&
+      this.gpuTerrainRenderer &&
+      !this.blendedAtlasBlocks.some((block) => String(block.id) === bucket)
+    ) {
       const shadowRenderer = this.localShadowProgramRenderer;
       void gpu.bucket.compileBeforeShowing(
         this.gpuTerrainRenderer,

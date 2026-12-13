@@ -650,6 +650,25 @@ export type WorldClientOptions = {
   gpuStandaloneCutouts?: readonly string[];
 
   /**
+   * Static, unframed see-through blocks sharing a blended atlas draw.
+   * Names are case insensitive. Defaults to none. Requires client meshing,
+   * region arenas and order-independent transparency. Only non-shadow-casting blocks
+   * that write no depth qualify. Fluids, plants, independent textures,
+   * glass optics and shader overrides keep their own materials.
+   *
+   * Translucent shadows need each block's own light transmission and
+   * disable the group. Enabling them later, declaring glass or changing
+   * a shader retires the affected members for this session. Loaded
+   * sections switch as the normal mesh queue rebuilds them.
+   * @example
+   * const world = new World({
+   *   orderIndependentTransparency: defaultOrderIndependentTransparencyOptions,
+   *   gpuBlendedBlocks: ["Haze", "Mist"],
+   * });
+   */
+  gpuBlendedBlocks?: readonly string[];
+
+  /**
    * Batch fluid touching see-through solids in its own GPU draw per
    * fluid. Useful for worlds with many windows into water. The separate
    * bucket also draws the back faces that measure the water's thickness.

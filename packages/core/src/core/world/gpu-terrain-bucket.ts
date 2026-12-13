@@ -1969,6 +1969,15 @@ export class GpuTerrainArenas {
     this.levelsOf.delete(chunk);
   }
 
+  /** @internal Visit occupied sections when their material grouping changes. */
+  forEachSection(visit: (cx: number, cz: number, level: number) => void) {
+    for (const [chunk, levels] of this.levelsOf) {
+      if (levels.size === 0) continue;
+      const [cx, cz] = chunk.split(",").map(Number);
+      for (const level of levels) visit(cx, cz, level);
+    }
+  }
+
   /** The bucket's one mesh: every pass culls it on the GPU for itself. */
   collectPagesIn(
     _minCx: number,

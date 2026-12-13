@@ -87,6 +87,8 @@ const world = new VOXELIZE.World({
   gpuOpaqueBlocks: ["Andesite"],
   // A registry with static standalone latticework can group its atlas shapes.
   // gpuStandaloneCutouts: ["Lattice", "Grille"],
+  // Static translucent atlas finishes can share a draw without translucent shadows.
+  // gpuBlendedBlocks: ["Haze", "Mist"],
   // Pool walls share their own draw while transparency accumulates.
   gpuWindowedFluids: true,
   // Let a small camera sway reuse the main view's terrain draw list.

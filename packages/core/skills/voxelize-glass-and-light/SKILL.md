@@ -11,6 +11,7 @@ sources:
   - docs/docs/tutorials/basics/10-player-control.md
   - packages/core/src/core/world/local-lights/clustering.ts
   - packages/core/src/core/world/gpu-terrain-bucket.ts
+  - packages/core/src/core/world/chunk-materials.ts
   - packages/core/src/core/world/order-independent-transparency.ts
   - packages/core/src/core/world/water-depth.ts
   - packages/core/src/core/world/render-effects.ts
@@ -106,7 +107,7 @@ Check `world.regionArenaStats.buckets` by block id. Ordinary shared solids
 already batch. Per-face, animated and displaced shaders keep their usual
 path, and `regionArenas: null` disables batching entirely.
 
-## Reuse terrain culls through camera sway
+## Grouping see-through atlas faces
 
 For many small static atlas shapes, list the registered names in
 `gpuStandaloneCutouts: ["Lattice", "Grille"]`. This optional list groups
@@ -115,6 +116,19 @@ non-shadow-casting, see-through `transparentStandalone` shapes in
 are active. Look for fewer GPU buckets. Match the texel coverage within
 the group to avoid an extra split pass. Set per-block shader and glass
 overrides before meshing to keep them separate.
+
+For static translucent finishes that write no depth, use
+`gpuBlendedBlocks: ["Haze", "Mist"]` on the same world options. Defaults
+to none. Use client meshing so live changes can rebuild occupied sections.
+Check `world.regionArenaStats.buckets["shared-blended"]` and
+compare draws and section counts through edits. Skip connected frames,
+glass optics, custom materials, separate textures, moving surfaces,
+shadow casters, plants, entities and fluids. Translucent shadows need
+individual transmission and disable this group. Live overrides replace
+affected sections via the mesh queue. Those members stay separate until
+the next world load.
+
+## Reuse terrain culls through camera sway
 
 When small GPU section uploads dominate a moving view, try
 `new World({ compactGpuTerrain: true })`. Fresh neighbours can share

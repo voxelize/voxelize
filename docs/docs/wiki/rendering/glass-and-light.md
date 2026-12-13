@@ -122,6 +122,39 @@ isolated faces stay separate. Glass declarations and whole-block shader
 overrides opt out. Set those up before meshing. The atlas still has a
 separate tile for each texture, so painting one leaves the others alone.
 
+## Grouping blended atlas faces
+
+For several translucent finishes on the same kinds of surfaces, group
+their registered names in one GPU draw. The default list is empty.
+
+```ts
+const world = new VOXELIZE.World({
+  orderIndependentTransparency: VOXELIZE.defaultOrderIndependentTransparencyOptions,
+  gpuBlendedBlocks: ["Haze", "Mist"],
+});
+```
+
+Check `world.regionArenaStats.buckets["shared-blended"]`. One section
+with both finishes uses one slot. Positions and UVs stay full precision
+and the renderer still draws both sides. Prefer finishes with similar
+alpha coverage. A group with both solid and translucent texels uses two
+passes over the same slot.
+
+Names match case-insensitively. This requires client meshing and region arenas. It applies
+to static see-through atlas blocks without depth writes or shadow casting.
+Connected frames, glass optics, per-block shaders, independent and isolated
+textures, plants, moving blocks, entities and fluids stay separate.
+
+Translucent shadows need a separate transmission colour per block, so
+enabling them retires the group. A late `setBlockGlass` or block-wide
+`customizeMaterial` retires just that member. Set these up before meshing
+when possible. Live changes keep existing faces visible while the normal
+mesh queue replaces affected sections. Each replacement starts using its
+own shader and shadow colour when it lands. A new replacement draw builds
+its cull on first use so the faces stay visible. Switch at a pause to allow
+for this one-time cost. Retired members stay separate until the next world
+load.
+
 ## Packing streamed terrain
 
 ```ts

@@ -45,10 +45,12 @@ import {
 import { Chunk } from "./chunk";
 import {
   isChunkMaterial,
+  SHARED_BLENDED_MATERIAL_KEY,
   SHARED_OPAQUE_MATERIAL_KEY,
   SHARED_STANDALONE_MATERIAL_KEY,
 } from "./chunk-materials";
 import { GpuTerrainArenas } from "./gpu-terrain-bucket";
+import { MeshPipeline } from "./pipelines";
 import type { ChunkMaterial } from "./shading/chunk-material";
 import { separatorBiasOf } from "./oit-covering";
 import { defaultOrderIndependentTransparencyOptions } from "./order-independent-transparency";
@@ -462,6 +464,203 @@ describe("gpuStandaloneCutouts", () => {
   });
 });
 
+describe("gpuBlendedBlocks", () => {
+  const group = SHARED_BLENDED_MATERIAL_KEY;
+  const standard = {
+    orderIndependentTransparency: defaultOrderIndependentTransparencyOptions,
+  };
+  const enabled = { ...standard, gpuBlendedBlocks: ["HAZE", "Mist"] };
+  const pane = (id: number, name: string, extra = {}) =>
+    block(id, name, { isOpaque: false, isSeeThrough: true, ...extra });
+  const blocks = () => ({
+    ...registry(),
+    Haze: pane(6, "Haze"),
+    Mist: pane(7, "Mist"),
+  });
+  const load = async (world: World) => {
+    world.onMessage(init(blocks(), SHORT) as never);
+    await world.initialize();
+  };
+  const section = (world: World) => {
+    const { quad } = stoneSection(world);
+    return (level: number, ...ids: number[]) =>
+      world["buildChunkMesh"](0, 0, {
+        level,
+        geometries: ids.map((voxel) => ({
+          ...quad,
+          voxel,
+          uvs: new Float32Array(8).fill(voxel / 8),
+        })),
+      });
+  };
+
+  it("leaves defaults, sorted transparency, meshes and coloured shadows alone", async () => {
+    for (const world of [
+      new World(standard),
+      new World({ ...enabled, orderIndependentTransparency: null }),
+      new World({ ...enabled, regionArenas: null }),
+      new World({ ...enabled, clientOnlyMeshing: false }),
+      new World({ ...enabled, renderEffects: { translucentShadows: true } }),
+    ]) {
+      await load(world);
+      expect(world.chunkRenderer.materials.has(group)).toBe(false);
+      expect(world["getChunkMaterialBucket"](6)).toBe("6");
+    }
+  });
+
+  it("keeps own textures, framed panes, motion, glass and shader overrides out", async () => {
+    const registry = {
+      ...blocks(),
+      Frame: pane(8, "Frame", { connected: {} }),
+      Shade: pane(9, "Shade", { castsShadow: true }),
+      Display: pane(10, "Display", {
+        faces: [{ ...face("py"), independent: true }],
+      }),
+      Poster: pane(11, "Poster", {
+        faces: [{ ...face("py"), isolated: true }],
+      }),
+      Fan: pane(12, "Fan", { isAnimated: true }),
+      Door: pane(13, "Door", { isDynamic: true }),
+      Leaf: pane(14, "Leaf", { isPlant: true }),
+      Stand: pane(15, "Stand", { transparentStandalone: true }),
+      Sign: pane(16, "Sign", { isEntity: true }),
+      Pattern: pane(17, "Pattern", { dynamicPatterns: [{ parts: [] }] }),
+    };
+    const world = new World({
+      ...standard,
+      gpuBlendedBlocks: Object.keys(registry),
+    });
+    world.setBlockGlass("Glass", {});
+    world.onMessage(init(registry, SHORT) as never);
+    await world.initialize();
+    const members = () => world["blocksInBucket"](group).map((b) => b.id);
+    expect(members()).toEqual([6, 7]);
+    expect(() => world.customizeMaterial("Mist", "py", {})).toThrow(/shared/);
+    world.customizeMaterial("Mist", null, { hooks: { key: "test" } });
+    expect(world["getChunkMaterialBucket"](7)).toBe("7");
+    expect(members()).toEqual([6]);
+  });
+
+  it("packs both atlas ranges in one float slot across edits", async () => {
+    const world = new World(enabled);
+    await load(world);
+    const mat = world.chunkRenderer.materials.get(group)!;
+    expect(mat.map).toBe(world.chunkRenderer.materials.get("6")!.map);
+    expect(mat.side).toBe(DoubleSide);
+    expect(mat.depthWrite).toBe(false);
+    expect(mat.userData.skipShadow).toBe(true);
+    const replace = section(world);
+    replace(0, 6, 7);
+    const arena = world["arenaSets"].get(group);
+    if (!(arena instanceof GpuTerrainArenas)) throw new Error("no GPU bucket");
+    const slot = () => arena.bucket["slots"].get("0,0,0");
+    const geometry = arena.bucket.mesh.geometry;
+    const uv = geometry.getAttribute("uv");
+    expect(geometry.getAttribute("position").itemSize).toBe(3);
+    expect(geometry.getAttribute("position").array).toBeInstanceOf(
+      Float32Array,
+    );
+    expect(uv.array).toBeInstanceOf(Float32Array);
+    expect(uv.normalized).toBe(false);
+    expect(slot()?.indexCount).toBe(12);
+    expect(uv.getX(slot()!.vertexStart)).toBe(6 / 8);
+    expect(uv.getX(slot()!.vertexStart + 4)).toBe(7 / 8);
+    expect(world["arenaSets"].has("6")).toBe(false);
+    expect(world["arenaSets"].has("7")).toBe(false);
+    replace(0, 7);
+    expect(slot()?.indexCount).toBe(6);
+    expect(uv.getX(slot()!.vertexStart)).toBe(7 / 8);
+    replace(0);
+    expect(slot()).toBeUndefined();
+  });
+
+  it("keeps both texel layers visible through a live material change", async () => {
+    const world = new World(enabled);
+    await load(world);
+    const atlas = world.getBlockFaceMaterial(6)!.map as AtlasTexture;
+    const haze = world.getBlockById(6).faces[0].range;
+    vi.spyOn(atlas, "rangeTexelClasses").mockImplementation((range) => ({
+      solid: range !== haze,
+      translucent: range === haze,
+    }));
+    world["noteBlockTextureWritten"]();
+    const replace = section(world);
+    replace(0, 6, 7);
+    const arena = world["arenaSets"].get(group);
+    if (!(arena instanceof GpuTerrainArenas)) throw new Error("no GPU bucket");
+    const mesh = arena.bucket.mesh;
+    expect(mesh.userData.texelPlan).toBe("split");
+    const layer = world["seeThroughTexels"]!.layerOf(mesh)!;
+    expect(layer.geometry).toBe(mesh.geometry);
+    world["scheduleDirtyChunkProcessing"] = vi.fn();
+    world.customizeMaterial("Haze", null, { hooks: { key: "test" } });
+    world["planSeeThroughTexels"](mesh);
+    expect(mesh.userData.texelPlan).toBe("split");
+    expect(layer.visible).toBe(true);
+    replace(0, 6, 7);
+    expect(world.regionArenaStats.buckets["6"].sections).toBe(1);
+    expect(world.regionArenaStats.buckets[group].sections).toBe(1);
+  });
+
+  it("retires live members without clearing faces or superseding edits", async () => {
+    const world = new World(enabled);
+    await load(world);
+    const replace = section(world);
+    const queue = world.meshPipeline;
+    const schedule = vi.fn();
+    world["scheduleDirtyChunkProcessing"] = schedule;
+    for (let level = 0; level < 4; level++) {
+      replace(level, ...(level === 3 ? [2] : [6, 7]));
+      queue.markFreshFromServer(0, 0, level);
+    }
+    const key = (level: number) => MeshPipeline.makeKey(0, 0, level);
+    queue.onVoxelChange(0, 0, 1, true);
+    queue.onVoxelChange(0, 0, 2, true);
+    const running = queue.startJob(key(2));
+    const compile = vi.fn(async () => {});
+    world["gpuTerrainRenderer"] = {
+      compileComputeAsync: compile,
+      _attributes: { update: () => {} },
+    } as never;
+    // Warmup has cached the individual bucket as disabled.
+    expect(world["isBlockGpuBucket"]("6", 6)).toBe(false);
+    world.setBlockGlass(6, {});
+    expect(world["isBlockGpuBucket"]("6", 6)).toBe(true);
+    expect(world["getChunkMaterialBucket"](7)).toBe(group);
+    expect(queue.getDirtyKeys()).toEqual([key(1), key(0)]);
+    expect(queue.isUrgent(key(1))).toBe(true);
+    expect(queue.isCurrentGeneration(key(2), running)).toBe(true);
+    expect(schedule).toHaveBeenCalledTimes(1);
+    const stats = () => world.regionArenaStats.buckets;
+    expect(stats()[group].sections).toBe(3);
+    replace(0, 6, 7);
+    expect(stats()["6"].sections).toBe(1);
+    expect(stats()[group].sections).toBe(3);
+    queue.markFreshFromServer(0, 0, 0);
+    world.setRenderEffects({ translucentShadows: true });
+    expect(queue.getDirtyKeys()).toEqual([key(1), key(0)]);
+    expect(world["getChunkMaterialBucket"](7)).toBe("7");
+    expect(queue.isCurrentGeneration(key(2), running)).toBe(true);
+    const arena = world["arenaSets"].get(group);
+    if (!(arena instanceof GpuTerrainArenas)) throw new Error("no GPU bucket");
+    const old = arena.bucket.mesh;
+    const caster = world["translucentCasters"];
+    const material = old.material as ChunkMaterial;
+    expect(caster.materialFor(old, material)).toBeNull();
+    expect(caster.latticeMaterialFor!(old, material)).toBeNull();
+    for (let level = 0; level < 3; level++) replace(level, 6, 7);
+    expect(stats()[group].sections).toBe(0);
+    expect(stats()["6"].sections).toBe(3);
+    expect(stats()["7"].sections).toBe(3);
+    // A late change swaps visible slots. An async cull compile here would
+    // leave those slots hidden during the handoff.
+    expect(compile).not.toHaveBeenCalled();
+    expect(world.getBlockFaceMaterial(6)!.meanTransmittance).not.toBe(
+      world.getBlockFaceMaterial(7)!.meanTransmittance,
+    );
+  });
+});
+
 describe("gpuWindowedFluids", () => {
   const blocks = () => ({
     ...registry(),
@@ -498,6 +697,7 @@ describe("gpuWindowedFluids", () => {
     const world = new World({
       orderIndependentTransparency: defaultOrderIndependentTransparencyOptions,
       gpuWindowedFluids: true,
+      gpuBlendedBlocks: ["Glass", "Pool"],
     });
     world.onMessage(init(blocks(), SHORT) as never);
     await world.initialize();
@@ -508,8 +708,11 @@ describe("gpuWindowedFluids", () => {
       subChunks: SHORT.subChunks,
     });
     world.chunkPipeline.markLoaded([0, 0], chunk);
-    const apply = (level: number, pane: boolean) =>
-      world["buildChunkMesh"](0, 0, { level, geometries: [surface(pane)] });
+    const apply = (level: number, pane: boolean) => {
+      const geometries = [surface(pane)];
+      if (pane) geometries.push({ ...surface(true), voxel: 2 });
+      world["buildChunkMesh"](0, 0, { level, geometries });
+    };
     apply(0, false);
     apply(1, true);
     const open = world["arenaSets"].get("6");
@@ -528,15 +731,19 @@ describe("gpuWindowedFluids", () => {
       true,
     );
     expect(chunk.meshes.get(1)).toEqual([]);
+    const panes = world["arenaSets"].get(SHARED_BLENDED_MATERIAL_KEY)!;
+    expect(panes.stats.sections).toBe(1);
     expect(windows.stats.sections).toBe(1);
     expect(open.stats.sections).toBe(1);
     apply(1, false);
+    expect(panes.stats.sections).toBe(0);
     expect(windows.stats.sections).toBe(0);
     expect(open.stats.sections).toBe(2);
     apply(0, true);
     apply(1, true);
     expect(open.stats.sections).toBe(0);
     expect(windows.stats.sections).toBe(2);
+    expect(panes.stats.sections).toBe(2);
     windows.clearChunk(0, 0);
     expect(windows.stats.sections).toBe(0);
     windows.dispose();
