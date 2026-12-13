@@ -18,8 +18,18 @@ export type CullOptionsType = {
   realMin: Coords3;
   realMax: Coords3;
   dimensions: Coords3;
-  /** Carry the emitting cell's byte to each vertex as a normalized value. */
-  includeValues?: boolean;
+  /**
+   * Omit vertex weights by default. Use `true` to copy the emitting cell's
+   * normalized byte to each vertex. With `"corners"`, all faces meeting
+   * at a vertex share the sum of its eight incident bytes divided by
+   * `4 * 255`, capped at one. A full, flat boundary has weight one.
+   * Samples outside [realMin, realMax) count as zero. Include a one-cell
+   * margin in those bounds for seamless weights across adjacent meshes.
+   *
+   * @example
+   * const { values } = await cull(array, { ...bounds, includeValues: "corners" });
+   */
+  includeValues?: boolean | "corners";
 };
 
 let cullPool: WorkerPool | null = null;

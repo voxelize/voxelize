@@ -74,12 +74,13 @@ if (lensFlare) world.getCelestialLight(lensFlare.light);
 
 Enable `billows` for rolling banks with translucent edges. Give a flier a clear view by setting the distances, in world blocks, over which the nearest faces fade into view.
 
-```ts
-import { World } from "@voxelize/core";
+```ts title="Cumulus with room to fly"
+import * as VOXELIZE from "@voxelize/core";
 
-const world = new World({
+const world = new VOXELIZE.World({
   cloudsOptions: {
     billows: true,
+    billowProfile: "cumulus",
     height: 12,
     dimensions: [6, 3, 6],
     billowFadeIn: [6, 42],
@@ -88,6 +89,10 @@ const world = new World({
 ```
 
 In this example a face six blocks away or closer is invisible. Its opacity rises smoothly to the usual value at 42 blocks. More distant faces keep their voxel outlines. Both distances must be finite with `0 <= start < end`. The default range is `[0, 8]`. The setting changes two constants in the meshed billow material at construction. It leaves the worker mesh, the far fade and the separate volumetric renderer unchanged.
+
+The default `billowProfile` is `"layered"`. Choose `"cumulus"` to grow a second crown that can overhang the first bank. Start with 12 or more cells of height. Lower `threshold` to fill gaps or lower `noiseScale` for broader banks. Set `flyThroughClouds` in `examples/client/src/main.ts` to try the example.
+
+For cumulus the worker calls `cull` with `includeValues: "corners"`. Each vertex draws its opacity from the eight cells around it. A single full cell contributes a quarter, a flat surface contributes one. Keep a one-cell margin in `realMin` and `realMax` when splitting a field across meshes so both sides see the same neighbours. The mesh carries one float per vertex in either profile.
 
 ## Glass Panes (experimental)
 

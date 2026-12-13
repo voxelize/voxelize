@@ -1,3 +1,5 @@
+import { cornerWeight } from "../cull-corners";
+
 const FACES = [
   {
     // left
@@ -128,8 +130,24 @@ onmessage = function (e) {
 
               indices.push(ndx, ndx + 1, ndx + 2, ndx + 2, ndx + 1, ndx + 3);
               if (values) {
-                const value = voxel / 255;
-                values.push(value, value, value, value);
+                if (includeValues === "corners") {
+                  for (const pos of corners) {
+                    values.push(
+                      cornerWeight(
+                        data,
+                        stride,
+                        realMin,
+                        realMax,
+                        vx + pos[0],
+                        vy + pos[1],
+                        vz + pos[2],
+                      ),
+                    );
+                  }
+                } else {
+                  const value = voxel / 255;
+                  values.push(value, value, value, value);
+                }
               }
             }
           }

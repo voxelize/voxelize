@@ -77,7 +77,9 @@ if (lensFlare) world.getCelestialLight(lensFlare.light);
 
 ## Flying through meshed clouds
 
-Set `flyThroughClouds` to true in `examples/client/src/main.ts` to try `cloudsOptions: { billows: true, height: 12, dimensions: [6, 3, 6], billowFadeIn: [6, 42] }` at world creation. Fly into the bank and look across a distant ridge. The nearest faces disappear within six blocks of the camera, with normal opacity from 42 blocks out. Widen that range if faces fill the view. The default is `[0, 8]`. Both distances must be finite, with `0 <= start < end`. This changes the meshed billow shader only. The volumetric deck uses its own lighting and fade.
+Set `flyThroughClouds` to true in `examples/client/src/main.ts` to try `cloudsOptions: { billows: true, billowProfile: "cumulus", height: 12, dimensions: [6, 3, 6], billowFadeIn: [6, 42] }` at world creation. Fly into the bank and look across a distant ridge. The nearest faces disappear within six blocks of the camera, with normal opacity from 42 blocks out. Widen that range if faces fill the view. The default is `[0, 8]`. Both distances must be finite, with `0 <= start < end`. The volumetric deck uses its own lighting and fade.
+
+Compare the overlapping crowns with the default `billowProfile: "layered"`. Cumulus uses the cull worker’s `includeValues: "corners"` to thin exposed tips. Check a cell boundary at grazing incidence. A one-cell margin lets neighbouring workers agree on the surface weights. Leave `billows` off for the original noise deck.
 
 ## Glass (experimental)
 

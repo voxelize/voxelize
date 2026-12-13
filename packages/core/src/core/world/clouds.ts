@@ -60,6 +60,17 @@ export type CloudsOptions = {
   billows?: boolean;
 
   /**
+   * Shape of meshed billows. The default ("layered") gives each bank a
+   * single rounded crest. "cumulus" grows separate crowns over low banks
+   * and thins their edges using the surrounding cells. Use at least 12
+   * vertical cells to see the gaps. Has no effect without `billows`.
+   *
+   * @example
+   * new World({ cloudsOptions: { billows: true, billowProfile: "cumulus", height: 16 } });
+   */
+  billowProfile?: "layered" | "cumulus";
+
+  /**
    * Fade meshed billows in with distance from the camera, in world blocks.
    * Faces are invisible through the first distance and reach their usual
    * opacity at the second. Defaults to `[0, 8]`. A wider range keeps a
@@ -699,6 +710,7 @@ export class Clouds extends Group {
             min,
             max,
             billows: this.options.billows,
+            billowProfile: this.options.billowProfile,
             noiseScale,
             verticalNoiseScale,
             threshold,
@@ -717,7 +729,10 @@ export class Clouds extends Group {
 
     const { positions, indices, normals, values } = await cull(array, {
       dimensions,
-      includeValues: this.options.billows,
+      includeValues:
+        this.options.billows && this.options.billowProfile === "cumulus"
+          ? "corners"
+          : this.options.billows,
       min: [1, 0, 1],
       max: [count + 1, height, count + 1],
       realMin: [0, 0, 0],

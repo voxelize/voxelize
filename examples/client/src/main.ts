@@ -73,6 +73,7 @@ const world = new VOXELIZE.World({
   cloudsOptions: flyThroughClouds
     ? {
         billows: true,
+        billowProfile: "cumulus",
         height: 12,
         dimensions: [6, 3, 6],
         billowFadeIn: [6, 42],
