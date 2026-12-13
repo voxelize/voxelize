@@ -318,6 +318,73 @@ describe("World requests during fast travel", () => {
     }
   });
 
+  it("only skips stable loaded columns, invalidating on movement, eviction, radius and late arrivals", () => {
+    const world = new World({
+      streamCorridor: { minSpeed: 20, halfWidth: 2 },
+      maxChunkRequestsPerUpdate: 300,
+      minChunk: [-20, -20],
+      maxChunk: [20, 20],
+    });
+    world.isInitialized = true;
+    world.renderRadius = 2;
+    const pipe = world.chunkPipeline;
+    const add = (coords: Coords2) =>
+      pipe.markLoaded(
+        coords,
+        new Chunk("block", coords, {
+          size: 16,
+          maxHeight: 32,
+          subChunks: 2,
+          maxLightLevel: 15,
+        }),
+      );
+    const direction = new Vector3(1, 0, 0);
+    const ask = (x = 0) => world["requestChunks"]([x, 0], direction);
+    const sweep = (x = 0) => internals(world).maintainChunks([x, 0]);
+    const visits = vi.spyOn(pipe, "forEachLoaded");
+    const stages = vi.spyOn(pipe, "getStage");
+    add([0, 0]);
+    add([-2, 0]);
+    sweep();
+    ask();
+    expect(stages).toHaveBeenCalledWith("0|0");
+    stages.mockClear();
+    sweep();
+    ask();
+    expect(stages).not.toHaveBeenCalledWith("0|0");
+    expect(stages).toHaveBeenCalledWith("1|0");
+    expect(visits).toHaveBeenCalledTimes(1);
+
+    // The pipeline can forget data between two frames at the same position.
+    pipe.remove("0|0");
+    ask();
+    expect(pipe.isInStage("0|0", "requested")).toBe(true);
+    add([0, 0]);
+    ask();
+    ask(1);
+    expect(pipe.isInStage("3|0", "requested")).toBe(true);
+    sweep(1);
+    expect(unloaded(world)).toContainEqual([-2, 0]);
+    // A late arrival still needs immediate eviction.
+    add([-5, 0]);
+    sweep(1);
+    expect(unloaded(world)).toContainEqual([-5, 0]);
+    add([3, 0]);
+    sweep(1);
+    sweep(1);
+    world.renderRadius = 1;
+    sweep(1);
+    expect(unloaded(world)).toContainEqual([3, 0]);
+    ask(1);
+    now = 7000;
+    ask(1);
+    expect(pipe.getTiming("1|0")?.requestedAt).toBe(now);
+    // Return west. A previously loaded cell is requested anew.
+    world.renderRadius = 2;
+    ask();
+    expect(pipe.isInStage("-2|0", "requested")).toBe(true);
+  });
+
   it("limits a discontinuous arrival without starving retries, the join, or the next still frame", () => {
     for (const [enabled, joined, x] of [
       [true, true, 0.05],

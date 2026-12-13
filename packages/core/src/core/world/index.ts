@@ -8311,11 +8311,20 @@ export class World<T = any> extends Scene implements NetIntercept {
 
     const renderRadiusSquared = renderRadius * renderRadius;
 
+    const resident = this.streamCorridor?.residentOffsets(
+      centerX,
+      centerZ,
+      renderRadius,
+      this.chunkPipeline.loadedGeneration,
+    );
+    const side = 2 * renderRadius + 1;
     for (let ox = -renderRadius; ox <= renderRadius; ox++) {
       for (let oz = -renderRadius; oz <= renderRadius; oz++) {
         const distanceSquared = ox * ox + oz * oz;
         if (distanceSquared > renderRadiusSquared) continue;
 
+        const offset = (ox + renderRadius) * side + oz + renderRadius;
+        if (resident?.[offset]) continue;
         const cx = centerX + ox;
         const cz = centerZ + oz;
 
@@ -8337,6 +8346,7 @@ export class World<T = any> extends Scene implements NetIntercept {
         }
 
         if (stage === "loaded" || stage === "processing") {
+          if (resident && stage === "loaded") resident[offset] = 1;
           continue;
         }
 
@@ -9014,11 +9024,10 @@ export class World<T = any> extends Scene implements NetIntercept {
     return !!chunk && chunk.isReady;
   }
 
-  private maintainChunks(center: Coords2) {
+  private evictLoaded(center: Coords2, deleted: Coords2[]) {
     const { deleteRadius } = this;
 
     const [centerX, centerZ] = center;
-    const deleted: Coords2[] = [];
     const toRemove: string[] = [];
 
     this.chunkPipeline.forEachLoaded((chunk, name) => {
@@ -9077,6 +9086,23 @@ export class World<T = any> extends Scene implements NetIntercept {
       const [x, z] = ChunkUtils.parseChunkName(name);
       this.releaseBorderSwaps(x, z);
     });
+  }
+
+  private maintainChunks(center: Coords2) {
+    const { deleteRadius } = this;
+    const [centerX, centerZ] = center;
+    const deleted: Coords2[] = [];
+    if (
+      !this.streamCorridor ||
+      this.streamCorridor.needsResidentSweep(
+        centerX,
+        centerZ,
+        deleteRadius,
+        this.chunkPipeline.loadedGeneration,
+      )
+    ) {
+      this.evictLoaded(center, deleted);
+    }
 
     const { renderRadius } = this;
     const { chunkRerequestIntervalMs } = this.options;

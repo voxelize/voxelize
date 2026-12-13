@@ -87,6 +87,30 @@ export class StreamCorridor {
   private readonly heading = { x: 0, z: 0 };
   private readonly edge = { x: 0, z: 0 };
   private moving = false;
+  private readonly surveyed = new ResidentWindow();
+  private readonly requested = new ResidentWindow();
+  private resident = new Uint8Array(0);
+
+  /** Only the loaded stage is stable between changes of loadedGeneration.
+   * Request timeouts, pending loads and abandoned jobs still run each frame. */
+  needsResidentSweep(x: number, z: number, radius: number, generation: number) {
+    return this.surveyed.changed(x, z, radius, generation);
+  }
+
+  /**
+   * One byte per offset in the render square. Mark only loaded entries,
+   * never pending or filtered candidates. A turn can change the latter
+   * without crossing a boundary. Growth and eviction both reset the map.
+   */
+  residentOffsets(x: number, z: number, radius: number, generation: number) {
+    if (radius > 256 || !Number.isInteger(radius) || radius < 0) return;
+    if (this.requested.changed(x, z, radius, generation)) {
+      const count = (radius * 2 + 1) ** 2;
+      if (count > this.resident.length) this.resident = new Uint8Array(count);
+      else this.resident.fill(0, 0, count);
+    }
+    return this.resident;
+  }
 
   constructor(private readonly options: StreamCorridorOptions) {
     const { minSpeed, halfWidth, maxContinuousSpeed } = options;
@@ -249,5 +273,29 @@ export class StreamCorridor {
     if (dx * dx + dz * dz <= radiusSq) return true;
     const { x, z } = aim ?? this.heading;
     return x * dx + z * dz > 0 && Math.abs(dx * z - dz * x) <= width;
+  }
+}
+
+/** Keep eviction and request windows independent. Either stage can run
+ * more than once before a frame is presented, with different radii. */
+class ResidentWindow {
+  private x = 0;
+  private z = 0;
+  private radius = 0;
+  private generation = -1;
+
+  changed(x: number, z: number, radius: number, generation: number) {
+    if (
+      this.generation === generation &&
+      this.x === x &&
+      this.z === z &&
+      this.radius === radius
+    )
+      return false;
+    this.x = x;
+    this.z = z;
+    this.radius = radius;
+    this.generation = generation;
+    return true;
   }
 }
