@@ -4,6 +4,10 @@ description: The lighting engine upgrade - make a Voxelize game's glass, sunligh
 library: "@voxelize/core"
 library_version: "3.0.0"
 sources:
+  - server/world/config.rs
+  - server/world/voxels/space/lighting.rs
+  - examples/server/worlds/flat/mod.rs
+  - docs/docs/wiki/blocks/chunk-meshing.md
   - packages/core/src/core/network/workers/decode-utils.ts
   - packages/core/src/core/world/world-options.ts
   - packages/core/src/core/world/stream-corridor.ts
@@ -95,6 +99,15 @@ if (lensFlare) world.getCelestialLight(lensFlare.light);
 | `ultra` | as `high` | as `high` |
 
 `world.setRenderEffects(...)` switches the world's half at run time. No chunk program is rebuilt, but what then draws in a new way builds once (the glass buckets' blended layer, the caster forks on the first translucent-shadow cast), so apply it at a pause such as a settings screen. The frame's buffers are made with the composer: a new frame quality applies on the next join.
+
+## Lighting fresh chunks on the server
+
+If the generation profiler spends time in the light scan or flood, try
+`WorldConfig::new().indexed_light_propagation(true).build()` as in
+`examples/server/worlds/flat/mod.rs`. This borrows a full 3×3 window
+of power-of-two chunks for the existing queues. The default is off.
+Edges and other layouts retain the ordinary lookup. Compare scan and
+flood on the same route with new chunks. This setting leaves edits alone.
 
 ## Batching opaque fixtures
 

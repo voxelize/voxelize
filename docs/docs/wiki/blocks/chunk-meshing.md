@@ -6,6 +6,26 @@ sidebar_position: 3
 
 Chunk meshing transforms raw voxel data into renderable 3D geometry. Understanding how meshes are built helps you customize the visual appearance of your world.
 
+## Lighting newly loaded terrain
+
+In a world with many lamps, the server can spend much of its generation
+time looking up neighbouring voxels. Enable the same option as in the
+flat server example to index the columns once before lighting a chunk.
+
+```rust
+let config = voxelize::WorldConfig::new()
+    .chunk_size(16)
+    .indexed_light_propagation(true)
+    .build();
+```
+
+This option defaults to false. It borrows the nine columns of a complete
+3×3 space for both the sunlight scan and the four light queues. It requires
+a power-of-two chunk size and falls back to normal lookups at world edges
+or on other layouts. Both paths use the same lighting rules. Edits and the
+save format are unchanged. Compare the server profiler's scan and flood
+times while entering new terrain.
+
 ## The Meshing Pipeline
 
 ```mermaid

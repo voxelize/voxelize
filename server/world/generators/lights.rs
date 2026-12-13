@@ -562,34 +562,37 @@ impl Lights {
         let seed_min = Vec3((cx - rings) * chunk_size, 0, (cz - rings) * chunk_size);
         let seed_width = (chunk_size * (rings * 2 + 1)) as usize;
         let seed_shape = Vec3(seed_width, config.max_height as usize, seed_width);
-
-        let started = std::time::Instant::now();
-        let queues = Lights::propagate(space, &seed_min, &seed_shape, registry, config);
-        super::gen_profiler::record("lights: propagate scan", started.elapsed());
-
         let flood_min = space.min.to_owned();
         let flood_shape = space.shape.to_owned();
-        let colors = [
-            LightColor::Sunlight,
-            LightColor::Red,
-            LightColor::Green,
-            LightColor::Blue,
-        ];
-        let started = std::time::Instant::now();
-        for (queue, color) in queues.into_iter().zip(colors.iter()) {
-            if !queue.is_empty() {
-                Lights::flood_light(
-                    space,
-                    queue,
-                    color,
-                    registry,
-                    config,
-                    Some(&flood_min),
-                    Some(&flood_shape),
-                );
+
+        let light = |access: &mut dyn VoxelAccess| {
+            let started = std::time::Instant::now();
+            let queues = Lights::propagate(access, &seed_min, &seed_shape, registry, config);
+            super::gen_profiler::record("lights: propagate scan", started.elapsed());
+
+            let started = std::time::Instant::now();
+            for (queue, color) in queues.into_iter().zip([SUNLIGHT, RED, GREEN, BLUE]) {
+                if !queue.is_empty() {
+                    Lights::flood_light(
+                        access,
+                        queue,
+                        &color,
+                        registry,
+                        config,
+                        Some(&flood_min),
+                        Some(&flood_shape),
+                    );
+                }
+            }
+            super::gen_profiler::record("lights: flood", started.elapsed());
+        };
+
+        if config.indexed_light_propagation && rings == 1 {
+            if let Some(mut indexed) = space.lighting_window() {
+                return light(&mut indexed);
             }
         }
-        super::gen_profiler::record("lights: flood", started.elapsed());
+        light(space);
     }
 
     #[allow(clippy::too_many_arguments)]

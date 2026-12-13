@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+mod lighting;
+
 use crate::{ndarray, BlockUtils, ChunkUtils, LightUtils, Ndarray, Vec2, Vec3};
 use hashbrown::{HashMap, HashSet};
 
