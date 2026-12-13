@@ -222,6 +222,64 @@ describe("farPaletteTable", () => {
 });
 
 describe("world-scale wall maps", () => {
+  it("reuses one top layer across classes independently of wall panels", () => {
+    const top = Uint8Array.from({ length: 4096 }, (_, i) => (i >> 4) ^ i);
+    const wall = new Uint8Array(8192).fill(130);
+    const art = {
+      texelsPerSide: 32,
+      panels: 2,
+      maps: { 1: wall },
+      tops: { 0: top, 1: top, 9: new Uint8Array(4096) },
+    } as const;
+    expect(farWallSpan(art)).toBe(16);
+    const materials = [meadow, meadow, meadow];
+    const base = buildFarMaterialTable(materials, faceLook, trees, {
+      ...art,
+      tops: undefined,
+    });
+    const result = buildFarMaterialTable(materials, faceLook, trees, art);
+    expect(result.layerCount).toBe(base.layerCount + 1);
+    expect(result.layers.slice(base.layers.length)).toEqual(top);
+    const table = base.table.slice();
+    for (const at of [0, FAR_MATERIAL_TEXELS * 4]) {
+      table[at + 1] = -2 - base.layerCount;
+      table.fill(0, at + 4, at + 7);
+    }
+    expect(result.table).toEqual(table);
+  });
+  it("supports ground art alone and keeps fluid tops and flat covers intact", () => {
+    const pixels = new Uint8Array(1024).fill(90);
+    const art = { span: 8, maps: {}, tops: { 0: pixels, 1: pixels } };
+    const materials = [meadow, { ...meadow, top: 9 }];
+    const look = (block: number) => ({
+      ...faceLook(block),
+      isFluid: block === 9,
+    });
+    expect(farWallSpan(art)).toBe(8);
+    const base = buildFarMaterialTable(materials, look);
+    const result = buildFarMaterialTable(materials, look, [], art);
+    expect(result.layerCount).toBe(base.layerCount + 1);
+    expect(result.table.slice(12)).toEqual(base.table.slice(12));
+    expect(
+      buildFarMaterialTable(materials, look, [], {
+        ...art,
+        tops: { 1: pixels },
+      }),
+    ).toEqual(base);
+    expect(() => farWallSpan({ ...art, tops: { 0: pixels.slice(1) } })).toThrow(
+      /1024 RGBA/,
+    );
+    expect(() => farWallSpan({ ...art, tops: { [-1]: pixels } })).toThrow(
+      /0 to 255/,
+    );
+    expect(() =>
+      buildFarMaterialTable([meadow], look, [], {
+        ...art,
+        panels: 252,
+        maps: { 0: new Uint8Array(1024 * 252) },
+      }),
+    ).toThrow(/256/);
+  });
   it("keeps the original graph and class table without artwork", () => {
     expect(farWallSpan()).toBe(0);
     expect(farWallSpan({ maps: {} })).toBe(0);

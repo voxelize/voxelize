@@ -607,6 +607,15 @@ The mask does not cast light. The square repeats every `span` world
 blocks on each axis (default 16), with its upper edge aligned to the
 column top. The regular material array supplies mipmaps and filtering.
 
+For a continuous horizontal pattern, add `tops: { 2: rock }` beside
+`maps`. One square covers `span` blocks toward negative X and positive Z,
+anchored at the world origin, even across different sample spacings.
+The square replaces the material's upper face and flat covers. Fluids,
+tree crowns and undersides keep their ordinary materials. Leave `maps`
+empty to use horizontal art alone. Each distinct top Uint8Array costs
+one layer regardless of `panels`. Reuse the same object across classes
+to share a layer. Tops use one filtered sample in the existing draw.
+
 For a longer vertical sequence, concatenate panels from the top of the
 column downwards. Each panel still starts with its bottom row. With
 `{ span: 24, panels: 2, maps: { 2: pair } }`, `pair` holds 2,048 bytes.

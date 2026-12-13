@@ -40,6 +40,16 @@ export type FarWallMaps = {
   panels?: number;
   /** A missing class keeps its normal deep material. */
   maps: Readonly<Record<number, Uint8Array>>;
+  /**
+   * Optional single-panel images for upward-facing ground at the same
+   * world scale as the walls. The axes are -X and +Z. Each replaces the
+   * top and its flat covers, with the same self-light mask as a wall.
+   * Fluids keep their own surface. Reuse the same Uint8Array across
+   * classes to share one array layer. Omit for ordinary block tops.
+   * @example
+   * const art: FarWallMaps = { maps: {}, tops: { 2: new Uint8Array(1024) } };
+   */
+  tops?: Readonly<Record<number, Uint8Array>>;
 };
 
 /** What the server tells every client about its far terrain (INIT options). */

@@ -492,6 +492,7 @@ export function createFarLandMaterial(
   u: FarTerrainUniforms,
   wallSpan = 0,
   wallPanels = 1,
+  hasTopMaps = false,
 ): NodeMaterial {
   const common = farCommon(shared, u);
   const sea = farSea(shared, u, common);
@@ -628,7 +629,7 @@ export function createFarLandMaterial(
     const selfLight = wallSpan ? float(0).toVar("farSelfLight") : null;
     const albedo = vec3(0).toVar("farAlbedo");
     const shadow = float(1).toVar("farShadow");
-    If(kind.equal(FAR_FACE_KIND.top), () => {
+    const blockTop = () => {
       // Flat covers are whole cells of their own, chosen per cell. Once a
       // cell shrinks under a couple of pixels the choice would sparkle, so
       // the covers blend in by share instead.
@@ -662,6 +663,20 @@ export function createFarLandMaterial(
         });
         albedo.assign(mix(albedo, mixed, blend));
       });
+    };
+    If(kind.equal(FAR_FACE_KIND.top), () => {
+      if (hasTopMaps && selfLight) {
+        // The image replaces all flat covers. One filtered sample,
+        // aligned to the same world origin across tile boundaries.
+        If(m0.y.lessThan(-1), () => {
+          const layer = m0.y.negate().sub(2);
+          const top = layerTexel(layer, cellStep.div(wallSpan)).toVar("farTop");
+          albedo.assign(top.rgb);
+          selfLight.assign(top.a);
+        }).Else(blockTop);
+      } else {
+        blockTop();
+      }
     })
       .ElseIf(
         kind.equal(FAR_FACE_KIND.crown).or(kind.equal(FAR_FACE_KIND.crownSeam)),

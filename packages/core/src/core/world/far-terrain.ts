@@ -879,6 +879,7 @@ export class FarTerrain extends Group {
       this.uniforms,
       wallSpan,
       options.wallMaps?.panels,
+      !!options.wallMaps?.tops && Object.keys(options.wallMaps.tops).length > 0,
     );
     this.batch = new FarBatch(this.landMaterial);
     this.add(this.batch.root);

@@ -432,8 +432,8 @@ export type WorldClientOptions = {
   farTerrainPalette: number[];
 
   /**
-   * World-scale RGBA maps for selected far wall classes, with alpha as
-   * their self-lighting mask. Omit to use the block faces at every level.
+   * World-scale RGBA maps for selected far walls and ground surfaces,
+   * with alpha as their self-lighting mask. Omit for ordinary block faces.
    * @example
    * new World({ farTerrainWallMaps: { maps: { 2: new Uint8Array(1024).fill(80) } } });
    */

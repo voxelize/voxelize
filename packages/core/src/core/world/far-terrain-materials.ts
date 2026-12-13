@@ -42,7 +42,9 @@ export function farWallSpan(art?: FarWallMaps): number {
   }
   const panels = art.panels ?? 1;
   if (!Number.isInteger(panels) || panels < 1 || panels > 256) {
-    throw new RangeError("farTerrainWallMaps panels must be an integer from 1 to 256");
+    throw new RangeError(
+      "farTerrainWallMaps panels must be an integer from 1 to 256",
+    );
   }
   const side = art.texelsPerSide ?? FAR_LAYER_SIZE;
   if (side !== 16 && side !== 32) {
@@ -50,21 +52,24 @@ export function farWallSpan(art?: FarWallMaps): number {
       `farTerrainWallMaps texelsPerSide ${side} must be 16 or 32`,
     );
   }
-  const bytes = side ** 2 * 4 * panels;
-  const entries = Object.entries(art.maps);
-  for (const [cls, pixels] of entries) {
-    if (!/^(0|[1-9][0-9]*)$/.test(cls) || Number(cls) > 255) {
-      throw new RangeError(
-        `farTerrainWallMaps class ${cls} must be an integer from 0 to 255`,
-      );
-    }
-    if (pixels.length !== bytes) {
-      throw new RangeError(
-        `farTerrainWallMaps class ${cls} has ${pixels.length} bytes. Supply ${bytes} RGBA bytes, bottom row first`,
-      );
+  let hasMaps = false;
+  for (const kind of ["maps", "tops"] as const) {
+    const bytes = side ** 2 * 4 * (kind === "maps" ? panels : 1);
+    for (const [cls, pixels] of Object.entries(art[kind] ?? {})) {
+      if (!/^(0|[1-9][0-9]*)$/.test(cls) || Number(cls) > 255) {
+        throw new RangeError(
+          `farTerrainWallMaps.${kind} class ${cls} must be an integer from 0 to 255`,
+        );
+      }
+      if (pixels.length !== bytes) {
+        throw new RangeError(
+          `farTerrainWallMaps.${kind} class ${cls} has ${pixels.length} bytes. Supply ${bytes} RGBA bytes, bottom row first`,
+        );
+      }
+      hasMaps = true;
     }
   }
-  return entries.length ? span : 0;
+  return hasMaps ? span : 0;
 }
 
 /** Flat covers (dithered per block on a top) one class may carry. */
@@ -72,7 +77,9 @@ const FLAT_SLOTS = 3;
 
 /**
  * Per class `FAR_MATERIAL_TEXELS` RGBA texels, row-major by class:
- * 0. top layer, then up to three flat cover layers (-1 for none);
+ * 0. top layer, then up to three flat cover layers (-1 for none).
+ *    For a custom ground image the first cover is -2 minus its layer
+ *    and all shares are zero. Keep the original top for other face kinds.
  * 1. the flat covers' cumulative shares, then the side block's depth;
  * 2. the cap (the top block's side), side and deep layers, and the
  *    underside layer. A custom deep layer uses FAR_WALL_LAYER and
@@ -249,17 +256,35 @@ export function buildFarMaterialTable(
     ? materials.reduce((n, _, cls) => n + Number(!!art.maps[cls]), 0)
     : 0;
   const panels = art?.panels ?? 1;
-  const layerCount = Math.max(1, faces.length + extra * panels);
-  if (extra && panels > 1 && layerCount > 256) {
+  const topLayers = new Map<Uint8Array, number>();
+  const firstTop = faces.length + extra * panels;
+  if (art?.tops) {
+    materials.forEach((material, cls) => {
+      const pixels = art.tops?.[cls];
+      if (
+        pixels &&
+        !topLayers.has(pixels) &&
+        !look(material.top, "top", 0).isFluid
+      ) {
+        topLayers.set(pixels, firstTop + topLayers.size);
+      }
+    });
+  }
+  const layerCount = Math.max(1, firstTop + topLayers.size);
+  if ((topLayers.size || (extra && panels > 1)) && layerCount > 256) {
     throw new RangeError(
       `farTerrainWallMaps needs ${layerCount} layers including block faces. Reduce panels or maps to fit 256.`,
     );
   }
   let next = faces.length;
   const layerOf = new Map<string, number>();
-  const layerSize = extra && art?.texelsPerSide === 32 ? 32 : FAR_LAYER_SIZE;
+  const layerSize =
+    (extra || topLayers.size) && art?.texelsPerSide === 32
+      ? 32
+      : FAR_LAYER_SIZE;
   const area = layerSize ** 2;
   const layers = new Uint8Array(layerCount * area * 4);
+  for (const [pixels, layer] of topLayers) layers.set(pixels, layer * area * 4);
   const texels = layerSize === 32 ? new Uint32Array(layers.buffer) : null;
   faces.forEach(([block, side, stage], index) => {
     layerOf.set(farFaceKey(block, side, stage), index);
@@ -277,7 +302,14 @@ export function buildFarMaterialTable(
   const row = (cls: number) => cls * FAR_MATERIAL_TEXELS * 4;
   materials.forEach((material, cls) => {
     const at = row(cls);
-    const flat = (material.covers ?? []).slice(0, FLAT_SLOTS);
+    const pixels = art?.tops?.[cls];
+    const top =
+      pixels && !look(material.top, "top", 0).isFluid
+        ? topLayers.get(pixels)
+        : undefined;
+    const flat =
+      top === undefined ? (material.covers ?? []).slice(0, FLAT_SLOTS) : [];
+    if (top !== undefined) table[at + 1] = -2 - top;
     table[at] =
       code(material.top, "top") +
       (look(material.top, "top", 0).isFluid ? FAR_FLUID_LAYER : 0);

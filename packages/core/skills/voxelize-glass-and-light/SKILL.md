@@ -361,6 +361,11 @@ repeat, set `panels: 2` and concatenate two panels per class, top panel
 first. Count one array layer per panel and include all the block faces
 when checking the 256-layer limit.
 
+For a world-aligned upper face use `{ maps: {}, tops: { 2: pixels } }`.
+It replaces the flat covers on solid ground and follows the same scale
+and light mask. Provide one square per top even with multiple wall panels.
+Share the same Uint8Array between top classes to pay for one layer.
+
 For two texels per block, use `{ span: 16, texelsPerSide: 32, panels: 2, maps: { 2: pair } }`.
 Supply 4,096 bytes per panel (8,192 bytes in `pair`). Each mapped class uses
 the same resolution. This quadruples the shared array's base storage and

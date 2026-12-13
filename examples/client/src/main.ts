@@ -124,6 +124,8 @@ const world = new VOXELIZE.World({
     texelsPerSide: 32,
     panels: 2,
     maps: { 2: veinWall },
+    // The first vein continues over solid ground, repeating every 16 blocks.
+    tops: { 2: veinWall.subarray(0, 32 * 32 * 4) },
   },
   textureUnitDimension: 8,
   renderEffects: {
