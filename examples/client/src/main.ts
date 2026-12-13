@@ -112,6 +112,7 @@ const world = new VOXELIZE.World({
     betweenFrames: true,
     // Finish the columns touched by a four-block-wide moving camera.
     fullHeightRadius: 2,
+    aimOnArrival: true,
     prefetchExactMoves: true,
     maxContinuousSpeed: 48,
     edgeWaitMs: 750,

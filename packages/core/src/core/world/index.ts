@@ -8025,6 +8025,12 @@ export class World<T = any> extends Scene implements NetIntercept {
 
     const [centerX, centerZ] = center;
     const candidates: ChunkRequestCandidate[] = [];
+    // A slow jump can otherwise enqueue the entire disc in one packet,
+    // ahead of the very next destination. Keep the ordinary join intact.
+    const aim =
+      this.hasSpawnWindow && this.meshView.arrival
+        ? this.streamCorridor?.arrivalAim(direction.x, direction.z)
+        : undefined;
 
     const renderRadiusSquared = renderRadius * renderRadius;
 
@@ -8048,7 +8054,7 @@ export class World<T = any> extends Scene implements NetIntercept {
         if (
           stage === null &&
           this.streamCorridor &&
-          !this.streamCorridor.includes(ox, oz)
+          !this.streamCorridor.includes(ox, oz, aim)
         ) {
           continue;
         }

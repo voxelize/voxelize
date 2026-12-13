@@ -172,6 +172,7 @@ const world = new VOXELIZE.World({
     halfWidth: 3,
     betweenFrames: true,
     fullHeightRadius: 2,
+    aimOnArrival: true,
     prefetchExactMoves: true,
     maxContinuousSpeed: 48,
     edgeWaitMs: 750,
@@ -207,6 +208,14 @@ unloading the column discards the result.
 At normal frame rates, when stationary, or
 with the default `false`, draws pace both operations as usual. The
 network worker still decodes packets in order. Edits keep their priority.
+
+For abrupt jumps on slow frames, `aimOnArrival` lets the first request
+batch follow the horizontal camera direction while velocity is unknown.
+A disc at least three columns deep remains around the new position, plus
+the normal forward reach. A vertical view keeps the entire disc. So do
+the initial join and the next stationary frame. Existing requests can
+still retry in any direction. This option defaults to false and requires
+`betweenFrames` with client meshing.
 
 With `betweenFrames`, use `fullHeightRadius` when handing off from a
 distant model requires the whole column. This is the half-width of a

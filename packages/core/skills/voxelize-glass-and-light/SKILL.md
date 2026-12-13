@@ -135,6 +135,11 @@ to spend remaining streaming time after long frames on decoded arrivals
 and first meshes along the path. The latter can draw before their
 neighbours arrive, then rebuild on arrival. It defaults to false.
 Completed first meshes in the immediate 3×3 also use that allowance.
+If a long frame changes columns and loses the travel heading, try
+`aimOnArrival: true` with `betweenFrames` on client meshes. The first
+batch keeps a three-column disc plus the forward view. Test a sudden
+turn, a vertical view and the stationary fill on the following update.
+
 For a whole-column handoff add `fullHeightRadius: 2` to cover a
 four-block-wide body. With `betweenFrames` this lets first meshes at
 every height under that body start while neighbours are pending. The

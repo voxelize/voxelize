@@ -12,6 +12,14 @@ export type StreamCorridorOptions = {
    */
   betweenFrames?: boolean;
   /**
+   * After a long frame and a discontinuous move, use the horizontal
+   * view to narrow the first batch of new requests. Keeps three columns
+   * around the destination clear for a turn. Actual travel takes over
+   * once measured. Restoring a stationary view fills the whole disc.
+   * Requires betweenFrames and client meshing. Defaults to false.
+   */
+  aimOnArrival?: boolean;
+  /**
    * Half-width in blocks of the square under a fast camera that needs
    * every height ready for the near/far handoff. On long frames with
    * betweenFrames and client meshing, admit first meshes in that square
@@ -173,16 +181,24 @@ export class StreamCorridor {
     );
   }
 
-  includes(dx: number, dz: number) {
-    if (!this.moving) return true;
+  /** One request pass only. Never infer velocity from a camera turn. */
+  arrivalAim(x: number, z: number) {
+    if (!this.options.aimOnArrival || this.moving) return;
+    const length = Math.hypot(x, z);
+    if (length > 0.001 && Number.isFinite(length)) {
+      return { x: x / length, z: z / length };
+    }
+  }
+
+  includes(dx: number, dz: number, aim?: { x: number; z: number }) {
+    if (!this.moving && !aim) return true;
     const width = this.options.halfWidth;
     // (3,1) is the outer edge of the two lanes straddling a seam on a
     // right-angle turn. Do not widen the whole strip out to the horizon.
-    const radiusSq = this.longStride
-      ? Math.max(10, width * width)
-      : width * width;
+    const radiusSq =
+      this.longStride || aim ? Math.max(10, width * width) : width * width;
     if (dx * dx + dz * dz <= radiusSq) return true;
-    const { x, z } = this.heading;
+    const { x, z } = aim ?? this.heading;
     return x * dx + z * dz > 0 && Math.abs(dx * z - dz * x) <= width;
   }
 }

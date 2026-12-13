@@ -252,6 +252,51 @@ describe("World requests during fast travel", () => {
     }
   });
 
+  it("limits a discontinuous arrival without starving retries, the join, or the next still frame", () => {
+    for (const [enabled, joined, x] of [
+      [true, true, 0.05],
+      [true, false, 1],
+      [true, true, 0],
+      [false, true, 1],
+    ] as const) {
+      const world = new World({
+        streamCorridor: {
+          minSpeed: 17,
+          halfWidth: 2.5,
+          betweenFrames: true,
+          aimOnArrival: enabled,
+        },
+        maxChunkRequestsPerUpdate: 300,
+        minChunk: [-20, -20],
+        maxChunk: [20, 20],
+      });
+      world.isInitialized = true;
+      world.renderRadius = 9;
+      world["hasSpawnWindow"] = joined;
+      world["meshView"].arrival = true;
+      const c = world["streamCorridor"]!;
+      now = 0;
+      c.sample(0, 0, now, 16);
+      world.chunkPipeline.markRequested([0, 8]);
+      c.sample(128, 0, (now += 6000), 16);
+      const stage = (dx: number, dz: number) =>
+        world.chunkPipeline.getStage(ChunkUtils.getChunkName([dx, dz]));
+      const request = () =>
+        world["requestChunks"]([0, 0], new Vector3(x, -1, 0));
+      request();
+      const narrow = enabled && joined && x > 0;
+      expect(stage(-8, 0)).toBe(narrow ? null : "requested");
+      expect(stage(7, 3)).toBe(narrow ? null : "requested");
+      expect(stage(9, 0)).toBe("requested");
+      expect(stage(1, -3)).toBe("requested");
+      expect(world.chunkPipeline.getTiming("0|8")?.requestedAt).toBe(now);
+      expect(c.direction).toBeUndefined();
+      world["meshView"].arrival = false;
+      request();
+      expect(stage(-8, 0)).toBe("requested");
+    }
+  });
+
   it("defers new side columns, retries lost ones and fills the disc on stop", () => {
     const world = new World({
       streamCorridor: { minSpeed: 20, halfWidth: 2 },
