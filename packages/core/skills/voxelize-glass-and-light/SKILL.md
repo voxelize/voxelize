@@ -108,6 +108,11 @@ path, and `regionArenas: null` disables batching entirely.
 
 ## Reuse terrain culls through camera sway
 
+When small GPU section uploads dominate a moving view, try
+`new World({ compactGpuTerrain: true })`. Fresh neighbours can share
+a write per channel. Check both upload counts and relocation costs on
+the first edit that grows a section. The default keeps spare room.
+
 For GPU terrain, `new World({ gpuTerrainCullPadding: 0.125 })` lets small
 translations reuse a view's section list. Choose a finite, nonnegative
 margin in blocks. Zero keeps the default exact cull. The example client

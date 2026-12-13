@@ -586,6 +586,16 @@ export type WorldClientOptions = {
    * const world = new World({ gpuTerrainCullPadding: 0.125 });
    */
   gpuTerrainCullPadding?: number;
+  /**
+   * Pack new GPU sections side by side so adjacent writes can be sent
+   * together. Saves upload calls during streaming. A section that grows
+   * on its first edit may have to move, then retains normal headroom.
+   * Default false. Has no effect on individual meshes or CPU arenas.
+   *
+   * @example
+   * const world = new World({ compactGpuTerrain: true });
+   */
+  compactGpuTerrain?: boolean;
 
   /**
    * Avoid rechecking sibling GPU terrain buckets for each draw in a

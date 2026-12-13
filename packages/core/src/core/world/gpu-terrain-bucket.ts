@@ -192,7 +192,7 @@ const SECTION_ATTRIBUTES = [
   "biomeTint",
 ] as const;
 
-/** Slots are reserved in steps of this many vertices. */
+/** Spare room for growth is reserved in steps of this many vertices. */
 const SLOT_STEP = 256;
 /** Room a new slot leaves for a remesh to grow into. */
 const SLOT_SLACK = 1.1;
@@ -316,10 +316,12 @@ const slotSize = (vertices: number) =>
 type Slot = {
   id: number;
   vertexStart: number;
-  /** Vertices reserved (a multiple of `SLOT_STEP`). */
+  /** Vertices reserved, aligned to a whole quad. */
   capacity: number;
   indexStart: number;
   indexCount: number;
+  /** Leading vertices already marked with this id, even after a shrink. */
+  tagged: number;
 };
 
 /** What the chunk material reads a GPU-drawn section by. */
@@ -572,6 +574,8 @@ export type GpuTerrainBucketOptions = {
    * new World({ streamCorridor: { minSpeed: 18, halfWidth: 3 } });
    */
   mergeUploadRanges?: boolean;
+  /** Pack fresh sections together and coalesce adjacent writes. */
+  compact?: boolean;
 };
 
 /**
@@ -597,6 +601,9 @@ export class GpuTerrainBucket {
 
   private geometry = unboundedGeometry();
   private attributes = new Map<string, BufferAttribute>();
+  // A warmup layout can include a tint channel no section ever supplies.
+  // Both fresh buffers and the unused tail after a grow start at zero.
+  private populatedTint = false;
   private sectionIds: BufferAttribute;
   private sourceIndex: StorageBufferAttribute;
   private records: StorageBufferAttribute;
@@ -712,7 +719,11 @@ export class GpuTerrainBucket {
   }
 
   private mergePendingUploads() {
-    if (!this.options.mergeUploadRanges || !this.hasPendingUploads) return;
+    if (
+      !this.hasPendingUploads ||
+      !(this.options.mergeUploadRanges || this.options.compact)
+    )
+      return;
     this.hasPendingUploads = false;
     // A grow can carry vertices, ids and indices on the GPU alone. Even
     // one unwritten component between ranges may be zero in the new array
@@ -740,6 +751,7 @@ export class GpuTerrainBucket {
     }
     this.ensureAttributes(geometry);
     let slot = this.slots.get(key);
+    const pack = !slot && this.options.compact;
     if (
       slot &&
       (vertexCount > slot.capacity ||
@@ -753,7 +765,7 @@ export class GpuTerrainBucket {
     }
     const isFresh = !slot;
     if (!slot) {
-      slot = this.allocate(vertexCount, index.count);
+      slot = this.allocate(vertexCount, index.count, pack);
       this.slots.set(key, slot);
     }
 
@@ -762,6 +774,10 @@ export class GpuTerrainBucket {
       const target = this.attributes.get(name);
       if (!target) continue;
       const source = geometry.getAttribute(name) as BufferAttribute | undefined;
+      if (name === "biomeTint" && this.options.compact) {
+        if (source) this.populatedTint = true;
+        else if (!this.populatedTint) continue;
+      }
       const start = slot.vertexStart * target.itemSize;
       const length = vertexCount * target.itemSize;
       if (source) {
@@ -771,12 +787,19 @@ export class GpuTerrainBucket {
       }
       this.queueUpload(target, start, length);
     }
-    this.sectionIds.array.fill(
-      slot.id,
-      slot.vertexStart,
-      slot.vertexStart + vertexCount,
-    );
-    this.queueUpload(this.sectionIds, slot.vertexStart, vertexCount);
+    // An in-place replacement keeps the same id. It can write just
+    // the newly used suffix. A relocated section always starts untagged.
+    const tagged = this.options.compact ? slot.tagged : 0;
+    if (vertexCount > tagged) {
+      const start = slot.vertexStart + tagged;
+      this.sectionIds.array.fill(
+        slot.id,
+        start,
+        slot.vertexStart + vertexCount,
+      );
+      this.queueUpload(this.sectionIds, start, vertexCount - tagged);
+      slot.tagged = vertexCount;
+    }
 
     // Indices into the bucket's vertices.
     const indices = this.sourceIndex.array as Uint32Array;
@@ -1538,6 +1561,7 @@ export class GpuTerrainBucket {
     if (fitted > slot.capacity * TRIM_BELOW) return;
     const freed = slot.capacity - fitted;
     slot.capacity = fitted;
+    slot.tagged = Math.min(slot.tagged, fitted);
     this.free.give(slot.vertexStart + fitted, freed);
     this.pullEndBack();
   }
@@ -1553,12 +1577,19 @@ export class GpuTerrainBucket {
     this.indexEnd = tail * INDEX_PER_VERTEX;
   }
 
-  private allocate(vertexCount: number, indexCount: number): Slot {
+  private allocate(
+    vertexCount: number,
+    indexCount: number,
+    pack = false,
+  ): Slot {
     const needed = Math.max(
       vertexCount,
       Math.ceil(indexCount / INDEX_PER_VERTEX),
     );
-    const capacity = slotSize(needed);
+    // Leave no gap between new meshes. Four vertices keep every
+    // attribute and the 6:4 index offset aligned. A mesh that outgrows
+    // its first allocation gets the usual headroom for future edits.
+    const capacity = pack ? Math.ceil(needed / 4) * 4 : slotSize(needed);
     const id = this.takeId();
     // From what sections have left, where any of it is large enough: the
     // end moves on (and the buffers grow) only when nothing freed holds it.
@@ -1584,6 +1615,7 @@ export class GpuTerrainBucket {
       capacity,
       indexStart: vertexStart * INDEX_PER_VERTEX,
       indexCount: 0,
+      tagged: 0,
     };
   }
 

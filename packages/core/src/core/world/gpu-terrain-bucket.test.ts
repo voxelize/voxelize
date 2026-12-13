@@ -320,6 +320,76 @@ describe("GpuTerrainBucket", () => {
     expect(bucket.stats.vertices).toBe(256 + 256);
   });
 
+  it("leaves a warmup tint untouched until real tint data arrives, then clears it on reuse", () => {
+    const bucket = new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
+      vertexCapacity: 768,
+      sectionCapacity: 64,
+      positionUnits: UNITS,
+      compact: true,
+    });
+    const tinted = section(8);
+    tinted.setAttribute(
+      "biomeTint",
+      new BufferAttribute(new Uint8Array(32).fill(127), 4, true),
+    );
+    bucket.adoptLayout(tinted);
+    const state = bucket as unknown as Internals;
+    const tint = state.attributes.get("biomeTint")!;
+    bucket.setSectionGeometry("a", section(8), 0, 0, 0);
+    expect(tint.updateRanges).toHaveLength(0);
+    bucket.setSectionGeometry("a", tinted, 0, 0, 0);
+    expect(tint.updateRanges).toHaveLength(1);
+    expect(tint.array[31]).toBe(127);
+    bucket.clearSection("a");
+    bucket.setSectionGeometry("b", section(8), 0, 0, 0);
+    expect(tint.updateRanges).toHaveLength(2);
+    expect(tint.array[31]).toBe(0);
+  });
+
+  it("keeps compact slot tags and rebased indices through growth, edits and recycling", () => {
+    const bucket = new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
+      vertexCapacity: 32,
+      sectionCapacity: 64,
+      positionUnits: UNITS,
+      compact: true,
+    });
+    const state = bucket as unknown as Internals;
+    const counts = new Map<string, number>();
+    const put = (key: string, n: number) => {
+      bucket.setSectionGeometry(key, section(n), 0, 0, 0);
+      counts.set(key, n);
+      for (const [name, size] of counts) {
+        const { id, vertexStart, indexStart } = state.slots.get(name)!;
+        expect(vertexStart % 4).toBe(0);
+        expect(indexStart).toBe(vertexStart * 1.5);
+        expect(
+          state.sectionIds.array
+            .slice(vertexStart, vertexStart + size)
+            .every((tag) => tag === id),
+        ).toBe(true);
+        expect(state.sourceIndex.array[indexStart + size * 1.5 - 1]).toBe(
+          vertexStart + size - 1,
+        );
+      }
+    };
+    put("a", 12);
+    put("b", 20);
+    expect(bucket.stats.vertices).toBe(32);
+    put("c", 16);
+    put("b", 24); // growth moves it to a roomier slot
+    const start = state.slots.get("b")!.vertexStart;
+    put("d", 20);
+    expect(state.slots.get("d")!.vertexStart).toBe(12);
+    put("b", 36);
+    expect(state.slots.get("b")!.vertexStart).toBe(start);
+    put("a", 1276);
+    put("a", 180);
+    put("e", 920);
+    put("a", 228);
+    put("a", 1060);
+    expect(bucket.stats.vertexCapacity).toBeGreaterThan(32);
+  });
+
   it("holds its size over a journey whose sections change size", () => {
     const bucket = make();
     const capacity = bucket.stats.vertexCapacity;
@@ -641,11 +711,12 @@ describe("GpuTerrainBucket", () => {
     it("reduces upload ranges for an identical sequence of arrivals, remeshes and fades", () => {
       // Three's WebGPU backend submits one write per aligned range. Count
       // those ranges and their bytes, independent of timing or a real GPU.
-      const measure = (mergeUploadRanges?: boolean) => {
+      const measure = (mergeUploadRanges?: boolean, compact = false) => {
         const bucket = new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
           vertexCapacity: 8192,
           sectionCapacity: 64,
           positionUnits: UNITS,
+          compact,
           mergeUploadRanges,
         });
         const state = bucket as unknown as State;
@@ -693,6 +764,11 @@ describe("GpuTerrainBucket", () => {
       expect(measure(true)).toEqual([
         { writes: 114, bytes: 35584 },
         { writes: 114, bytes: 35584 },
+        { writes: 2, bytes: 728 },
+      ]);
+      expect(measure(false, true)).toEqual([
+        { writes: 9, bytes: 35584 },
+        { writes: 8, bytes: 31488 },
         { writes: 2, bytes: 728 },
       ]);
     });

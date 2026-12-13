@@ -97,6 +97,24 @@ shader. Independent faces, animated blocks and shaders with vertex
 displacement keep their usual rendering path. With `regionArenas: null`
 all sections keep individual meshes.
 
+## Packing streamed terrain
+
+```ts
+const world = new VOXELIZE.World({ compactGpuTerrain: true });
+```
+
+When the camera crosses several sections per frame, padding between
+sections can force a separate GPU write per section and vertex channel.
+This option packs arriving meshes in whole quads and submits adjacent
+ranges together. Rebuilding in place retains existing section ids. An
+unused biome tint channel stays at its initial zero until the first tint.
+
+The default keeps headroom in every slot. With packing on, the first edit
+that enlarges a section may move it. The new slot gets normal headroom
+for subsequent edits. Compare buffer writes and occupied vertices on a
+moving route and while building. Individual meshes and CPU arenas are
+unchanged.
+
 ## Reusing a terrain draw list
 
 Camera motion as small as breathing can trigger new GPU culls for
