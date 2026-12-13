@@ -1797,6 +1797,45 @@ describe("GpuTerrainBucket", () => {
       }
     });
 
+    it("defers an opted-in solid bucket until a visible view or live edit", () => {
+      const culls = new GpuTerrainCulls({ reuseSweep: true });
+      const { renderer, submissions } = recorder();
+      const bucket = new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
+        vertexCapacity: 1024,
+        sectionCapacity: 4,
+        positionUnits: UNITS,
+        cullPadding: 0.25,
+        culls,
+      });
+      const bias = POSITION_BLOCK_BIAS;
+      bucket.setSectionGeometry("a", section(4), bias + 4, bias, bias - 4);
+      const camera = new OrthographicCamera(-1, 1, 1, -1, 0.1, 10);
+      const prepare = () => culls.cullFor(renderer, camera, undefined, 1, true);
+      prepare();
+      expect(submissions).toHaveLength(0);
+      expect(bucket.hasDrawnSection(camera, viewOf(camera))).toBe(false);
+      // Shadow views still prepare the solid bucket, as does a stand-in.
+      const shadow = markShadowView(new OrthographicCamera());
+      culls.cullFor(renderer, shadow, undefined, 1, true);
+      expect(submissions).toHaveLength(1);
+      bucket.cullFor(renderer, camera);
+      expect(submissions).toHaveLength(2);
+      // Moving the camera before the draw must not reuse the negative.
+      camera.position.x = 4;
+      camera.updateMatrixWorld();
+      expect(bucket.hasDrawnSection(camera, viewOf(camera))).toBe(true);
+      prepare();
+      expect(submissions).toHaveLength(3);
+      camera.position.x = 0;
+      camera.updateMatrixWorld();
+      prepare();
+      expect(submissions).toHaveLength(3);
+      bucket.setSectionGeometry("a", section(4), bias, bias, bias - 4);
+      expect(bucket.hasDrawnSection(camera, viewOf(camera))).toBe(true);
+      prepare();
+      expect(submissions).toHaveLength(4);
+    });
+
     it("shares a negative scan only with the matching transparent view", () => {
       const bias = POSITION_BLOCK_BIAS;
       const material = new MeshBasicNodeMaterial();

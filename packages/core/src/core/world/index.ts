@@ -1835,6 +1835,7 @@ export class World<T = any> extends Scene implements NetIntercept {
       camera,
       undefined,
       this.orderIndependent?.terrainCullLimit(renderer, camera, target),
+      this.orderIndependent?.cullOpaqueGpuTerrain,
     );
     if (!this.orderIndependent) {
       this.waterDepth.render(renderer, camera);

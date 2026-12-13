@@ -1133,7 +1133,8 @@ export class GpuTerrainBucket {
     renderer: Renderer,
     camera: Camera,
     viewProjection: Matrix4,
-    transparentPrepassLimit = 0,
+    prepassLimit = 0,
+    includeOpaque = false,
   ): CullKernel[] | null {
     this.options.beforeDraw?.();
     this.renderer = renderer;
@@ -1166,16 +1167,16 @@ export class GpuTerrainBucket {
       culled.viewProjection.copy(viewProjection);
       return null;
     }
-    // If the transparent pass will omit the draw, omit its compute
+    // If the main pass will omit the draw, omit its compute
     // kernels too. Only the explicit main-view prepass may defer work.
     // Leave the packed view and its version untouched. A real draw
     // (including a stand-in or a changed camera) can still request it.
     if (
-      transparentPrepassLimit > 0 &&
-      this.slots.size <= transparentPrepassLimit &&
+      prepassLimit > 0 &&
+      this.slots.size <= prepassLimit &&
       view === this.views.main &&
       !Array.isArray(this.mesh.material) &&
-      this.mesh.material.transparent &&
+      (this.mesh.material.transparent || includeOpaque) &&
       padding >= 0 &&
       this.intersectingIndices(true, padding) === 0
     ) {
@@ -2103,7 +2104,8 @@ export class GpuTerrainCulls {
     renderer: Renderer,
     camera: Camera,
     requester?: GpuTerrainBucket,
-    transparentPrepassLimit = 0,
+    prepassLimit = 0,
+    includeOpaque = false,
   ) {
     _matrix.multiplyMatrices(
       camera.projectionMatrix,
@@ -2135,7 +2137,8 @@ export class GpuTerrainCulls {
         renderer,
         camera,
         _matrix,
-        requester ? 0 : transparentPrepassLimit,
+        requester ? 0 : prepassLimit,
+        includeOpaque,
       );
       if (prepared) kernels.push(...prepared);
     }
