@@ -119,6 +119,18 @@ export type WorldClientOptions = {
   meshJobTimeoutMs: number;
 
   /**
+   * Send the six channels of a small chunk geometry in one transferable
+   * buffer. The mesh worker copies up to 32 KiB per geometry, trading
+   * worker time for fewer buffers to receive on the main thread. Each
+   * channel remains a typed array with its own offset and length.
+   * Defaults to false. Larger geometries keep their separate buffers.
+   *
+   * @example
+   * const world = new World({ compactMeshTransfers: true });
+   */
+  compactMeshTransfers?: boolean;
+
+  /**
    * Chunk sections the mesh dispatcher may start in about a frame, air
    * sections (which finish without a worker) included; the rest wait for
    * the next frame. Workers are refilled as their jobs finish, so this only

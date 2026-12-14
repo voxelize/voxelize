@@ -97,6 +97,8 @@ const world = new VOXELIZE.World({
   tightGpuTerrainBounds: true,
   // Locate lights and wide colliders while decoding new columns.
   indexedBlockScans: true,
+  // Send each small chunk surface in a single worker transfer.
+  compactMeshTransfers: true,
   // Stream adjacent sections in a single upload per vertex channel.
   compactGpuTerrain: true,
   // Keep the section id beside XYZ in rigid quantized vertices.

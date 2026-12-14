@@ -37,7 +37,32 @@ graph LR
     E --> F[Client Rendering]
 ```
 
-The server handles steps A-E, sending compressed geometry to clients. The client reconstructs geometry and applies textures.
+With server meshing, the server handles steps A–E and sends compressed
+geometry to clients. With client meshing, the server sends voxel data
+and the client's mesh workers produce geometry using the same mesher.
+
+## Transferring small surfaces
+
+When a section has many materials, the browser can spend time receiving
+dozens of separate buffers from one mesh worker. Try the example client's
+setting on a route where the profiler shows this cost.
+
+```ts
+const world = new VOXELIZE.World({ compactMeshTransfers: true });
+```
+
+The worker copies each small geometry's six channels into one transferable
+buffer. Each typed array keeps its format and length. Use its `byteOffset`
+and `byteLength` when reading bytes. The buffer belongs to that geometry
+alone, so keeping a single surface cannot retain the whole section.
+
+The default keeps separate buffers. Geometries larger than 32 KiB including
+alignment, unfamiliar layouts and standalone voxel boxes also keep their
+original transfers. Compare time spent receiving worker messages and time
+until the last visible mesh arrives. A busy worker may take longer to finish
+its queue with the extra copies.
+Use `pnpm bench:mesh-worker --scenes <dir> --compact-transfers` to compare
+buffer counts and geometry hashes against a run with the option off.
 
 ## Customizing Appearance
 

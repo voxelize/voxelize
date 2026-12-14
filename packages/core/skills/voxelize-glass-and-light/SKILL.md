@@ -10,6 +10,7 @@ sources:
   - docs/docs/wiki/blocks/chunk-meshing.md
   - packages/core/src/core/network/workers/decode-utils.ts
   - packages/core/src/core/world/world-options.ts
+  - packages/core/src/core/world/workers/mesh-transfer.ts
   - packages/core/src/core/world/stream-corridor.ts
   - packages/physics-engine/src/rigid-body.ts
   - packages/physics-engine/src/index.ts
@@ -160,6 +161,12 @@ shaders keep spheres. As in `examples/client/src/main.ts`, the main
 camera's `gpuTerrainCullPadding` can still allow small translations.
 Sample `world.countGpuTerrainTriangles(camera)` at the same views in
 each mode. This walks the loaded sections so keep it outside gameplay.
+
+When receiving many small surfaces from mesh workers costs frame time,
+try `new World({ compactMeshTransfers: true })` as in the example client.
+The worker copies up to 32 KiB per geometry to send its six channels in
+one buffer. Large surfaces keep separate transfers. Check the time to
+finish a moving view as well as time in message handlers. Off by default.
 
 When small GPU section uploads dominate a moving view, try
 `new World({ compactGpuTerrain: true })`. Fresh neighbours can share
