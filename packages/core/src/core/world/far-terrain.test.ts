@@ -474,6 +474,45 @@ describe("FarTerrain with deferred idle work", () => {
     expect(far.hidesChunk(1, 0, () => true)).toBe(true);
   });
 
+  it("borrows column addresses for one coverage update, including a pending landing", async () => {
+    const far = create();
+    const at = new Vector3(-8, 120, 8);
+    far.configure({ ...descriptor, tileSamples: 9 });
+    far.onMethodReply(FAR_TERRAIN_METHOD, tileReply(-1, 0, 9));
+    far.update(at, world);
+    await flush();
+    far.update(at, world);
+    const column = { name: "-1|0", coords: [-1, 0] as [number, number] };
+    let pending = true;
+    const chunks = {
+      ...world,
+      loadedGeneration: 1,
+      forEachMeshedChunk: (
+        add: (x: number, z: number, c?: typeof column) => void,
+      ) => add(column.coords[0], column.coords[1], column),
+      isChunkPending: (x: number, z: number) => pending && x === -1 && z === 0,
+    };
+    const canHide = () =>
+      far.hidesChunk(-1, 0, chunks.isChunkPending, undefined, column.name);
+    expect(canHide()).toBe(true);
+    far.update(at, chunks);
+    expect(far.isHeld(-1, 0)).toBe(true);
+    pending = false;
+    chunks.loadedGeneration++;
+    expect(canHide()).toBe(false);
+    far.update(at, chunks);
+    expect(far.isSettled("-1|0")).toBe(true);
+    const first = far["coverage"].slice();
+    column.coords[0] = 1;
+    column.name = "1|0";
+    expect(far["coverage"]).toEqual(first);
+    chunks.loadedGeneration++;
+    far.update(at, chunks);
+    expect(far.isSettled("-1|0")).toBe(false);
+    expect(far.isSettled("1|0")).toBe(true);
+    expect(far["coverage"]).not.toEqual(first);
+  });
+
   it("updates coverage between tile scans and rescans on reach changes and replies", async () => {
     vi.spyOn(performance, "now").mockReturnValue(1000);
     const far = create();

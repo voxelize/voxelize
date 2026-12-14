@@ -8149,7 +8149,7 @@ export class World<T = any> extends Scene implements NetIntercept {
   // genuinely empty; nor is one that has owed its mesh past the grace
   // (`CHUNK_PENDING_GRACE_MS`), so a section a missing neighbour keeps
   // failing never pins sky over the far layer.
-  private isFarColumnPending(cx: number, cz: number) {
+  private readonly isFarColumnPending = (cx: number, cz: number) => {
     if (!this.isWithinWorld(cx, cz)) return false;
     const chunk = this.chunkPipeline.getLoadedByCoords(cx, cz);
     if (!chunk) return true;
@@ -8187,10 +8187,11 @@ export class World<T = any> extends Scene implements NetIntercept {
       isMeshOwed,
       loadedForMs,
     });
-  }
+  };
 
   private updateFarTerrain(position: Vector3) {
     const far = this.farTerrain;
+    const reuse = this.options.reuseSectionVisibility;
     far.update(position, {
       renderRadius: this._renderRadius,
       chunkSize: this.options.chunkSize,
@@ -8198,10 +8199,11 @@ export class World<T = any> extends Scene implements NetIntercept {
         this.chunkPipeline.loadedGeneration + this.meshGeneration,
       forEachMeshedChunk: (callback) => {
         this.chunkPipeline.forEachLoaded((chunk) => {
-          if (chunk.group.parent) callback(chunk.coords[0], chunk.coords[1]);
+          if (chunk.group.parent)
+            callback(chunk.coords[0], chunk.coords[1], reuse ? chunk : undefined);
         });
       },
-      isChunkPending: (cx, cz) => this.isFarColumnPending(cx, cz),
+      isChunkPending: this.isFarColumnPending,
     });
     const packets = far.takePackets();
     if (packets.length) this.packets.push(...packets);
@@ -13296,7 +13298,8 @@ export class World<T = any> extends Scene implements NetIntercept {
       // it hides and the frame it finishes it shows as the far layer steps
       // aside. A chunk with nothing in the scene has nothing to hide.
       // (With the far layer off it hides nothing, and the question is not
-      // even put: asking builds a closure a chunk a frame.)
+      // even put.) A shared pending query avoids closing over each
+      // coordinate pair even on frames with no holds.
       if (
         chunk.group.parent &&
         this.farTerrain.visible &&
@@ -13306,8 +13309,9 @@ export class World<T = any> extends Scene implements NetIntercept {
         this.farTerrain.hidesChunk(
           cx,
           cz,
-          () => this.isFarColumnPending(cx, cz),
+          this.isFarColumnPending,
           this.streamCorridor ? this.centerChunk : undefined,
+          reuse ? name : undefined,
         )
       ) {
         chunk.group.visible = false;

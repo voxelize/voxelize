@@ -690,7 +690,8 @@ export type WorldClientOptions = {
    * column. Reuse the reached mask inside the shadow-safe ring until
    * the eye section or connectivity changes. Frustum and fog are still
    * evaluated per view. Only touch levels whose visibility changed.
-   * Useful for tall columns streaming a few sections at a time. Off by
+   * Lend loaded column addresses to the distant coverage pass to avoid
+   * rebuilding them as new sections arrive. Useful for tall columns. Off by
    * default, which asks the next visibility walk to update every level.
    * Requires frustum culling.
    * @example

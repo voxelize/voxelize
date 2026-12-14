@@ -432,6 +432,19 @@ export type FarTerrainStats = {
 /** Blocks under the far water plane the seabed behind it lies. */
 const FAR_SEABED_DROP = DEPTH_RANGE;
 
+// A streaming host may lend its resident address until the mask has
+// been filled. The far layer never retains the chunk or its coordinate pair.
+type ColumnAddress = { name: string; coords: [number, number] };
+type CoverageWorld = {
+  renderRadius: number;
+  chunkSize: number;
+  loadedGeneration: number;
+  forEachMeshedChunk: (
+    callback: (cx: number, cz: number, column?: ColumnAddress) => void,
+  ) => void;
+  isChunkPending: (cx: number, cz: number) => boolean;
+};
+
 type ResidentTile = {
   data: FarTileData;
   land: FarBatchSlot | null;
@@ -993,16 +1006,7 @@ export class FarTerrain extends Group {
    * there is held for exactly as long as the world hides it, which it
    * asks `hidesChunk` before this runs each frame.
    */
-  update(
-    position: Vector3,
-    world: {
-      renderRadius: number;
-      chunkSize: number;
-      loadedGeneration: number;
-      forEachMeshedChunk: (callback: (cx: number, cz: number) => void) => void;
-      isChunkPending: (cx: number, cz: number) => boolean;
-    },
-  ) {
+  update(position: Vector3, world: CoverageWorld) {
     const started = performance.now();
     const elapsed = Number.isFinite(this.lastUpdateAt)
       ? Math.min(250, started - this.lastUpdateAt)
@@ -1630,7 +1634,7 @@ export class FarTerrain extends Group {
         smooth: this.smoothClasses,
         treeClass: table.treeClass,
         skyClass: this.skyClass,
-        waterSurface: this.water ? (this.descriptor?.waterSurface ?? null) : null,
+        waterSurface: this.water ? this.descriptor?.waterSurface ?? null : null,
         seamEvery: data.key.level <= EDGE_MAX_LEVEL ? this.chunkSize : null,
         submergedDepth: FAR_SEABED_DROP,
       };
@@ -1732,16 +1736,7 @@ export class FarTerrain extends Group {
     return this.batch.add(data, originX, originZ, span, name);
   }
 
-  private updateCoverage(
-    position: Vector3,
-    world: {
-      renderRadius: number;
-      chunkSize: number;
-      loadedGeneration: number;
-      forEachMeshedChunk: (callback: (cx: number, cz: number) => void) => void;
-      isChunkPending: (cx: number, cz: number) => boolean;
-    },
-  ) {
+  private updateCoverage(position: Vector3, world: CoverageWorld) {
     const cx = Math.floor(position.x / world.chunkSize);
     const cz = Math.floor(position.z / world.chunkSize);
     const originCx = cx - COVERAGE_SIZE / 2;
@@ -1808,8 +1803,8 @@ export class FarTerrain extends Group {
     // keeps drawing through a remesh.
     const held = new Set<string>();
     const settled = new Set<string>();
-    world.forEachMeshedChunk((x, z) => {
-      const key = ChunkUtils.getChunkName([x, z]);
+    world.forEachMeshedChunk((x, z, column) => {
+      const key = column?.name ?? ChunkUtils.getChunkName([x, z]);
       if (hidden?.has(key)) {
         held.add(key);
         return;
@@ -1817,7 +1812,7 @@ export class FarTerrain extends Group {
       if (this.settledColumns.has(key) || !world.isChunkPending(x, z)) {
         settled.add(key);
       }
-      covered.push([x, z]);
+      covered.push(column?.coords ?? [x, z]);
     });
     this.heldColumns = held;
     this.settledColumns = settled;
@@ -1884,19 +1879,20 @@ export class FarTerrain extends Group {
   hidesChunk(
     cx: number,
     cz: number,
-    isPending: () => boolean,
+    isPending: (cx: number, cz: number) => boolean,
     viewer?: [number, number],
+    name?: string,
   ): boolean {
     if (!this.visible) return false;
     if (!this.hiddenChunks) {
       this.hiddenChunks = this.hiddenChunksScratch;
       this.hiddenChunks.clear();
     }
-    const key = ChunkUtils.getChunkName([cx, cz]);
+    const key = name ?? ChunkUtils.getChunkName([cx, cz]);
     const hides =
       !this.settledColumns.has(key) &&
       this.drawsColumn(cx, cz, viewer) &&
-      isPending();
+      isPending(cx, cz);
     if (hides) this.hiddenChunks.add(key);
     if (hides !== this.heldColumns.has(key)) this.isHoldChanged = true;
     return hides;
