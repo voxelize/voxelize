@@ -196,6 +196,22 @@ for subsequent edits. Compare buffer writes and occupied vertices on a
 moving route and while building. Individual meshes and CPU arenas are
 unchanged.
 
+## Sharing a position buffer with section ids
+
+```ts
+const world = new VOXELIZE.World({ packGpuSectionIds: true });
+```
+
+A rigid, quantized vertex has a spare fourth component in its position.
+With this option the main and shadow passes read the section id there.
+That saves four bytes per vertex and a buffer write for each fresh
+range of section ids. The default uses a separate attribute. Only shared
+rigid opaque and standalone atlas draws with up to 65,536 slots qualify.
+Floating point positions, wind animation and custom block shaders keep
+the separate attribute. Combine this with `compactGpuTerrain` to pack
+eligible worker positions straight into their destination as the
+section bounds are measured.
+
 ## Culling tall sections
 
 ```ts

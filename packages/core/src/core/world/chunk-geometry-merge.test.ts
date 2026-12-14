@@ -246,7 +246,7 @@ describe("mergeSectionGeometries", () => {
         source["records"],
         source["flags"],
         source["sourceIndex"],
-        source["sectionIds"],
+        must(source["sectionIds"]),
         ...source["attributes"].values(),
       ].map(({ array, updateRanges }) => ({ array, updateRanges }));
     for (const tightBounds of [false, true]) {
@@ -292,6 +292,85 @@ describe("mergeSectionGeometries", () => {
       put("c", [parts[0], parts[1]]);
       reference.dispose();
       bucket.dispose();
+    }
+  });
+
+  it("writes xyz and ids directly at the final slot through growth and reuse", () => {
+    const rigid = { ...extras, swayProfileOf: undefined };
+    for (const compact of [false, true]) {
+      const make = (packSectionIds: boolean) =>
+        new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
+          vertexCapacity: 32,
+          sectionCapacity: 16,
+          positionUnits: UNITS,
+          tightBounds: compact,
+          compact,
+          packSectionIds,
+        });
+      const plain = make(false);
+      const packed = make(true);
+      const scratch = new ScratchMergeStorage();
+      const active = new Map<string, number>();
+      const put = (key: string, input: GeometryProtocol[]) => {
+        const source = must(
+          mergeSectionGeometries(input, rigid, ownMergeStorage),
+        );
+        plain.setSectionGeometry(key, source, -32512, 32, 89300);
+        const mesh = must(
+          mergeSectionGeometries(
+            input,
+            rigid,
+            (name, kind, size) => {
+              if (name === "position") throw new Error("staged positions");
+              return scratch.take(name, kind, size);
+            },
+            scratch.forGpuSlot,
+            packed.packsSectionIds,
+          ),
+        );
+        packed.setSectionGeometry(key, mesh, -32512, 32, 89300);
+        expect(mesh.boundingBox).toEqual(source.boundingBox);
+        expect(scratch.forGpuSlot.pendingIndices).toBeUndefined();
+        expect(packed.stats).toEqual(plain.stats);
+        expect(packed.mesh.geometry.hasAttribute("sectionId")).toBe(false);
+        for (const field of ["flags", "records", "sourceIndex"] as const)
+          expect(packed[field].array).toEqual(plain[field].array);
+        for (const [name, attribute] of packed["attributes"]) {
+          if (name !== "position")
+            expect(attribute.array).toEqual(
+              plain.mesh.geometry.getAttribute(name).array,
+            );
+        }
+        active.set(key, source.getAttribute("position").count);
+        const expected = plain.mesh.geometry.getAttribute("position");
+        const actual = packed.mesh.geometry.getAttribute("position");
+        for (const [name, count] of active) {
+          const { vertexStart } = must(plain["slots"].get(name));
+          for (let i = vertexStart; i < vertexStart + count; i++) {
+            const tag = plain.mesh.geometry.getAttribute("sectionId").getX(i);
+            expect([
+              actual.getX(i),
+              actual.getY(i),
+              actual.getZ(i),
+              actual.getW(i),
+            ]).toEqual([expected.getX(i), expected.getY(i), expected.getZ(i), tag]);
+          }
+        }
+      };
+      put("a", [parts[1]]);
+      put("b", parts);
+      for (const bucket of [plain, packed]) {
+        bucket.setSectionReveal("b", 0.25);
+        bucket.setSectionVisible("b", false);
+        bucket.clearSection("a");
+      }
+      active.delete("a");
+      put("c", [{ ...parts[1], lightTwist: undefined }]);
+      put("b", [parts[0]]);
+      put("c", [part(5, 96, 7)]);
+      expect(packed.stats.vertexCapacity).toBeGreaterThan(32);
+      plain.dispose();
+      packed.dispose();
     }
   });
 

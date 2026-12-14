@@ -10876,6 +10876,8 @@ export class World<T = any> extends Scene implements NetIntercept {
   ) {
     const [cx, cz] = chunk.coords;
     const arenas = this.ensureRegionArenas(bucket);
+    const gpu = arenas instanceof GpuTerrainArenas ? arenas.bucket : null;
+    const packIds = gpu?.packsSectionIds === true;
 
     // The slot copies the merge at once, so it is written into scratch
     // arrays every section reuses.
@@ -10883,9 +10885,10 @@ export class World<T = any> extends Scene implements NetIntercept {
       geometries,
       this.chunkMergeExtras(cx, cz, geometries[0].voxel),
       this.arenaMergeScratch.take,
-      this.options.compactGpuTerrain && arenas instanceof GpuTerrainArenas
+      gpu && (packIds || this.options.compactGpuTerrain)
         ? this.arenaMergeScratch.forGpuSlot
         : undefined,
+      packIds,
     );
     if (!merged) {
       console.error(
@@ -11076,6 +11079,13 @@ export class World<T = any> extends Scene implements NetIntercept {
     const { subChunks } = this.options;
     // Room for every section of a render radius well past the game's.
     const radius = 24;
+    // These atlas groups stay rigid for their entire lifetime. Cutout
+    // vertices can sway, fluids rise, and per-block shaders can acquire
+    // displacement hooks after the first mesh lands.
+    const rigid =
+      bucket === SHARED_OPAQUE_MATERIAL_KEY ||
+      bucket === SHARED_STANDALONE_MATERIAL_KEY ||
+      bucket === SHARED_BLENDED_MATERIAL_KEY;
     const gpu: GpuTerrainArenas = new GpuTerrainArenas(
       new GpuTerrainBucket(material, {
         vertexCapacity,
@@ -11084,14 +11094,11 @@ export class World<T = any> extends Scene implements NetIntercept {
         culls: this.gpuTerrainCulls,
         cullPadding: this.options.gpuTerrainCullPadding,
         reuseSmallTurns: this.options.reuseGpuTerrainTurns,
-        // Only these atlas groups stay rigid for a bucket's lifetime.
-        // Cutout vertices can sway, fluids rise, and per-block shaders
-        // can acquire a displacement hook after the first mesh lands.
-        tightBounds:
-          this.options.tightGpuTerrainBounds === true &&
-          (bucket === SHARED_OPAQUE_MATERIAL_KEY ||
-            bucket === SHARED_STANDALONE_MATERIAL_KEY ||
-            bucket === SHARED_BLENDED_MATERIAL_KEY),
+        tightBounds: rigid && this.options.tightGpuTerrainBounds === true,
+        packSectionIds:
+          rigid &&
+          base.userData.isQuantized === true &&
+          this.options.packGpuSectionIds === true,
         mergeUploadRanges: !!this.streamCorridor,
         compact: this.options.compactGpuTerrain,
         beforeDraw: () => {

@@ -26,9 +26,9 @@
  * visible index whenever one section streamed in or crossed the frustum:
  * most of the frame's GPU time while moving.
  *
- * The vertex stage finds a vertex's section by its `sectionId` attribute and
- * reads the section's origin and reveal from `records`
- * (`GpuTerrainSections`, used by the chunk material).
+ * The vertex stage finds a vertex's section by its `sectionId` attribute
+ * or a quantized position's fourth lane. It reads the origin and reveal
+ * from `records` (`GpuTerrainSections`, used by the chunk material).
  */
 
 import {
@@ -72,11 +72,12 @@ import {
   Vector4,
 } from "three/webgpu";
 
-import { CompactMergeGeometry } from "./chunk-geometry-merge";
+import { CompactMergeGeometry, packAndMeasure } from "./chunk-geometry-merge";
 import { setSectionBounds } from "./chunk-region-arenas";
 import { FreeRanges } from "./free-ranges";
 import type { Vec4Node } from "./shading/types";
 import { isShadowView } from "./shadow-casters";
+import { POSITION_STRIDE } from "./vertex-layout";
 import { POSITION_BLOCK_BIAS } from "./vertex-quantization";
 
 /** three's `AttributeType.VERTEX`, `.INDEX` and `.STORAGE` (not exported). */
@@ -754,7 +755,18 @@ export type GpuTerrainBucketOptions = {
    * their counters in the decision dispatch. Off by default.
    */
   compact?: boolean;
+  /** Only for rigid buckets whose fourth position lane is unused. */
+  packSectionIds?: boolean;
 };
+
+function hasSpareLane(geometry: BufferGeometry) {
+  const p = geometry.getAttribute("position");
+  return (
+    p?.itemSize === POSITION_STRIDE &&
+    !p.normalized &&
+    p.array instanceof Uint16Array
+  );
+}
 
 /**
  * A bucket's geometry, with bounds that hold everything: it draws whatever
@@ -782,7 +794,8 @@ export class GpuTerrainBucket {
   // A warmup layout can include a tint channel no section ever supplies.
   // Both fresh buffers and the unused tail after a grow start at zero.
   private populatedTint = false;
-  private sectionIds: BufferAttribute;
+  private vertexCapacity: number;
+  private sectionIds?: BufferAttribute;
   private sourceIndex: StorageBufferAttribute;
   private records: StorageBufferAttribute;
   /** Per section: see {@link SHOWN_BIT}. */
@@ -843,7 +856,9 @@ export class GpuTerrainBucket {
     if (options.reuseSmallTurns && (options.cullPadding ?? 0) > 0) {
       this.turnBounds = new TurnBounds(!!options.tightBounds);
     }
-    this.sectionIds = new BufferAttribute(new Uint32Array(vertexCapacity), 1);
+    this.vertexCapacity = vertexCapacity;
+    if (!options.packSectionIds || sectionCapacity > 65536)
+      this.allocateSectionIds();
     this.sourceIndex = new StorageBufferAttribute(
       new Uint32Array(Math.ceil(vertexCapacity * INDEX_PER_VERTEX)),
       1,
@@ -858,7 +873,6 @@ export class GpuTerrainBucket {
     );
     this.views = { main: this.makeView(), shadow: null };
 
-    this.geometry.setAttribute("sectionId", this.sectionIds);
     this.show(this.views.main);
 
     this.sections = {
@@ -882,12 +896,25 @@ export class GpuTerrainBucket {
     options.culls?.add(this);
   }
 
+  private allocateSectionIds() {
+    this.sectionIds = new BufferAttribute(
+      new Uint32Array(this.vertexCapacity),
+      1,
+    );
+    this.geometry.setAttribute("sectionId", this.sectionIds);
+  }
+
+  /** Selected at layout time and kept for all grows and render passes. */
+  get packsSectionIds() {
+    return !this.sectionIds;
+  }
+
   /** Sections and vertices held, for stats. */
   get stats() {
     return {
       sections: this.slots.size,
       vertices: this.vertexEnd,
-      vertexCapacity: this.sectionIds.count,
+      vertexCapacity: this.vertexCapacity,
     };
   }
 
@@ -913,7 +940,7 @@ export class GpuTerrainBucket {
     // while holding live geometry on the GPU. Only the two fixed metadata
     // arrays keep every word on the CPU throughout the bucket's lifetime.
     for (const attribute of this.attributes.values()) mergeRanges(attribute);
-    mergeRanges(this.sectionIds);
+    if (this.sectionIds) mergeRanges(this.sectionIds);
     mergeRanges(this.sourceIndex);
     mergeRanges(this.records, METADATA_GAP_WORDS);
     mergeRanges(this.flags, METADATA_GAP_WORDS);
@@ -926,16 +953,27 @@ export class GpuTerrainBucket {
     y: number,
     z: number,
   ) {
-    const vertexCount = geometry.getAttribute("position").count;
     const index =
       geometry instanceof CompactMergeGeometry
         ? geometry.takeIndex()
         : geometry.getIndex();
+    const deferred =
+      index && "parts" in index && index.deferredVertices ? index : undefined;
+    const vertexCount =
+      deferred?.deferredVertices ?? geometry.getAttribute("position").count;
     if (vertexCount === 0 || !index || index.count === 0) {
       this.clearSection(key);
       return;
     }
     this.ensureAttributes(geometry);
+    if (deferred && this.sectionIds)
+      throw new Error(
+        "[gpu-terrain] Only defer positions for a packed section bucket.",
+      );
+    if (!this.sectionIds && !hasSpareLane(geometry))
+      throw new Error(
+        "[gpu-terrain] A packed bucket needs four unnormalized uint16 position components.",
+      );
     let slot = this.slots.get(key);
     const pack = !slot && this.options.compact;
     if (
@@ -968,7 +1006,27 @@ export class GpuTerrainBucket {
       }
       const start = slot.vertexStart * target.itemSize;
       const length = vertexCount * target.itemSize;
-      if (
+      if (name === "position" && !this.sectionIds) {
+        const out = target.array as Uint16Array;
+        if (deferred) {
+          const box = (geometry as CompactMergeGeometry).packedBox;
+          let at = start;
+          for (const part of deferred.parts) {
+            const xyz = part.positions as Uint16Array;
+            packAndMeasure(xyz, out, at, slot.id, box);
+            at += (xyz.length / 3) * POSITION_STRIDE;
+          }
+        } else {
+          // An already merged input belongs to the caller. Tag only our copy.
+          const xyz = source!.array as Uint16Array;
+          for (let i = 0; i < length; i += POSITION_STRIDE) {
+            out[start + i] = xyz[i];
+            out[start + i + 1] = xyz[i + 1];
+            out[start + i + 2] = xyz[i + 2];
+            out[start + i + 3] = slot.id;
+          }
+        }
+      } else if (
         direct &&
         (name === "uv" || name === "light" || name === "lightTwist")
       ) {
@@ -995,7 +1053,7 @@ export class GpuTerrainBucket {
     // An in-place replacement keeps the same id. It can write just
     // the newly used suffix. A relocated section always starts untagged.
     const tagged = this.options.compact ? slot.tagged : 0;
-    if (vertexCount > tagged) {
+    if (this.sectionIds && vertexCount > tagged) {
       const start = slot.vertexStart + tagged;
       this.sectionIds.array.fill(
         slot.id,
@@ -1059,7 +1117,8 @@ export class GpuTerrainBucket {
     // Only the immediate compact merge owns bounds valid for this write.
     // A caller may have edited an ordinary geometry since its last use.
     const compact =
-      this.options.compact && geometry instanceof CompactMergeGeometry
+      (this.options.compact || deferred) &&
+      geometry instanceof CompactMergeGeometry
         ? geometry
         : undefined;
     if (!compact || compact.boundingBox !== compact.packedBox)
@@ -1368,12 +1427,12 @@ export class GpuTerrainBucket {
     const { renderer } = this;
     if (this.nextGrowth || !renderer) return;
     if (
-      this.vertexEnd < this.sectionIds.count * GROW_AHEAD &&
+      this.vertexEnd < this.vertexCapacity * GROW_AHEAD &&
       this.indexEnd < this.sourceIndex.count * GROW_AHEAD
     ) {
       return;
     }
-    const vertexCapacity = nextVertexCapacity(this.sectionIds.count);
+    const vertexCapacity = nextVertexCapacity(this.vertexCapacity);
     const indexCapacity = Math.ceil(vertexCapacity * INDEX_PER_VERTEX);
     const sourceIndex = new StorageBufferAttribute(
       new Uint32Array(indexCapacity),
@@ -1905,7 +1964,8 @@ export class GpuTerrainBucket {
   /** The bucket's own attributes, shaped as the first section's. */
   private ensureAttributes(geometry: BufferGeometry) {
     if (this.attributes.size > 0) return;
-    const capacity = this.sectionIds.count;
+    if (!this.sectionIds && !hasSpareLane(geometry)) this.allocateSectionIds();
+    const capacity = this.vertexCapacity;
     for (const name of SECTION_ATTRIBUTES) {
       const source = geometry.getAttribute(name) as BufferAttribute | undefined;
       if (!source) continue;
@@ -1973,7 +2033,7 @@ export class GpuTerrainBucket {
     if (vertexStart < 0) {
       const indexRoom = capacity * INDEX_PER_VERTEX;
       if (
-        this.vertexEnd + capacity > this.sectionIds.count ||
+        this.vertexEnd + capacity > this.vertexCapacity ||
         this.indexEnd + indexRoom > this.sourceIndex.count
       ) {
         this.grow(this.vertexEnd + capacity);
@@ -2045,7 +2105,7 @@ export class GpuTerrainBucket {
     this.nextGrowth = null;
     const vertexCapacity =
       prepared?.vertexCapacity ??
-      Math.max(vertices, nextVertexCapacity(this.sectionIds.count));
+      Math.max(vertices, nextVertexCapacity(this.vertexCapacity));
     const indexCapacity = Math.ceil(vertexCapacity * INDEX_PER_VERTEX);
     const gpu = gpuBackendOf(this.renderer);
     const carried: Carried[] = [];
@@ -2081,13 +2141,16 @@ export class GpuTerrainBucket {
       this.attributes.set(name, next);
       geometry.setAttribute(name, next);
     }
-    this.sectionIds = resized(
-      this.sectionIds,
-      vertexCapacity,
-      VERTEX_ATTRIBUTE,
-      (array) => new BufferAttribute(array as Uint32Array, 1),
-    );
-    geometry.setAttribute("sectionId", this.sectionIds);
+    if (this.sectionIds) {
+      this.sectionIds = resized(
+        this.sectionIds,
+        vertexCapacity,
+        VERTEX_ATTRIBUTE,
+        (array) => new BufferAttribute(array as Uint32Array, 1),
+      );
+      geometry.setAttribute("sectionId", this.sectionIds);
+    }
+    this.vertexCapacity = vertexCapacity;
     if (prepared) {
       const held = this.sourceIndex.array as Uint32Array;
       // Made ahead on the GPU alone (`reserveOnGpu`): its array starts here.

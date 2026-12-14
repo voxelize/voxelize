@@ -226,6 +226,60 @@ describe("gpuTerrainCullPadding", () => {
   });
 });
 
+describe("packGpuSectionIds", () => {
+  it("packs rigid uint16 draws only and keeps warmup layouts on arrival", async () => {
+    const shape = { isSeeThrough: true, isOpaque: false, lightAttenuation: 0 };
+    const blocks = {
+      ...registry(),
+      Grid: block(6, "Grid", { ...shape, transparentStandalone: true }),
+      Haze: block(7, "Haze", shape),
+      Pool: block(8, "Pool", { ...shape, isFluid: true }),
+    };
+    for (const packGpuSectionIds of [undefined, true]) {
+      const world = new World({
+        packGpuSectionIds,
+        gpuStandaloneCutouts: ["Grid"],
+        gpuBlendedBlocks: ["Haze"],
+        orderIndependentTransparency: defaultOrderIndependentTransparencyOptions,
+      });
+      world.onMessage(init(blocks, SHORT) as never);
+      await world.initialize();
+      for (const name of [
+        SHARED_OPAQUE_MATERIAL_KEY,
+        SHARED_STANDALONE_MATERIAL_KEY,
+        SHARED_BLENDED_MATERIAL_KEY,
+        SHARED_CUTOUT_CUBE_MATERIAL_KEY,
+        SHARED_CUTOUT_PLANT_MATERIAL_KEY,
+        SHARED_TUFTS_MATERIAL_KEY,
+        "1",
+        "8",
+      ]) {
+        const arenas = world["makeGpuTerrain"](name, 1024);
+        const packed =
+          !!packGpuSectionIds &&
+          (name === SHARED_OPAQUE_MATERIAL_KEY ||
+            name === SHARED_STANDALONE_MATERIAL_KEY);
+        const { bucket } = arenas;
+        expect(bucket.packsSectionIds).toBe(packed);
+        expect(bucket.mesh.geometry.hasAttribute("sectionId")).toBe(!packed);
+        if (name === SHARED_OPAQUE_MATERIAL_KEY) {
+          world["arenaSets"].set(name, arenas);
+          const { quad } = stoneSection(world);
+          for (const level of [0, 1]) {
+            world["buildChunkMesh"](0, 0, { level, geometries: [quad] });
+          }
+          const { vertexStart } = bucket["slots"].get("0,0,1")!;
+          const pos = bucket.mesh.geometry.getAttribute("position");
+          expect(pos.getW(vertexStart)).toBe(packed ? 1 : 0);
+          expect(bucket.mesh.geometry.hasAttribute("sectionId")).toBe(!packed);
+          world["arenaSets"].delete(name);
+        }
+        arenas.dispose();
+      }
+    }
+  });
+});
+
 describe("tightGpuTerrainBounds", () => {
   it("opts in rigid atlas groups and preserves fluid, wind and per-block bounds", async () => {
     const shape = { isSeeThrough: true, isOpaque: false, lightAttenuation: 0 };

@@ -90,6 +90,7 @@ import type {
 } from "./chunk-uniforms";
 import {
   chunkVertex,
+  positionWithProfile,
   type ChunkSwayInputs,
   type ChunkVaryings,
 } from "./chunk-vertex";
@@ -487,15 +488,19 @@ function casterPositionNode(
 
 /**
  * A GPU terrain section's origin and reveal, read by the vertex's
- * `sectionId` from the bucket the drawn mesh belongs to; null for a mesh
- * outside one.
+ * id from the bucket the drawn mesh belongs to. Rigid quantized buckets
+ * can replace the separate id attribute with the unused sway lane. Both
+ * the main and caster graphs use this lookup. The different attribute
+ * lists keep the two layouts separate in Three's geometry cache key.
  */
 function gpuSectionOf(object: Object3D | undefined) {
   const bucket = object?.userData?.gpuTerrain as
-    | { sections: GpuTerrainSections }
+    | { sections: GpuTerrainSections; packsSectionIds: boolean }
     | undefined;
   if (!bucket) return null;
-  const id = attribute("sectionId", "uint");
+  const id = bucket.packsSectionIds
+    ? positionWithProfile().w.toUint()
+    : attribute("sectionId", "uint");
   const record = bucket.sections.records.element(id.mul(2));
   return { origin: record.xyz, reveal: record.w };
 }

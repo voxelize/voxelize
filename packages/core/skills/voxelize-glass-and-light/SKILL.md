@@ -168,6 +168,14 @@ their bounds while merging. Keep the scratch geometry local to the
 synchronous copy. Check both upload counts and relocation costs on
 the first edit that grows a section. The default keeps spare room.
 
+For rigid shared draws try `new World({ packGpuSectionIds: true })`.
+The fourth component of each quantized position can hold a section
+id when no vertex uses it for wind. This removes a four-byte attribute
+and one upload per fresh range. Buckets above 65,536 slots, float
+positions, wind and per-block materials keep separate ids. The option
+defaults off and works with or without `compactGpuTerrain`. Compare
+upload bytes during a flight and check the shadows after editing.
+
 For GPU terrain, `new World({ gpuTerrainCullPadding: 0.125 })` lets small
 translations reuse a view's section list. Choose a finite, nonnegative
 margin in blocks. Zero keeps the default exact cull. The example client

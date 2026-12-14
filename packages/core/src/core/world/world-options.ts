@@ -697,6 +697,18 @@ export type WorldClientOptions = {
   compactGpuTerrain?: boolean;
 
   /**
+   * Store a rigid GPU section's id in the spare fourth component of
+   * quantized positions. Saves four bytes per vertex and one upload per
+   * fresh vertex range. Only rigid shared atlas draws with at most 65,536
+   * section slots qualify. Float, wind and per-block draws retain separate
+   * ids. Off by default. Can be combined with `compactGpuTerrain`.
+   *
+   * @example
+   * const world = new World({ packGpuSectionIds: true });
+   */
+  packGpuSectionIds?: boolean;
+
+  /**
    * Avoid rechecking sibling GPU terrain buckets for each draw in a
    * prepared view. A new frame, camera or view matrix, a changed section
    * or a bucket entering or leaving the group forces a fresh sweep.

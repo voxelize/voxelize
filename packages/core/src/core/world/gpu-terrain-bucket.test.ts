@@ -108,6 +108,51 @@ describe("a bucket's starting room", () => {
   });
 });
 
+describe("packed section ids", () => {
+  const makeRigid = (sectionCapacity = 64) =>
+    new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
+      vertexCapacity: 512,
+      sectionCapacity,
+      positionUnits: UNITS,
+      packSectionIds: true,
+    });
+
+  it("accepts the last uint16 id and keeps the input geometry untouched", () => {
+    const bucket = makeRigid(65536);
+    bucket["nextId"] = 65535;
+    const input = section(8);
+    bucket.setSectionGeometry("end", input, 0, 0, 0);
+    const geometry = bucket.mesh.geometry;
+    expect(geometry.hasAttribute("sectionId")).toBe(false);
+    expect(bucket.packsSectionIds).toBe(true);
+    for (let v = 0; v < 8; v++) {
+      expect(geometry.getAttribute("position").getW(v)).toBe(65535);
+      expect(input.getAttribute("position").getW(v)).toBe(0);
+    }
+    bucket.dispose();
+  });
+
+  it("keeps separate ids for wide tables and incompatible vertex layouts", () => {
+    const wide = makeRigid(65537);
+    wide["nextId"] = 65536;
+    wide.setSectionGeometry("end", section(8), 0, 0, 0);
+    expect(wide.mesh.geometry.getAttribute("sectionId").getX(0)).toBe(65536);
+    expect(wide.packsSectionIds).toBe(false);
+    wide.dispose();
+    for (const position of [
+      new BufferAttribute(new Uint16Array(12), 3),
+      new BufferAttribute(new Uint16Array(16), 4, true),
+      new BufferAttribute(new Float32Array(16), 4),
+    ]) {
+      const bucket = makeRigid();
+      bucket.adoptLayout(section(4).setAttribute("position", position));
+      expect(bucket.packsSectionIds).toBe(false);
+      expect(bucket.mesh.geometry.hasAttribute("sectionId")).toBe(true);
+      bucket.dispose();
+    }
+  });
+});
+
 describe("GpuTerrainBucket", () => {
   it("writes a section's vertices, ids, rebased indices and record", () => {
     const bucket = make();
@@ -724,12 +769,17 @@ describe("GpuTerrainBucket", () => {
     it("reduces upload ranges for an identical sequence of arrivals, remeshes and fades", () => {
       // Three's WebGPU backend submits one write per aligned range. Count
       // those ranges and their bytes, independent of timing or a real GPU.
-      const measure = (mergeUploadRanges?: boolean, compact = false) => {
+      const measure = (
+        mergeUploadRanges?: boolean,
+        compact = false,
+        packSectionIds = false,
+      ) => {
         const bucket = new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
           vertexCapacity: 8192,
           sectionCapacity: 64,
           positionUnits: UNITS,
           compact,
+          packSectionIds,
           mergeUploadRanges,
         });
         const state = bucket as unknown as State;
@@ -781,6 +831,11 @@ describe("GpuTerrainBucket", () => {
       ]);
       expect(measure(false, true)).toEqual([
         { writes: 9, bytes: 35584 },
+        { writes: 5, bytes: 24576 },
+        { writes: 2, bytes: 728 },
+      ]);
+      expect(measure(false, true, true)).toEqual([
+        { writes: 8, bytes: 31488 },
         { writes: 5, bytes: 24576 },
         { writes: 2, bytes: 728 },
       ]);
@@ -962,6 +1017,45 @@ describe("GpuTerrainBucket", () => {
         { start: 384, count: 192 },
         { start: 1536, count: 192 },
       ]);
+    });
+
+    it("carries packed ids with positions across GPU growth and retags edits", async () => {
+      const bucket = new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
+        vertexCapacity: 1024,
+        sectionCapacity: 64,
+        positionUnits: UNITS,
+        packSectionIds: true,
+        compact: true,
+      });
+      const { renderer, events, backend, update } = gpu();
+      await bucket.compileCulls(renderer);
+      const put = (i: number) =>
+        bucket.setSectionGeometry(String(i), section(256), i * 16, 0, 0);
+      for (let i = 0; i < 4; i++) put(i);
+      draw(bucket, update);
+      const old = bucket.mesh.geometry.getAttribute("position");
+      expect(old.getW(512)).toBe(2);
+      events.length = 0;
+      put(4);
+      const grown = bucket.mesh.geometry.getAttribute("position");
+      expect(bucket.mesh.geometry.hasAttribute("sectionId")).toBe(false);
+      const copies = events.filter((event) => event.kind === "copy");
+      expect(copies).toHaveLength(6);
+      expect(copies.some((e) => e.target === backend.get(grown).buffer)).toBe(
+        true,
+      );
+      // The device owns the previous positions. Do not cover that interval
+      // when updating the new end and the second section.
+      expect(grown.getW(512)).toBe(0);
+      put(1);
+      bucket.prepareCull(renderer, new PerspectiveCamera(), new Matrix4());
+      expect(grown.getW(256)).toBe(1);
+      expect(grown.getW(1024)).toBe(4);
+      expect((grown as BufferAttribute).updateRanges).toEqual([
+        { start: 1024, count: 1024 },
+        { start: 4096, count: 1024 },
+      ]);
+      bucket.dispose();
     });
 
     it("makes a list only the GPU fills as an empty buffer, copying nothing in", async () => {

@@ -45,6 +45,8 @@ export class CompactMergeGeometry extends BufferGeometry {
     parts: readonly GeometryProtocol[];
     count: number;
     directChannels: boolean;
+    /** Nonzero when positions and bounds will be written at the slot. */
+    deferredVertices: number;
   };
 
   constructor(readonly indexAtSlot = false) {
@@ -141,11 +143,11 @@ export type ChunkMergeExtras = {
 // section while widening its positions, with no per-part subarray and
 // no later scan over the four-wide result. Anchored plants still use
 // the quad-aware packer and take their bounds from the finished mesh.
-function packAndMeasure(
+export function packAndMeasure(
   source: Uint16Array,
   out: Uint16Array,
   offset: number,
-  profile: number,
+  lane: number,
   box: Box3,
 ) {
   let minX = box.min.x;
@@ -162,7 +164,7 @@ function packAndMeasure(
     out[offset] = x;
     out[offset + 1] = y;
     out[offset + 2] = z;
-    out[offset + 3] = profile;
+    out[offset + 3] = lane;
     if (x < minX) minX = x;
     if (x > maxX) maxX = x;
     if (y < minY) minY = y;
@@ -191,6 +193,7 @@ export function mergeSectionGeometries(
   extras: ChunkMergeExtras,
   storage: MergeStorage,
   compact?: CompactMergeGeometry,
+  packSectionIds = false,
 ): BufferGeometry | null {
   if (parts.length === 0) return null;
   const first = parts[0];
@@ -232,13 +235,14 @@ export function mergeSectionGeometries(
     indexCount += part.indices.length;
   }
 
-  // Quantized positions four-wide with the sway profile (vertex-layout).
+  // A rigid bucket knows its id only after allocating the final slot.
+  // Leave its positions in the worker arrays until then, so one pass
+  // widens xyz, tags each vertex and measures the section.
+  const defer = packSectionIds && compact?.indexAtSlot && isQuantized;
   const positionStride = isQuantized ? POSITION_STRIDE : 3;
-  const positions = storage(
-    "position",
-    positionKind,
-    vertexCount * positionStride,
-  );
+  const positions = defer
+    ? null
+    : storage("position", positionKind, vertexCount * positionStride);
   const uvs = directChannels ? null : storage("uv", uvKind, vertexCount * 2);
   const lights = directChannels
     ? null
@@ -263,7 +267,7 @@ export function mergeSectionGeometries(
   let box = isQuantized ? compact?.packedBox.makeEmpty() : undefined;
   for (const part of parts) {
     const count = part.positions.length / 3;
-    if (isQuantized) {
+    if (positions && isQuantized) {
       const profile = extras.swayProfileOf?.(part.voxel) ?? 0;
       const anchor = extras.isSwayAnchored?.(part.voxel)
         ? extras.positionUnits
@@ -290,7 +294,7 @@ export function mergeSectionGeometries(
           anchor,
         );
       }
-    } else {
+    } else if (positions) {
       positions.set(part.positions, vertex * 3);
     }
     if (uvs && lights && twists) {
@@ -362,10 +366,18 @@ export function mergeSectionGeometries(
     compact.boundingSphere = null;
     if (!tints) compact.deleteAttribute("biomeTint");
   }
-  geometry.setAttribute(
-    "position",
-    new BufferAttribute(positions, positionStride),
-  );
+  if (positions) {
+    geometry.setAttribute(
+      "position",
+      new BufferAttribute(positions, positionStride),
+    );
+  } else if (geometry.getAttribute("position")?.count !== 0) {
+    // As for the direct UV channel, keep just the attribute descriptor.
+    geometry.setAttribute(
+      "position",
+      new BufferAttribute(new Uint16Array(0), POSITION_STRIDE),
+    );
+  }
   if (uvs && lights && twists) {
     geometry.setAttribute("uv", new BufferAttribute(uvs, 2, isQuantized));
     geometry.setAttribute("light", new BufferAttribute(lights, 1));
@@ -385,6 +397,11 @@ export function mergeSectionGeometries(
   }
   if (indices) geometry.setIndex(new BufferAttribute(indices, 1));
   else if (compact)
-    compact.pendingIndices = { parts, count: indexCount, directChannels };
+    compact.pendingIndices = {
+      parts,
+      count: indexCount,
+      directChannels,
+      deferredVertices: defer ? vertexCount : 0,
+    };
   return geometry;
 }
