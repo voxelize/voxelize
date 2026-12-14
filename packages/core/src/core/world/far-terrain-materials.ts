@@ -127,11 +127,32 @@ export function farLayerTexels(
   const n = FAR_LAYER_SIZE;
   const pixels = look.pixels;
   const size = look.size ?? 0;
-  const fill = look.color.map((c) => linearToByte(c * 0.55));
   if (!pixels || size <= 0) {
     const solid = look.color.map(linearToByte);
-    for (let p = 0; p < n * n; p++) {
-      out.set([solid[0], solid[1], solid[2], 255], offset + p * 4);
+    for (let to = offset; to < offset + n * n * 4; to += 4) {
+      out[to] = solid[0];
+      out[to + 1] = solid[1];
+      out[to + 2] = solid[2];
+      out[to + 3] = 255;
+    }
+    return;
+  }
+  const fill = look.color.map((c) => linearToByte(c * 0.55));
+  // A one-sample box needs no conversion to linear light and back.
+  // Keep the cutout threshold, colour behind holes and vertical flip
+  // identical to the larger-image path, including for odd source sizes.
+  if (size <= n) {
+    for (let y = 0; y < n; ++y) {
+      const row = Math.floor((y * size) / n) * size;
+      let to = offset + (n - 1 - y) * n * 4;
+      for (let x = 0; x < n; ++x, to += 4) {
+        const at = (row + Math.floor((x * size) / n)) * 4;
+        const visible = pixels[at + 3] >= 128;
+        out[to] = visible ? pixels[at] : fill[0];
+        out[to + 1] = visible ? pixels[at + 1] : fill[1];
+        out[to + 2] = visible ? pixels[at + 2] : fill[2];
+        out[to + 3] = visible ? 255 : 0;
+      }
     }
     return;
   }

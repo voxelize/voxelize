@@ -178,6 +178,43 @@ describe("farLayerTexels", () => {
     expect(gap[0]).toBe(gap[1]);
   });
 
+  it("copies single samples exactly like filtering a repeated image", () => {
+    const n = FAR_LAYER_SIZE;
+    const bytes = n * n * 4;
+    const color = [0.11, 0.76, 0.4] as const;
+    // Expand the nearest texel to a 2 by 2 square. The slow linear
+    // box filter must give the same answer even at the alpha cutoff.
+    for (const size of [1, 3, 7, n - 1, n]) {
+      for (const holes of [false, true]) {
+        const pixels = new Uint8Array(size * size * 4);
+        for (let i = 0; i < size * size; i++) {
+          pixels.set(
+            [i, 255 - i, (i * 71) % 256, holes ? 127 + (i % 2) : 255],
+            i * 4,
+          );
+        }
+        const large = new Uint8Array(bytes * 4);
+        for (let i = 0; i < large.length / 4; i++) {
+          const x = Math.floor((i % (2 * n)) / 2);
+          const y = Math.floor(i / (4 * n));
+          const at =
+            (Math.floor((x * size) / n) + size * Math.floor((y * size) / n)) *
+            4;
+          large.set(pixels.subarray(at, at + 4), i * 4);
+        }
+        const expected = new Uint8Array(bytes * 3).fill(24);
+        const actual = expected.slice();
+        farLayerTexels(
+          { color, isTinted: false, pixels: large, size: n * 2 },
+          expected,
+          bytes,
+        );
+        farLayerTexels({ color, isTinted: false, pixels, size }, actual, bytes);
+        expect(actual).toEqual(expected);
+      }
+    }
+  });
+
   it("box-filters a larger face down in linear light", () => {
     const size = FAR_LAYER_SIZE * 2;
     const pixels: number[] = [];
