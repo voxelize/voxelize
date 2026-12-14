@@ -757,7 +757,11 @@ tiles before native visibility and builds the mask from the same
 decision. A newly opaque tile can immediately cover a partially
 loaded column until the remaining sections arrive. This moves distant
 terrain before physics, so distant shadows use the previous sky
-direction. The default keeps the existing order. A custom renderer can
+direction. With `reuseSectionVisibility: true` and frustum culling, the
+first upload after a draw also inherits any visible tile over its column.
+Extra renders between updates then show only the distant tile until the
+camera and mask agree on the handoff. This includes GPU arena sections.
+The default keeps the existing order. A custom renderer can
 pass its visibility callback as the third argument to
 `FarTerrain.update` for the same ordering. It also runs with distance
 zero so local rendering continues when the distant layer is disabled.

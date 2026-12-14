@@ -1032,6 +1032,7 @@ export class World<T = any> extends Scene implements NetIntercept {
 
   /** Bumped when a chunk's meshes land or leave, for the far layer's mask. */
   private meshGeneration = 0;
+  private syncLandings = false;
 
   /**
    * The camera-driven underwater optics state, updated via
@@ -7598,6 +7599,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     // Vote on native visibility against the tiles this draw will actually
     // present. Physics can consult the completed vote before moving.
     const syncTiles = this.options.farTerrainSyncVisibility && !!camera;
+    this.prepareMeshLandings(!!camera);
     if (syncTiles) {
       this.updateFarTerrain(position, () =>
         this.updateChunkVisibility(camera, isSpectating),
@@ -8223,6 +8225,24 @@ export class World<T = any> extends Scene implements NetIntercept {
       loadedForMs,
     });
   };
+
+  /** Keep newly attached groups in the last camera pass until a new
+   * pass can update both sides. A host dropping its camera (or turning
+   * off culling) must still be able to draw those sections. */
+  private prepareMeshLandings(camera: boolean) {
+    const voting = camera && this.options.isCullingChunksByFrustum;
+    if (this.syncLandings && !voting) {
+      const all = (1 << this.options.subChunks) - 1;
+      this.chunkPipeline.forEachLoaded((chunk) => {
+        chunk.group.visible = true;
+        this.applySectionVisibility(chunk, all);
+      });
+    }
+    this.syncLandings =
+      voting &&
+      !!this.options.farTerrainSyncVisibility &&
+      !!this.options.reuseSectionVisibility;
+  }
 
   private updateFarTerrain(position: Vector3, beforeCoverage?: () => void) {
     const far = this.farTerrain;
@@ -10367,6 +10387,17 @@ export class World<T = any> extends Scene implements NetIntercept {
       this.options.reuseSectionVisibility &&
       this.options.isCullingChunksByFrustum;
     if (!inherit) chunk.sectionVisibleMask = null;
+    else if (
+      this.syncLandings &&
+      !chunk.group.parent &&
+      this.farTerrain.holdFirstMesh(cx, cz, chunk.name)
+    ) {
+      // The first upload can follow a visibility walk that saw no
+      // attached section. An extra draw before the next walk (e.g. a
+      // still capture) must not layer the tower over the distant tile.
+      chunk.group.visible = false;
+      chunk.sectionVisibleMask = 0;
+    }
 
     const oldMeshes = chunk.meshes.get(level);
     if (oldMeshes) {

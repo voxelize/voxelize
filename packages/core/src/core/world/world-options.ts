@@ -483,7 +483,9 @@ export type WorldClientOptions = {
    * Useful for fast movement through tall, progressively meshed columns.
    * An opaque tile can cover a partial column on the very frame the tile
    * arrives. Runs the distant pass before physics and uses the last sky
-   * direction for distant shadows. Defaults to false.
+   * direction for distant shadows. With reuseSectionVisibility, the
+   * first mesh attaching under a presented tile also waits for the next
+   * camera pass. Defaults to false.
    *
    * @example
    * new World({ farTerrainDistance: 384, farTerrainSyncVisibility: true });

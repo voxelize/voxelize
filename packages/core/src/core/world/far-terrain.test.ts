@@ -869,6 +869,28 @@ describe("FarTerrain coverage", () => {
     far.dispose();
   });
 
+  it("holds a first attachment only behind an unmasked tile", async () => {
+    const { far, reply, run, landPart, land, coveredAt } = coverage(
+      { pendingGuardRadius: 0, fadeMs: 0 },
+      true,
+    );
+    expect(far.holdFirstMesh(0, 0, "0|0")).toBe(false);
+    reply(0);
+    await run(() => far.drawsColumn(0, 0));
+    expect(coveredAt(0, 0)).toBe(0);
+    // Attach after the visibility vote. Neither shader nor camera
+    // receives another update until the next frame.
+    expect(far.holdFirstMesh(0, 0, "0|0")).toBe(true);
+    expect(far.isHeld(0, 0)).toBe(true);
+    expect(coveredAt(0, 0)).toBe(0);
+    landPart();
+    expect(far.isHeld(0, 0)).toBe(true);
+    land();
+    expect(far.isHeld(0, 0)).toBe(false);
+    expect(coveredAt(0, 0)).toBe(255);
+    expect(far.holdFirstMesh(0, 0, "0|0")).toBe(false);
+  });
+
   it("can trade a partial chunk for a newly opaque tile in the same draw", async () => {
     const { far, coveredAt, reply, run, land, landPart, isShown } = coverage(
       { pendingGuardRadius: 0, fadeMs: 0 },

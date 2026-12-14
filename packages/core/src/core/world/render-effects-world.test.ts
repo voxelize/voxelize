@@ -292,6 +292,60 @@ function stoneSection(world: World) {
 }
 
 describe("reuseSectionVisibility", () => {
+  it("protects an extra draw between the first upload and the next camera vote", async () => {
+    for (const enabled of [false, true]) {
+      const world = new World({
+        regionArenas: null,
+        reuseSectionVisibility: true,
+        farTerrainSyncVisibility: enabled,
+      });
+      world.onMessage(init(registry(), SHORT) as never);
+      await world.initialize();
+      const { chunk, quad } = stoneSection(world);
+      const hold = vi
+        .spyOn(world.farTerrain, "holdFirstMesh")
+        .mockReturnValue(true);
+      world["prepareMeshLandings"](true);
+      world["applySectionVisibility"](chunk, 15);
+      for (const level of [1, 2]) {
+        world["buildChunkMesh"](0, 0, { level, geometries: [quad] });
+        expect(chunk.group.visible).toBe(!enabled);
+        expect(chunk.meshes.get(level)![0].visible).toBe(!enabled);
+      }
+      expect(hold).toHaveBeenCalledTimes(enabled ? 1 : 0);
+      world["prepareMeshLandings"](false);
+      expect(chunk.group.visible).toBe(true);
+      expect(chunk.meshes.get(1)![0].visible).toBe(true);
+    }
+  });
+
+  it("holds fresh arena slots with the group and releases them together", async () => {
+    const world = new World({
+      gpuOpaqueBlocks: ["Stone"],
+      reuseSectionVisibility: true,
+      farTerrainSyncVisibility: true,
+    });
+    world.onMessage(init(registry(), SHORT) as never);
+    await world.initialize();
+    world.customizeMaterial("Stone", null, { hooks: { key: "test" } });
+    const { chunk, quad } = stoneSection(world);
+    vi.spyOn(world.farTerrain, "holdFirstMesh").mockReturnValue(true);
+    world["prepareMeshLandings"](true);
+    world["buildChunkMesh"](0, 0, { level: 0, geometries: [quad] });
+    expect(chunk.sectionVisibleMask).toBe(0);
+    const arenas = world["arenaSets"].get("1");
+    if (!(arenas instanceof GpuTerrainArenas)) throw new Error("no GPU draw");
+    const shown = vi.spyOn(arenas, "setSectionVisible");
+    world["buildChunkMesh"](0, 0, { level: 1, geometries: [quad] });
+    expect(shown.mock.calls).toEqual([[0, 0, 1, false]]);
+    shown.mockClear();
+    world["applySectionVisibility"](chunk, 3);
+    expect(shown.mock.calls).toEqual([
+      [0, 0, 0, true],
+      [0, 0, 1, true],
+    ]);
+  });
+
   it("keeps replacement meshes hidden until the covering tile leaves", async () => {
     for (const enabled of [false, true]) {
       const world = new World({

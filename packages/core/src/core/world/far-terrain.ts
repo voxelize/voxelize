@@ -1936,6 +1936,23 @@ export class FarTerrain extends Group {
   }
 
   /**
+   * @internal A first local section can attach between camera passes.
+   * Keep it behind an already presented tile until the next paired vote.
+   * Do not reveal a masked tile or change the uploaded coverage here.
+   */
+  holdFirstMesh(cx: number, cz: number, name: string): boolean {
+    if (!this.visible || !this.coverageCenter || this.settledColumns.has(name))
+      return false;
+    const origin = this.shared.farCover.value;
+    const index = coverageIndex(cx, cz, origin.x, origin.y, COVERAGE_SIZE);
+    if (index < 0 || this.coverage[index] || !this.drawsColumn(cx, cz))
+      return false;
+    this.heldColumns.add(name);
+    this.stats.chunksHeld = this.heldColumns.size;
+    return true;
+  }
+
+  /**
    * Whether the layer draws the whole of a chunk column, as it does over a
    * column still on its way outside the guard radius. A chunk landing
    * there replaces terrain already on screen, so a host can land it as
