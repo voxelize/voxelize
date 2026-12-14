@@ -258,6 +258,7 @@ export class LocalLights {
   get shadingInputs(): LocalLightInputs {
     return {
       grid: this.grid.uniforms,
+      bandHeight: this.grid.bandHeight,
       shadow: this.shadowUniforms,
       air: this.airlight.uniforms,
     };

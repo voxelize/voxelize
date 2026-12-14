@@ -279,6 +279,9 @@ export class LightClusterGrid {
 
   private readonly registry: LightSourceRegistry;
   private readonly gridDims: [number, number, number];
+  /** Height in cells of a horizontal band, or zero for linear layout. */
+  readonly bandHeight: number;
+  private readonly rowBases?: Uint32Array;
   private readonly cellCount: number;
   private readonly gridTexture: DataTexture;
   private readonly dataTexture: DataTexture;
@@ -434,6 +437,27 @@ export class LightClusterGrid {
 
     const gridWidth = GRID_CELLS_PER_ROW * MAX_LIGHTS_PER_CELL;
     const gridHeight = Math.ceil(this.cellCount / GRID_CELLS_PER_ROW);
+    // Only rearrange whole texture rows. Preserve logical cell order
+    // for the toroidal window, light arbitration and both fade lists.
+    const [width, height, depth] = this.gridDims;
+    let band = 1;
+    while ((band * width) % GRID_CELLS_PER_ROW && band < GRID_CELLS_PER_ROW)
+      band *= 2;
+    this.bandHeight =
+      settings.compactGrid === "horizontal" &&
+      height % band === 0 &&
+      band < height
+        ? band
+        : 0;
+    if (this.bandHeight) {
+      const span = width * band;
+      const bases = (this.rowBases = new Uint32Array(gridHeight));
+      let row = 0;
+      for (let z = 0; z < depth; z++)
+        for (let y = 0; y < height; y += band)
+          for (let i = 0; i < span; i += GRID_CELLS_PER_ROW)
+            bases[row++] = (y * depth + z * band) * width + i;
+    }
     const Slots = settings.compactGrid ? Uint16Array : Uint32Array;
     this.gridData = new Slots(gridWidth * gridHeight);
     this.gridTexture = new DataTexture(
@@ -1068,11 +1092,13 @@ export class LightClusterGrid {
     );
   }
 
+  /** Physical slot cell in both textures. Mirrored by cellOf in shading. */
+  private slotCell(cell: number): number {
+    return this.rowBases ? this.rowBases[cell >>> 5] + (cell & 31) : cell;
+  }
+
   private gridBaseOf(cell: number): number {
-    return (
-      (cell >> 5) * (GRID_CELLS_PER_ROW * MAX_LIGHTS_PER_CELL) +
-      (cell & 31) * MAX_LIGHTS_PER_CELL
-    );
+    return this.slotCell(cell) * MAX_LIGHTS_PER_CELL;
   }
 
   /** Steady lights a cell may keep this frame. */
@@ -1902,8 +1928,9 @@ export class LightClusterGrid {
   }
 
   private writeCellSlots(cell: number) {
-    this.gridChanges?.touch(cell);
-    const gridBase = this.gridBaseOf(cell);
+    const slotCell = this.slotCell(cell);
+    this.gridChanges?.touch(slotCell);
+    const gridBase = slotCell * MAX_LIGHTS_PER_CELL;
     const base = cell * MAX_LIGHTS_PER_CELL;
     const count = this.cellSlotCounts[cell];
     for (let k = 0; k < MAX_LIGHTS_PER_CELL; k++) {
@@ -2175,7 +2202,7 @@ export class LightClusterGrid {
   }
 
   private markOverflow(cell: number) {
-    if (this.overflowChanges) this.overflowChanges.touch(cell);
+    if (this.overflowChanges) this.overflowChanges.touch(this.slotCell(cell));
     else this.isOverflowDirty = true;
   }
 
@@ -2193,10 +2220,7 @@ export class LightClusterGrid {
   }
 
   private overflowBaseOf(cell: number): number {
-    return (
-      (cell >> 5) * (GRID_CELLS_PER_ROW * OVERFLOW_SLOTS_PER_CELL) +
-      (cell & 31) * OVERFLOW_SLOTS_PER_CELL
-    );
+    return this.slotCell(cell) * OVERFLOW_SLOTS_PER_CELL;
   }
 
   /** Masked by the flood (`PACKED_FLAG_MASKED`), as `writeShadowTexels` packs it. */

@@ -442,14 +442,14 @@ describe("compact light storage", () => {
     compact.dispose();
   });
 
-  it("patches resident rows in place across scrolling, fading and removals", () => {
+  const patchRows = (compactGrid: true | "horizontal") => {
     const registry = new LightSourceRegistry(48);
     const handles = Array.from({ length: 32 }, (_, i) =>
       registry.add(pointLight({ range: 7 }), i - 16, 9, i % 3),
     );
     const grid = new LightClusterGrid(registry, {
       ...defaultLocalLightsOptions,
-      compactGrid: true,
+      compactGrid,
       gridDims: [16, 12, 16],
       maxLightsPerCell: 1,
     });
@@ -549,6 +549,83 @@ describe("compact light storage", () => {
     expect(reused).toBeGreaterThan(0);
     expect(bytes).toBeLessThan((80 * 144 * 1024) / 2);
     grid.dispose();
+    return { calls, bytes };
+  };
+
+  it("patches resident rows in place across scrolling, fading and removals", () => {
+    const regular = patchRows(true);
+    const horizontal = patchRows("horizontal");
+    expect(horizontal.bytes).toBe(regular.bytes);
+    expect(horizontal.calls).toBeLessThan(regular.calls);
+  });
+
+  it("keeps every scheduled and overflow slot in the cell sampled by the shader", () => {
+    const registry = new LightSourceRegistry(64);
+    const lamps = Array.from({ length: 36 }, (_, i) =>
+      registry.add(pointLight({ range: 9 }), i - 17, (i % 3) - 1, (i % 7) - 5),
+    );
+    const sample = () => ({
+      color: [0, 0, 0] as [number, number, number],
+      count: 0,
+      claim: 0,
+      windowFade: 1,
+    });
+    for (const [w, h, d, band] of [
+      [16, 12, 16, 2],
+      [24, 12, 7, 4],
+      [32, 4, 9, 1],
+      [7, 5, 9, 0],
+    ]) {
+      const make = (compactGrid: true | "horizontal") =>
+        new LightClusterGrid(registry, {
+          ...defaultLocalLightsOptions,
+          compactGrid,
+          gridDims: [w, h, d],
+          maxLightsPerCell: 1,
+          slotFadeMs: 240,
+        });
+      const base = make(true);
+      const alt = make("horizontal");
+      expect(alt.bandHeight).toBe(band);
+      let overflow = false;
+      const slots = new Uint32Array(w * h * d);
+      for (let z = 0; z < d; z++)
+        for (let y = 0; y < h; y++)
+          for (let x = 0; x < w; x++) {
+            const cell = (z * h + y) * w + x;
+            const slice = band
+              ? (Math.floor(y / band) * d + z) * band + (y % band)
+              : z * h + y;
+            slots[cell] = slice * w + x;
+          }
+      for (let t = 0; t < 18; t++) {
+        const a = t < 9 ? t * 4 - 20 : 56 - t * 5;
+        registry.setPosition(lamps[0], a, t - 9, 4);
+        for (const g of [base, alt])
+          g.update(a, 0, -a / 2, makeStats(), t * 57);
+        for (const table of ["gridData", "overflowData"] as const) {
+          const original = base[table],
+            mapped = alt[table];
+          const n = original.length / Math.ceil(slots.length / 32) / 32;
+          expect(
+            original.every((value, i) =>
+              i >= slots.length * n
+                ? value === 0 && mapped[i] === 0
+                : value === mapped[slots[Math.floor(i / n)] * n + (i % n)],
+            ),
+          ).toBe(true);
+        }
+        overflow ||= alt["overflowData"].some((value) => value > 255);
+        const left = sample(),
+          right = sample();
+        base.sampleIrradiance([a, 2, 1], left);
+        alt.sampleIrradiance([a, 2, 1], right);
+        expect(right).toEqual(left);
+      }
+      expect(overflow).toBe(true);
+      base.dispose();
+      alt.dispose();
+    }
   });
 
   it("updates moving light records without resending identical slots", () => {

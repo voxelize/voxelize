@@ -132,10 +132,16 @@ export interface LocalLightsOptions {
    * compares the final rows with a CPU copy to skip identical uploads.
    * Set at construction on native WebGPU only.
    * Omit for the default 32-bit format, including WebGL fallbacks.
+   *
+   * Use "horizontal" when emitters move mostly along the ground. It
+   * groups rows at similar elevations into neighbouring texture rows so
+   * the queue can write many at once. Selection and fades are identical.
+   * If gridDims cannot form complete 32-cell rows per horizontal band,
+   * this is equivalent to true.
    * @example
-   * new World({ localLights: { compactGrid: true } });
+   * new World({ localLights: { compactGrid: "horizontal", gridDims: [16, 12, 16] } });
    */
-  compactGrid?: boolean;
+  compactGrid?: boolean | "horizontal";
   /** Sections scanned for emitters per frame at most. */
   maxSectionScansPerFrame: number;
   /**
