@@ -456,18 +456,24 @@ describe("compact light storage", () => {
     const tables = [grid["gridTexture"], grid["overflowTexture"]];
     const slots = [grid["gridData"], grid["overflowData"]];
     const images = slots.map((data) => new Uint16Array(data.length));
+    const batches = new Map<number, [object, object, object]>();
     let calls = 0,
       bytes = 0,
+      lookups = 0,
+      reused = 0,
       resident = false;
     const renderer = {
       backend: {
         isWebGPUBackend: true,
-        get: (texture: (typeof tables)[number]) => ({
-          texture: {
-            format: resident ? "r16uint" : "rgba8unorm",
-            index: tables.indexOf(texture),
-          },
-        }),
+        get: (texture: (typeof tables)[number]) => {
+          lookups++;
+          return {
+            texture: {
+              format: resident ? "r16uint" : "rgba8unorm",
+              index: tables.indexOf(texture),
+            },
+          };
+        },
         device: {
           queue: {
             writeTexture: (
@@ -476,12 +482,26 @@ describe("compact light storage", () => {
                 origin: { x: number; y: number };
               },
               data: Uint32Array,
-              layout: { offset: number; bytesPerRow: number },
+              layout: {
+                offset: number;
+                bytesPerRow: number;
+                rowsPerImage: number;
+              },
               size: { width: number; height: number },
             ) => {
               const { index } = dst.texture;
               expect(resident).toBe(true);
+              const first = batches.get(index);
+              if (first) {
+                expect(dst).toBe(first[0]);
+                expect(layout).toBe(first[1]);
+                expect(size).toBe(first[2]);
+                reused++;
+              } else {
+                batches.set(index, [dst, layout, size]);
+              }
               expect(dst.origin.x).toBe(0);
+              expect(layout.rowsPerImage).toBe(size.height);
               expect(layout.bytesPerRow).toBe(size.width * 2);
               expect(layout.offset).toBe(dst.origin.y * layout.bytesPerRow);
               expect(size.width).toBe(tables[index].image.width);
@@ -509,14 +529,24 @@ describe("compact light storage", () => {
       if (t < 55) registry.setPosition(handles[22], t - 19, 9, -4);
       const before = calls;
       const versions = tables.map((texture) => texture.version);
+      batches.clear();
+      lookups = 0;
       grid.update(t, 9, -t / 2, stats, t * 20, renderer);
+      if (resident) {
+        expect(lookups).toBe(batches.size);
+      } else {
+        // Wrong GPU format. Queue a complete refresh before any partial write.
+        expect(lookups).toBeGreaterThan(0);
+        expect(calls).toBe(before);
+        expect(tables[0].version).toBeGreaterThan(versions[0]);
+      }
       expect(calls - before).toBeLessThanOrEqual(32);
       for (let k = 0; k < 2; k++) {
         if (tables[k].version !== versions[k]) images[k].set(slots[k]);
         expect(images[k].every((v, i) => v === slots[k][i])).toBe(true);
       }
     }
-    expect(calls).toBeGreaterThan(0);
+    expect(reused).toBeGreaterThan(0);
     expect(bytes).toBeLessThan((80 * 144 * 1024) / 2);
     grid.dispose();
   });

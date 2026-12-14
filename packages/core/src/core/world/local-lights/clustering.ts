@@ -10,7 +10,7 @@ import {
   Vector4,
 } from "three/webgpu";
 
-import { writeTextureRows } from "../../../utils/gpu-texture-writes";
+import { writeTextureRowRuns } from "../../../utils/gpu-texture-writes";
 import {
   localLightFalloff,
   maskedWindowDistance,
@@ -166,28 +166,21 @@ class CompactSlotChanges {
       }
     }
     if (!rows) return false;
-    if (renderer && count <= this.runs.length && rows * 2 <= touched.length) {
-      for (let i = 0; i < count; i += 2) {
-        const start = this.runs[i];
-        if (
-          !writeTextureRows(
-            renderer,
-            texture,
-            words,
-            texture.image.width,
-            Uint16Array.BYTES_PER_ELEMENT,
-            start,
-            this.runs[i + 1] - start,
-            "r16uint",
-          )
-        ) {
-          texture.needsUpdate = true;
-          break;
-        }
-      }
-    } else {
-      texture.needsUpdate = true;
-    }
+    const patched =
+      renderer &&
+      count <= this.runs.length &&
+      rows * 2 <= touched.length &&
+      writeTextureRowRuns(
+        renderer,
+        texture,
+        words,
+        texture.image.width,
+        Uint16Array.BYTES_PER_ELEMENT,
+        this.runs,
+        count,
+        "r16uint",
+      );
+    if (!patched) texture.needsUpdate = true;
     return true;
   }
 }

@@ -40,11 +40,16 @@ type WebGpuBackendLike = {
 };
 
 /** The backend's queue and the texture's GPU copy, when both exist. */
-function residentTexture(renderer: unknown, texture: Texture) {
+function residentTexture(
+  renderer: unknown,
+  texture: Texture,
+  expectedFormat?: string,
+) {
   const backend = (renderer as { backend?: WebGpuBackendLike } | null)?.backend;
   if (!backend?.isWebGPUBackend || !backend.device) return null;
   const gpuTexture = backend.get(texture).texture;
-  if (!gpuTexture) return null;
+  if (!gpuTexture || (expectedFormat && gpuTexture.format !== expectedFormat))
+    return null;
   return { backend, queue: backend.device.queue, gpuTexture };
 }
 
@@ -63,12 +68,8 @@ export function writeTextureRows(
   rowCount: number,
   expectedFormat?: string,
 ): boolean {
-  const resident = residentTexture(renderer, texture);
-  if (
-    !resident ||
-    (expectedFormat && resident.gpuTexture.format !== expectedFormat)
-  )
-    return false;
+  const resident = residentTexture(renderer, texture, expectedFormat);
+  if (!resident) return false;
   const bytesPerRow = width * bytesPerTexel;
   resident.queue.writeTexture(
     { texture: resident.gpuTexture, origin: { x: 0, y: startRow } },
@@ -80,6 +81,39 @@ export function writeTextureRows(
     },
     { width, height: rowCount },
   );
+  return true;
+}
+
+/**
+ * Like writeTextureRows for a batch of disjoint runs. The first
+ * `end` entries of the scratch array are start / exclusive end pairs.
+ * WebGPU consumes its dictionaries synchronously, so every write in
+ * this batch can reuse them. Resolve residency again on the next batch.
+ */
+export function writeTextureRowRuns(
+  renderer: unknown,
+  texture: Texture,
+  data: ArrayBufferView,
+  width: number,
+  bytesPerTexel: number,
+  runs: Uint32Array,
+  end: number,
+  expectedFormat?: string,
+): boolean {
+  const resident = residentTexture(renderer, texture, expectedFormat);
+  if (!resident) return false;
+  const bytesPerRow = width * bytesPerTexel;
+  const destination = { texture: resident.gpuTexture, origin: { x: 0, y: 0 } };
+  const layout = { offset: 0, bytesPerRow, rowsPerImage: 0 };
+  const size = { width, height: 0 };
+  for (let i = 0; i < end; i += 2) {
+    const start = runs[i];
+    destination.origin.y = start;
+    layout.offset = start * bytesPerRow;
+    layout.rowsPerImage = runs[i + 1] - start;
+    size.height = layout.rowsPerImage;
+    resident.queue.writeTexture(destination, data as BufferSource, layout, size);
+  }
   return true;
 }
 
