@@ -10062,6 +10062,23 @@ export class World<T = any> extends Scene implements NetIntercept {
     this.localLights.shadows.invalidateAll("incompleteDraw");
   }
 
+  /**
+   * Whether the next shadow pass needs the host's entity and pool lists.
+   * Query after updating lighting. Pass true for a forced warmup.
+   * With skipIdleShadowSetup enabled, a sleeping sun and an empty local
+   * atlas can share an empty list. Always call renderShadowMaps so its
+   * bindings and frame counters still advance.
+   */
+  needsShadowCasters(force = false): boolean {
+    return (
+      !!this.csmRenderer &&
+      (force ||
+        !this.options.skipIdleShadowSetup ||
+        !this.csmRenderer.isShadowSkipped ||
+        this.localLights.shadows.activeSlotCount !== 0)
+    );
+  }
+
   renderShadowMaps(
     renderer: Renderer,
     entities?: Object3D[],
@@ -10084,10 +10101,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     // Both depth consumers can sleep through the same frame. Their
     // render methods still handle coordinate systems, ledger counters
     // and texture bindings. Only the caster walks can be omitted.
-    const needCasters =
-      !this.options.skipIdleShadowSetup ||
-      !this.csmRenderer.isShadowSkipped ||
-      this.localLights.shadows.activeSlotCount !== 0;
+    const needCasters = this.needsShadowCasters(options.force);
     const poolBounds = needCasters
       ? this.foldPoolCasterBounds(instancePools)
       : undefined;

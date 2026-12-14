@@ -319,11 +319,13 @@ describe("World moon shadows", () => {
         hide.mockClear();
         ledger.mockClear();
         world["poolCasterBoundsScratch"].length = 0;
+        const prepare = world.needsShadowCasters(force);
         world.renderShadowMaps(renderer, [], pools, { force });
         expect(ledger).toHaveBeenCalledTimes(1);
         expect(excluded.visible).toBe(true);
         const idle = csm.isShadowSkipped && !force && !local.activeSlotCount;
         const walks = skipIdleShadowSetup && idle ? 0 : 1;
+        expect(prepare).toBe(walks === 1);
         expect(hide).toHaveBeenCalledTimes(walks);
         expect(world["poolCasterBoundsScratch"].length).toBe(walks);
         return render.mock.calls.length;
