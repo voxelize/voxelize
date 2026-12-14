@@ -202,6 +202,68 @@ describe("World distant tile timing", () => {
 });
 
 describe("World moon shadows", () => {
+  it("can skip caster walks only while both shadow consumers sleep", () => {
+    const cycle = (skipIdleShadowSetup?: boolean) => {
+      const world = new World({
+        timePerDay: 1000,
+        moonShadows: false,
+        skipIdleShadowSetup,
+      });
+      const camera = new PerspectiveCamera(70, 1, 0.1, 512);
+      const pools = [new Group()];
+      const excluded = new Group();
+      world.add(excluded);
+      const csm = world.csmRenderer!;
+      csm.addShadowExclusion(excluded);
+      const hide = vi.spyOn(csm, "hideNonCasters");
+      const ledger = vi.spyOn(world.localLights, "beginShadowFrame");
+      const local = world.localLights.shadows;
+      const render = vi.fn(() => expect(excluded.visible).toBe(false));
+      const renderer = {
+        setRenderTarget: vi.fn(),
+        clear: vi.fn(),
+        render,
+      } as unknown as Parameters<World["renderShadowMaps"]>[0];
+      const draw = (time: number, force = false) => {
+        world.time = time;
+        world.updateShaderLighting(camera, camera.position);
+        csm.markAllCascadesDirty();
+        render.mockClear();
+        hide.mockClear();
+        ledger.mockClear();
+        world["poolCasterBoundsScratch"].length = 0;
+        world.renderShadowMaps(renderer, [], pools, { force });
+        expect(ledger).toHaveBeenCalledTimes(1);
+        expect(excluded.visible).toBe(true);
+        const idle = csm.isShadowSkipped && !force && !local.activeSlotCount;
+        const walks = skipIdleShadowSetup && idle ? 0 : 1;
+        expect(hide).toHaveBeenCalledTimes(walks);
+        expect(world["poolCasterBoundsScratch"].length).toBe(walks);
+        return render.mock.calls.length;
+      };
+      const day = draw(500);
+      const night = draw(900);
+      const forced = draw(900, true);
+      const back = draw(900);
+      const slot = vi.spyOn(local, "activeSlotCount", "get").mockReturnValue(1);
+      const depth = vi.spyOn(local, "render").mockImplementation(() => {
+        expect(excluded.visible).toBe(false);
+      });
+      draw(900);
+      expect(depth).toHaveBeenCalledTimes(1);
+      depth.mockRestore();
+      slot.mockRestore();
+      const dawn = draw(500);
+      expect(day).toBeGreaterThan(0);
+      expect(night).toBe(0);
+      expect(forced).toBeGreaterThan(0);
+      expect(back).toBe(0);
+      expect(dawn).toBeGreaterThan(0);
+      return [day, night, forced, back, dawn];
+    };
+    expect(cycle(true)).toEqual(cycle());
+  });
+
   it("sleeps only the night pass and restores the same dawn and daylight", () => {
     const camera = new PerspectiveCamera(70, 1, 0.1, 512);
     const at = new Vector3(12, 64, 7);

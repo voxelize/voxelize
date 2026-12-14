@@ -264,6 +264,13 @@ at dusk and return at dawn. The sky, voxel lighting and local light
 shadows keep their own settings. An explicit shader warmup can still draw
 the maps. The default is `true`, which casts shadows by moonlight.
 
+For worlds with many object pools, `skipIdleShadowSetup: true` avoids
+walking the pools and hiding scene effects on frames without a shadow
+pass. The renderer checks the directional fade and live local shadow
+slots each frame. As soon as a light needs a map or a warmup requests a
+draw, the normal exclusion and bounds checks apply again. The option
+defaults to false.
+
 ## Reusing distant directional shadows
 
 The nearest shadow map follows the camera and nearby actors every frame it needs to.

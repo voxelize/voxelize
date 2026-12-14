@@ -451,7 +451,12 @@ export class CSMRenderer {
 
   private isRenderForced = false;
 
-  private get isShadowSkipped() {
+  /**
+   * Whether the pending directional pass will skip drawing at its
+   * current strength. Reflects forceRender until render consumes it.
+   * Hosts must still run render to advance the shadow state.
+   */
+  get isShadowSkipped() {
     return (
       !this.isRenderForced &&
       this.currentShadowStrength <= this.config.shadowStrengthRenderFloor

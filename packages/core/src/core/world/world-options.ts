@@ -60,6 +60,16 @@ export type WorldClientOptions = {
   moonShadows?: boolean;
 
   /**
+   * Skip the pool bounds and scene visibility walks when directional
+   * shadows have faded and no local shadow slots are active. A forced
+   * shader warmup still prepares every caster. Off by default.
+   *
+   * @example
+   * new World({ moonShadows: false, skipIdleShadowSetup: true });
+   */
+  skipIdleShadowSetup?: boolean;
+
+  /**
    * The maximum amount of chunks received from the server that can be processed per world update.
    * By process, it means to be turned into a `Chunk` instance. Defaults to `8` chunks.
    */
@@ -931,6 +941,7 @@ export const defaultWorldClientOptions: WorldClientOptions = {
   borderSwapHoldMs: 20000,
   maxMeshWorkers: 4,
   maxUrgentMeshWorkers: 4,
+  skipIdleShadowSetup: false,
   isCullingChunksByFrustum: true,
   chunkCullShadowSafeDistance: 160,
   isCullingChunksByOcclusion: true,

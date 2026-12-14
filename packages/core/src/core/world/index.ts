@@ -10022,7 +10022,16 @@ export class World<T = any> extends Scene implements NetIntercept {
     // Live world bounds per pool, folded once and shared by both shadow
     // consumers so each can skip pools with no caster anywhere near its
     // light or cascade instead of paying a render call per pool per face.
-    const poolBounds = this.foldPoolCasterBounds(instancePools);
+    // Both depth consumers can sleep through the same frame. Their
+    // render methods still handle coordinate systems, ledger counters
+    // and texture bindings. Only the caster walks can be omitted.
+    const needCasters =
+      !this.options.skipIdleShadowSetup ||
+      !this.csmRenderer.isShadowSkipped ||
+      this.localLights.shadows.activeSlotCount !== 0;
+    const poolBounds = needCasters
+      ? this.foldPoolCasterBounds(instancePools)
+      : undefined;
 
     // One budget, opened once per frame: dynamic local faces reserve first
     // (a held light must not go stale because a far cascade landed), the
@@ -10040,7 +10049,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     // See-through scene effects and registered exclusions leave the graph
     // for both depth consumers at once, so a torch's atlas and the sun's
     // cascades can never disagree about them.
-    this.csmRenderer.hideNonCasters(this);
+    if (needCasters) this.csmRenderer.hideNonCasters(this);
     try {
       this.csmRenderer.render(
         renderer,
@@ -10060,7 +10069,7 @@ export class World<T = any> extends Scene implements NetIntercept {
         poolBounds,
       );
     } finally {
-      this.csmRenderer.restoreNonCasters();
+      if (needCasters) this.csmRenderer.restoreNonCasters();
     }
 
     // The cascade matrices move inside render(), atomically with the maps,
