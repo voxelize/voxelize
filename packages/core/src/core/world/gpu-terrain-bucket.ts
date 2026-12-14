@@ -75,6 +75,7 @@ import {
 import { CompactMergeGeometry, packAndMeasure } from "./chunk-geometry-merge";
 import { setSectionBounds } from "./chunk-region-arenas";
 import { FreeRanges } from "./free-ranges";
+import { markTerrainRecords } from "./shading/draw-refresh";
 import type { Vec4Node } from "./shading/types";
 import { isShadowView } from "./shadow-casters";
 import { POSITION_STRIDE } from "./vertex-layout";
@@ -757,6 +758,8 @@ export type GpuTerrainBucketOptions = {
   compact?: boolean;
   /** Only for rigid buckets whose fourth position lane is unused. */
   packSectionIds?: boolean;
+  /** Allow narrow binding refresh for our section records. Off by default. */
+  reuseBindings?: boolean;
 };
 
 function hasSpareLane(geometry: BufferGeometry) {
@@ -888,6 +891,8 @@ export class GpuTerrainBucket {
     this.mesh.frustumCulled = false;
     this.mesh.matrixAutoUpdate = false;
     this.mesh.userData.gpuTerrain = this;
+    if (options.reuseBindings)
+      markTerrainRecords(this.mesh, material, this.records);
     // Drawn as a region arena's page is (one mesh for many sections, its
     // geometry swapped when it grows).
     this.mesh.userData.isChunkRegionArena = true;

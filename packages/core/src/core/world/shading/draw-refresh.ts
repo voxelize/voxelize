@@ -1,4 +1,10 @@
-import type { Material, Matrix4, Node, Object3D } from "three/webgpu";
+import {
+  DynamicDrawUsage,
+  type Material,
+  type Matrix4,
+  type Node,
+  type Object3D,
+} from "three/webgpu";
 import { modelNormalMatrix, modelWorldMatrixInverse } from "three/tsl";
 
 /*
@@ -49,7 +55,27 @@ type AnyNode = Node & {
   getValueFromReference?: (object: object) => unknown;
 };
 
+type BufferInput = { version: number; usage?: number };
+
+// Register the exact mesh, material and buffer. A clone, a shadow
+// override or an unrelated storage binding must not inherit this path.
+const terrain = new WeakMap<
+  Object3D,
+  { material: Material; records: BufferInput }
+>();
+
+export function markTerrainRecords(
+  object: Object3D,
+  material: Material,
+  records: BufferInput,
+) {
+  terrain.set(object, { material, records });
+}
+
 type Binding = {
+  attribute?: BufferInput;
+  access?: string;
+  version?: number;
   isNodeUniformsGroup?: boolean;
   isNodeUniformBuffer?: boolean;
   isStorageBuffer?: boolean;
@@ -63,8 +89,13 @@ type Binding = {
 
 type RenderObject = {
   object: Object3D;
+  _geometries: { attributes: { disposeVersion: number } };
   material: Material;
-  geometry: { id: number; index: { version: number } | null };
+  geometry: {
+    id: number;
+    index: BufferInput | null;
+    indirect?: BufferInput | null;
+  };
   getNodeBuilderState(): {
     updateNodes: AnyNode[];
     updateBeforeNodes: AnyNode[];
@@ -73,7 +104,8 @@ type RenderObject = {
   getBindings(): { bindings: Binding[] }[];
   getAttributes(): {
     version?: number;
-    data?: { version: number };
+    usage?: number;
+    data?: BufferInput;
     isInterleavedBufferAttribute?: boolean;
   }[];
 };
@@ -95,6 +127,7 @@ type Observer = {
 /** What one graph's per-object inputs are, once checked. */
 type GraphInputs = {
   references: AnyNode[];
+  hasRecords: boolean;
   /** Material properties read by marked per-object callbacks. */
   properties: string[];
 };
@@ -151,14 +184,20 @@ export function graphInputsOf(renderObject: RenderObject): GraphInputs | null {
     }
     if (readsWorldMatrixOnly(node)) {
       fed.add(node);
-      fed.add((node as { uniformNode?: unknown }).uniformNode);
+      const uniform = (node as { uniformNode?: unknown }).uniformNode;
+      if (uniform) fed.add(uniform);
       continue;
     }
     return null;
   }
+  let hasRecords = false;
   for (const group of renderObject.getBindings()) {
     for (const binding of group.bindings) {
-      if (binding.isStorageBuffer) return null;
+      if (binding.isStorageBuffer) {
+        if (hasRecords || !ownRecords(renderObject, binding)) return null;
+        hasRecords = true;
+        continue;
+      }
       if (binding.groupNode?.shared === true) continue;
       if (binding.isNodeUniformBuffer) return null;
       if (binding.isNodeUniformsGroup) {
@@ -168,7 +207,18 @@ export function graphInputsOf(renderObject: RenderObject): GraphInputs | null {
       }
     }
   }
-  return { references, properties };
+  return { references, properties, hasRecords };
+}
+
+function ownRecords(draw: RenderObject, binding: Binding) {
+  const bucket = terrain.get(draw.object);
+  return bucket &&
+    bucket.material === draw.material &&
+    binding.access === "readOnly" &&
+    binding.attribute === bucket.records &&
+    bucket.records.usage !== DynamicDrawUsage
+    ? bucket.records
+    : null;
 }
 
 /** One render object's inputs as it last drew. */
@@ -177,6 +227,8 @@ type Snapshot = {
   materialVersion: number;
   values: unknown[];
   numbers: number[];
+  index?: BufferInput | null;
+  indirect?: BufferInput | null;
 };
 
 /** Holds `value` for a later comparison (vectors and matrices by copy). */
@@ -211,10 +263,26 @@ function isSame(held: unknown, value: unknown): boolean {
  * material values: the textures it binds (identity and version) and its
  * geometry's attributes and index (version).
  */
-function collectNumbers(renderObject: RenderObject, out: number[]): number[] {
+function collectNumbers(
+  renderObject: RenderObject,
+  out: number[],
+  hasRecords: boolean,
+): number[] | null {
   out.length = 0;
+  let seen = false;
   for (const group of renderObject.getBindings()) {
     for (const binding of group.bindings) {
+      if (hasRecords) {
+        // A texture disposal resets the binding even if the texture
+        // comes back with its old id and version.
+        if (binding.isSampler && binding.version === -1) return null;
+        if (binding.isStorageBuffer) {
+          const records = ownRecords(renderObject, binding);
+          if (!records || seen) return null;
+          seen = true;
+          out.push(records.version);
+        }
+      }
       if (!binding.isSampledTexture) continue;
       // The node's value, not the binding's copy: the binding catches up
       // only in a full refresh.
@@ -222,14 +290,36 @@ function collectNumbers(renderObject: RenderObject, out: number[]): number[] {
       out.push(texture ? texture.id : -1, texture ? texture.version : -1);
     }
   }
+  if (hasRecords) {
+    const { index, indirect } = renderObject.geometry;
+    if (
+      !seen ||
+      !index ||
+      !indirect ||
+      index.usage === DynamicDrawUsage ||
+      indirect.usage === DynamicDrawUsage
+    )
+      return null;
+    // The observer only checks disposed vertex and index attributes.
+    // A destroyed storage buffer can be recreated at the same version.
+    out.push(
+      indirect.version,
+      renderObject._geometries.attributes.disposeVersion,
+    );
+  }
   for (const attribute of renderObject.getAttributes()) {
+    if (hasRecords && (attribute.data ?? attribute).usage === DynamicDrawUsage)
+      return null;
     out.push(
       attribute.isInterleavedBufferAttribute
         ? attribute.data!.version
         : attribute.version ?? 0,
     );
   }
-  out.push(renderObject.geometry.id, renderObject.geometry.index?.version ?? -1);
+  out.push(
+    renderObject.geometry.id,
+    renderObject.geometry.index?.version ?? -1,
+  );
   return out;
 }
 
@@ -255,6 +345,7 @@ export function narrowRefresh(observer: Observer): Observer {
       observer.hasDynamicInstancing(renderObject.object) ||
       observer.needsVelocity(nodeFrame.renderer)
     ) {
+      if (inputs?.hasRecords) snapshots.delete(renderObject);
       return base(renderObjectArg, nodeFrameArg);
     }
 
@@ -278,14 +369,21 @@ export function narrowRefresh(observer: Observer): Observer {
     }
     if (
       data.attributesDisposeVersion !==
-        (renderObject as unknown as { _geometries: { attributes: { disposeVersion: number } } })
-          ._geometries.attributes.disposeVersion &&
+        renderObject._geometries.attributes.disposeVersion &&
       observer.hasDisposedAttributes(renderObject, data)
     ) {
       refresh = REFRESH_FULL;
     }
 
-    const numbers = collectNumbers(renderObject, scratchNumbers);
+    const numbers = collectNumbers(
+      renderObject,
+      scratchNumbers,
+      inputs.hasRecords,
+    );
+    if (!numbers) {
+      snapshots.delete(renderObject);
+      return REFRESH_FULL;
+    }
     if (!snapshot) {
       snapshot = {
         worldMatrix: object.matrixWorld.clone(),
@@ -295,6 +393,16 @@ export function narrowRefresh(observer: Observer): Observer {
       };
       snapshots.set(renderObject, snapshot);
       refresh = REFRESH_FULL;
+    }
+    if (inputs.hasRecords) {
+      // Main and shadow compute passes can alternate two independent
+      // index / argument pairs whose versions happen to match.
+      const { index, indirect } = renderObject.geometry;
+      if (snapshot.index !== index || snapshot.indirect !== indirect) {
+        snapshot.index = index;
+        snapshot.indirect = indirect;
+        refresh = REFRESH_FULL;
+      }
     }
     if (!snapshot.worldMatrix.equals(object.matrixWorld)) {
       snapshot.worldMatrix.copy(object.matrixWorld);

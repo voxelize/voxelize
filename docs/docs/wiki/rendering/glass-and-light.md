@@ -212,6 +212,25 @@ the separate attribute. Combine this with `compactGpuTerrain` to pack
 eligible worker positions straight into their destination as the
 section bounds are measured.
 
+## Reusing unchanged terrain bindings
+
+```ts
+const world = new VOXELIZE.World({ reuseGpuTerrainBindings: true });
+```
+
+This option is off by default. It lets a GPU terrain draw reuse its
+per-object bindings when the only storage it reads is the bucket’s own
+read-only section records. View culling, shared uniforms and indirect
+draws still run. A reveal update, buffer disposal, geometry edit or switch
+of index or indirect buffers forces a full refresh. Dynamic buffers,
+material overrides and unknown per-object callbacks retain the normal
+refresh path. As with any static attribute, mark CPU edits with
+`needsUpdate` so the version advances.
+
+To measure, compare the count of full WebGPU binding updates during a
+stationary view, then fly through streaming sections, change a block and
+check both the image and the shadow pass. CPU terrain draws are unaffected.
+
 ## Culling tall sections
 
 ```ts

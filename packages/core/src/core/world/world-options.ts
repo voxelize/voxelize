@@ -709,6 +709,17 @@ export type WorldClientOptions = {
   packGpuSectionIds?: boolean;
 
   /**
+   * Reuse unchanged draw bindings on GPU terrain buckets. Camera
+   * culling, indirect draws and shared uniforms still run. Graphs with
+   * custom per-object work or extra storage keep the usual refresh.
+   * Off by default. Requires GPU terrain.
+   *
+   * @example
+   * const world = new World({ reuseGpuTerrainBindings: true });
+   */
+  reuseGpuTerrainBindings?: boolean;
+
+  /**
    * Avoid rechecking sibling GPU terrain buckets for each draw in a
    * prepared view. A new frame, camera or view matrix, a changed section
    * or a bucket entering or leaving the group forces a fresh sweep.
