@@ -130,7 +130,8 @@ export interface LocalLightsOptions {
    * their upload size without changing light selection, grid resolution
    * or fade precision. Resolves each fading cell once per update, then
    * compares the final rows with a CPU copy to skip identical uploads.
-   * On a resident device the record and flicker textures upload only
+   * On a resident device, compact table writes also trim untouched
+   * columns from both ends of a row run. Record and flicker textures upload only
    * their active rows, including fading lights and resets.
    * Set at construction on native WebGPU only.
    * Omit for the default 32-bit format, including WebGL fallbacks.

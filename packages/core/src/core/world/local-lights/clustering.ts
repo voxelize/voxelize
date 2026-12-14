@@ -220,6 +220,7 @@ class StaticCellCache {
 class CompactSlotChanges {
   // Do not trade a large upload for an unbounded number of queue calls.
   private readonly runs = new Uint32Array(16 * 2);
+  private readonly columns = new Uint32Array(this.runs.length);
   private readonly words: Uint32Array;
   private readonly previous: Uint32Array;
   private readonly touched: Uint32Array;
@@ -250,12 +251,13 @@ class CompactSlotChanges {
   upload(texture: DataTexture, renderer?: Renderer | null): boolean {
     let count = 0;
     let rows = 0;
-    const { touched, words, previous, stride } = this;
+    const { touched, words, previous, stride, columns } = this;
     for (let i = 0; i < touched.length; i++) {
       let bits = touched[i];
       if (!bits) continue;
       touched[i] = 0;
-      let changed = false;
+      let first = words.length,
+        last = -1;
       while (bits) {
         const bit = 31 - Math.clz32(bits);
         bits ^= 1 << bit;
@@ -263,17 +265,27 @@ class CompactSlotChanges {
         for (let k = base; k < base + stride; k++) {
           if (previous[k] === words[k]) continue;
           previous[k] = words[k];
-          changed = true;
+          first = Math.min(first, k);
+          last = Math.max(last, k);
         }
       }
-      if (!changed) continue;
+      if (last < 0) continue;
       // One 32-cell word covers exactly one row. Combine neighbouring
       // rows before deciding between partial writes and a full refresh.
       rows++;
       if (count > this.runs.length) continue;
+      // One comparison word spans two texels. Always include both
+      // halves so the source offset stays aligned to four bytes.
+      const base = i * 32 * stride;
+      const x0 = (first - base) * 2;
+      const x1 = (last - base + 1) * 2;
       if (count && this.runs[count - 1] === i) {
         this.runs[count - 1]++;
+        columns[count - 2] = Math.min(columns[count - 2], x0);
+        columns[count - 1] = Math.max(columns[count - 1], x1);
       } else if (count < this.runs.length) {
+        columns[count] = x0;
+        columns[count + 1] = x1;
         this.runs[count++] = i;
         this.runs[count++] = i + 1;
       } else {
@@ -292,8 +304,12 @@ class CompactSlotChanges {
         const gap = runs[i] - runs[end - 1];
         if (gap <= this.gapRows && gap <= spare) {
           runs[end - 1] = runs[i + 1];
+          columns[end - 2] = Math.min(columns[end - 2], columns[i]);
+          columns[end - 1] = Math.max(columns[end - 1], columns[i + 1]);
           spare -= gap;
         } else {
+          columns[end] = columns[i];
+          columns[end + 1] = columns[i + 1];
           runs[end++] = runs[i];
           runs[end++] = runs[i + 1];
         }
@@ -313,6 +329,7 @@ class CompactSlotChanges {
         this.runs,
         count,
         "r16uint",
+        columns,
       );
     if (!patched) texture.needsUpdate = true;
     return true;

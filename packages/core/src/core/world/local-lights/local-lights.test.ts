@@ -463,6 +463,8 @@ describe("compact light storage", () => {
     const batches = new Map<number, [object, object, object]>();
     let calls = 0,
       bytes = 0,
+      fullRows = 0,
+      nonzeroLeft = 0,
       lookups = 0,
       reused = 0,
       resident = false;
@@ -505,24 +507,32 @@ describe("compact light storage", () => {
               } else {
                 batches.set(index, [dst, layout, size]);
               }
-              expect(dst.origin.x).toBe(0);
+              const { x, y } = dst.origin;
+              const width = tables[index].image.width;
+              expect(x + size.width).toBeLessThanOrEqual(width);
+              expect(x % 2).toBe(0);
+              expect(size.width % 2).toBe(0);
+              expect(size.width).toBeGreaterThan(0);
               expect(layout.rowsPerImage).toBe(size.height);
-              expect(layout.bytesPerRow).toBe(size.width * 2);
-              expect(layout.offset).toBe(dst.origin.y * layout.bytesPerRow);
-              expect(size.width).toBe(tables[index].image.width);
+              expect(layout.bytesPerRow).toBe(width * 2);
+              expect(layout.offset).toBe(y * layout.bytesPerRow + x * 2);
               expect(size.height).toBeLessThanOrEqual(
                 tables[index].image.height / 2,
               );
-              const count = size.width * size.height;
-              images[index].set(
-                new Uint16Array(
-                  data.buffer,
-                  data.byteOffset + layout.offset,
-                  count,
-                ),
-                layout.offset / 2,
-              );
-              bytes += count * 2;
+              for (let row = 0; row < size.height; row++) {
+                const source = layout.offset + row * layout.bytesPerRow;
+                images[index].set(
+                  new Uint16Array(
+                    data.buffer,
+                    data.byteOffset + source,
+                    size.width,
+                  ),
+                  (y + row) * width + x,
+                );
+              }
+              if (x) nonzeroLeft++;
+              bytes += size.width * size.height * 2;
+              fullRows += width * size.height * 2;
               calls++;
             },
           },
@@ -559,15 +569,17 @@ describe("compact light storage", () => {
       }
     }
     if (!compactGridGapRows) expect(reused).toBeGreaterThan(0);
+    expect(bytes).toBeLessThan(fullRows);
+    expect(nonzeroLeft).toBeGreaterThan(0);
     expect(bytes).toBeLessThan((80 * 144 * 1024) / 2);
     grid.dispose();
-    return { calls, bytes };
+    return { calls, bytes, fullRows };
   };
 
   it("patches resident rows in place across scrolling, fading and removals", () => {
     const regular = patchRows(true);
     const horizontal = patchRows("horizontal");
-    expect(horizontal.bytes).toBe(regular.bytes);
+    expect(horizontal.fullRows).toBe(regular.fullRows);
     expect(horizontal.calls).toBeLessThan(regular.calls);
   });
 

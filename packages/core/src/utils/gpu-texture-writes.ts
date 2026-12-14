@@ -87,6 +87,8 @@ export function writeTextureRows(
 /**
  * Like writeTextureRows for a batch of disjoint runs. The first
  * `end` entries of the scratch array are start / exclusive end pairs.
+ * Optional column bounds use the same pairs in texels. Each rectangle
+ * still reads from the full-width source with its original row stride.
  * WebGPU consumes its dictionaries synchronously, so every write in
  * this batch can reuse them. Resolve residency again on the next batch.
  */
@@ -99,6 +101,7 @@ export function writeTextureRowRuns(
   runs: Uint32Array,
   end: number,
   expectedFormat?: string,
+  columns?: Uint32Array,
 ): boolean {
   const resident = residentTexture(renderer, texture, expectedFormat);
   if (!resident) return false;
@@ -109,7 +112,10 @@ export function writeTextureRowRuns(
   for (let i = 0; i < end; i += 2) {
     const start = runs[i];
     destination.origin.y = start;
-    layout.offset = start * bytesPerRow;
+    const left = columns ? columns[i] : 0;
+    destination.origin.x = left;
+    size.width = columns ? columns[i + 1] - left : width;
+    layout.offset = start * bytesPerRow + left * bytesPerTexel;
     layout.rowsPerImage = runs[i + 1] - start;
     size.height = layout.rowsPerImage;
     resident.queue.writeTexture(destination, data as BufferSource, layout, size);
