@@ -10998,6 +10998,7 @@ export class World<T = any> extends Scene implements NetIntercept {
         positionUnits: this.chunkPositionUnits,
         culls: this.gpuTerrainCulls,
         cullPadding: this.options.gpuTerrainCullPadding,
+        reuseSmallTurns: this.options.reuseGpuTerrainTurns,
         // Only these atlas groups stay rigid for a bucket's lifetime.
         // Cutout vertices can sway, fluids rise, and per-block shaders
         // can acquire a displacement hook after the first mesh lands.

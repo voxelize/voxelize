@@ -8,6 +8,7 @@ import {
   OrthographicCamera,
   PerspectiveCamera,
   Vector3,
+  Vector4,
   WebGPUCoordinateSystem,
   WGSLNodeBuilder,
 } from "three/webgpu";
@@ -61,13 +62,18 @@ const section = (vertices: number, offset = 0) => {
   return geometry;
 };
 
-const make = (cullPadding?: number, tightBounds?: boolean) =>
+const make = (
+  cullPadding?: number,
+  tightBounds?: boolean,
+  reuseSmallTurns?: boolean,
+) =>
   new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
     vertexCapacity: 1 << 14,
     sectionCapacity: 64,
     positionUnits: UNITS,
     cullPadding,
     tightBounds,
+    reuseSmallTurns,
   });
 
 type Internals = {
@@ -1506,6 +1512,257 @@ describe("GpuTerrainBucket", () => {
         camera.updateMatrixWorld();
         bucket.cullFor(renderer, camera);
         expect(submissions).toHaveLength(2);
+      }
+    });
+
+    it("only borrows a margin for turns in an opted-in, padded main view", () => {
+      for (const [padding, reuse, expected] of [
+        [1.5, undefined, 2],
+        [1.5, false, 2],
+        [0, true, 2],
+        [1.5, true, 1],
+      ] as const) {
+        const bucket = make(padding, true, reuse);
+        const { renderer, submissions } = recorder();
+        const camera = new PerspectiveCamera(70, 1.5, 0.1, 100);
+        const sun = markShadowView(new OrthographicCamera());
+        bucket.setSectionGeometry("a", section(4), 0, 0, -16);
+        bucket.cullFor(renderer, camera);
+        camera.rotation.y = 0.001;
+        camera.updateMatrixWorld();
+        bucket.cullFor(renderer, camera);
+        expect(submissions).toHaveLength(expected);
+        bucket.cullFor(renderer, sun);
+        sun.rotation.y = 0.001;
+        sun.updateMatrixWorld();
+        bucket.cullFor(renderer, sun);
+        bucket.cullFor(renderer, camera.clone());
+        expect(submissions).toHaveLength(expected + 3);
+        bucket.dispose();
+      }
+    });
+
+    it("tests the packed normals for a depth draw throughout a turn", () => {
+      for (const tight of [false, true]) {
+        const bucket = make(0.5, tight, true);
+        const bias = POSITION_BLOCK_BIAS;
+        // Just inside x = 2.5 at the original orientation. A fresh
+        // padded test with the rotated normals would remove this section.
+        bucket.setSectionGeometry(
+          "a",
+          section(4),
+          bias + 2.42,
+          bias,
+          bias - 100,
+        );
+        const { renderer, submissions } = recorder();
+        const camera = new OrthographicCamera(-2, 2, 2, -2, 0.1, 128);
+        const turn = (yaw: number, drawn: boolean, count: number) => {
+          camera.rotation.y = yaw;
+          camera.updateMatrixWorld();
+          const view = viewOf(camera);
+          expect(bucket.hasDrawnSection(camera, view)).toBe(drawn);
+          bucket.cullFor(renderer, camera);
+          expect(submissions).toHaveLength(count);
+          expect(bucket.hasDrawnSection(camera, view)).toBe(drawn);
+          expect(bucket.countDrawnTriangles(camera, view)).toBe(drawn ? 2 : 0);
+        };
+        turn(0, true, 1);
+        turn(0.002, true, 1);
+        turn(0.004, true, 1);
+        // The margin stays at the original orientation until exhausted.
+        turn(0.006, false, 2);
+        turn(0.002, false, 2);
+        turn(0, true, 3);
+        bucket.dispose();
+      }
+    });
+
+    it("revisits deferred passes and discards hits after a clip or visibility change", () => {
+      const culls = new GpuTerrainCulls({ reuseSweep: true });
+      const { renderer, submissions } = recorder();
+      const bucket = new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
+        positionUnits: UNITS,
+        vertexCapacity: 256,
+        sectionCapacity: 16,
+        tightBounds: true,
+        cullPadding: 0.25,
+        reuseSmallTurns: true,
+        culls,
+      });
+      const bias = POSITION_BLOCK_BIAS;
+      bucket.setSectionGeometry("a", section(4), bias - 4.7, bias, bias - 120);
+      // Depth 120 stays past z=0 when the clip convention changes.
+      const camera = new OrthographicCamera(-1, 1, 1, -1, 0.1, 200);
+      const frame = (yaw: number, shown: boolean, count: number) => {
+        camera.rotation.y = yaw;
+        camera.updateMatrixWorld();
+        culls.cullFor(renderer, camera, undefined, 16, true);
+        expect(bucket.hasDrawnSection(camera, viewOf(camera), 16)).toBe(shown);
+        if (shown) bucket.cullFor(renderer, camera);
+        expect(submissions).toHaveLength(count);
+      };
+      frame(0, false, 0);
+      frame(0.004, true, 1);
+      frame(0.003, true, 1);
+      frame(0, false, 1);
+      frame(0.003, true, 1);
+      // Same matrix, different near-plane interpretation.
+      camera.coordinateSystem = WebGPUCoordinateSystem;
+      frame(0.003, true, 2);
+      bucket.setSectionVisible("a", false);
+      frame(0.003, false, 2);
+      bucket.setSectionVisible("a", true);
+      frame(0.003, true, 3);
+      bucket.dispose();
+    });
+
+    it("sees a replaced section beyond the old bounds after growth and id reuse", () => {
+      const bucket = new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
+        positionUnits: UNITS,
+        vertexCapacity: 32,
+        sectionCapacity: 16,
+        tightBounds: true,
+        compact: true,
+        cullPadding: 1,
+        reuseSmallTurns: true,
+      });
+      const bias = POSITION_BLOCK_BIAS;
+      const near = section(4);
+      const fill = (id: number, z: number) =>
+        bucket.setSectionGeometry(String(id), near, bias - 1.5, bias, bias + z);
+      for (let i = 0; i < 12; i++) fill(i, -8);
+      expect(bucket.stats.vertexCapacity).toBeGreaterThan(32);
+      const { renderer, submissions } = recorder();
+      const camera = new OrthographicCamera(-1, 1, 1, -1, 0.1, 512);
+      const draw = (yaw: number) => {
+        camera.rotation.y = yaw;
+        camera.updateMatrixWorld();
+        bucket.cullFor(renderer, camera);
+        return bucket.countDrawnTriangles(camera, viewOf(camera));
+      };
+      expect(draw(0)).toBe(24);
+      expect(draw(0.01)).toBe(24);
+      expect(submissions).toHaveLength(1);
+      bucket.clearSection("0");
+      fill(6, -7);
+      // A reused low id may already have passed the renewal cursor.
+      // This 160-block section uses the sphere fallback. Only its right
+      // edge enters the new view after a small turn.
+      const long = section(4);
+      long.getAttribute("position").setX(3, 160 * UNITS);
+      bucket.setSectionGeometry("edge", long, bias - 164, bias, bias - 320);
+      for (let i = 1; i < 12; i++) fill(i, -9);
+      expect(draw(0)).toBe(22);
+      expect(draw(0.01)).toBe(24);
+      expect(submissions).toHaveLength(3);
+      bucket.setSectionVisible("edge", false);
+      expect(draw(0.01)).toBe(22);
+      bucket.setSectionVisible("edge", true);
+      expect(draw(0.01)).toBe(24);
+      expect(submissions).toHaveLength(5);
+      bucket.clearSection("edge");
+      // Renew the envelope without a scan on the next draw.
+      for (let i = 1; i < 12; i++) fill(i, -10);
+      expect(draw(0)).toBe(22);
+      expect(draw(0.01)).toBe(22);
+      expect(submissions).toHaveLength(6);
+      bucket.dispose();
+    });
+
+    it("keeps every f32 plane hit through combined translation, yaw, tilt and zoom", () => {
+      // Independent reference for the shader, rounding each operation.
+      // Compare the recorded dispatch planes with a fresh unpadded cull.
+      const f = Math.fround;
+      const dot = (a: number, b: number, c: number) => f(f(f(a) + f(b)) + f(c));
+      const hits = (
+        planes: Vector4[],
+        records: Float32Array,
+        id: number,
+        tight: boolean,
+      ) => {
+        const at = id * 8 + 4;
+        const word = records[at + 3];
+        for (const plane of planes) {
+          const x = f(plane.x);
+          const y = f(plane.y);
+          const z = f(plane.z);
+          const d = dot(
+            records[at] * x,
+            records[at + 1] * y,
+            records[at + 2] * z,
+          );
+          const radius =
+            tight && word >= 0
+              ? dot(
+                  (Math.abs(x) * (word & 255)) / 4,
+                  (Math.abs(y) * ((word >>> 8) & 255)) / 4,
+                  (Math.abs(z) * (word >>> 16)) / 4,
+                )
+              : Math.abs(word);
+          if (f(d + f(plane.w)) < -radius) return false;
+        }
+        return true;
+      };
+
+      for (const tight of [false, true]) {
+        for (const origin of [0, -49000, 2 ** 21]) {
+          const camera = new PerspectiveCamera(60, 1.5, 0.1, 250);
+          camera.coordinateSystem = WebGPUCoordinateSystem;
+          const { renderer, submissions } = recorder();
+          const bucket = make(1.5, tight, true);
+          const state = bucket as unknown as Internals & {
+            views: { main: { planes: { array: Vector4[] } } };
+          };
+          const records = state.records.array as Float32Array;
+          const packed = state.views.main.planes.array;
+          const bias = POSITION_BLOCK_BIAS;
+          // Place 64 sections along both edges of the camera's view.
+          const wall = section(16);
+          for (let i = 0; i < 64; i++) {
+            const distance = 12 + i * 3;
+            const x =
+              (i % 2 ? -1 : 1) * distance * 0.866 + ((i % 17) - 8) * 3;
+            bucket.setSectionGeometry(
+              String(i),
+              wall,
+              origin + bias + x,
+              64 + bias,
+              -origin + bias - distance,
+            );
+          }
+          const requested = new Frustum();
+          const fresh = requested.planes.map(() => new Vector4());
+          let kept = 0;
+          const missing: number[][] = [];
+          for (let i = 0; i < 64; i++) {
+            camera.position.set(origin + i * 0.04, 64, -origin + i * 0.1);
+            camera.rotation.set(0.0002 * i, i * 0.001 - 0.032, 0.02);
+            camera.fov = 60 + i * 0.01;
+            camera.updateProjectionMatrix();
+            camera.updateMatrixWorld();
+            bucket.cullFor(renderer, camera);
+            requested.setFromProjectionMatrix(
+              viewOf(camera),
+              camera.coordinateSystem,
+            );
+            requested.planes.forEach(({ normal, constant }, p) => {
+              fresh[p].set(normal.x, normal.y, normal.z, constant);
+            });
+            for (let id = 0; id < 64; id++) {
+              if (!hits(fresh, records, id, tight)) continue;
+              kept++;
+              if (!hits(packed, records, id, tight)) missing.push([i, id]);
+            }
+          }
+          expect(missing).toEqual([]);
+          expect(kept).toBeGreaterThan(512);
+          expect(kept).toBeLessThan(4096);
+          // At 2^21 the worst-case roundoff consumes the whole margin.
+          if (origin === 2 ** 21) expect(submissions).toHaveLength(64);
+          else expect(submissions.length).toBeLessThan(32);
+          bucket.dispose();
+        }
       }
     });
 

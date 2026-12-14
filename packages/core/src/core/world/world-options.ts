@@ -600,7 +600,7 @@ export type WorldClientOptions = {
 
   /**
    * Extra blocks around each plane of the main GPU terrain cull. Small
-   * translations within this margin reuse the visible sections. A turn
+   * translations within this margin reuse the visible sections. By default a turn
    * or a change to a section still refreshes the list. A larger value
    * trades extra triangles at the edges for fewer compute dispatches.
    * Must be finite and nonnegative. Defaults to 0 (exact view).
@@ -608,6 +608,19 @@ export type WorldClientOptions = {
    * const world = new World({ gpuTerrainCullPadding: 0.125 });
    */
   gpuTerrainCullPadding?: number;
+
+  /**
+   * Reuse a padded GPU terrain list through small rotations when the
+   * previous planes cover the new view across the bucket's bounds.
+   * Requires positive {@link gpuTerrainCullPadding}. Main camera only.
+   * Defaults to false. A stale or very wide bound can reduce reuse.
+   * @example
+   * const world = new World({
+   *   gpuTerrainCullPadding: 1,
+   *   reuseGpuTerrainTurns: true,
+   * });
+   */
+  reuseGpuTerrainTurns?: boolean;
 
   /**
    * Cull rigid, shared GPU terrain against each section's axis-aligned

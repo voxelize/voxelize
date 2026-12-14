@@ -172,9 +172,12 @@ For GPU terrain, `new World({ gpuTerrainCullPadding: 0.125 })` lets small
 translations reuse a view's section list. Choose a finite, nonnegative
 margin in blocks. Zero keeps the default exact cull. The example client
 uses one eighth of a block. Measure dispatches with the camera swaying
-and check the extra triangles near the edges of the view. A turn, an
-edit or a visibility change still triggers a fresh cull. The margin
-does not apply to shadow cameras.
+and check the extra triangles near the edges of the view. By default a
+turn triggers a fresh cull. With padding, `reuseGpuTerrainTurns: true`
+also permits small rotations when the previous planes still cover
+the new view throughout the bucket. Check dispatches during slow
+pans. An edit or visibility change still invalidates the list.
+The margin does not apply to shadow cameras.
 
 ## Stream detail along a fast camera path
 

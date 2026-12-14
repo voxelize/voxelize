@@ -230,7 +230,7 @@ const world = new VOXELIZE.World({ gpuTerrainCullPadding: 0.125 });
 
 The GPU includes sections a little beyond each of the six clipping
 planes. The renderer can reuse that list while it still covers the
-current view. The margin stays where the list was built. Turns, edits
+current view. The margin stays where the list was built. By default turns, edits
 and visibility changes refresh the affected lists. Shadow cameras
 still cull against their own exact planes.
 
@@ -238,6 +238,22 @@ The default is zero. Use a finite, nonnegative distance. A wider margin
 sends more triangles through clipping. Compare compute dispatches and
 triangle counts at a fixed view with camera sway enabled, then check
 the same costs while moving through the scene.
+
+To keep the list when the camera turns slightly, enable the extra
+bounds check together with padding.
+
+```ts
+const world = new VOXELIZE.World({
+  gpuTerrainCullPadding: 1,
+  reuseGpuTerrainTurns: true,
+});
+```
+
+This option defaults to false. With it enabled the renderer checks how
+far each plane might move across the occupied region. It reuses the list
+only if the whole change fits within the original margin. Wide regions
+and distant coordinates can limit reuse. Edits and visibility changes
+still invalidate the list, and shadow passes keep their exact views.
 
 ## Diffuse moonlight
 

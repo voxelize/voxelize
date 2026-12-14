@@ -614,22 +614,105 @@ function intersectsBox(
 }
 
 /**
- * A sphere passes a plane when dot(normal, centre) + w >= -radius.
- * With identical normals a larger w therefore admits every sphere the
- * smaller one admits. Compare normals exactly at the precision of the
- * uploaded plane uniforms. Sub-float camera drift cannot change a dot
- * product on the GPU. A tolerance could hide distant geometry.
+ * A world box containing every live section's shader bound. A replacement
+ * expands both boxes immediately, even if its id has already been visited.
+ * Renew the box a few slots per write so retired sections can only delay
+ * reuse, and a long journey never needs a synchronous scan of the bucket.
  */
-function coversView(outer: Vector4[], inner: Frustum) {
+class TurnBounds {
+  private readonly box = new Box3();
+  private readonly next = new Box3();
+  private cursor = 0;
+  private magnitude = 0;
+
+  constructor(private readonly tight: boolean) {}
+
+  private include(box: Box3, records: Float32Array, id: number) {
+    const at = id * 8 + 4;
+    const x = records[at];
+    const y = records[at + 1];
+    const z = records[at + 2];
+    const word = records[at + 3];
+    const packed = this.tight && word >= 0;
+    const dx = packed ? (word & 255) / EXTENT_UNITS : Math.abs(word);
+    const dy = packed ? ((word >>> 8) & 255) / EXTENT_UNITS : Math.abs(word);
+    const dz = packed ? (word >>> 16) / EXTENT_UNITS : Math.abs(word);
+    const { min, max } = box;
+    min.set(
+      Math.min(min.x, x - dx),
+      Math.min(min.y, y - dy),
+      Math.min(min.z, z - dz),
+    );
+    max.set(
+      Math.max(max.x, x + dx),
+      Math.max(max.y, y + dy),
+      Math.max(max.z, z + dz),
+    );
+  }
+
+  write(records: Float32Array, flags: Uint32Array, id: number, count: number) {
+    this.include(this.box, records, id);
+    this.include(this.next, records, id);
+    const end = Math.min(count, this.cursor + 4);
+    while (this.cursor < end) {
+      const i = this.cursor++;
+      if (flags[i * 4 + 2] & LIVE_BIT) this.include(this.next, records, i);
+    }
+    if (end === count) {
+      this.box.copy(this.next);
+      this.next.makeEmpty();
+      this.cursor = 0;
+    }
+    const { min, max } = this.box;
+    this.magnitude =
+      Math.max(-min.x, max.x) +
+      Math.max(-min.y, max.y) +
+      Math.max(-min.z, max.z);
+  }
+
+  /**
+   * For every point q in a section, require outer(q) >= inner(q).
+   * This also orders their maxima over each box or sphere, the plane
+   * test in the kernel. The minimum of the difference over the world
+   * box is at the corner opposite the difference of the normals.
+   */
+  covers(plane: Vector4, normal: Vector3, constant: number) {
+    const { min, max } = this.box;
+    const x = Math.fround(plane.x) - Math.fround(normal.x);
+    const y = Math.fround(plane.y) - Math.fround(normal.y);
+    const z = Math.fround(plane.z) - Math.fround(normal.z);
+    const outer = Math.fround(plane.w);
+    const inner = Math.fround(constant);
+    const slack =
+      outer -
+      inner +
+      x * (x < 0 ? max.x : min.x) +
+      y * (y < 0 ? max.y : min.y) +
+      z * (z < 0 ? max.z : min.z);
+    // Compare the actual f32 uniforms. Reserve rounding error on both
+    // sides for the centre and support dots and the plane constant,
+    // and require room for all intermediate sums in a shader float.
+    const scale = 1 + this.magnitude + Math.abs(outer) + Math.abs(inner);
+    return (
+      Number.isFinite(Math.fround(scale * 4)) &&
+      slack > GPU_PLANE_EPSILON * scale
+    );
+  }
+}
+
+function coversView(outer: Vector4[], inner: Frustum, bounds?: TurnBounds) {
   for (let p = 0; p < 6; p++) {
     const { normal, constant } = inner.planes[p];
     const plane = outer[p];
+    // Identical uploaded normals give identical dot products anywhere.
+    // Without a finite bound even a tiny rotation can uncover a section.
     if (
-      Math.fround(plane.x) !== Math.fround(normal.x) ||
-      Math.fround(plane.y) !== Math.fround(normal.y) ||
-      Math.fround(plane.z) !== Math.fround(normal.z) ||
-      !(plane.w >= constant)
+      Math.fround(plane.x) === Math.fround(normal.x) &&
+      Math.fround(plane.y) === Math.fround(normal.y) &&
+      Math.fround(plane.z) === Math.fround(normal.z)
     ) {
+      if (!(plane.w >= constant)) return false;
+    } else if (!bounds?.covers(plane, normal, constant)) {
       return false;
     }
   }
@@ -649,6 +732,12 @@ export type GpuTerrainBucketOptions = {
   culls?: GpuTerrainCulls;
   /** Extra distance in blocks for main views. Zero keeps exact culling. */
   cullPadding?: number;
+  /**
+   * Reuse a padded main view through small turns when the old planes
+   * provably cover the new view across all live bounds. Off by default.
+   * Requires positive `cullPadding`. Shadow culls are unaffected.
+   */
+  reuseSmallTurns?: boolean;
   /** Cull a rigid section by its axis-aligned bounds. Off by default. */
   tightBounds?: boolean;
   /**
@@ -699,6 +788,7 @@ export class GpuTerrainBucket {
   /** Per section: see {@link SHOWN_BIT}. */
   private flags: StorageBufferAttribute;
   private hasPendingUploads = false;
+  private readonly turnBounds?: TurnBounds;
 
   private readonly slots = new Map<string, Slot>();
   /**
@@ -750,6 +840,9 @@ export class GpuTerrainBucket {
     private readonly options: GpuTerrainBucketOptions,
   ) {
     const { vertexCapacity, sectionCapacity } = options;
+    if (options.reuseSmallTurns && (options.cullPadding ?? 0) > 0) {
+      this.turnBounds = new TurnBounds(!!options.tightBounds);
+    }
     this.sectionIds = new BufferAttribute(new Uint32Array(vertexCapacity), 1);
     this.sourceIndex = new StorageBufferAttribute(
       new Uint32Array(Math.ceil(vertexCapacity * INDEX_PER_VERTEX)),
@@ -1005,6 +1098,12 @@ export class GpuTerrainBucket {
       records[at + 5] = cy;
       records[at + 6] = cz;
       records[at + 7] = extent;
+      this.turnBounds?.write(
+        records,
+        this.flags.array as Uint32Array,
+        slot.id,
+        this.nextId,
+      );
       this.queueUpload(this.records, at, 8);
     }
 
@@ -1126,6 +1225,17 @@ export class GpuTerrainBucket {
     this.show(this.viewFor(camera));
   }
 
+  private sameViewSource(culled: CullView["culled"], camera: Camera) {
+    return (
+      culled.camera === camera &&
+      culled.version === this.version &&
+      (!this.turnBounds ||
+        (culled.coordinateSystem === camera.coordinateSystem &&
+          culled.reversedDepth ===
+            (camera as { reversedDepth?: boolean }).reversedDepth))
+    );
+  }
+
   /**
    * Readies this bucket's cull for a view (`viewProjection`, `camera`'s)
    * and returns its kernels, in order; null when the view's packed list
@@ -1154,8 +1264,7 @@ export class GpuTerrainBucket {
     if (ahead === "compiling") return null;
     if (ahead === "failed") view.kernels = null;
     const culled = view.culled;
-    const unchanged =
-      culled.camera === camera && culled.version === this.version;
+    const unchanged = this.sameViewSource(culled, camera);
     if (unchanged && culled.viewProjection.equals(viewProjection)) return null;
     const reversedDepth = (camera as { reversedDepth?: boolean }).reversedDepth;
     _frustum.setFromProjectionMatrix(
@@ -1166,7 +1275,11 @@ export class GpuTerrainBucket {
     const padding =
       view === this.views.main ? this.options.cullPadding ?? 0 : 0;
     const planes = view.planes.array as Vector4[];
-    if (padding > 0 && unchanged && coversView(planes, _frustum)) {
+    if (
+      padding > 0 &&
+      unchanged &&
+      coversView(planes, _frustum, this.turnBounds)
+    ) {
       // Depth, colour and transparency ask again for this matrix. Remember
       // it without moving the margin from where the GPU actually culled.
       culled.viewProjection.copy(viewProjection);
@@ -1432,11 +1545,14 @@ export class GpuTerrainBucket {
       const { culled, planes } = this.views.main;
       const packed = planes.array as Vector4[];
       const reuse =
-        culled.camera === camera &&
-        culled.version === this.version &&
-        coversView(packed, _frustum);
+        this.sameViewSource(culled, camera) &&
+        coversView(packed, _frustum, this.turnBounds);
       for (let p = 0; p < 6; p++) {
         const plane = _frustum.planes[p];
+        if (reuse && this.turnBounds) {
+          const n = packed[p];
+          plane.normal.set(n.x, n.y, n.z);
+        }
         plane.constant = reuse ? packed[p].w : plane.constant + padding;
       }
     }
