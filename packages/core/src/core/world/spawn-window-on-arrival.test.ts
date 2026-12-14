@@ -632,24 +632,29 @@ describe("travel work charged between frames", () => {
     world["streamPacer"].startFrame(41);
     world["scheduleMeshResultDrain"] = vi.fn();
     world.meshApplyStats.bytes = 8000;
-    const accepted = [10, 0, 240, 260, 900, 800, 600];
+    const accepted = [10, 0, 240, 260, 900, 800, 600, 400];
     world["applyMeshResult"] = vi.fn(() => {
       world.meshApplyStats.bytes += accepted.shift()!;
     });
-    for (let z = 4; z < 10; z++) dispatch(world, 0, z, 2)();
+    for (let z = 4; z < 11; z++) dispatch(world, 0, z, 2)();
     dispatch(world, 1, 0, 2)(); // Immediate crossing, outside the drain.
     expect(world.meshApplyStats.bytes).toBe(8010);
     world["drainPendingMeshResults"]();
     expect(world.meshApplyStats.bytes).toBe(8510);
-    expect(world["pendingFreshMeshResults"]).toHaveLength(3);
+    expect(world["pendingFreshMeshResults"]).toHaveLength(4);
     // An oversized first result still lands.
     world["drainPendingMeshResults"]();
     expect(world.meshApplyStats.bytes).toBe(9410);
-    expect(world["pendingFreshMeshResults"]).toHaveLength(2);
-    // Fresh arrivals may use the entire slow-frame allowance.
-    world["streamPacer"].startFrame(200);
+    expect(world["pendingFreshMeshResults"]).toHaveLength(3);
+    // A second 41 ms frame allows 1,230 bytes. The first 800 fit
+    // and the next 600 cross the threshold. Keep the rest queued.
+    world["streamPacer"].startFrame(41);
     world["drainPendingMeshResults"]();
     expect(world.meshApplyStats.bytes).toBe(10810);
+    expect(world["pendingFreshMeshResults"]).toHaveLength(1);
+    world["streamPacer"].startFrame(8);
+    world["drainPendingMeshResults"]();
+    expect(world.meshApplyStats.bytes).toBe(11210);
     expect(world["pendingFreshMeshResults"]).toHaveLength(0);
   });
 

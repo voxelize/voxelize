@@ -12196,10 +12196,14 @@ export class World<T = any> extends Scene implements NetIntercept {
     // The clock measures attachment, while the corresponding GPU writes
     // happen later. Count only accepted geometry, reusing the existing tally.
     const bytes = this.options.meshApplyBudgetBytes;
-    const stopAtBytes =
-      bytes && bytes > 0 && budgetMs <= configuredMs
-        ? this.meshApplyStats.bytes + bytes
-        : Infinity;
+    let stopAtBytes = Infinity;
+    if (bytes && bytes > 0) {
+      // Slow arrivals can spend the bytes of the missed frames, like
+      // requests. Unlimited catch-up can swamp the draw after a pause.
+      const allowance =
+        budgetMs > configuredMs ? this.streamPacer.requestLimit(bytes) : bytes;
+      stopAtBytes = this.meshApplyStats.bytes + allowance;
+    }
     const start = performance.now();
 
     while (fresh.length > 0 || rebuilt.length > 0) {

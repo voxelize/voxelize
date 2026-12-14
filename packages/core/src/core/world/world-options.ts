@@ -804,8 +804,10 @@ export type WorldClientOptions = {
    * bytes, which need not equal the driver's final upload size.
    *
    * Finish the section that crosses this limit, even if it is the first.
-   * Urgent edits, immediate arrivals, initial loading and frames borrowing
-   * extra time for fresh terrain bypass it. Omit or set to 0 for no limit.
+   * Frames borrowing extra time for fresh terrain scale the allowance by
+   * elapsed frame time at the same 60 Hz reference rate as chunk requests.
+   * Urgent edits, immediate arrivals and initial loading bypass the limit.
+   * Omit or set to 0 for no limit.
    *
    * @example
    * const world = new World({ meshApplyBudgetMs: 1, meshApplyBudgetBytes: 512 * 1024 });

@@ -115,7 +115,7 @@ const world = new VOXELIZE.World({
   farTerrainMergeSkyFaces: true,
   // Switch distant tile detail in one frame during a flight.
   farTerrainFadeMs: 0,
-  // Spread GPU writes across draws, except during slow-frame catch-up.
+  // Spread GPU writes across draws, scaling the allowance on slow arrivals.
   meshApplyBudgetBytes: 512 * 1024,
   meshApplyCatchUpMs: 80,
   // Keep the full forward reach and mesh the next steps underfoot first.
