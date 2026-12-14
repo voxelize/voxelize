@@ -32,8 +32,8 @@ onmessage = (e: MessageEvent) => {
     return;
   }
 
-  const { voxelScanIndex } = e.data;
-  let buffers = voxelScanIndex ? e.data.buffers : e.data;
+  const { voxelScanIndex, transferMotionBatches } = e.data;
+  let buffers = e.data.buffers ?? e.data;
   if (!Array.isArray(buffers)) {
     buffers = [buffers];
   }
@@ -44,6 +44,7 @@ onmessage = (e: MessageEvent) => {
     transferables,
     reportDecodeError,
     voxelScanIndex,
+    transferMotionBatches,
   );
 
   queueMicrotask(() => {

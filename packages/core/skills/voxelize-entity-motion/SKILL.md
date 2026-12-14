@@ -4,6 +4,8 @@ description: Make Voxelize entities move like living things - legs paced to the 
 library: "@voxelize/core"
 library_version: "3.0.0"
 sources:
+  - packages/core/src/core/network/index.ts
+  - packages/core/src/core/network/workers/decode-utils.ts
   - packages/core/src/libs/perspective.ts
   - packages/core/src/core/mobile-controls.ts
   - examples/client/src/touch-look.ts
@@ -22,6 +24,16 @@ sources:
 # Entity motion in Voxelize
 
 Presentation only: the server decides where an entity is, whether it attacked, whether it died. These helpers turn that stream into motion that reads as alive. All are exported from `@voxelize/core` and are frame-rate independent. Pure functions take state in and give state out; the classes hold one entity's clock.
+
+## Receiving crowded motion updates
+
+If a profile shows time cloning many poses from the decode workers, try
+`new Network({ transferMotionBatches: true })` as in
+`examples/client/src/main.ts`. An entity packet with eight or more compact
+poses hands them over in a single buffer. The main thread reads the numbers
+before handing each packet to interceptors. Compare total receive time and
+garbage collection with the default (`false`) on the same route. The wire
+format, metadata and interpolation stay the same.
 
 ## When an entity carries the camera
 

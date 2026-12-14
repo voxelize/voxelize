@@ -1379,7 +1379,8 @@ inputs.bind("KeyJ", () => debug.toggle(), "*");
 /* -------------------------------------------------------------------------- */
 /*                               NETWORK MANAGER                              */
 /* -------------------------------------------------------------------------- */
-const network = new VOXELIZE.Network();
+// Transfer crowded pose updates in a single buffer per packet.
+const network = new VOXELIZE.Network({ transferMotionBatches: true });
 debug.registerDisplay("Packet queue length", network, "packetQueueLength"); //! usually under debug section
 
 // Diagnostic: count entity payloads reaching the client (bench hook below).
