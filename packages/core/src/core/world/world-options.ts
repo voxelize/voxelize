@@ -419,6 +419,14 @@ export type WorldClientOptions = {
    * new World({ farTerrainDistance: 384, farTerrainSkyCanopy: true });
    */
   farTerrainSkyCanopy?: boolean;
+  /**
+   * Share identical 16 × 16 far face layers on upload. Useful when a
+   * large palette repeats textures across sides or material classes.
+   * Off by default. The remaining distinct layers must fit the device.
+   * @example
+   * new World({ farTerrainDistance: 384, farTerrainShareLayers: true });
+   */
+  farTerrainShareLayers?: boolean;
 
   /**
    * Give each floating column the material selected by the tile's `colors`
@@ -695,6 +703,7 @@ export const defaultWorldClientOptions: WorldClientOptions = {
   farTerrainSkyTopColor: "#6f9d4e",
   farTerrainSkySideColor: "#6e665c",
   farTerrainSkyCanopy: false,
+  farTerrainShareLayers: false,
   farTerrainSkyClasses: false,
   farTerrainDetailVoxels: false,
   farTerrainStrata: false,

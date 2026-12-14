@@ -10497,6 +10497,7 @@ export class World<T = any> extends Scene implements NetIntercept {
         skyTopColor: this.options.farTerrainSkyTopColor,
         skySideColor: this.options.farTerrainSkySideColor,
         skyCanopy: this.options.farTerrainSkyCanopy,
+        shareLayers: this.options.farTerrainShareLayers,
         skyClasses: this.options.farTerrainSkyClasses,
         detailVoxels: this.options.farTerrainDetailVoxels,
         strata: this.options.farTerrainStrata,

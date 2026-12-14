@@ -24,6 +24,7 @@ import * as VOXELIZE from "@voxelize/core";
 const world = new VOXELIZE.World({
   farTerrainDistance: 384,
   farTerrainFloatingOnly: true,
+  farTerrainShareLayers: true,
   farTerrainSkyClasses: true,
   farTerrainDetailVoxels: true,
   farTerrainStrata: { period: 20, thickness: 4, contrast: 0.24 },
@@ -32,6 +33,7 @@ const world = new VOXELIZE.World({
 
 Choose a tree anchor when configuring a world. Both switches default to false.
 
+- `farTerrainShareLayers: true` lets faces share byte-identical texture layers. Count distinct 16 × 16 RGBA layers against the device's array limit. This is off by default.
 - `farTerrainFloatingOnly: true` keeps the distant islands and trees, with open air below them. It disables the far terrain floor, sea and seabed. Detailed chunks keep their water.
 - `farTerrainSkyCanopy: true` keeps the distant ground and sea as well as the islands. Trees grow on the islands.
 

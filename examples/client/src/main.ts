@@ -84,6 +84,7 @@ const world = new VOXELIZE.World({
   // Worlds without a tile sampler draw no far terrain.
   farTerrainDistance: 384,
   farTerrainFloatingOnly: true,
+  farTerrainShareLayers: true,
   // Use the sampler's material index at each floating column.
   farTerrainSkyClasses: true,
   // Preserve thin features if the sampler supplies full-size voxels.

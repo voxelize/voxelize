@@ -12,6 +12,7 @@ import * as VOXELIZE from "@voxelize/core";
 const world = new VOXELIZE.World({
   farTerrainDistance: 384,
   farTerrainFloatingOnly: true,
+  farTerrainShareLayers: true,
   farTerrainSkyClasses: true,
   farTerrainDetailVoxels: true,
   farTerrainStrata: { period: 20, thickness: 4, contrast: 0.24 },
@@ -37,6 +38,10 @@ By default the descriptor's `skyMaterial` selects one material for all floating 
 The server writes the zero-based index into the descriptor's `materials` table at `tile.colors[j * size + i]`. Each slab uses that material on its top, sides and underside. The final row and column supply the neighbouring slab's exposed steps, so their indices must match the adjacent tile. An index above the last material selects the last one.
 
 This option shares the existing sample with the ground. In floating-only mode the byte is free for the slab. With both layers visible, they use the same index at a given x and z. Tree species still use the separate canopy record.
+
+### Large palettes
+
+Set `farTerrainShareLayers: true` on `World` or `shareLayers: true` on `FarTerrain` to upload identical layers once. Both default to false. For example, if 140 materials use one unique image each on both top and sides, this reduces 280 layers to 140. The comparison runs when building the material table. It checks all four channels after conversion to 16 × 16 texels. Tint and fluid flags still belong to each face. There is no additional shader lookup or per-frame comparison. The distinct images still need to fit the graphics device's texture array limit.
 
 ## Sparse details at block resolution
 

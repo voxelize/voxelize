@@ -1,5 +1,5 @@
 /**
- * The far layer's materials as GPU data: one texture-array layer per block
+ * The far layer's materials as GPU data: by default one texture-array layer per block
  * face the materials name, and per class a row of layer indices and shares
  * the fragment shader reads to paint each face (far-terrain.ts). Pure: the
  * caller uploads the arrays.
@@ -174,6 +174,35 @@ export function farLayerTexels(
   }
 }
 
+const WORDS_PER_FACE = FAR_LAYER_SIZE * FAR_LAYER_SIZE;
+
+// Compare after resizing, colour conversion, cutout fill and row flip.
+// A hash only narrows the search. Even a collision must preserve every
+// texel, including transparent ones sampled in the lower mip levels.
+function reuseLayer(
+  pixels: Uint32Array,
+  next: number,
+  seen: Map<number, number[]>,
+) {
+  const start = next * WORDS_PER_FACE;
+  let hash = 2166136261;
+  for (let i = 0; i < WORDS_PER_FACE; i++)
+    hash = Math.imul(hash ^ pixels[start + i], 16777619);
+  const matches = seen.get(hash);
+  if (!matches) {
+    seen.set(hash, [next]);
+    return next;
+  }
+  for (const layer of matches) {
+    const offset = layer * WORDS_PER_FACE;
+    let i = 0;
+    while (i < WORDS_PER_FACE && pixels[start + i] === pixels[offset + i]) i++;
+    if (i === WORDS_PER_FACE) return layer;
+  }
+  matches.push(next);
+  return next;
+}
+
 /**
  * The table and layers for `materials` and the tree species, with `look`
  * resolving each face farMaterialFaces names. A material's covers are flat
@@ -183,20 +212,24 @@ export function buildFarMaterialTable(
   materials: readonly FarTerrainMaterial[],
   look: (block: number, side: FarFaceSide, stage: number) => FarFaceLook,
   trees: readonly FarTerrainTree[] = [],
+  shareLayers = false,
 ): FarMaterialTable {
   const faces = farMaterialFaces(materials, trees);
   const layerOf = new Map<string, number>();
-  const layers = new Uint8Array(
-    Math.max(1, faces.length) * FAR_LAYER_SIZE * FAR_LAYER_SIZE * 4,
-  );
-  faces.forEach(([block, side, stage], index) => {
-    layerOf.set(farFaceKey(block, side, stage), index);
-    farLayerTexels(
-      look(block, side, stage),
-      layers,
-      index * FAR_LAYER_SIZE * FAR_LAYER_SIZE * 4,
-    );
-  });
+  const bytes = WORDS_PER_FACE * 4;
+  const layers = new Uint8Array(Math.max(1, faces.length) * bytes);
+  const seen = shareLayers ? new Map<number, number[]>() : null;
+  const pixels = new Uint32Array(layers.buffer);
+  let count = 0;
+  for (const [block, side, stage] of faces) {
+    // Write into the next unused layer. A duplicate leaves that slot
+    // available for the next face. Semantic flags stay in the class row.
+    farLayerTexels(look(block, side, stage), layers, count * bytes);
+    const layer = seen ? reuseLayer(pixels, count, seen) : count;
+    if (layer === count) count++;
+    layerOf.set(farFaceKey(block, side, stage), layer);
+  }
+  const layerCount = Math.max(1, count);
   const code = (block: number, side: FarFaceSide, stage = 0) => {
     const layer = layerOf.get(farFaceKey(block, side, stage)) ?? 0;
     return look(block, side, stage).isTinted ? layer + FAR_TINTED_LAYER : layer;
@@ -242,8 +275,9 @@ export function buildFarMaterialTable(
     classes,
     treeClass,
     table,
-    layers,
-    layerCount: Math.max(1, faces.length),
+    layers:
+      layerCount < faces.length ? layers.slice(0, layerCount * bytes) : layers,
+    layerCount,
   };
 }
 
@@ -255,20 +289,30 @@ export function farPaletteTable(
   palette: ArrayLike<number>,
   skyTop: readonly [number, number, number] = [0.5, 0.5, 0.5],
   skySide: readonly [number, number, number] = [0.5, 0.5, 0.5],
+  shareLayers = false,
 ): FarMaterialTable {
   const classes = Math.max(1, Math.floor(palette.length / 3));
   const materials: FarTerrainMaterial[] = [];
   for (let c = 0; c < classes; c++) materials.push({ top: c, side: c });
   materials.push({ top: classes, side: classes + 1 });
-  return buildFarMaterialTable(materials, (block) => {
-    if (block === classes) return { color: skyTop, isTinted: false };
-    if (block === classes + 1) return { color: skySide, isTinted: false };
-    return {
-      color:
-        palette.length >= 3
-          ? [palette[block * 3], palette[block * 3 + 1], palette[block * 3 + 2]]
-          : [0.5, 0.5, 0.5],
-      isTinted: false,
-    };
-  });
+  return buildFarMaterialTable(
+    materials,
+    (block) => {
+      if (block === classes) return { color: skyTop, isTinted: false };
+      if (block === classes + 1) return { color: skySide, isTinted: false };
+      return {
+        color:
+          palette.length >= 3
+            ? [
+                palette[block * 3],
+                palette[block * 3 + 1],
+                palette[block * 3 + 2],
+              ]
+            : [0.5, 0.5, 0.5],
+        isTinted: false,
+      };
+    },
+    [],
+    shareLayers,
+  );
 }
