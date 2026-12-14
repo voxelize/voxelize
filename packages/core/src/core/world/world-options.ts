@@ -570,6 +570,18 @@ export type WorldClientOptions = {
   farTerrainSeamBand: number;
 
   /**
+   * Compile out the transition on both sides of a zero-width seam. Opaque
+   * chunk fragments no longer need a coverage lookup or a discard, allowing
+   * early depth rejection. The distant layer still masks loaded columns.
+   * Off by default. A positive farTerrainSeamBand at construction keeps
+   * the adjustable shader. Otherwise, when enabled, the edge stays hard
+   * for the lifetime of the world even if the band is changed later.
+   *
+   * @example new World({ fixedFarTerrainSeam: true })
+   */
+  fixedFarTerrainSeam?: boolean;
+
+  /**
    * Starting values for the chunk shading's numeric uniforms (their nodes
    * are shared by every material, so they are set, never replaced).
    * Defaults to `{}`.

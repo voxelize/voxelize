@@ -1039,7 +1039,7 @@ export class FarTerrain extends Group {
     this.ringCenter.value.set(position.x, position.z);
     this.shared.farSeam.value = farSeamScale(
       world.chunkSize,
-      this.options.seamBand,
+      this.shared.hardSeam ? 0 : this.options.seamBand,
     );
     this.uniforms.ringOuter.value = this.options.distance;
 

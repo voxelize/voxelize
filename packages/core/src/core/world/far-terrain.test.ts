@@ -125,6 +125,24 @@ describe("FarTerrain materials", () => {
     vi.restoreAllMocks();
   });
 
+  it("keeps a compiled hard edge in step with the chunks when the band changes", () => {
+    for (const hardSeam of [undefined, false, true]) {
+      const inputs = { ...shared(), hardSeam };
+      const far = new FarTerrain(inputs, {
+        distance: 256,
+        buildMesh: syncBuild,
+      });
+      far.configure(descriptor);
+      const camera = new Vector3(2, 120, 2);
+      far.update(camera, world);
+      expect(inputs.farSeam.value).toBe(0);
+      far.options.seamBand = 2;
+      far.update(camera, world);
+      expect(inputs.farSeam.value).toBe(hardSeam ? 0 : 4);
+      far.dispose();
+    }
+  });
+
   it("uploads one mipmapped array for three block faces and two dense panels", async () => {
     const far = new FarTerrain(shared(), {
       distance: 256,

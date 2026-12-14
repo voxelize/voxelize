@@ -244,6 +244,8 @@ export type ChunkShadingHooks = {
 export type ChunkShadingInputs = {
   /** Distinguishes worlds in program caches (their uniform nodes differ). */
   readonly id: number;
+  /** Must match the far layer for the whole lifetime of these inputs. */
+  readonly hardSeam?: boolean;
   readonly chunk: ChunkUniforms;
   readonly lighting: ShaderLightingUniforms;
   readonly cones: LightConeUniforms;
@@ -896,7 +898,8 @@ export class ChunkMaterial extends NodeMaterial {
 
   override customProgramCacheKey(): string {
     const cut = this.cutsSolidTexels ? ":cut" : "";
-    return `chunk:${this.shading.id}:${this.variantKey}${cut}:${super.customProgramCacheKey()}`;
+    const edge = this.shading.hardSeam ? ":hard" : "";
+    return `chunk:${this.shading.id}:${this.variantKey}${cut}${edge}:${super.customProgramCacheKey()}`;
   }
 
   /**
@@ -1039,7 +1042,7 @@ export class ChunkMaterial extends NodeMaterial {
     // The seam with the far layer: over the outer half chunk of the loaded
     // area this fragment yields to the far layer by an ordered dither.
     // Fluids keep drawing; the far water plane lies under them anyway.
-    if (kind !== "fluid") {
+    if (kind !== "fluid" && !this.shading.hardSeam) {
       If(farSeam(chunk).chunkYields(v.worldPosition.xz), () => {
         Discard();
       });

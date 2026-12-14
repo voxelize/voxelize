@@ -77,7 +77,10 @@ import { ownUniform, textureSlot } from "./uniforms";
  * daylight, their seam (written by the far layer), their weather, and the
  * chunk water's sky and tint.
  */
-export type FarTerrainSharedUniforms = SkyFogInputs &
+export type FarTerrainSharedUniforms = {
+  /** Same construction-time choice as the chunk program. */
+  readonly hardSeam?: boolean;
+} & SkyFogInputs &
   SurfaceWeatherUniforms &
   Pick<
     ChunkUniforms,
@@ -290,6 +293,10 @@ function farCommon(shared: FarTerrainSharedUniforms, u: FarTerrainUniforms) {
   const hideUnderChunks = (xz: Vec2Node) => {
     const texel = seam.texelAt(xz).toVar("farTexel");
     If(seam.isInside(texel).and(seam.hard(texel).greaterThan(0.5)), () => {
+      if (shared.hardSeam) {
+        Discard();
+        return;
+      }
       Discard(
         shared.farSeam
           .lessThanEqual(0)

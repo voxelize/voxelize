@@ -1087,6 +1087,8 @@ export class World<T = any> extends Scene implements NetIntercept {
    */
   public lightCones = new LightCones();
 
+  // One immutable choice for both halves, even across world reloads.
+  private readonly hardSeam: boolean;
   private shadingInputsCache: ChunkShadingInputs | null = null;
   private static nextShadingId = 1;
 
@@ -1098,6 +1100,7 @@ export class World<T = any> extends Scene implements NetIntercept {
   get shadingInputs(): ChunkShadingInputs {
     this.shadingInputsCache ??= {
       id: World.nextShadingId++,
+      hardSeam: this.hardSeam,
       chunk: this.chunkRenderer.uniforms,
       lighting: this.chunkRenderer.shaderLightingUniforms,
       cones: this.lightCones.uniforms,
@@ -3027,6 +3030,10 @@ export class World<T = any> extends Scene implements NetIntercept {
       ...defaultWorldClientOptions,
       ...options,
     });
+
+    this.hardSeam =
+      !!this.options.fixedFarTerrainSeam &&
+      this.options.farTerrainSeamBand === 0;
 
     const maxMeshWorkers = Math.max(
       1,
@@ -11491,6 +11498,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     this.farTerrain = new FarTerrain(
       {
         ...this.skyFogInputsOf(chunkUniforms),
+        hardSeam: this.hardSeam,
         sunDirection: lighting.sunDirection,
         sunColor: lighting.sunColor,
         ambientColor: lighting.ambientColor,
