@@ -890,6 +890,141 @@ describe("compact light storage", () => {
   });
 });
 
+describe("static light cell cache", () => {
+  const compare = (
+    full: LightClusterGrid,
+    cached: LightClusterGrid,
+    t: number,
+    x = 0,
+    y = 0,
+    z = 0,
+  ) => {
+    const a = makeStats();
+    const b = makeStats();
+    full.update(x, y, z, a, t);
+    cached.update(x, y, z, b, t);
+    expect(b.cellsOverflowed).toBe(a.cellsOverflowed);
+    expect(b.fadingSlots).toBe(a.fadingSlots);
+    expect(b.fadingLights).toBe(a.fadingLights);
+    expect(b.gridTextureUploads).toBe(a.gridTextureUploads);
+    expect(cached["offerCount"]).toBe(full["offerCount"]);
+    for (const key of ["offerLight", "offerNext", "offerImportance"] as const)
+      expect(
+        full[key]
+          .subarray(0, full["offerCount"])
+          .every((value, i) => cached[key][i] === value),
+      ).toBe(true);
+    for (const key of ["gridData", "overflowData", "lightData"] as const)
+      expect(full[key].every((value, i) => cached[key][i] === value)).toBe(true);
+  };
+
+  it("replays clipped cells across signed scrolls, fades, changes and slot reuse", () => {
+    for (const compactGrid of [true, "horizontal"] as const) {
+      const registry = new LightSourceRegistry(32);
+      const lamps = Array.from({ length: 16 }, (_, i) =>
+        registry.add(
+          pointLight({
+            isStatic: true,
+            shape: i === 0 ? "spot" : i === 1 ? "capsule" : "point",
+            endOffset: [8, 2, -5],
+            shadowPolicy: i % 2 ? "none" : "voxelMask",
+            range: 10,
+          }),
+          (i % 4) * 3 - 5.5,
+          2,
+          Math.floor(i / 4) * 4 - 7,
+        ),
+      );
+      const moving = registry.add(pointLight({ intensity: 0.1 }), 0, 0, 0);
+      const make = (cacheStaticLightCells: boolean) =>
+        new LightClusterGrid(registry, {
+          ...defaultLocalLightsOptions,
+          gridDims: compactGrid === true ? [7, 5, 9] : [16, 6, 9],
+          compactGrid,
+          cacheStaticLightCells,
+          maxLightsPerCell: 2,
+          slotFadeMs: 160,
+        });
+      const full = make(false);
+      const cached = make(true);
+      expect(full["staticCells"]).toBeUndefined();
+      const cache = cached["staticCells"]!;
+      const lookup = cache.lookup.bind(cache);
+      let hits = 0;
+      const reads = vi.spyOn(cache, "lookup").mockImplementation((...args) => {
+        const entry = lookup(...args);
+        if (entry && entry.count > 0) hits++;
+        return entry;
+      });
+      compare(full, cached, 0);
+      expect(hits).toBe(0);
+      registry.setPosition(moving, 8, 1, -2);
+      registry.setDirection(lamps[0], 1, 0, 0);
+      registry.setColor(lamps[2], [1, 0.1, 0.6]);
+      registry.setIntensity(lamps[2], 20);
+      compare(full, cached, 16);
+      // All static points and spots hit. The capsule and mover bypass.
+      expect(hits).toBe(15);
+      // Same clipped bounds, different falloff.
+      registry.setRange(lamps[4], 9.875);
+      compare(full, cached, 32);
+      expect(hits).toBe(29);
+      compare(full, cached, 48, -9, -9, 9);
+      compare(full, cached, 64, 23, 16, -23);
+      registry.remove(lamps[2]);
+      registry.add(pointLight({ isStatic: true }), 2.5, -3, -6);
+      compare(full, cached, 80);
+      compare(full, cached, 96);
+      // Oversized footprints must never replay a truncated list.
+      registry.setRange(lamps[3], 48);
+      compare(full, cached, 112);
+      registry.setPosition(moving, -1, 0, 1);
+      compare(full, cached, 128);
+      registry.setRange(lamps[3], 10);
+      compare(full, cached, 144);
+      compare(full, cached, 480);
+      reads.mockRestore();
+      full.dispose();
+      cached.dispose();
+    }
+  });
+
+  it("bounds storage through selection churn and skips wide grids", () => {
+    const registry = new LightSourceRegistry(300);
+    const lights = Array.from({ length: 300 }, (_, i) =>
+      registry.add(
+        pointLight({ isStatic: true, range: 3 }),
+        (i % 15) - 7,
+        0,
+        Math.floor(i / 15) - 10,
+      ),
+    );
+    const make = (compactGrid: boolean, cacheStaticLightCells: boolean) =>
+      new LightClusterGrid(registry, {
+        ...defaultLocalLightsOptions,
+        gridDims: [6, 4, 6],
+        compactGrid,
+        cacheStaticLightCells,
+        maxClusteredLights: 255,
+        fadingRowReserve: 0,
+      });
+    const wide = make(false, true);
+    expect(wide["staticCells"]).toBeUndefined();
+    wide.dispose();
+    const full = make(true, false);
+    const cached = make(true, true);
+    for (let pass = 0; pass < 6; pass++) {
+      for (let i = 0; i < lights.length; i++)
+        registry.setEnabled(lights[i], (i + pass * 45) % 300 < 255);
+      compare(full, cached, pass * 40);
+      expect(cached.selectedCount).toBe(255);
+    }
+    expect(cached["staticCells"]!["entries"]).toHaveLength(255);
+    full.dispose();
+    cached.dispose();
+  });
+});
+
 describe("LightSourceRegistry", () => {
   it("issues stable generation-checked handles", () => {
     const registry = new LightSourceRegistry(8);

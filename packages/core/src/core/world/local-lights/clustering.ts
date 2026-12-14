@@ -104,6 +104,113 @@ const wrapCell = (rel: number, offset: number, dim: number) => {
 const spanDistance = (p: number, lo: number, size: number) =>
   p < lo ? lo - p : p > lo + size ? p - lo - size : 0;
 
+const CACHED_CELLS = 64;
+
+/**
+ * One fixed-size entry per *selected* light at most. Keep the falloff as
+ * a double: rounding before multiplying by the current energy can flip a
+ * near tie in offerToCell. No row indices, winners or fades live here.
+ */
+class StaticLightCells {
+  readonly cells = new Uint32Array(CACHED_CELLS);
+  readonly falloffs = new Float64Array(CACHED_CELLS);
+  count = -1;
+  handle = 0;
+  shape = 0;
+  flags = 0;
+  x = 0;
+  y = 0;
+  z = 0;
+  range = 0;
+  cellSize = 0;
+  minX = 0;
+  minY = 0;
+  minZ = 0;
+  maxX = 0;
+  maxY = 0;
+  maxZ = 0;
+}
+
+/**
+ * Private to one grid with immutable dimensions. Its toroidal storage
+ * addresses are absolute world cells modulo those dimensions. A scroll
+ * changes an emitter's addresses only if the clipped world bounds change.
+ */
+class StaticCellCache {
+  private readonly entries: StaticLightCells[];
+  private readonly entryOf: Uint8Array;
+  private next = 0;
+
+  constructor(capacity: number) {
+    this.entries = Array.from(
+      { length: Math.min(capacity, MAX_CLUSTERED_LIGHTS) },
+      () => new StaticLightCells(),
+    );
+    this.entryOf = new Uint8Array(capacity);
+  }
+
+  lookup(
+    registry: LightSourceRegistry,
+    i: number,
+    cellSize: number,
+    minX: number,
+    minY: number,
+    minZ: number,
+    maxX: number,
+    maxY: number,
+    maxZ: number,
+  ) {
+    let slot = this.entryOf[i] - 1;
+    if (slot < 0) {
+      slot = this.next;
+      if (++this.next === this.entries.length) this.next = 0;
+      const previous = this.entries[slot].handle;
+      if (previous) this.entryOf[lightHandleIndex(previous)] = 0;
+      this.entryOf[i] = slot + 1;
+    }
+    const entry = this.entries[slot];
+    const handle = registry.handleAt(i);
+    const { positions, ranges, flags, shapes } = registry;
+    // Also check the position and mask in case a slot cycled through
+    // every generation since this grid last saw it.
+    if (
+      entry.handle === handle &&
+      entry.shape === shapes[i] &&
+      entry.flags === flags[i] &&
+      entry.x === positions[i * 3] &&
+      entry.y === positions[i * 3 + 1] &&
+      entry.z === positions[i * 3 + 2] &&
+      entry.range === ranges[i] &&
+      entry.cellSize === cellSize &&
+      entry.minX === minX &&
+      entry.minY === minY &&
+      entry.minZ === minZ &&
+      entry.maxX === maxX &&
+      entry.maxY === maxY &&
+      entry.maxZ === maxZ
+    ) {
+      // Don't keep trying to cache a stencil that didn't fit.
+      return entry.count <= CACHED_CELLS ? entry : undefined;
+    }
+    entry.handle = handle;
+    entry.shape = shapes[i];
+    entry.flags = flags[i];
+    entry.x = positions[i * 3];
+    entry.y = positions[i * 3 + 1];
+    entry.z = positions[i * 3 + 2];
+    entry.range = ranges[i];
+    entry.cellSize = cellSize;
+    entry.minX = minX;
+    entry.minY = minY;
+    entry.minZ = minZ;
+    entry.maxX = maxX;
+    entry.maxY = maxY;
+    entry.maxZ = maxZ;
+    entry.count = -1;
+    return entry;
+  }
+}
+
 /**
  * A moving emitter can repack the lights without changing a single slot.
  * Overflow even clears and rewrites cells in the same pack. Check the final
@@ -229,6 +336,7 @@ type LightClusterGridOptions = Pick<
       | "slotFadeMs"
       | "compactGrid"
       | "compactGridGapRows"
+      | "cacheStaticLightCells"
       | "fadingRowReserve"
       | "windowFadeBlocks"
       | "highResolutionPixels"
@@ -318,6 +426,7 @@ export class LightClusterGrid {
   private readonly gridData: Uint32Array | Uint16Array;
   private readonly gridChanges?: CompactSlotChanges;
   private readonly overflowChanges?: CompactSlotChanges;
+  private readonly staticCells?: StaticCellCache;
   private readonly lightData: Float32Array;
   private readonly flickerData: Float32Array;
   private readonly flickerTexture: DataTexture;
@@ -563,6 +672,8 @@ export class LightClusterGrid {
       this.entryOfferStamps = new Uint32Array(this.cellCount);
       this.entryPresence = new Uint8Array(MAX_CLUSTERED_LIGHTS);
       this.slotByRow = new Uint8Array(MAX_CLUSTERED_LIGHTS + 1);
+      if (settings.cacheStaticLightCells)
+        this.staticCells = new StaticCellCache(registry.capacity);
       // Both formats bind as texture_2d<u32>. Keep the unsigned texture
       // type for the shader. Three's WebGPU backend takes the *storage*
       // format verbatim, though its TS declaration lists only GL names.
@@ -1557,6 +1668,35 @@ export class LightClusterGrid {
       const entering = this.isEntering[i] ? entryOfferStamps : undefined;
       const rangeSq = range * range;
 
+      const cached =
+        !isDynamic && !isCapsule
+          ? this.staticCells?.lookup(
+              registry,
+              i,
+              cellSize,
+              cellMinX,
+              cellMinY,
+              cellMinZ,
+              cellMaxX,
+              cellMaxY,
+              cellMaxZ,
+            )
+          : undefined;
+      if (cached && cached.count >= 0) {
+        // Replay in the original z/y/x order within the current rank.
+        // A changed intensity can promote even a previous overflow light.
+        for (let k = 0; k < cached.count; k++) {
+          const cell = cached.cells[k];
+          if (cellStamps[cell] !== stamp)
+            this.beginCellOffers(cell, stamp, touchedCount++);
+          const importance = energy * cached.falloffs[k];
+          this.recordOffer(cell, i, importance);
+          if (entering) entering[cell] = stamp;
+          overflowed += this.offerToCell(cell, i, importance, slotCap);
+        }
+        continue;
+      }
+      const offerStart = this.offerCount;
       for (let cz = cellMinZ; cz <= cellMaxZ; cz++) {
         const dz = spanDistance(pz, cz * cellSize, cellSize);
         const sz = offset
@@ -1581,15 +1721,17 @@ export class LightClusterGrid {
               (offset
                 ? wrapCell(cx - originX, offset.x, dimX)
                 : positiveMod(cx, dimX));
-            if (cellStamps[cell] !== stamp) {
-              cellStamps[cell] = stamp;
-              desiredCounts[cell] = 0;
-              reservedLights[cell] = -1;
-              this.offerHead[cell] = -1;
-              this.touchedCells[touchedCount++] = cell;
+            if (cellStamps[cell] !== stamp)
+              this.beginCellOffers(cell, stamp, touchedCount++);
+            const falloff = localLightFalloff(windowDist, range, d2);
+            if (cached) {
+              const k = this.offerCount - offerStart;
+              if (k < CACHED_CELLS) {
+                cached.cells[k] = cell;
+                cached.falloffs[k] = falloff;
+              }
             }
-            const importance =
-              energy * localLightFalloff(windowDist, range, d2);
+            const importance = energy * falloff;
             this.recordOffer(cell, i, importance);
             if (entering) entering[cell] = stamp;
             overflowed += this.offerToCell(cell, i, importance, slotCap);
@@ -1608,6 +1750,7 @@ export class LightClusterGrid {
           }
         }
       }
+      if (cached) cached.count = this.offerCount - offerStart;
     }
 
     if (slotCap > 0) overflowed -= this.reserveDynamicSlots(touchedCount);
@@ -1790,6 +1933,14 @@ export class LightClusterGrid {
       placed++;
     }
     return placed;
+  }
+
+  private beginCellOffers(cell: number, stamp: number, index: number) {
+    this.cellStamps[cell] = stamp;
+    this.desiredCounts[cell] = 0;
+    this.reservedLights[cell] = -1;
+    this.offerHead[cell] = -1;
+    this.touchedCells[index] = cell;
   }
 
   /**

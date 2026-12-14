@@ -644,6 +644,25 @@ overflow table.
 Measure the queue time during movement on the target device. Leave the
 option off (the default) if the renderer can fall back to WebGL.
 
+### Reusing cells for fixed lights
+
+```ts
+const world = new VOXELIZE.World({
+  localLights: { compactGrid: true, cacheStaticLightCells: true },
+});
+```
+
+When a few moving sources keep refreshing an otherwise fixed set of
+lamps, enable `cacheStaticLightCells` at construction. Both compact
+layouts can reuse the cells and attenuation of a static point or spot
+light while its clipped bounds and emission geometry stay unchanged.
+Energy, rankings, shadow selection and fades still update. Capsules,
+moving lights and sources reaching more than 64 cells use ordinary
+binning. The cache holds up to 255 lights and uses at most 192 KiB
+for cell data, plus keys and one byte per registry slot. It defaults
+to off. Measure the light packing stage while travelling with the
+expected mix of fixed and moving lights.
+
 ## Glass Panes (experimental)
 
 Glass panes are in no preset: a host opts in with `renderEffects: { glass: true }` (or `world.setRenderEffects({ glass: true })`). They are experimental work, compiled and tested but off unless asked for.

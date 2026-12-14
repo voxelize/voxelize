@@ -157,6 +157,7 @@ const world = new VOXELIZE.World({
   localLights: {
     maxRegisteredLights: 12288,
     compactGrid: true,
+    cacheStaticLightCells: true,
     skipZeroShareBlocks: true,
   },
   // `?transparency=sorted` draws the sorted pipeline instead, for A/B.

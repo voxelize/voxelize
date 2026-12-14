@@ -153,6 +153,18 @@ export interface LocalLightsOptions {
    * new World({ localLights: { compactGrid: true, compactGridGapRows: 2 } });
    */
   compactGridGapRows?: number;
+  /**
+   * Reuse the cells and attenuation of static point and spot lights in
+   * the compact grid. Useful when moving sources frequently trigger a
+   * repack among many fixed lights. Selection, energy, shadows and fades
+   * still update normally. Stores up to 255 lights of 64 cells each
+   * (192 KiB of cell data at most, plus keys and one byte per registered
+   * slot). Larger lights use the regular binning pass.
+   * Off by default. Set at construction with compactGrid enabled.
+   * @example
+   * new World({ localLights: { compactGrid: true, cacheStaticLightCells: true } });
+   */
+  cacheStaticLightCells?: boolean;
   /** Sections scanned for emitters per frame at most. */
   maxSectionScansPerFrame: number;
   /**
