@@ -133,6 +133,17 @@ export type WorldClientOptions = {
   compactMeshTransfers?: boolean | "paged";
 
   /**
+   * Test four voxel words at a time when checking for empty sections
+   * before worker dispatch. Useful with tall columns and large empty
+   * ranges. Reads the current voxels on every check. Any nonzero word,
+   * including metadata alone, still requests a mesh. Defaults to false.
+   *
+   * @example
+   * const world = new World({ batchAirChecks: true });
+   */
+  batchAirChecks?: boolean;
+
+  /**
    * Chunk sections the mesh dispatcher may start in about a frame, air
    * sections (which finish without a worker) included; the rest wait for
    * the next frame. Workers are refilled as their jobs finish, so this only

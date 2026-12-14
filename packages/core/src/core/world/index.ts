@@ -3392,7 +3392,11 @@ export class World<T = any> extends Scene implements NetIntercept {
       subChunkMin[1] >= subChunkMax[1] ||
       (centerChunk.isReady &&
         this.registry.blocksById.get(0)?.isEmpty === true &&
-        centerChunk.isAirRange(subChunkMin[1], subChunkMax[1]))
+        centerChunk.isAirRange(
+          subChunkMin[1],
+          subChunkMax[1],
+          this.options.batchAirChecks,
+        ))
     ) {
       // The WASM mesher returns exactly this for an all-air section. Avoid
       // serializing/copying nine full-height columns just to discover it.
