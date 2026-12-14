@@ -150,6 +150,39 @@ const cellSlotIndices = (
 ) => cellSlots(grid, cellX, cellY, cellZ).map((slot) => slot.index);
 
 describe("compact light storage", () => {
+  it("wraps negative and positive offer bounds on all three odd axes", () => {
+    const registry = new LightSourceRegistry(64);
+    const lamp = registry.add(pointLight({ range: 2 }), 0, 0, 0);
+    const make = (compactGrid: boolean) =>
+      new LightClusterGrid(registry, {
+        ...defaultLocalLightsOptions,
+        compactGrid,
+        gridDims: [7, 5, 9],
+        gridCellSize: 8,
+        slotFadeMs: 0,
+      });
+    const wide = make(false);
+    const compact = make(true);
+    // Move the lamp through all eight corners, far beyond one wrap.
+    for (let step = 0; step < 16; step++) {
+      const base = (step - 8) * 53;
+      const x = base + (step & 1 ? -3 : 3);
+      const y = base + (step & 2 ? -2 : 2);
+      const z = base + (step & 4 ? -4 : 4);
+      registry.setPosition(lamp, x * 8 + 4, y * 8 + 4, z * 8 + 4);
+      const center = base * 8 + 4;
+      for (const grid of [wide, compact]) {
+        grid.update(center, center, center, makeStats(), step * 16);
+        expect(cellSlotIndices(grid, x, y, z)).toHaveLength(1);
+      }
+      expect(
+        compact["gridData"].every((v, j) => v === wide["gridData"][j]),
+      ).toBe(true);
+    }
+    compact.dispose();
+    wide.dispose();
+  });
+
   it("indexes only the current cell when packed rows move or disappear", () => {
     for (const maxLightsPerCell of [3, 8]) {
       const registry = new LightSourceRegistry(64);

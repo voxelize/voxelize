@@ -1395,6 +1395,12 @@ export class LightClusterGrid {
     const isReset = this.isResetPending;
     this.isResetPending = false;
     const stamp = this.passStamp;
+    // All offers are clamped to this window. Reuse the shader's origin
+    // offset for compact grids, so even negative world coordinates only
+    // need one wrap per axis inside the innermost loop.
+    const offset = this.gridChanges
+      ? this.uniforms.gridStorageOffset.value
+      : undefined;
     const slotCap = this.slotCap();
     const cellStamps = this.cellStamps;
     const entryOfferStamps = this.entryOfferStamps;
@@ -1468,10 +1474,14 @@ export class LightClusterGrid {
 
       for (let cz = cellMinZ; cz <= cellMaxZ; cz++) {
         const dz = spanDistance(pz, cz * cellSize, cellSize);
-        const sz = positiveMod(cz, dimZ);
+        const sz = offset
+          ? wrapCell(cz - originZ, offset.z, dimZ)
+          : positiveMod(cz, dimZ);
         for (let cy = cellMinY; cy <= cellMaxY; cy++) {
           const dy = spanDistance(py, cy * cellSize, cellSize);
-          const sy = positiveMod(cy, dimY);
+          const sy = offset
+            ? wrapCell(cy - originY, offset.y, dimY)
+            : positiveMod(cy, dimY);
           for (let cx = cellMinX; cx <= cellMaxX; cx++) {
             const dx = spanDistance(px, cx * cellSize, cellSize);
             const d2 = dx * dx + dy * dy + dz * dz;
@@ -1481,7 +1491,11 @@ export class LightClusterGrid {
               ? maskedWindowDistance(Math.sqrt(d2), dx, dy, dz)
               : Math.sqrt(d2);
             if (isReachTested && windowDist >= range) continue;
-            const cell = (sz * dimY + sy) * dimX + positiveMod(cx, dimX);
+            const cell =
+              (sz * dimY + sy) * dimX +
+              (offset
+                ? wrapCell(cx - originX, offset.x, dimX)
+                : positiveMod(cx, dimX));
             if (cellStamps[cell] !== stamp) {
               cellStamps[cell] = stamp;
               desiredCounts[cell] = 0;
