@@ -622,6 +622,55 @@ describe("travel work charged between frames", () => {
     expect(world["pendingFreshMeshResults"]).toHaveLength(0);
   });
 
+  it("paces accepted geometry even when attachment takes no measurable time", () => {
+    const world = flight();
+    vi.spyOn(performance, "now").mockReturnValue(0);
+    world["isTicking"] = true;
+    world.options.meshApplyBudgetBytes = 500;
+    world.options.meshApplyCatchUpMs = 80;
+    world["streamPacer"].startFrame(8);
+    world["streamPacer"].startFrame(41);
+    world["scheduleMeshResultDrain"] = vi.fn();
+    world.meshApplyStats.bytes = 8000;
+    const accepted = [10, 0, 240, 260, 900, 800, 600];
+    world["applyMeshResult"] = vi.fn(() => {
+      world.meshApplyStats.bytes += accepted.shift()!;
+    });
+    for (let z = 4; z < 10; z++) dispatch(world, 0, z, 2)();
+    dispatch(world, 1, 0, 2)(); // Immediate crossing, outside the drain.
+    expect(world.meshApplyStats.bytes).toBe(8010);
+    world["drainPendingMeshResults"]();
+    expect(world.meshApplyStats.bytes).toBe(8510);
+    expect(world["pendingFreshMeshResults"]).toHaveLength(3);
+    // An oversized first result still lands.
+    world["drainPendingMeshResults"]();
+    expect(world.meshApplyStats.bytes).toBe(9410);
+    expect(world["pendingFreshMeshResults"]).toHaveLength(2);
+    // Fresh arrivals may use the entire slow-frame allowance.
+    world["streamPacer"].startFrame(200);
+    world["drainPendingMeshResults"]();
+    expect(world.meshApplyStats.bytes).toBe(10810);
+    expect(world["pendingFreshMeshResults"]).toHaveLength(0);
+  });
+
+  it("leaves the ordinary time budget alone without a positive byte cap", () => {
+    vi.spyOn(performance, "now").mockReturnValue(0);
+    for (const limit of [undefined, 0, -1]) {
+      const world = flight();
+      world["isTicking"] = true;
+      if (limit !== undefined) world.options.meshApplyBudgetBytes = limit;
+      world["streamPacer"].startFrame(8);
+      world["scheduleMeshResultDrain"] = vi.fn();
+      world["applyMeshResult"] = vi.fn(() => {
+        world.meshApplyStats.bytes += 16_000_000;
+      });
+      for (let z = 4; z < 10; z++) dispatch(world, 0, z, 2)();
+      world["drainPendingMeshResults"]();
+      expect(world.meshApplyStats.bytes).toBe(96_000_000);
+      expect(world["pendingFreshMeshResults"]).toHaveLength(0);
+    }
+  });
+
   it("lands completed upper floors in the immediate crossing without broadening worker admission", () => {
     const world = flight();
     world["isTicking"] = true;

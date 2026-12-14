@@ -12193,6 +12193,13 @@ export class World<T = any> extends Scene implements NetIntercept {
       fresh.length > 0,
       this.options.meshApplyCatchUpMs,
     );
+    // The clock measures attachment, while the corresponding GPU writes
+    // happen later. Count only accepted geometry, reusing the existing tally.
+    const bytes = this.options.meshApplyBudgetBytes;
+    const stopAtBytes =
+      bytes && bytes > 0 && budgetMs <= configuredMs
+        ? this.meshApplyStats.bytes + bytes
+        : Infinity;
     const start = performance.now();
 
     while (fresh.length > 0 || rebuilt.length > 0) {
@@ -12213,7 +12220,12 @@ export class World<T = any> extends Scene implements NetIntercept {
         result.connectivity,
         result.generation,
       );
-      if (performance.now() - start >= budgetMs) break;
+      if (
+        performance.now() - start >= budgetMs ||
+        this.meshApplyStats.bytes >= stopAtBytes
+      ) {
+        break;
+      }
     }
     // Uploads past the configured budget come out of the frame's share.
     this.streamPacer.spendPastCap(performance.now() - start - configuredMs);

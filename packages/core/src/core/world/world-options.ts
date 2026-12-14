@@ -798,6 +798,21 @@ export type WorldClientOptions = {
   meshApplyBudgetMs: number;
 
   /**
+   * Optional second limit for the regular mesh queue, in decoded geometry
+   * bytes per frame. Useful when fast CPU attachment schedules more GPU
+   * writes than the next draw can absorb. Uses {@link World.meshApplyStats}
+   * bytes, which need not equal the driver's final upload size.
+   *
+   * Finish the section that crosses this limit, even if it is the first.
+   * Urgent edits, immediate arrivals, initial loading and frames borrowing
+   * extra time for fresh terrain bypass it. Omit or set to 0 for no limit.
+   *
+   * @example
+   * const world = new World({ meshApplyBudgetMs: 1, meshApplyBudgetBytes: 512 * 1024 });
+   */
+  meshApplyBudgetBytes?: number;
+
+  /**
    * Minimum duration in milliseconds of an isolated long frame before
    * queued mesh uploads can borrow extra time from the streaming budget.
    * A single pause can otherwise cause a second spike from buffer writes.
