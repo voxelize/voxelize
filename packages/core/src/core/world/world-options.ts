@@ -798,6 +798,16 @@ export type WorldClientOptions = {
   meshApplyBudgetMs: number;
 
   /**
+   * Minimum duration in milliseconds of an isolated long frame before
+   * queued mesh uploads can borrow extra time from the streaming budget.
+   * A single pause can otherwise cause a second spike from buffer writes.
+   * Consecutive long frames always allow catch-up, even below this limit.
+   * Requests, worker refills, and immediate uploads are unaffected.
+   * Defaults to 0 (allow catch-up after every long frame).
+   */
+  meshApplyCatchUpMs?: number;
+
+  /**
    * Draw every blended surface order-independently (see
    * {@link OrderIndependentTransparencyOptions}): water, glass, the
    * translucent texels of any see-through block, and every transparent

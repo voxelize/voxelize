@@ -12191,6 +12191,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     const budgetMs = this.streamPacer.applyBudgetMs(
       configuredMs,
       fresh.length > 0,
+      this.options.meshApplyCatchUpMs,
     );
     const start = performance.now();
 

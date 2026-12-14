@@ -597,6 +597,31 @@ describe("travel work charged between frames", () => {
     expect(world["applyMeshResult"]).toHaveBeenCalledTimes(1);
   });
 
+  it("paces the backlog after a single hitch and still lands the crossing", () => {
+    const world = flight();
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    world["isTicking"] = true;
+    world.options.meshApplyBudgetMs = 0.9;
+    world.options.meshApplyCatchUpMs = 80;
+    world["streamPacer"].startFrame(8);
+    world["streamPacer"].startFrame(41);
+    world["scheduleMeshResultDrain"] = vi.fn();
+    world["applyMeshResult"] = vi.fn(() => {
+      now += 0.5;
+    });
+    for (let z = 4; z < 10; z++) dispatch(world, 0, z, 2)();
+    dispatch(world, 1, 0, 2)();
+    expect(world["applyMeshResult"]).toHaveBeenCalledTimes(1);
+    expect(world["pendingFreshMeshResults"]).toHaveLength(6);
+    world["drainPendingMeshResults"]();
+    expect(world["pendingFreshMeshResults"]).toHaveLength(4);
+    world["streamPacer"].startFrame(41);
+    world["drainPendingMeshResults"]();
+    expect(world["applyMeshResult"]).toHaveBeenCalledTimes(7);
+    expect(world["pendingFreshMeshResults"]).toHaveLength(0);
+  });
+
   it("lands completed upper floors in the immediate crossing without broadening worker admission", () => {
     const world = flight();
     world["isTicking"] = true;
