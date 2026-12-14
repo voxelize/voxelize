@@ -288,6 +288,7 @@ const world = new VOXELIZE.World({
     aimOnArrival: true,
     prefetchExactMoves: true,
     maxContinuousSpeed: 48,
+    smoothLongStrides: true,
     edgeWaitMs: 750,
   },
 });
@@ -382,6 +383,13 @@ in blocks per second, including a margin for corrections. A plausible
 stride of a whole column gives a third column priority. Very long pauses
 (over two seconds) still reset heading. Omitting the speed retains the
 usual two-column and 900 ms cutoffs.
+
+If repeated steering corrections swing distant requests from side to
+side, enable `smoothLongStrides` with `maxContinuousSpeed`. Two consecutive
+steps of at least a chunk within the speed limit aim new requests along
+their combined displacement. The width stays fixed. First meshes follow
+the latest step. Stops, jumps, shorter steps, right angles and reversals
+discard the previous step. The option defaults to false.
 
 `edgeWaitMs` lets the drawn far layer stand in for a first mesh on
 the leading edge while adjacent data arrives. This can save a second

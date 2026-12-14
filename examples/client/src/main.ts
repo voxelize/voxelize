@@ -127,6 +127,7 @@ const world = new VOXELIZE.World({
     aimOnArrival: true,
     prefetchExactMoves: true,
     maxContinuousSpeed: 48,
+    smoothLongStrides: true,
     edgeWaitMs: 750,
   },
   farTerrainWallMaps: {

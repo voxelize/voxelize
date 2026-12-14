@@ -230,7 +230,11 @@ Test a move where only the edge of the square crosses a seam, then a
 retreat. Workers should follow the footprint while the network batch
 stays available for the first centre crossing.
 Set `maxContinuousSpeed` to a plausible upper speed in blocks per second
-to keep a third column ahead during long steps. With a drawn far layer,
+to keep a third column ahead during long steps. Add `smoothLongStrides: true`
+if steering corrections swing distant requests across the path. This aims
+new requests along two consecutive whole-column steps within that speed
+while first meshes follow the latest step. Test a right-angle turn to
+check that requests follow it immediately. With a drawn far layer,
 `edgeWaitMs: 750` can avoid meshing the outer ring twice while the next
 row loads. The wait is capped at one second and defaults to zero.
 The corridor sets `world.farTerrain.options.deferIdleWork` to true.

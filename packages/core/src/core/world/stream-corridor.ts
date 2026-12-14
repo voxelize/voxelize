@@ -53,6 +53,17 @@ export type StreamCorridorOptions = {
    */
   maxContinuousSpeed?: number;
   /**
+   * Aim new requests along the combined displacement of two consecutive
+   * strides of at least one chunk, each within maxContinuousSpeed. Useful
+   * when alternating steering corrections make distant requests swing
+   * across the path. Right angles and reversals take effect immediately.
+   * First meshes still follow the latest step. Defaults to false.
+   *
+   * @example
+   * new World({ streamCorridor: { minSpeed: 18, halfWidth: 3, maxContinuousSpeed: 48, smoothLongStrides: true } });
+   */
+  smoothLongStrides?: boolean;
+  /**
    * How long to keep far terrain over a new column on the leading edge,
    * waiting for the next row's data. Avoids building and uploading the
    * same surfaces again one step later. Only applies with a drawn far
@@ -85,6 +96,9 @@ export class StreamCorridor {
   private rowStarted = -Infinity;
   private rowRemaining = 0;
   private readonly heading = { x: 0, z: 0 };
+  private readonly frontier = { x: 0, z: 0 };
+  private strideX = 0;
+  private strideZ = 0;
   private readonly edge = { x: 0, z: 0 };
   private moving = false;
   private readonly surveyed = new ResidentWindow();
@@ -186,14 +200,13 @@ export class StreamCorridor {
     const ceiling = this.options.maxContinuousSpeed;
     const distanceSq = dx * dx + dz * dz;
     const jump = elapsed > 900 || distanceSq > 4 * chunkSize * chunkSize;
-    const continuous =
-      jump &&
+    const plausible =
       ceiling !== undefined &&
       elapsed >= 160 &&
       elapsed <= 2000 &&
       distanceSq <=
         ((ceiling * Math.max(this.lastInterval, elapsed)) / 1000) ** 2;
-    if (jump && !continuous) {
+    if (jump && !plausible) {
       this.moving = false;
     } else {
       if (elapsed < 160) return;
@@ -209,11 +222,38 @@ export class StreamCorridor {
       this.moving &&
       ceiling !== undefined &&
       distanceSq >= chunkSize * chunkSize;
+    if (this.longStride && plausible && this.options.smoothLongStrides) {
+      this.aimFrontier(dx, dz);
+    } else {
+      this.strideX = this.strideZ = 0;
+      this.frontier.x = this.heading.x;
+      this.frontier.z = this.heading.z;
+    }
     if (!this.moving || this.longStride) this.rowStarted = -Infinity;
     this.lastInterval = elapsed > 0 && elapsed <= 2000 ? elapsed : 0;
     this.lastAt = nowMs;
     this.lastX = x;
     this.lastZ = z;
+  }
+
+  private aimFrontier(dx: number, dz: number) {
+    // A turn can cross either the last stride or the path it corrected.
+    // Only sum raw strides, so an old correction ages out in one step.
+    if (
+      dx * this.strideX + dz * this.strideZ > 0 &&
+      dx * this.frontier.x + dz * this.frontier.z > 0
+    ) {
+      const x = dx + this.strideX;
+      const z = dz + this.strideZ;
+      const length = Math.hypot(x, z);
+      this.frontier.x = x / length;
+      this.frontier.z = z / length;
+    } else {
+      this.frontier.x = this.heading.x;
+      this.frontier.z = this.heading.z;
+    }
+    this.strideX = dx;
+    this.strideZ = dz;
   }
 
   /** Unit displacement on the ground plane. Stops and jumps clear it. */
@@ -281,7 +321,7 @@ export class StreamCorridor {
     const radiusSq =
       this.longStride || aim ? Math.max(10, width * width) : width * width;
     if (dx * dx + dz * dz <= radiusSq) return true;
-    const { x, z } = aim ?? this.heading;
+    const { x, z } = aim ?? this.frontier;
     return x * dx + z * dz > 0 && Math.abs(dx * z - dz * x) <= width;
   }
 }

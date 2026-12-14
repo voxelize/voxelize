@@ -135,6 +135,63 @@ describe("stream corridor", () => {
     c.sample(-35, 190, 4450, 16);
     expect(c.direction).toBeUndefined();
   });
+  it("can steady distant requests across steering corrections while meshes track the last stride", () => {
+    const options = { minSpeed: 17, halfWidth: 2.5, maxContinuousSpeed: 48 };
+    const direct = new StreamCorridor(options);
+    const c = new StreamCorridor({ ...options, smoothLongStrides: true });
+    for (let i = 0; i <= 6; i++) {
+      const x = i % 2 ? 5 : -5;
+      direct.sample(x, i * 16, i * 900, 16);
+      c.sample(x, i * 16, i * 900, 16);
+      if (i < 2) continue;
+      const across = x < 0 ? 1 : -1;
+      expect(c.direction).toEqual(direct.direction);
+      expect(c.needsThirdColumn).toBe(true);
+      expect(direct.includes(0, 5)).toBe(false);
+      expect(direct.includes(across, 4)).toBe(false);
+      expect(c.includes(0, 5)).toBe(true);
+      expect(c.includes(across, 4)).toBe(true);
+      expect(c.includes(across, 8)).toBe(true);
+      expect(c.includes(3, 8)).toBe(false);
+    }
+    // A right angle to the whole path, acute to the last step.
+    c.sample(-21, 96, 6300, 16);
+    expect(c.includes(-8, 0)).toBe(true);
+    expect(c.includes(0, 8)).toBe(false);
+    c.sample(-21, 80, 7200, 16);
+    expect(c.includes(0, -8)).toBe(true);
+    c.sample(-21, 96, 8100, 16);
+    expect(c.includes(0, 8)).toBe(true);
+  });
+  it("uses only consecutive plausible whole-column strides", () => {
+    const options = {
+      minSpeed: 17,
+      halfWidth: 2.5,
+      maxContinuousSpeed: 48,
+      smoothLongStrides: true,
+    };
+    for (const [x, z, interval] of [
+      [5, 16, 900], // stopped
+      [8, 24, 300], // short step
+      [5, 90, 200], // jump
+      [5, 32, 2100], // long pause
+    ]) {
+      const c = new StreamCorridor(options);
+      c.sample(-5, 0, 0, 16);
+      c.sample(5, 16, 900, 16);
+      c.sample(x, z, 900 + interval, 16);
+      c.sample(x - 10, z + 16, 1800 + interval, 16);
+      expect(c.includes(1, 8)).toBe(false);
+      expect(c.includes(-5, 8)).toBe(true);
+    }
+    // Both steps fit the normal two-column cutoff, but the first one
+    // exceeds the declared speed even with interpolation headroom.
+    const c = new StreamCorridor(options);
+    c.sample(-5, 0, 0, 16);
+    c.sample(5, 16, 160, 16);
+    c.sample(-5, 32, 1060, 16);
+    expect(c.includes(1, 8)).toBe(false);
+  });
   it("rejects nonfinite values, nonpositive speed and too narrow a swath", () => {
     for (const edgeWaitMs of [-1, NaN, Infinity])
       expect(
