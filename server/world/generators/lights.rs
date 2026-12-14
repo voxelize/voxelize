@@ -98,6 +98,19 @@ impl Lights {
     /// is for sunlight, light value does not decrease going downwards to simulate sunshine.
     pub fn flood_light(
         space: &mut dyn VoxelAccess,
+        queue: VecDeque<LightNode>,
+        color: &LightColor,
+        registry: &Registry,
+        config: &WorldConfig,
+        min: Option<&Vec3<i32>>,
+        shape: Option<&Vec3<usize>>,
+    ) {
+        Self::flood::<false>(space, queue, color, registry, config, min, shape);
+    }
+
+    #[inline(always)]
+    fn flood<const INDEXED: bool>(
+        space: &mut dyn VoxelAccess,
         mut queue: VecDeque<LightNode>,
         color: &LightColor,
         registry: &Registry,
@@ -119,8 +132,26 @@ impl Lights {
         let max_height = *max_height as i32;
         let is_sunlight = *color == LightColor::Sunlight;
 
+        // A validated lighting window uses a power-of-two chunk size and
+        // exact integer coordinates. Clip once instead of remapping all six
+        // neighbours to chunks at each step. The general access path still
+        // uses the original map, including its rounding at distant coords.
+        let [x0, z0, x1, z1] = if INDEXED {
+            let &Vec3(x, _, z) = min.unwrap();
+            let &Vec3(w, _, d) = shape.unwrap();
+            let size = config.chunk_size as i32;
+            [
+                x.max(start_cx.saturating_mul(size)),
+                z.max(start_cz.saturating_mul(size)),
+                (x + w as i32).min(end_cx.saturating_add(1).saturating_mul(size)),
+                (z + d as i32).min(end_cz.saturating_add(1).saturating_mul(size)),
+            ]
+        } else {
+            [0; 4]
+        };
+        let unit_sun = is_sunlight && *max_light_level == 1;
         while let Some(LightNode { voxel, level }) = queue.pop_front() {
-            if level == 0 {
+            if level == 0 || (INDEXED && level == 1 && !unit_sun) {
                 continue;
             }
 
@@ -159,28 +190,48 @@ impl Lights {
                 let nvx = vx + ox;
                 let nvz = vz + oz;
 
-                let Vec2(ncx, ncz) =
-                    ChunkUtils::map_voxel_to_chunk(nvx, nvy, nvz, config.chunk_size);
-
-                // If neighbor is out of this chunk, or if voxel is out of the specified range, continue to next neighbor.
-                if ncx < start_cx
-                    || ncz < start_cz
-                    || ncx > end_cx
-                    || ncz > end_cz
-                    || if let Some(&Vec3(start_x, _, start_z)) = min {
-                        nvx < start_x
-                            || nvz < start_z
-                            || if let Some(&Vec3(shape0, _, shape2)) = shape {
-                                nvx >= start_x + shape0 as i32 || nvz >= start_z + shape2 as i32
-                            } else {
-                                false
-                            }
-                    } else {
-                        false
+                let known = if INDEXED {
+                    if nvx < x0 || nvz < z0 || nvx >= x1 || nvz >= z1 {
+                        continue;
                     }
-                {
-                    continue;
-                }
+                    // Filters and optical density can only reduce this
+                    // bound. Most neighbours already have an equal or
+                    // stronger channel, so skip their block and rotation.
+                    let direct = is_sunlight && *oy == -1 && level == *max_light_level;
+                    let known = if is_sunlight {
+                        space.get_sunlight(nvx, nvy, nvz)
+                    } else {
+                        space.get_torch_light(nvx, nvy, nvz, color)
+                    };
+                    if known >= level - u32::from(!direct) {
+                        continue;
+                    }
+                    known
+                } else {
+                    let Vec2(ncx, ncz) =
+                        ChunkUtils::map_voxel_to_chunk(nvx, nvy, nvz, config.chunk_size);
+
+                    // If neighbor is out of this chunk, or if voxel is out of the specified range, continue to next neighbor.
+                    if ncx < start_cx
+                        || ncz < start_cz
+                        || ncx > end_cx
+                        || ncz > end_cz
+                        || if let Some(&Vec3(start_x, _, start_z)) = min {
+                            nvx < start_x
+                                || nvz < start_z
+                                || if let Some(&Vec3(shape0, _, shape2)) = shape {
+                                    nvx >= start_x + shape0 as i32 || nvz >= start_z + shape2 as i32
+                                } else {
+                                    false
+                                }
+                        } else {
+                            false
+                        }
+                    {
+                        continue;
+                    }
+                    0
+                };
 
                 let next_voxel = [nvx, nvy, nvz];
                 let n_id = space.get_voxel(nvx, nvy, nvz);
@@ -212,7 +263,9 @@ impl Lights {
                 // (1) Light cannot be flooded from source block to neighbor.
                 // (2) Neighbor light level is greater or equal to self.
                 if !Lights::can_enter(&source_transparency, &n_transparency, *ox, *oy, *oz)
-                    || (if is_sunlight {
+                    || (if INDEXED {
+                        known
+                    } else if is_sunlight {
                         space.get_sunlight(nvx, nvy, nvz)
                     } else {
                         space.get_torch_light(nvx, nvy, nvz, color)
@@ -227,6 +280,9 @@ impl Lights {
                     space.set_torch_light(nvx, nvy, nvz, next_level, color);
                 }
 
+                if INDEXED && next_level == 1 && !unit_sun {
+                    continue;
+                }
                 queue.push_back(LightNode {
                     voxel: next_voxel,
                     level: next_level,
@@ -565,34 +621,59 @@ impl Lights {
         let flood_min = space.min.to_owned();
         let flood_shape = space.shape.to_owned();
 
-        let light = |access: &mut dyn VoxelAccess| {
+        #[inline(always)]
+        fn light<const INDEXED: bool>(
+            access: &mut dyn VoxelAccess,
+            registry: &Registry,
+            config: &WorldConfig,
+            seed_min: &Vec3<i32>,
+            seed_shape: &Vec3<usize>,
+            flood_min: &Vec3<i32>,
+            flood_shape: &Vec3<usize>,
+        ) {
             let started = std::time::Instant::now();
-            let queues = Lights::propagate(access, &seed_min, &seed_shape, registry, config);
+            let queues = Lights::propagate(access, seed_min, seed_shape, registry, config);
             super::gen_profiler::record("lights: propagate scan", started.elapsed());
 
             let started = std::time::Instant::now();
             for (queue, color) in queues.into_iter().zip([SUNLIGHT, RED, GREEN, BLUE]) {
                 if !queue.is_empty() {
-                    Lights::flood_light(
+                    Lights::flood::<INDEXED>(
                         access,
                         queue,
                         &color,
                         registry,
                         config,
-                        Some(&flood_min),
-                        Some(&flood_shape),
+                        Some(flood_min),
+                        Some(flood_shape),
                     );
                 }
             }
             super::gen_profiler::record("lights: flood", started.elapsed());
-        };
+        }
 
         if config.indexed_light_propagation && rings == 1 {
             if let Some(mut indexed) = space.lighting_window() {
-                return light(&mut indexed);
+                return light::<true>(
+                    &mut indexed,
+                    registry,
+                    config,
+                    &seed_min,
+                    &seed_shape,
+                    &flood_min,
+                    &flood_shape,
+                );
             }
         }
-        light(space);
+        light::<false>(
+            space,
+            registry,
+            config,
+            &seed_min,
+            &seed_shape,
+            &flood_min,
+            &flood_shape,
+        );
     }
 
     #[allow(clippy::too_many_arguments)]

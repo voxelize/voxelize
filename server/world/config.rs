@@ -953,7 +953,9 @@ impl WorldConfigBuilder {
 
     /// Skip repeated coordinate conversions and map lookups while lighting
     /// fresh chunks. Uses a complete 3×3 neighbourhood with power-of-two
-    /// chunk size. Other layouts use the usual lookups. Defaults to false.
+    /// chunk size. Skips neighbours already at or above the strongest
+    /// possible incoming channel. Other layouts and incremental edits use
+    /// the usual propagation path. Defaults to false.
     ///
     /// ```
     /// let config = voxelize::WorldConfig::new().indexed_light_propagation(true).build();

@@ -427,6 +427,61 @@ fn indexed_fresh_light_preserves_whole_ring_levels_and_loaded_light() {
 }
 
 #[test]
+fn indexed_frontier_clips_each_edge_and_preserves_unit_sunlight() {
+    let mut world = World::new();
+    for x in -10..=10 {
+        for z in -12..=12 {
+            if x * z != 0 {
+                world.chunks.set_voxel(x, Y + 4, z, STONE);
+            }
+        }
+    }
+    for x in [-2, 1] {
+        for z in [-2, 1] {
+            world.chunks.set_voxel(x, Y, z, WHITE_LAMP);
+            world.chunks.set_voxel(x + 1, Y, z, AZURE_PANE);
+            world.chunks.set_voxel(x, Y, z + 1, AMBER_PANE);
+        }
+    }
+    for chunk in world.chunks.map.values_mut() {
+        chunk.calculate_max_height(&world.registry);
+    }
+    // Clip even when a complete window is available beyond the limits.
+    for (min, max, level) in [
+        ([0, -1], [1, 0], 15),
+        ([-1, 0], [0, 1], 15),
+        ([-1, -1], [1, 1], 1),
+    ] {
+        let mut config = world.config.clone();
+        config.min_chunk = min;
+        config.max_chunk = max;
+        config.max_light_level = level;
+        let mut expected = world
+            .chunks
+            .make_space(&Vec2(0, 0), 15)
+            .needs_voxels()
+            .needs_height_maps()
+            .strict()
+            .build();
+        let mut actual = expected.clone();
+        assert!(actual.lighting_window().is_some());
+        Lights::light_fresh_chunk(&mut expected, &world.registry, &config);
+        config.indexed_light_propagation = true;
+        Lights::light_fresh_chunk(&mut actual, &world.registry, &config);
+        assert_eq!(actual.updated_levels, expected.updated_levels);
+        for x in -1..=1 {
+            for z in -1..=1 {
+                assert_eq!(
+                    actual.get_lights(x, z).unwrap().data,
+                    expected.get_lights(x, z).unwrap().data,
+                    "at {x}, {z} with limits {min:?}..{max:?} and level {level}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn breaking_one_of_two_torches_17_apart_leaves_the_other_whole() {
     let mut world = World::new();
     world.edit(&[([-1, Y, 0], TORCH, 0)]);
