@@ -47,22 +47,31 @@ When a section has many materials, the browser can spend time receiving
 dozens of separate buffers from one mesh worker. Try the example client's
 setting on a route where the profiler shows this cost.
 
-```ts
-const world = new VOXELIZE.World({ compactMeshTransfers: true });
+```ts title="Group small surfaces in each worker reply"
+import * as VOXELIZE from "@voxelize/core";
+
+const world = new VOXELIZE.World({ compactMeshTransfers: "paged" });
 ```
 
-The worker copies each small geometry's six channels into one transferable
-buffer. Each typed array keeps its format and length. Use its `byteOffset`
-and `byteLength` when reading bytes. The buffer belongs to that geometry
-alone, so keeping a single surface cannot retain the whole section.
+The worker copies the six channels of each small surface into a page of
+up to 64 KiB. Only surfaces from the same section share a page. Each typed
+array keeps its format and length. Use its `byteOffset` and `byteLength`
+when reading bytes.
+
+Terrain arenas copy the data into their slots. An individual mesh can
+keep a page alive as long as it uses any of its arrays. Choose `true`
+for one buffer per small surface if most meshes stay independent.
+Position-keyed surfaces such as animated blocks and isolated faces
+keep their own buffer in both modes.
 
 The default keeps separate buffers. Geometries larger than 32 KiB including
 alignment, unfamiliar layouts and standalone voxel boxes also keep their
 original transfers. Compare time spent receiving worker messages and time
 until the last visible mesh arrives. A busy worker may take longer to finish
 its queue with the extra copies.
-Use `pnpm bench:mesh-worker --scenes <dir> --compact-transfers` to compare
-buffer counts and geometry hashes against a run with the option off.
+Run `pnpm bench:mesh-worker --scenes <dir>` with `--paged-transfers`,
+`--compact-transfers` and neither flag to compare buffer counts and
+geometry hashes on the same scenes.
 
 ## Customizing Appearance
 

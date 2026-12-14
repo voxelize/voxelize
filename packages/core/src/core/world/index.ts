@@ -3430,7 +3430,9 @@ export class World<T = any> extends Scene implements NetIntercept {
     const data = {
       chunksData,
       options: meshJobOptions(this.options),
-      ...(this.options.compactMeshTransfers && { compactMeshTransfers: true }),
+      ...(this.options.compactMeshTransfers && {
+        compactMeshTransfers: this.options.compactMeshTransfers,
+      }),
       min: subChunkMin,
       max: subChunkMax,
     };

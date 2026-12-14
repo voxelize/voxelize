@@ -119,16 +119,18 @@ export type WorldClientOptions = {
   meshJobTimeoutMs: number;
 
   /**
-   * Send the six channels of a small chunk geometry in one transferable
-   * buffer. The mesh worker copies up to 32 KiB per geometry, trading
-   * worker time for fewer buffers to receive on the main thread. Each
-   * channel remains a typed array with its own offset and length.
-   * Defaults to false. Larger geometries keep their separate buffers.
+   * Reduce the number of buffers received from a mesh worker by copying
+   * up to 32 KiB per geometry. `true` sends one buffer per small surface.
+   * `"paged"` also groups small surfaces of one section into pages up to
+   * 64 KiB. Keeping one surface retains its page. Animated and isolated
+   * surfaces keyed by position always get their own buffer in both modes.
+   * Each typed array keeps its own offset and length. Larger geometries
+   * and the default (`false`) keep separate transfers per channel.
    *
    * @example
-   * const world = new World({ compactMeshTransfers: true });
+   * const world = new World({ compactMeshTransfers: "paged" });
    */
-  compactMeshTransfers?: boolean;
+  compactMeshTransfers?: boolean | "paged";
 
   /**
    * Chunk sections the mesh dispatcher may start in about a frame, air

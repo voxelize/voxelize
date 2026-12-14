@@ -427,22 +427,25 @@ describe("the mesher packs a geometry exactly as the script does", () => {
       lights: g.lights.subarray(0, 4),
       lightTwist: g.lightTwist.subarray(0, 16),
     }));
-    const reply = quads.map((g) => ({ ...g }));
-    const buffers = meshTransferBuffers(reply, true);
-    expect(buffers).toHaveLength(quads.length);
-    for (let i = 0; i < reply.length; i++) {
-      for (const key of [
-        "positions",
-        "uvs",
-        "normals",
-        "indices",
-        "lights",
-        "lightTwist",
-      ] as const) {
-        const view = reply[i][key];
-        const source = quads[i][key];
-        expect(view.constructor).toBe(source.constructor);
-        expect(bytes(view)).toEqual(bytes(source));
+    for (const mode of [true, "paged"] as const) {
+      const geometries = quads.map((g) => ({ ...g }));
+      const transfer = meshTransferBuffers(geometries, mode);
+      expect(transfer).toHaveLength(mode === "paged" ? 1 : quads.length);
+      const reply = structuredClone(geometries, { transfer });
+      for (let i = 0; i < reply.length; i++) {
+        for (const key of [
+          "positions",
+          "uvs",
+          "normals",
+          "indices",
+          "lights",
+          "lightTwist",
+        ] as const) {
+          const view = reply[i][key];
+          const source = quads[i][key];
+          expect(view.constructor.name).toBe(source.constructor.name);
+          expect(bytes(view)).toEqual(bytes(source));
+        }
       }
     }
   });

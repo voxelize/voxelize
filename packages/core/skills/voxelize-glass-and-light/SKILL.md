@@ -163,10 +163,13 @@ Sample `world.countGpuTerrainTriangles(camera)` at the same views in
 each mode. This walks the loaded sections so keep it outside gameplay.
 
 When receiving many small surfaces from mesh workers costs frame time,
-try `new World({ compactMeshTransfers: true })` as in the example client.
-The worker copies up to 32 KiB per geometry to send its six channels in
-one buffer. Large surfaces keep separate transfers. Check the time to
-finish a moving view as well as time in message handlers. Off by default.
+try `new World({ compactMeshTransfers: "paged" })` as in the example
+client. The worker copies up to 32 KiB per geometry, grouping the small
+surfaces of one section into pages of up to 64 KiB. Position-keyed
+surfaces stay independent. If individual meshes keep too many pages
+alive, use `true` for one buffer per small surface. Large surfaces and
+the default (`false`) keep separate transfers per channel. Check the time
+to finish a moving view as well as time in message handlers.
 
 When small GPU section uploads dominate a moving view, try
 `new World({ compactGpuTerrain: true })`. Fresh neighbours can share

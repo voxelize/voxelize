@@ -357,7 +357,7 @@ onmessage = async function (e) {
 
   const arrayBuffers = meshTransferBuffers(
     result.geometries,
-    e.data.compactMeshTransfers === true,
+    e.data.compactMeshTransfers,
   );
 
   const payload = {

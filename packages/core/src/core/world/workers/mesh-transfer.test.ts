@@ -40,6 +40,12 @@ function bytes(view: ArrayBufferView) {
   return [...new Uint8Array(view.buffer, view.byteOffset, view.byteLength)];
 }
 
+function surface(floats = false) {
+  const g = piece(floats);
+  delete g.at;
+  return g;
+}
+
 describe("chunk mesh worker replies", () => {
   it("keeps the original six buffers by default", () => {
     const g = piece();
@@ -103,5 +109,64 @@ describe("chunk mesh worker replies", () => {
     expect(buffers[0].byteLength).toBe(32768);
     expect(exact.normals.byteOffset).toBe(32768);
     expect(over.positions.byteOffset).toBe(0);
+  });
+
+  it("shares only the small unpositioned surfaces of a single reply", () => {
+    const fixture = () => {
+      const large = surface();
+      large.positions = new Uint16Array(16384);
+      const unknown = surface();
+      unknown.normals = new Float32Array(3);
+      return [surface(), piece(), large, unknown, surface(true)];
+    };
+    const geometries = fixture();
+    const original = fixture();
+    const transfer = meshTransferBuffers(geometries, "paged");
+    // One page, one private surface and two unmodified sets of six.
+    expect(transfer).toHaveLength(14);
+    expect(new Set(transfer).size).toBe(transfer.length);
+    const reply = structuredClone(geometries, { transfer });
+    expect(transfer.every((b) => b.byteLength === 0)).toBe(true);
+    const [a, privateMesh, large, unknown, b] = reply;
+    const page = a.positions.buffer;
+    expect(page).toBe(b.positions.buffer);
+    expect(page.byteLength).toBe(32 + 52);
+    expect(privateMesh.positions.buffer).not.toBe(page);
+    expect(privateMesh.positions.buffer).toBe(privateMesh.lights.buffer);
+    expect(large.positions.buffer).not.toBe(large.lights.buffer);
+    expect(unknown.positions.buffer).not.toBe(unknown.lights.buffer);
+    let next = 0;
+    for (const i of [0, 4]) {
+      for (const key of keys) {
+        const view = reply[i][key];
+        const source = original[i][key];
+        expect(view.buffer).toBe(page);
+        expect(view.byteOffset).toBe(next);
+        expect(view.constructor.name).toBe(source.constructor.name);
+        expect(bytes(view)).toEqual(bytes(source));
+        next += Math.ceil(view.byteLength / 4) * 4;
+      }
+    }
+    expect(reply).toEqual(original);
+  });
+
+  it("closes a full page without splitting a surface or keeping spare bytes", () => {
+    const a = surface();
+    const b = surface();
+    for (const g of [a, b]) {
+      g.normals = new Int8Array(0);
+      g.positions = new Uint16Array(16374);
+    }
+    const tail = surface();
+    const pages = meshTransferBuffers([a, b, tail], "paged");
+    expect(pages.map((p) => p.byteLength)).toEqual([65536, 32]);
+    expect(a.indices.byteOffset).toBe(0);
+    expect(b.indices.byteOffset).toBe(32768);
+    expect(b.normals.byteOffset).toBe(65536);
+    expect(tail.indices.byteOffset).toBe(0);
+    expect(tail.positions.buffer).toBe(pages[1]);
+    const [other] = meshTransferBuffers([surface()], "paged");
+    expect(other).not.toBe(pages[1]);
+    expect(meshTransferBuffers([], "paged")).toEqual([]);
   });
 });

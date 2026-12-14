@@ -8,10 +8,11 @@
  *   cargo run --release -p voxelize-mesher --example stress -- --dump /tmp/scenes
  *   pnpm bench:mesh-worker --scenes /tmp/scenes [--fixture <dir>]...
  *     [--save out.json] [--compare saved.json] [--seconds 1.5] [--only name]
- *     [--tree <another voxelize checkout>] [--compact-transfers]
+ *     [--tree <another voxelize checkout>] [--compact-transfers | --paged-transfers]
  *
- * --compact-transfers enables the small geometry packing path. The buffers
- * column counts distinct backing stores. Timing ends before structured clone.
+ * --compact-transfers packs each small geometry. --paged-transfers also
+ * groups small surfaces of one section. The buffers column counts distinct
+ * backing stores. Timing ends before structured clone.
  *
  * `--tree` runs another checkout's worker and wasm build (a worktree of the
  * commit before a change) on the same scenes, so a before/after is the same
@@ -58,7 +59,9 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const tree = path.resolve(flag("tree") ?? path.join(here, ".."));
 const seconds = Number(flag("seconds") ?? "1.5");
 const only = flag("only");
-const compact = process.argv.includes("--compact-transfers");
+const compact = process.argv.includes("--paged-transfers")
+  ? "paged"
+  : process.argv.includes("--compact-transfers");
 
 const wasmBytes = readFileSync(
   path.join(tree, "crates/wasm-mesher/pkg/voxelize_wasm_mesher_bg.wasm"),
@@ -196,7 +199,7 @@ async function runScene(dir: string): Promise<Result | null> {
   const sectionHeight = Math.floor(maxHeight / subChunks);
   const message = {
     chunksData,
-    ...(compact && { compactMeshTransfers: true }),
+    ...(compact && { compactMeshTransfers: compact }),
     // The quantization scale reads these; the defaults a world ships with.
     options: { chunkSize, maxHeight, subChunks, ...options.world },
     min: [cx * chunkSize, sectionHeight * level, cz * chunkSize],
