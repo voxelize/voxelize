@@ -406,6 +406,10 @@ type CullView = {
     viewProjection: Matrix4;
     version: number;
     layout: number;
+    /** Defined only for a positive bounded scan at the last dispatch. */
+    hitPadding?: number;
+    coordinateSystem?: Camera["coordinateSystem"];
+    reversedDepth?: boolean;
   };
 };
 
@@ -1135,6 +1139,7 @@ export class GpuTerrainBucket {
     viewProjection: Matrix4,
     prepassLimit = 0,
     includeOpaque = false,
+    reuseSweep = false,
   ): CullKernel[] | null {
     this.options.beforeDraw?.();
     this.renderer = renderer;
@@ -1171,15 +1176,14 @@ export class GpuTerrainBucket {
     // kernels too. Only the explicit main-view prepass may defer work.
     // Leave the packed view and its version untouched. A real draw
     // (including a stand-in or a changed camera) can still request it.
-    if (
+    const bounded =
       prepassLimit > 0 &&
       this.slots.size <= prepassLimit &&
       view === this.views.main &&
       !Array.isArray(this.mesh.material) &&
       (this.mesh.material.transparent || includeOpaque) &&
-      padding >= 0 &&
-      this.intersectingIndices(true, padding) === 0
-    ) {
+      padding >= 0;
+    if (bounded && this.intersectingIndices(true, padding) === 0) {
       const empty = (this.emptyPrepass ??= new EmptyPrepass());
       empty.camera = camera;
       empty.viewProjection.copy(viewProjection);
@@ -1204,6 +1208,9 @@ export class GpuTerrainBucket {
     culled.version = this.version;
     culled.layout = this.layout;
     culled.viewProjection.copy(viewProjection);
+    culled.hitPadding = reuseSweep && bounded ? padding : undefined;
+    culled.coordinateSystem = camera.coordinateSystem;
+    culled.reversedDepth = reversedDepth;
     view.kernels ??= this.buildCull(view);
     this.makePackedIndexed(renderer, view);
     for (let p = 0; p < 6; p++) {
@@ -1390,6 +1397,21 @@ export class GpuTerrainBucket {
     ) {
       return false;
     }
+    // A positive scan keeps the draw, including when a later frame fits
+    // inside the same packed margin. Only prepareCull can advance that
+    // matrix. Section edits and a fresh dispatch invalidate the answer.
+    const packed = this.views.main.culled;
+    if (
+      packed.hitPadding === (this.options.cullPadding ?? 0) &&
+      packed.camera === camera &&
+      packed.version === this.version &&
+      packed.coordinateSystem === camera.coordinateSystem &&
+      packed.reversedDepth ===
+        (camera as { reversedDepth?: boolean }).reversedDepth &&
+      !isShadowView(camera) &&
+      packed.viewProjection.equals(viewProjection)
+    )
+      return true;
     return this.drawnIndices(camera, viewProjection, true) > 0;
   }
 
@@ -2139,6 +2161,7 @@ export class GpuTerrainCulls {
         _matrix,
         requester ? 0 : prepassLimit,
         includeOpaque,
+        this.sweep !== undefined,
       );
       if (prepared) kernels.push(...prepared);
     }

@@ -1836,6 +1836,92 @@ describe("GpuTerrainBucket", () => {
       expect(submissions).toHaveLength(4);
     });
 
+    it("reuses a positive bounded scan across a packed margin only by opt-in", () => {
+      const scans = (reuseSweep?: boolean) => {
+        const culls = new GpuTerrainCulls({ reuseSweep });
+        const { renderer, submissions } = recorder();
+        const bucket = new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
+          vertexCapacity: 128 * 256,
+          sectionCapacity: 128,
+          positionUnits: UNITS,
+          cullPadding: 1.5,
+          tightBounds: true,
+          culls,
+        });
+        // The last section alone intersects. Each scan visits all 128.
+        const bias = POSITION_BLOCK_BIAS;
+        const quad = section(4);
+        for (let i = 0; i < 128; i++) {
+          const x = i === 127 ? 0 : 8;
+          bucket.setSectionGeometry(String(i), quad, bias + x, bias, bias - 4);
+        }
+        const scan = vi.spyOn(
+          bucket as unknown as Internals,
+          "intersectingIndices",
+        );
+        const camera = new OrthographicCamera(-1, 1, 1, -1, 0.1, 10);
+        for (let i = 0; i < 9; i++) {
+          camera.position.x = i / 8;
+          camera.updateMatrixWorld();
+          culls.cullFor(renderer, camera, undefined, 128, true);
+          expect(bucket.hasDrawnSection(camera, viewOf(camera), 128)).toBe(true);
+          bucket.cullFor(renderer, camera);
+        }
+        expect(submissions).toHaveLength(1);
+        return scan.mock.calls.length;
+      };
+      expect(scans()).toBe(10);
+      expect(scans(true)).toBe(1);
+    });
+
+    it("retires a positive scan on a changed view, section or unbounded dispatch", () => {
+      const culls = new GpuTerrainCulls({ reuseSweep: true });
+      const { renderer } = recorder();
+      const material = new MeshBasicNodeMaterial();
+      material.transparent = true;
+      const options = {
+        vertexCapacity: 512,
+        sectionCapacity: 4,
+        positionUnits: UNITS,
+        cullPadding: 0.25,
+        culls,
+      };
+      const bucket = new GpuTerrainBucket(material, options);
+      const bias = POSITION_BLOCK_BIAS;
+      bucket.setSectionGeometry("a", section(4), bias, bias, bias - 4);
+      const scan = vi.spyOn(
+        bucket as unknown as Internals,
+        "intersectingIndices",
+      );
+      const camera = new OrthographicCamera(-1, 1, 1, -1, 0.1, 10);
+      const view = viewOf(camera);
+      culls.cullFor(renderer, camera, undefined, 1);
+      expect(bucket.hasDrawnSection(camera, view)).toBe(true);
+      expect(scan).toHaveBeenCalledTimes(1);
+
+      // The matrix alone does not identify the view.
+      expect(bucket.hasDrawnSection(camera.clone(), view)).toBe(true);
+      options.cullPadding = 0.5;
+      expect(bucket.hasDrawnSection(camera, view)).toBe(true);
+      options.cullPadding = 0.25;
+      const system = camera.coordinateSystem;
+      camera.coordinateSystem = WebGPUCoordinateSystem;
+      bucket.hasDrawnSection(camera, view);
+      camera.coordinateSystem = system;
+      expect(scan).toHaveBeenCalledTimes(4);
+
+      camera.position.x = -8;
+      camera.updateMatrixWorld();
+      expect(bucket.hasDrawnSection(camera, viewOf(camera))).toBe(false);
+      culls.cullFor(renderer, camera);
+      expect(bucket.hasDrawnSection(camera, viewOf(camera))).toBe(false);
+      camera.position.x = 0;
+      camera.updateMatrixWorld();
+      culls.cullFor(renderer, camera, undefined, 1);
+      bucket.setSectionVisible("a", false);
+      expect(bucket.hasDrawnSection(camera, view)).toBe(false);
+    });
+
     it("shares a negative scan only with the matching transparent view", () => {
       const bias = POSITION_BLOCK_BIAS;
       const material = new MeshBasicNodeMaterial();
