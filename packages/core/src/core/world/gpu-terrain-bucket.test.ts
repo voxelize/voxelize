@@ -773,6 +773,7 @@ describe("GpuTerrainBucket", () => {
         mergeUploadRanges?: boolean,
         compact = false,
         packSectionIds = false,
+        reuseVertices = false,
       ) => {
         const bucket = new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
           vertexCapacity: 8192,
@@ -780,6 +781,7 @@ describe("GpuTerrainBucket", () => {
           positionUnits: UNITS,
           compact,
           packSectionIds,
+          reuseVertices,
           mergeUploadRanges,
         });
         const state = bucket as unknown as State;
@@ -839,6 +841,83 @@ describe("GpuTerrainBucket", () => {
         { writes: 5, bytes: 24576 },
         { writes: 2, bytes: 728 },
       ]);
+      expect(measure(false, true, true, true)).toEqual([
+        { writes: 8, bytes: 31488 },
+        { writes: 0, bytes: 0 },
+        { writes: 2, bytes: 728 },
+      ]);
+    });
+
+    it("patches only changed words and preserves earlier pending writes", () => {
+      for (const packSectionIds of [false, true]) {
+        const bucket = new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
+          compact: true,
+          reuseVertices: true,
+          packSectionIds,
+          vertexCapacity: 1024,
+          sectionCapacity: 64,
+          positionUnits: UNITS,
+        });
+        const mesh = section(16);
+        const put = () => bucket.setSectionGeometry("b", mesh, 16, 0, 0);
+        bucket.setSectionGeometry("a", section(8), 0, 0, 0);
+        put();
+        const { attributes } = bucket as unknown as State;
+        const ranges = (key: string) => attributes.get(key)!.updateRanges;
+        for (const attr of attributes.values()) attr.clearUpdateRanges();
+        mesh.getAttribute("light").array[2] = 42;
+        mesh.getAttribute("lightTwist").array[13] = 11;
+        put();
+        put();
+        expect(ranges("light")).toEqual([{ start: 10, count: 1 }]);
+        expect(ranges("lightTwist")).toEqual([{ start: 44, count: 4 }]);
+        expect(ranges("normal")).toEqual([]);
+        expect(ranges("position")).toEqual([]);
+        mesh.getAttribute("uv").array[1] = 1;
+        mesh.getAttribute("uv").array[8] = 1;
+        put();
+        expect(ranges("uv")).toEqual([{ start: 16, count: 10 }]);
+        expect(ranges("light")).toHaveLength(1);
+        mesh.getAttribute("position").array[6]++;
+        put();
+        expect(ranges("position")).toHaveLength(1);
+        expect(attributes.get("position")!.array[38]).toBe(1);
+        bucket.clearSection("b");
+        for (const attr of attributes.values()) attr.clearUpdateRanges();
+        put();
+        expect(ranges("normal")).toHaveLength(1);
+        expect(ranges("light")).toHaveLength(1);
+        bucket.dispose();
+      }
+    });
+
+    it("compares float words including signed zero and NaN payloads", () => {
+      const bucket = new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
+        compact: true,
+        reuseVertices: true,
+        vertexCapacity: 1024,
+        sectionCapacity: 64,
+        positionUnits: UNITS,
+      });
+      const mesh = section(8);
+      const values = new Float32Array(16);
+      const words = new Uint32Array(values.buffer);
+      words[8] = 0x7fc00007;
+      mesh.setAttribute("uv", new BufferAttribute(values, 2));
+      const put = () => bucket.setSectionGeometry("a", mesh, 0, 0, 0);
+      put();
+      const uv = (bucket as unknown as State).attributes.get("uv")!;
+      uv.clearUpdateRanges();
+      put();
+      expect(uv.updateRanges).toEqual([]);
+      values[4] = -0;
+      words[8]++;
+      put();
+      expect(uv.updateRanges).toEqual([{ start: 4, count: 5 }]);
+      expect(new Uint32Array(uv.array.buffer, uv.array.byteOffset, 16)).toEqual(
+        words,
+      );
+      bucket.dispose();
     });
 
     it("keeps a compact list through relighting, retests moved bounds and replaces changed winding", () => {

@@ -457,6 +457,22 @@ describe("reuseSectionVisibility", () => {
 });
 
 describe("compactGpuTerrain", () => {
+  it("only requests vertex comparisons when enabled", async () => {
+    for (const reuseGpuTerrainVertices of [undefined, true]) {
+      const world = new World({
+        compactGpuTerrain: true,
+        reuseGpuTerrainVertices,
+      });
+      world.onMessage(init(registry(), SHORT) as never);
+      await world.initialize();
+      const { bucket } = world["makeGpuTerrain"](
+        SHARED_OPAQUE_MATERIAL_KEY,
+        1024,
+      );
+      expect(!!bucket["options"].reuseVertices).toBe(!!reuseGpuTerrainVertices);
+    }
+  });
+
   it("touches only the section's own draws through edits, fading and eviction", async () => {
     const world = new World({
       compactGpuTerrain: true,

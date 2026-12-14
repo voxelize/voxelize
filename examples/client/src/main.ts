@@ -101,6 +101,7 @@ const world = new VOXELIZE.World({
   compactMeshTransfers: "paged",
   // Stream adjacent sections in a single upload per vertex channel.
   compactGpuTerrain: true,
+  reuseGpuTerrainVertices: true,
   // Keep the section id beside XYZ in rigid quantized vertices.
   packGpuSectionIds: true,
   // Diffuse nights. The moon keeps its light but casts no sharp shadows.

@@ -306,6 +306,7 @@ describe("mergeSectionGeometries", () => {
           tightBounds: compact,
           compact,
           packSectionIds,
+          reuseVertices: packSectionIds,
         });
       const plain = make(false);
       const packed = make(true);
@@ -353,12 +354,36 @@ describe("mergeSectionGeometries", () => {
               actual.getY(i),
               actual.getZ(i),
               actual.getW(i),
-            ]).toEqual([expected.getX(i), expected.getY(i), expected.getZ(i), tag]);
+            ]).toEqual([
+              expected.getX(i),
+              expected.getY(i),
+              expected.getZ(i),
+              tag,
+            ]);
           }
         }
       };
       put("a", [parts[1]]);
       put("b", parts);
+      if (compact) {
+        for (const a of packed["attributes"].values()) a.clearUpdateRanges();
+        put("b", parts);
+        for (const a of packed["attributes"].values())
+          expect(a.updateRanges).toHaveLength(0);
+        // The second material starts after a nonzero slot and a whole
+        // first material. Mutate a single word in its light channel.
+        const relit = part(9, 3, 4);
+        relit.lights[3] ^= 1;
+        put("b", [parts[0], relit, parts[2]]);
+        expect(packed["attributes"].get("light")!.updateRanges).toEqual([
+          { start: (3 + 7) * 4 + 3, count: 1 },
+        ]);
+        expect(packed["attributes"].get("position")!.updateRanges).toEqual([]);
+        put("b", [parts[0], relit, part(5, 11, 10)]);
+        expect(packed["attributes"].get("position")!.updateRanges).toHaveLength(
+          1,
+        );
+      }
       for (const bucket of [plain, packed]) {
         bucket.setSectionReveal("b", 0.25);
         bucket.setSectionVisible("b", false);

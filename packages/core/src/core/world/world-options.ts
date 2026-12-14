@@ -736,6 +736,18 @@ export type WorldClientOptions = {
   reuseGpuTerrainBindings?: boolean;
 
   /**
+   * Compare vertex channels on in-place GPU terrain remeshes. A lighting
+   * change can then upload only the changed light range, keeping the
+   * rest of the geometry resident. Trades a CPU comparison for fewer
+   * GPU queue writes. New sections, resizes and arena growth still get
+   * a full first write. Off by default. Requires compactGpuTerrain.
+   *
+   * @example
+   * const world = new World({ compactGpuTerrain: true, reuseGpuTerrainVertices: true });
+   */
+  reuseGpuTerrainVertices?: boolean;
+
+  /**
    * Avoid rechecking sibling GPU terrain buckets for each draw in a
    * prepared view. A new frame, camera or view matrix, a changed section
    * or a bucket entering or leaving the group forces a fresh sweep.

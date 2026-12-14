@@ -196,6 +196,27 @@ for subsequent edits. Compare buffer writes and occupied vertices on a
 moving route and while building. Individual meshes and CPU arenas are
 unchanged.
 
+## Keeping unchanged vertex channels on the GPU
+
+```ts
+const world = new VOXELIZE.World({
+  compactGpuTerrain: true,
+  reuseGpuTerrainVertices: true,
+});
+```
+
+When lighting changes repeatedly, many sections keep the same geometry.
+Turn on `reuseGpuTerrainVertices` to compare a replacement of the same
+size in the same slot against the CPU copy. Unchanged channels keep their
+GPU data. For example, two changed light words upload a single range
+from the first changed word through the last. Packed positions upload
+as a unit if they change. First writes, relocations and arena growth
+still initialize the complete slot.
+
+The comparison costs CPU time. Check both section build time and queue
+writes on a representative edit or lighting workload. This option defaults
+to off and requires `compactGpuTerrain`.
+
 ## Sharing a position buffer with section ids
 
 ```ts

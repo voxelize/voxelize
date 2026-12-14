@@ -149,6 +149,7 @@ export function packAndMeasure(
   offset: number,
   lane: number,
   box: Box3,
+  changed = true,
 ) {
   let minX = box.min.x;
   let minY = box.min.y;
@@ -161,10 +162,21 @@ export function packAndMeasure(
     const x = source[i];
     const y = source[i + 1];
     const z = source[i + 2];
-    out[offset] = x;
-    out[offset + 1] = y;
-    out[offset + 2] = z;
-    out[offset + 3] = lane;
+    // An in-place remesh can share all positions even as the lights
+    // change. Still measure the complete section for this frame's cull.
+    if (
+      changed ||
+      out[offset] !== x ||
+      out[offset + 1] !== y ||
+      out[offset + 2] !== z ||
+      out[offset + 3] !== lane
+    ) {
+      changed = true;
+      out[offset] = x;
+      out[offset + 1] = y;
+      out[offset + 2] = z;
+      out[offset + 3] = lane;
+    }
     if (x < minX) minX = x;
     if (x > maxX) maxX = x;
     if (y < minY) minY = y;
@@ -174,6 +186,7 @@ export function packAndMeasure(
   }
   box.min.set(minX, minY, minZ);
   box.max.set(maxX, maxY, maxZ);
+  return changed;
 }
 
 /**

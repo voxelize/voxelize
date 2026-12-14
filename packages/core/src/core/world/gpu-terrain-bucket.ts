@@ -321,6 +321,7 @@ const slotSize = (vertices: number) =>
 type Slot = {
   id: number;
   vertexStart: number;
+  vertexCount: number;
   /** Vertices reserved, aligned to a whole quad. */
   capacity: number;
   indexStart: number;
@@ -330,6 +331,60 @@ type Slot = {
   /** Leading vertices already marked with this id, even after a shrink. */
   tagged: number;
 };
+
+/** Collect the changed span of one channel across all its material parts.
+ * Compare whole words so a signed zero or NaN payload survives exactly,
+ * and the range handed to WebGPU always starts and ends on a word. */
+class VertexPatch {
+  first = Infinity;
+  end = 0;
+
+  reset() {
+    this.first = Infinity;
+    this.end = 0;
+  }
+
+  put(
+    target: BufferAttribute["array"],
+    start: number,
+    source: ArrayLike<number>,
+  ) {
+    const bytes = target.BYTES_PER_ELEMENT;
+    const offset = target.byteOffset + start * bytes;
+    let first = start;
+    let end = start + source.length;
+    if (
+      ArrayBuffer.isView(source) &&
+      source.constructor === target.constructor &&
+      ((offset | source.byteOffset | source.byteLength) & 3) === 0
+    ) {
+      const n = source.byteLength / 4;
+      const src = new Uint32Array(source.buffer, source.byteOffset, n);
+      const dst = new Uint32Array(target.buffer, offset, n);
+      let lo = 0;
+      // The common case is an entirely unchanged channel. Compare one
+      // quad of words per branch, then locate the exact first change.
+      while (
+        lo + 4 <= n &&
+        ((dst[lo] ^ src[lo]) |
+          (dst[lo + 1] ^ src[lo + 1]) |
+          (dst[lo + 2] ^ src[lo + 2]) |
+          (dst[lo + 3] ^ src[lo + 3])) ===
+          0
+      )
+        lo += 4;
+      while (lo < n && dst[lo] === src[lo]) lo++;
+      if (lo === n) return;
+      let hi = n;
+      while (hi > lo + 1 && dst[hi - 1] === src[hi - 1]) hi--;
+      first += (lo * 4) / bytes;
+      end = start + (hi * 4) / bytes;
+    }
+    target.set(source, start);
+    this.first = Math.min(this.first, first);
+    this.end = Math.max(this.end, end);
+  }
+}
 
 // An in-place remesh can change every light without changing the list
 // the GPU packed. Compare the rebased indices exactly up to the first
@@ -760,6 +815,8 @@ export type GpuTerrainBucketOptions = {
   packSectionIds?: boolean;
   /** Allow narrow binding refresh for our section records. Off by default. */
   reuseBindings?: boolean;
+  /** Compare in-place vertex patches on compact buckets. Off by default. */
+  reuseVertices?: boolean;
 };
 
 function hasSpareLane(geometry: BufferGeometry) {
@@ -835,6 +892,7 @@ export class GpuTerrainBucket {
   private emptyPrepass?: EmptyPrepass;
   /** Bumped when the buffers are replaced (a grow): every list repacks. */
   private layout = 0;
+  private readonly patch = new VertexPatch();
   /** The renderer the culls dispatch on, once one has (for compiles ahead). */
   private renderer: Renderer | null = null;
   /**
@@ -1001,6 +1059,16 @@ export class GpuTerrainBucket {
     // Vertices, each tagged with its section.
     const direct =
       "parts" in index && index.directChannels ? index.parts : undefined;
+    // Only a complete CPU copy in the current layout is comparable.
+    // Reuse the index layout stamp because we replace all channels in
+    // the same operation. A grow can carry their contents on GPU alone.
+    const compare =
+      this.options.compact &&
+      this.options.reuseVertices &&
+      !isFresh &&
+      slot.indexLayout === this.layout &&
+      slot.vertexCount === vertexCount;
+    slot.vertexCount = vertexCount;
     for (const name of SECTION_ATTRIBUTES) {
       const target = this.attributes.get(name);
       if (!target) continue;
@@ -1011,26 +1079,40 @@ export class GpuTerrainBucket {
       }
       const start = slot.vertexStart * target.itemSize;
       const length = vertexCount * target.itemSize;
+      const patch = compare ? this.patch : undefined;
+      patch?.reset();
       if (name === "position" && !this.sectionIds) {
         const out = target.array as Uint16Array;
+        let changed = !compare;
         if (deferred) {
           const box = (geometry as CompactMergeGeometry).packedBox;
           let at = start;
           for (const part of deferred.parts) {
             const xyz = part.positions as Uint16Array;
-            packAndMeasure(xyz, out, at, slot.id, box);
+            changed = packAndMeasure(xyz, out, at, slot.id, box, changed);
             at += (xyz.length / 3) * POSITION_STRIDE;
           }
         } else {
           // An already merged input belongs to the caller. Tag only our copy.
           const xyz = source!.array as Uint16Array;
           for (let i = 0; i < length; i += POSITION_STRIDE) {
+            if (
+              !changed &&
+              out[start + i] === xyz[i] &&
+              out[start + i + 1] === xyz[i + 1] &&
+              out[start + i + 2] === xyz[i + 2] &&
+              out[start + i + 3] === slot.id
+            )
+              continue;
+            changed = true;
             out[start + i] = xyz[i];
             out[start + i + 1] = xyz[i + 1];
             out[start + i + 2] = xyz[i + 2];
             out[start + i + 3] = slot.id;
           }
         }
+        if (changed) this.queueUpload(target, start, length);
+        continue;
       } else if (
         direct &&
         (name === "uv" || name === "light" || name === "lightTwist")
@@ -1045,15 +1127,21 @@ export class GpuTerrainBucket {
               : name === "light"
                 ? part.lights
                 : part.lightTwist!;
-          target.array.set(data, at);
+          if (patch) patch.put(target.array, at, data);
+          else target.array.set(data, at);
           at += data.length;
         }
       } else if (source) {
-        target.array.set(source.array as ArrayLike<number>, start);
+        if (patch) patch.put(target.array, start, source.array);
+        else target.array.set(source.array as ArrayLike<number>, start);
       } else {
         target.array.fill(0, start, start + length);
+        this.queueUpload(target, start, length);
+        continue;
       }
-      this.queueUpload(target, start, length);
+      if (!patch) this.queueUpload(target, start, length);
+      else if (patch.end > patch.first)
+        this.queueUpload(target, patch.first, patch.end - patch.first);
     }
     // An in-place replacement keeps the same id. It can write just
     // the newly used suffix. A relocated section always starts untagged.
@@ -2054,6 +2142,7 @@ export class GpuTerrainBucket {
       id,
       vertexStart,
       capacity,
+      vertexCount: 0,
       indexStart: vertexStart * INDEX_PER_VERTEX,
       indexCount: 0,
       indexLayout: -1,
