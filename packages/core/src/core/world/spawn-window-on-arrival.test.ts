@@ -809,6 +809,32 @@ describe("travel work charged between frames", () => {
     expect(replacement).toBe(world.getChunkByName("1|0"));
   });
 
+  it("keeps the covering tile through a first upload after a long pause", () => {
+    const world = flight();
+    world.onMessage(load([1, 0]));
+    const timing = world.chunkPipeline.getTiming("1|0")!;
+    vi.spyOn(world.chunkPipeline, "getTiming").mockReturnValue({
+      ...timing,
+      loadedAt: performance.now() - 9000,
+    });
+    const jobs = world.meshPipeline;
+    jobs.onVoxelChange(1, 0, 0);
+    const generation = jobs.startJob("1,0:0");
+    const pending = () => world["isFarColumnPending"](1, 0);
+    expect(pending()).toBe(false);
+    world.options.farTerrainSyncVisibility = true;
+    expect(pending()).toBe(true);
+    world.options.streamCorridor!.betweenFrames = false;
+    expect(pending()).toBe(false);
+    world.options.streamCorridor!.betweenFrames = true;
+    expect(jobs.onJobComplete("1,0:0", generation)).toBe(true);
+    expect(pending()).toBe(false);
+    jobs.onVoxelChange(1, 0, 0);
+    expect(pending()).toBe(false);
+    jobs.remove(1, 0);
+    expect(pending()).toBe(true);
+  });
+
   it("keeps a complete column local while a border rebuild waits", () => {
     const world = flight();
     world.onMessage(load([1, 0]));

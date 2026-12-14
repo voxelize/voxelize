@@ -809,6 +809,12 @@ direction. With `reuseSectionVisibility: true` and frustum culling, the
 first upload after a draw also inherits any visible tile over its column.
 Extra renders between updates then show only the distant tile until the
 camera and mask agree on the handoff. This includes GPU arena sections.
+For client-only meshing with `streamCorridor.betweenFrames`, a long
+pause can outlast the ordinary six-second grace while sections still
+await upload. Synchronized visibility keeps a covering tile until all
+local sections above the detail floor have had a first result, including
+empty results. If a worker never returns a result the column may stay
+coarse until recovery. The near guard still takes precedence.
 The default keeps the existing order. A custom renderer can
 pass its visibility callback as the third argument to
 `FarTerrain.update` for the same ordering. It also runs with distance

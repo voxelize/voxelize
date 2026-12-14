@@ -8199,10 +8199,15 @@ export class World<T = any> extends Scene implements NetIntercept {
     if (
       chunk.isReady &&
       this.options.streamCorridor?.betweenFrames &&
-      this.options.clientOnlyMeshing &&
-      this.isReadyChunkDrawn(chunk)
-    )
-      return false;
+      this.options.clientOnlyMeshing
+    ) {
+      if (this.isReadyChunkDrawn(chunk)) return false;
+      // In paired mode the column's first display is the handoff.
+      // A suspended tab or blocked submit can outlast the normal grace
+      // with finished sections still in the upload queue. Settling now
+      // would retire the tile over a partially empty local column.
+      if (this.options.farTerrainSyncVisibility) return true;
+    }
     const loadedAt = this.chunkPipeline.getTiming(chunk.name)?.loadedAt;
     const loadedForMs = loadedAt == null ? 0 : performance.now() - loadedAt;
     // Owed means scheduled: a section's job waiting to be dispatched

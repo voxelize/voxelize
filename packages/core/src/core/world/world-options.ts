@@ -497,7 +497,9 @@ export type WorldClientOptions = {
    * arrives. Runs the distant pass before physics and uses the last sky
    * direction for distant shadows. With reuseSectionVisibility, the
    * first mesh attaching under a presented tile also waits for the next
-   * camera pass. Defaults to false.
+   * camera pass. With clientOnlyMeshing and streamCorridor.betweenFrames,
+   * the tile stays until each required local section first displays,
+   * even after a long pause. Defaults to false.
    *
    * @example
    * new World({ farTerrainDistance: 384, farTerrainSyncVisibility: true });
