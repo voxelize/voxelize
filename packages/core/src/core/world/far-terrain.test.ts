@@ -627,7 +627,7 @@ describe("FarTerrain with deferred idle work", () => {
 describe("FarTerrain coverage", () => {
   // Two levels of 9-sample tiles: a level-0 tile is one chunk column, and
   // the viewer stands in column (0, 0), the one still on its way.
-  const coverage = (options: Partial<FarTerrainOptions>) => {
+  const coverage = (options: Partial<FarTerrainOptions>, sync = false) => {
     const uniforms = shared();
     const far = new FarTerrain(uniforms, {
       distance: 1,
@@ -682,9 +682,7 @@ describe("FarTerrain coverage", () => {
         }),
       );
     };
-    // One frame as the world runs it: its visibility pass asks which
-    // chunks in the scene to hide, then the far layer updates.
-    const frame = (viewer?: [number, number]) => {
+    const cull = (viewer?: [number, number]) => {
       isShown = false;
       chunks.forEachMeshedChunk((cx, cz) => {
         isShown = !far.hidesChunk(
@@ -694,7 +692,13 @@ describe("FarTerrain coverage", () => {
           viewer,
         );
       });
-      far.update(at, chunks);
+    };
+    const frame = (viewer?: [number, number]) => {
+      if (sync) far.update(at, chunks, () => cull(viewer));
+      else {
+        cull(viewer);
+        far.update(at, chunks);
+      }
     };
     const run = async (done: () => boolean) => {
       for (let i = 0; i < 12 && !done(); i++) {
@@ -817,6 +821,34 @@ describe("FarTerrain coverage", () => {
     far.distance = 0;
     land();
     expect(far.drawsColumn(0, 0)).toBe(false);
+  });
+
+  it("can trade a partial chunk for a newly opaque tile in the same draw", async () => {
+    const { far, coveredAt, reply, run, land, landPart, isShown } = coverage(
+      { pendingGuardRadius: 0, fadeMs: 0 },
+      true,
+    );
+    landPart();
+    expect(isShown()).toBe(true);
+    // This time the native section arrives first. The instant a stand-in
+    // exists, the partial column must stop masking the rest of the tile.
+    reply(0);
+    await run(() => far.drawsColumn(0, 0));
+    expect(far.drawsColumn(0, 0)).toBe(true);
+    expect(isShown()).toBe(false);
+    expect(far.isHeld(0, 0)).toBe(true);
+    expect(coveredAt(0, 0)).toBe(0);
+    land();
+    expect(isShown()).toBe(true);
+    expect(far.isHeld(0, 0)).toBe(false);
+    expect(coveredAt(0, 0)).toBe(255);
+  });
+
+  it("always runs native culling when the far layer is disabled", () => {
+    const { far, isShown, landPart } = coverage({ distance: 0 }, true);
+    landPart();
+    expect(isShown()).toBe(true);
+    expect(far.isHeld(0, 0)).toBe(false);
   });
 
   it("keeps drawing a chunk's column until every section of it has meshed", async () => {

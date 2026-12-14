@@ -7567,7 +7567,14 @@ export class World<T = any> extends Scene implements NetIntercept {
 
     this.refineNearbyChunkDetail();
 
-    if (camera) {
+    // Vote on native visibility against the tiles this draw will actually
+    // present. Physics can consult the completed vote before moving.
+    const syncTiles = this.options.farTerrainSyncVisibility && !!camera;
+    if (syncTiles) {
+      this.updateFarTerrain(position, () =>
+        this.updateChunkVisibility(camera, isSpectating),
+      );
+    } else if (camera) {
       this.updateChunkVisibility(camera, isSpectating);
     }
 
@@ -7592,7 +7599,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     const updateSkyAndCloudsDuration =
       performance.now() - startUpdateSkyAndClouds;
 
-    this.updateFarTerrain(position);
+    if (!syncTiles) this.updateFarTerrain(position);
 
     const startEmitServerUpdates = performance.now();
     this.emitServerUpdates();
@@ -8189,22 +8196,30 @@ export class World<T = any> extends Scene implements NetIntercept {
     });
   };
 
-  private updateFarTerrain(position: Vector3) {
+  private updateFarTerrain(position: Vector3, beforeCoverage?: () => void) {
     const far = this.farTerrain;
     const reuse = this.options.reuseSectionVisibility;
-    far.update(position, {
-      renderRadius: this._renderRadius,
-      chunkSize: this.options.chunkSize,
-      loadedGeneration:
-        this.chunkPipeline.loadedGeneration + this.meshGeneration,
-      forEachMeshedChunk: (callback) => {
-        this.chunkPipeline.forEachLoaded((chunk) => {
-          if (chunk.group.parent)
-            callback(chunk.coords[0], chunk.coords[1], reuse ? chunk : undefined);
-        });
+    far.update(
+      position,
+      {
+        renderRadius: this._renderRadius,
+        chunkSize: this.options.chunkSize,
+        loadedGeneration:
+          this.chunkPipeline.loadedGeneration + this.meshGeneration,
+        forEachMeshedChunk: (callback) => {
+          this.chunkPipeline.forEachLoaded((chunk) => {
+            if (chunk.group.parent)
+              callback(
+                chunk.coords[0],
+                chunk.coords[1],
+                reuse ? chunk : undefined,
+              );
+          });
+        },
+        isChunkPending: this.isFarColumnPending,
       },
-      isChunkPending: this.isFarColumnPending,
-    });
+      beforeCoverage,
+    );
     const packets = far.takePackets();
     if (packets.length) this.packets.push(...packets);
   }
@@ -13294,7 +13309,7 @@ export class World<T = any> extends Scene implements NetIntercept {
       // A chunk landing where the far layer draws stays hidden until all
       // of it has meshed, the far layer drawing its column meanwhile
       // (`FarTerrain.hidesChunk`): asked live, before the far layer's
-      // update, which holds exactly what this hides, so the frame it lands
+      // coverage pass, which holds exactly what this hides, so the frame it lands
       // it hides and the frame it finishes it shows as the far layer steps
       // aside. A chunk with nothing in the scene has nothing to hide.
       // (With the far layer off it hides nothing, and the question is not

@@ -468,6 +468,17 @@ export type WorldClientOptions = {
    * new World({ farTerrainDistance: 384, farTerrainMergeSkyFaces: true });
    */
   farTerrainMergeSkyFaces?: boolean;
+  /**
+   * Resolve the frame's distant tiles before culling local sections.
+   * Useful for fast movement through tall, progressively meshed columns.
+   * An opaque tile can cover a partial column on the very frame the tile
+   * arrives. Runs the distant pass before physics and uses the last sky
+   * direction for distant shadows. Defaults to false.
+   *
+   * @example
+   * new World({ farTerrainDistance: 384, farTerrainSyncVisibility: true });
+   */
+  farTerrainSyncVisibility?: boolean;
 
   /**
    * Duration of the dissolve between distant tile resolutions in
@@ -952,6 +963,7 @@ export const defaultWorldClientOptions: WorldClientOptions = {
   farTerrainPalette: [],
   farTerrainSea: true,
   farTerrainMergeSkyFaces: false,
+  farTerrainSyncVisibility: false,
   farTerrainWaterColor: "#2d6a9a",
   farTerrainSkyTopColor: "#6f9d4e",
   farTerrainSkySideColor: "#6e665c",

@@ -1004,9 +1004,12 @@ export class FarTerrain extends Group {
    * Further out, a drawn tile over such a column keeps drawing until the
    * chunk lands instead of opening a hole of sky. A chunk that has landed
    * there is held for exactly as long as the world hides it, which it
-   * asks `hidesChunk` before this runs each frame.
+   * asks `hidesChunk` before this runs each frame. A caller can instead
+   * supply its visibility pass as `beforeCoverage`, run exactly once
+   * against the new tiles, even if no tiles are enabled. This keeps the
+   * native cull and coverage mask on the same set of opaque stand-ins.
    */
-  update(position: Vector3, world: CoverageWorld) {
+  update(position: Vector3, world: CoverageWorld, beforeCoverage?: () => void) {
     const started = performance.now();
     const elapsed = Number.isFinite(this.lastUpdateAt)
       ? Math.min(250, started - this.lastUpdateAt)
@@ -1022,6 +1025,7 @@ export class FarTerrain extends Group {
       this.stats.rings = 0;
       this.stats.distance = 0;
       this.shared.farSeam.value = 0;
+      beforeCoverage?.();
       return;
     }
     this.visible = true;
@@ -1062,6 +1066,12 @@ export class FarTerrain extends Group {
     this.stats.tilesWanted = plan.wanted.length;
     this.requestTiles(plan, started);
     this.applyDrawn(plan, started, elapsed);
+    let cullMs = 0;
+    if (beforeCoverage) {
+      const startCull = performance.now();
+      beforeCoverage();
+      cullMs = performance.now() - startCull;
+    }
     this.updateCoverage(position, world);
     this.updateDepth(position);
     this.updateShadow(started);
@@ -1073,7 +1083,7 @@ export class FarTerrain extends Group {
     if (this.resolveMaterials(started)) this.dispatchBuilds();
 
     this.stats.tilesResident = this.resident.size;
-    this.stats.lastUpdateMs = performance.now() - started;
+    this.stats.lastUpdateMs = performance.now() - started - cullMs;
     this.stats.totalUpdateMs += this.stats.lastUpdateMs;
     this.stats.updates += 1;
     this.stats.peakUpdateMs = Math.max(
@@ -1865,7 +1875,7 @@ export class FarTerrain extends Group {
 
   /**
    * Whether the world hides a loaded chunk this frame, asked once per chunk
-   * ahead of `update`, which then holds exactly the chunks hidden here: a
+   * ahead of the coverage pass, which holds exactly the chunks hidden here: a
    * chunk still owing meshes (`isPending`, asked only when it matters)
    * that landed where the layer draws its column hides until it has
    * meshed whole. Deciding both in one place is what keeps a column from

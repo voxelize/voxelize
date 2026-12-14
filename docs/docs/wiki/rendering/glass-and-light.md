@@ -734,6 +734,18 @@ Expect sharper steps in the distant silhouette. The option accepts any
 finite nonnegative duration in milliseconds. It leaves the local mesh
 coverage mask and the fog at the horizon alone.
 
+If local sections can arrive before the tile that will cover their
+column, use `new World({ farTerrainSyncVisibility: true })` alongside
+the desired distance. With a camera, the renderer resolves distant
+tiles before native visibility and builds the mask from the same
+decision. A newly opaque tile can immediately cover a partially
+loaded column until the remaining sections arrive. This moves distant
+terrain before physics, so distant shadows use the previous sky
+direction. The default keeps the existing order. A custom renderer can
+pass its visibility callback as the third argument to
+`FarTerrain.update` for the same ordering. It also runs with distance
+zero so local rendering continues when the distant layer is disabled.
+
 ## Packing flat spans on distant floating land
 
 For a server that sends long, flat stretches in `FarTerrainTile.sky`,
