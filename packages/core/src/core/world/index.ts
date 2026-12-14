@@ -7621,7 +7621,10 @@ export class World<T = any> extends Scene implements NetIntercept {
     const startUpdateUniforms = performance.now();
     this.updateUniforms(delta);
     // The flames' flicker at the clock just set, once a light.
-    this.localLights.updateFlicker(this.chunkRenderer.uniforms.time.value);
+    this.localLights.updateFlicker(
+      this.chunkRenderer.uniforms.time.value,
+      this.lightGridRenderer,
+    );
     const updateUniformsDuration = performance.now() - startUpdateUniforms;
 
     const startUpdateSkyAndClouds = performance.now();

@@ -431,9 +431,9 @@ export class LocalLights {
    * world calls it once a frame with its shader clock, after {@link update}
    * (`LightClusterGrid.updateFlicker`).
    */
-  updateFlicker(timeMs: number): void {
+  updateFlicker(timeMs: number, renderer?: Renderer | null): void {
     if (this.isDisposed) return;
-    this.grid.updateFlicker(timeMs);
+    this.grid.updateFlicker(timeMs, renderer);
   }
 
   /**

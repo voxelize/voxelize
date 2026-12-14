@@ -10,7 +10,10 @@ import {
   Vector4,
 } from "three/webgpu";
 
-import { writeTextureRowRuns } from "../../../utils/gpu-texture-writes";
+import {
+  writeTextureRowRuns,
+  writeTextureRows,
+} from "../../../utils/gpu-texture-writes";
 import {
   localLightFalloff,
   maskedWindowDistance,
@@ -319,7 +322,8 @@ export class LightClusterGrid {
   private readonly flickerData: Float32Array;
   private readonly flickerTexture: DataTexture;
   /** Whether the last `updateFlicker` wrote a flame (see there). */
-  private hasFlickerRows = false;
+  // Include the previous tail when the last flickering light leaves.
+  private previousFlickerEnd = 0;
 
   private readonly heapScores: Float64Array;
   private readonly heapIndices: Uint32Array;
@@ -777,7 +781,7 @@ export class LightClusterGrid {
       const selectStart = performance.now();
       this.select(cameraX, cameraY, cameraZ, stats);
       const packStart = performance.now();
-      this.pack(stats);
+      this.pack(stats, renderer);
       const end = performance.now();
 
       stats.selectMs = packStart - selectStart;
@@ -808,12 +812,12 @@ export class LightClusterGrid {
    * fragment. Call it every drawn frame, after {@link update}. A frame
    * with no flickering light packed uploads nothing.
    */
-  updateFlicker(timeMs: number): void {
+  updateFlicker(timeMs: number, renderer?: Renderer | null): void {
     const { flags, flickers } = this.registry;
     const data = this.flickerData;
     const scratch = this.flickerScratch;
     const seconds = timeMs * 0.001;
-    let hasFlicker = false;
+    let end = 0;
     for (let row = 0; row < this.packedCount; row++) {
       const i = this.packedIndices[row];
       const base = row * 4;
@@ -829,7 +833,7 @@ export class LightClusterGrid {
         data[base + 1] = scratch[1];
         data[base + 2] = scratch[2];
         data[base + 3] = scratch[3];
-        hasFlicker = true;
+        end = row + 1;
       } else {
         data[base] = 1;
         data[base + 1] = 0;
@@ -837,11 +841,46 @@ export class LightClusterGrid {
         data[base + 3] = 0;
       }
     }
-    // One more upload after the last flame leaves, for the rows it held.
-    if (hasFlicker || this.hasFlickerRows) {
-      this.flickerTexture.needsUpdate = true;
+    // Reset dormant rows as well. An inactive row might later be
+    // reused by a steady light without another flicker pass to upload it.
+    const last = this.previousFlickerEnd;
+    this.previousFlickerEnd = end;
+    const rows = Math.max(end, last);
+    if (!rows) return;
+    for (let row = this.packedCount; row < last; row++) {
+      const base = row * 4;
+      data[base] = 1;
+      data[base + 1] = data[base + 2] = data[base + 3] = 0;
     }
-    this.hasFlickerRows = hasFlicker;
+    this.publishRecords(this.flickerTexture, data, rows, renderer);
+  }
+
+  // Slots can only refer to a contiguous prefix of the record table,
+  // including rows retained for fading lights. A resident WebGPU copy
+  // can accept that prefix in one write. On a cold draw, context loss
+  // or format mismatch, Three still owns the complete CPU image.
+  private publishRecords(
+    texture: DataTexture,
+    data: Float32Array,
+    rows: number,
+    renderer?: Renderer | null,
+  ) {
+    if (
+      this.gridChanges &&
+      renderer &&
+      writeTextureRows(
+        renderer,
+        texture,
+        data,
+        texture.image.width,
+        4 * Float32Array.BYTES_PER_ELEMENT,
+        0,
+        rows,
+        "rgba32float",
+      )
+    )
+      return;
+    texture.needsUpdate = true;
   }
 
   /**
@@ -1420,7 +1459,7 @@ export class LightClusterGrid {
     }
   }
 
-  private pack(stats: LocalLightStats) {
+  private pack(stats: LocalLightStats, renderer?: Renderer | null) {
     const registry = this.registry;
     const {
       positions,
@@ -1710,8 +1749,10 @@ export class LightClusterGrid {
       this.gridTexture.needsUpdate = true;
       stats.gridTextureUploads++;
     }
-    this.dataTexture.needsUpdate = true;
-    stats.dataTextureUploads++;
+    if (packedCount || !this.gridChanges || !renderer) {
+      this.publishRecords(this.dataTexture, data, packedCount, renderer);
+      stats.dataTextureUploads++;
+    }
   }
 
   /**

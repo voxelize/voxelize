@@ -588,6 +588,12 @@ or fade weights changed need another upload. After the first scene draw
 the engine can write consecutive rows directly to a resident texture.
 Each table falls back to one full refresh when more than half the rows
 change, more than 16 runs change, or the texture is unavailable.
+The same option writes the live beginning of the separate light and
+flicker textures directly on WebGPU. This includes records that are still
+fading and resets after the last flicker. Each occupied row costs 96 bytes
+for the light and 16 bytes for flicker. A cold or incompatible texture
+still receives a full upload through the renderer.
+
 On a device where many small writes cost more than a little extra
 bandwidth, try `compactGridGapRows: 2` alongside `compactGrid`. The default
 is zero. Two runs separated by up to two clean rows can then share a

@@ -470,6 +470,7 @@ describe("compact light storage", () => {
       backend: {
         isWebGPUBackend: true,
         get: (texture: (typeof tables)[number]) => {
+          if (!tables.includes(texture)) return {};
           lookups++;
           return {
             texture: {
@@ -648,6 +649,117 @@ describe("compact light storage", () => {
       base.dispose();
       alt.dispose();
     }
+  });
+
+  it("publishes only the live WebGPU records and neutralizes a retired flame", () => {
+    const registry = new LightSourceRegistry(8);
+    const handles = [1, 2, 3].map((i) =>
+      registry.add(
+        pointLight({ flicker: { speed: 3, amplitude: 0.8 } }),
+        i,
+        1,
+        0,
+      ),
+    );
+    const make = (compactGrid: boolean) =>
+      new LightClusterGrid(registry, {
+        ...defaultLocalLightsOptions,
+        compactGrid,
+        slotFadeMs: 0,
+      });
+    const grid = make(true);
+    const legacy = make(false);
+    const textures = [grid["dataTexture"], grid["flickerTexture"]];
+    const input = [grid["lightData"], grid["flickerData"]];
+    const gpu = input.map((v) => v.slice());
+    const sizes: number[][] = [];
+    let format = "rgba32float";
+    const renderer = {
+      backend: {
+        isWebGPUBackend: true,
+        get(texture: (typeof textures)[number]) {
+          return !textures.includes(texture)
+            ? {}
+            : { texture: { index: textures.indexOf(texture), format } };
+        },
+        device: {
+          queue: {
+            writeTexture(
+              destination: {
+                texture: { index: number };
+                origin: { x: number; y: number };
+              },
+              data: Float32Array,
+              layout: { offset: number; bytesPerRow: number },
+              size: { width: number; height: number },
+            ) {
+              const i = destination.texture.index;
+              expect(data).toBe(input[i]);
+              expect(destination.origin).toEqual({ x: 0, y: 0 });
+              expect(layout.offset).toBe(0);
+              expect(layout.bytesPerRow).toBe(16 * size.width);
+              expect(size.width).toBe(i === 0 ? 6 : 1);
+              const n = size.width * 4 * size.height;
+              gpu[i].set(data.subarray(0, n));
+              sizes.push([i, size.height]);
+            },
+          },
+        },
+      },
+    } as unknown as import("three/webgpu").Renderer;
+    const versions = () => textures.map((t) => t.version);
+    const initial = versions();
+    const move = (time: number) => {
+      for (const g of [grid, legacy]) {
+        g.update(0, 0, 0, makeStats(), time, renderer);
+        g.updateFlicker(time, renderer);
+      }
+      expect(grid["packedCount"]).toBe(legacy["packedCount"]);
+      for (let i = 0; i < 2; i++) {
+        const n = grid["packedCount"] * (i === 0 ? 24 : 4);
+        expect(input[i].subarray(0, n)).toEqual(
+          (i === 0 ? legacy["lightData"] : legacy["flickerData"]).subarray(
+            0,
+            n,
+          ),
+        );
+        if (format === "rgba32float")
+          expect(gpu[i].subarray(0, n)).toEqual(input[i].subarray(0, n));
+      }
+    };
+    move(10);
+    expect(sizes).toEqual([
+      [0, 3],
+      [1, 3],
+    ]);
+    move(30);
+    expect(sizes.slice(2)).toEqual([[1, 3]]);
+    sizes.length = 0;
+    for (const handle of handles) registry.remove(handle);
+    registry.add(pointLight(), 1, 1, 0);
+    move(50);
+    expect(sizes).toEqual([
+      [0, 1],
+      [1, 3],
+    ]);
+    expect([...gpu[1].slice(0, 12)]).toEqual([
+      1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0,
+    ]);
+    move(70);
+    expect(sizes).toHaveLength(2);
+    expect(versions()).toEqual(initial);
+    format = "rgba16float";
+    registry.add(
+      pointLight({ flicker: { speed: 2, amplitude: 0.4 } }),
+      2,
+      1,
+      0,
+    );
+    move(90);
+    expect(sizes).toHaveLength(2);
+    expect(versions()).toEqual(initial.map((v) => v + 1));
+    grid.dispose();
+    legacy.dispose();
   });
 
   it("updates moving light records without resending identical slots", () => {
