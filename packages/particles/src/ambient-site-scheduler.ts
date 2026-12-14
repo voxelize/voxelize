@@ -290,6 +290,8 @@ export class AmbientSiteScheduler<TSource> {
   readonly stats = { sites: 0, emitted: 0, swept: 0 };
   private readonly byKey = new Map<number, AmbientSite<TSource>>();
   private readonly sources = new Map<number, TSource>();
+  // Zero (air) keeps the general filter for zero or multiple source ids.
+  private singleSourceId = 0;
   private readonly beats: number[] = [];
   private readonly scratchContext: AmbientSiteContext<TSource> = {
     source: undefined as TSource,
@@ -334,7 +336,10 @@ export class AmbientSiteScheduler<TSource> {
     }
     for (const [id, block] of this.world.registry.blocksById) {
       const source = this.options.resolveSource(block);
-      if (source !== null) this.sources.set(id, source);
+      if (source !== null) {
+        this.sources.set(id, source);
+        this.singleSourceId = this.sources.size === 1 ? id : 0;
+      }
     }
     if (this.sources.size === 0) {
       console.error(
@@ -666,6 +671,7 @@ export class AmbientSiteScheduler<TSource> {
       );
     }
     const rows = packed ? (this.siteRows ??= new Uint32Array(128)) : undefined;
+    const single = this.singleSourceId;
     if (rows) {
       rows.fill(0);
       for (const site of this.sites) rows[site.y & 127] |= 1 << (site.z & 31);
@@ -702,6 +708,16 @@ export class AmbientSiteScheduler<TSource> {
           if (ly >= 0 && ly < shape[1]) {
             const dx = stride[0];
             let at = offset + lx * dx + ly * stride[1] + lz * stride[2];
+            // Most emitters match one id. On untouched rows a comparison
+            // replaces a map probe for every non-air voxel. A tracked row
+            // must still notice that a former source has been replaced.
+            if (!tracked && single) {
+              for (let vx = x; vx < end; vx++, at += dx) {
+                if ((data[at] & 0xffff) === single)
+                  this.recheck(vx, y, z, single);
+              }
+              continue;
+            }
             for (let vx = x; vx < end; vx++, at += dx) {
               const id = data[at] & 0xffff;
               if (!tracked && (!id || !this.sources.has(id))) continue;

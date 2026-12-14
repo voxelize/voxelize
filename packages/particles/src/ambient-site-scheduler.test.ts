@@ -307,9 +307,8 @@ describe("ambient chunk sweeps", () => {
     expect(first.sites).toEqual(other.sites);
   });
 
-  function shallowWorld() {
+  function shallowWorld(data = new Uint32Array(16 * 2 * 16)) {
     const world = chunkWorld();
-    const data = new Uint32Array(16 * 2 * 16);
     data[0] = EMITTER_ID;
     world.set(0, 60, 0, EMITTER_ID);
     const chunk = {
@@ -322,6 +321,42 @@ describe("ambient chunk sweeps", () => {
     world.getChunkByCoords = () => (world.unloaded ? undefined : chunk);
     return world;
   }
+
+  it("filters single-id packed rows without probing the map and still retires replaced sites", () => {
+    const data = new Uint32Array(16 * 2 * 16).fill(0x71200000 | COVER_ID);
+    const world = shallowWorld(data);
+    setAmbientSweepMode(world, "packed");
+    const scheduler = makeScheduler(world, [], { radiusXZ: 1, radiusY: 0 });
+    const probes = vi.spyOn(scheduler["sources"], "has");
+    const center = new Vector3(1.5, 60, 1.5);
+    scheduler.update(center, 1);
+    expect(scheduler.siteAt(0, 60, 0)).toBeDefined();
+    // Replace the row without a block event. The next source has state
+    // bits set and falls on a previously untracked row.
+    data[0] = COVER_ID;
+    data[32 + 2] = 0xf0010000 | EMITTER_ID;
+    scheduler.update(center, 1);
+    expect(scheduler.siteAt(0, 60, 0)).toBeUndefined();
+    expect(scheduler.siteAt(1, 60, 2)).toBeDefined();
+    expect(scheduler.sites).toHaveLength(1);
+    expect(probes).not.toHaveBeenCalled();
+  });
+
+  it("keeps all matching ids when several sources share a packed row", () => {
+    const data = new Uint32Array(16 * 2 * 16);
+    const world = shallowWorld(data);
+    data[32] = 0x18000000 | COVER_ID;
+    setAmbientSweepMode(world, "packed");
+    const scheduler = makeScheduler(world, [], {
+      radiusXZ: 1,
+      radiusY: 0,
+      resolveSource: (b) => b.name,
+    });
+    scheduler.update(new Vector3(1.5, 60, 1.5), 1);
+    expect(scheduler.siteAt(0, 60, 0)?.source).toBe("Emitter");
+    expect(scheduler.siteAt(1, 60, 0)?.source).toBe("Cover");
+    expect(scheduler.sites).toHaveLength(2);
+  });
 
   it.each([true, false])(
     "retires only tracked rows outside packed storage (unloaded: %s)",
