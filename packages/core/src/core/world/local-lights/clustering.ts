@@ -115,7 +115,12 @@ class CompactSlotChanges {
   private readonly touched: Uint32Array;
   private readonly stride: number;
 
-  constructor(data: Uint16Array, slotsPerCell: number) {
+  private readonly gapRows: number;
+
+  constructor(data: Uint16Array, slotsPerCell: number, gapRows = 0) {
+    this.gapRows = Number.isFinite(gapRows)
+      ? Math.max(0, Math.floor(gapRows))
+      : 0;
     this.words = new Uint32Array(data.buffer, data.byteOffset, data.length / 2);
     this.previous = new Uint32Array(this.words.length);
     this.stride = slotsPerCell / 2;
@@ -166,6 +171,25 @@ class CompactSlotChanges {
       }
     }
     if (!rows) return false;
+    if (this.gapRows && count > 2 && count <= this.runs.length) {
+      // Runs are already sorted. Re-sending the clean rows between
+      // them is cheaper than a second queue call for small gaps. Keep
+      // the exact same cutoff for a full refresh, whatever the budget.
+      const runs = this.runs;
+      let spare = Math.floor(touched.length / 2) - rows;
+      let end = 2;
+      for (let i = 2; i < count; i += 2) {
+        const gap = runs[i] - runs[end - 1];
+        if (gap <= this.gapRows && gap <= spare) {
+          runs[end - 1] = runs[i + 1];
+          spare -= gap;
+        } else {
+          runs[end++] = runs[i];
+          runs[end++] = runs[i + 1];
+        }
+      }
+      count = end;
+    }
     const patched =
       renderer &&
       count <= this.runs.length &&
@@ -201,6 +225,7 @@ type LightClusterGridOptions = Pick<
       LocalLightsOptions,
       | "slotFadeMs"
       | "compactGrid"
+      | "compactGridGapRows"
       | "fadingRowReserve"
       | "windowFadeBlocks"
       | "highResolutionPixels"
@@ -524,10 +549,12 @@ export class LightClusterGrid {
       this.gridChanges = new CompactSlotChanges(
         this.gridData,
         MAX_LIGHTS_PER_CELL,
+        settings.compactGridGapRows,
       );
       this.overflowChanges = new CompactSlotChanges(
         this.overflowData,
         OVERFLOW_SLOTS_PER_CELL,
+        settings.compactGridGapRows,
       );
       this.entryOfferStamps = new Uint32Array(this.cellCount);
       this.entryPresence = new Uint8Array(MAX_CLUSTERED_LIGHTS);

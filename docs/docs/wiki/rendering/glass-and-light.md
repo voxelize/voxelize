@@ -588,6 +588,13 @@ or fade weights changed need another upload. After the first scene draw
 the engine can write consecutive rows directly to a resident texture.
 Each table falls back to one full refresh when more than half the rows
 change, more than 16 runs change, or the texture is unavailable.
+On a device where many small writes cost more than a little extra
+bandwidth, try `compactGridGapRows: 2` alongside `compactGrid`. The default
+is zero. Two runs separated by up to two clean rows can then share a
+single write. All partial writes together still cover at most half the
+table. One extra row costs 512 bytes in the main grid and 1,024 in the
+overflow table.
+
 Measure the queue time during movement on the target device. Leave the
 option off (the default) if the renderer can fall back to WebGL.
 

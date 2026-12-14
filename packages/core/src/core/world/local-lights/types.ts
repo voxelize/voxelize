@@ -142,6 +142,15 @@ export interface LocalLightsOptions {
    * new World({ localLights: { compactGrid: "horizontal", gridDims: [16, 12, 16] } });
    */
   compactGrid?: boolean | "horizontal";
+  /**
+   * Extra unchanged rows allowed between two dirty runs in a compact
+   * light table. Merges nearby writes without changing the slots or
+   * exceeding a half-table patch. The default of 0 only joins adjacent
+   * dirty rows. Ignored unless compactGrid is enabled.
+   * @example
+   * new World({ localLights: { compactGrid: true, compactGridGapRows: 2 } });
+   */
+  compactGridGapRows?: number;
   /** Sections scanned for emitters per frame at most. */
   maxSectionScansPerFrame: number;
   /**

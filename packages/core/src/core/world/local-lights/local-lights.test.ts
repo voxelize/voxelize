@@ -442,13 +442,17 @@ describe("compact light storage", () => {
     compact.dispose();
   });
 
-  const patchRows = (compactGrid: true | "horizontal") => {
+  const patchRows = (
+    compactGrid: true | "horizontal",
+    compactGridGapRows?: number,
+  ) => {
     const registry = new LightSourceRegistry(48);
     const handles = Array.from({ length: 32 }, (_, i) =>
       registry.add(pointLight({ range: 7 }), i - 16, 9, i % 3),
     );
     const grid = new LightClusterGrid(registry, {
       ...defaultLocalLightsOptions,
+      compactGridGapRows,
       compactGrid,
       gridDims: [16, 12, 16],
       maxLightsPerCell: 1,
@@ -505,6 +509,9 @@ describe("compact light storage", () => {
               expect(layout.bytesPerRow).toBe(size.width * 2);
               expect(layout.offset).toBe(dst.origin.y * layout.bytesPerRow);
               expect(size.width).toBe(tables[index].image.width);
+              expect(size.height).toBeLessThanOrEqual(
+                tables[index].image.height / 2,
+              );
               const count = size.width * size.height;
               images[index].set(
                 new Uint16Array(
@@ -526,7 +533,11 @@ describe("compact light storage", () => {
       resident = t > 0;
       if (t === 32)
         for (const handle of handles.slice(0, 15)) registry.remove(handle);
-      if (t < 55) registry.setPosition(handles[22], t - 19, 9, -4);
+      if (t < 55) {
+        registry.setPosition(handles[22], t - 19, 9, -4);
+        // A second light in another band leaves clean rows between updates.
+        registry.setPosition(handles[24], t - 19, 9, 46);
+      }
       const before = calls;
       const versions = tables.map((texture) => texture.version);
       batches.clear();
@@ -546,7 +557,7 @@ describe("compact light storage", () => {
         expect(images[k].every((v, i) => v === slots[k][i])).toBe(true);
       }
     }
-    expect(reused).toBeGreaterThan(0);
+    if (!compactGridGapRows) expect(reused).toBeGreaterThan(0);
     expect(bytes).toBeLessThan((80 * 144 * 1024) / 2);
     grid.dispose();
     return { calls, bytes };
@@ -557,6 +568,17 @@ describe("compact light storage", () => {
     const horizontal = patchRows("horizontal");
     expect(horizontal.bytes).toBe(regular.bytes);
     expect(horizontal.calls).toBeLessThan(regular.calls);
+  });
+
+  it("can trade small clean gaps for fewer queue calls without losing fades", () => {
+    const separate = patchRows("horizontal");
+    const grouped = patchRows("horizontal", 4);
+    expect(grouped.calls).toBeLessThan(separate.calls);
+    expect(grouped.bytes).toBeGreaterThan(separate.bytes);
+    expect(patchRows("horizontal", 4.5)).toEqual(grouped);
+    for (const invalid of [-1, NaN, Infinity]) {
+      expect(patchRows("horizontal", invalid)).toEqual(separate);
+    }
   });
 
   it("keeps every scheduled and overflow slot in the cell sampled by the shader", () => {
