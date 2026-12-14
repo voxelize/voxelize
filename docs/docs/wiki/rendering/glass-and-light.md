@@ -271,6 +271,15 @@ slots each frame. As soon as a light needs a map or a warmup requests a
 draw, the normal exclusion and bounds checks apply again. The option
 defaults to false.
 
+## Lighting moving objects
+
+For a busy scene, use `new VOXELIZE.LightShined(world, { packedSamples: true })`.
+It reads one light word for all four channels and shares the computed
+flood colour with the analytic light filter. Edits are visible at the
+usual sample interval. Loaded columns still admit full sun above their
+ceiling and missing columns supply zero. Leave the option off (the
+default) to use a custom `World.getLightValuesAt` implementation.
+
 ## Reusing distant directional shadows
 
 The nearest shadow map follows the camera and nearby actors every frame it needs to.
