@@ -55,7 +55,6 @@ import {
 import { farSeamScale } from "./far-terrain-seam";
 import { FAR_SHADOW_NONE, type FarShadowInput } from "./far-terrain-shadow";
 import {
-  buildCoverageMask,
   decodeFarTerrainReply,
   FarFaceLook,
   FarFaceSide,
@@ -67,7 +66,8 @@ import {
   FarTileKey,
   farTileSpan,
   meanLinearRgb,
-  pendingChunksWithin,
+  coverageIndex,
+  visitPendingChunks,
 } from "./far-terrain-tiles";
 import {
   createFarLandMaterial,
@@ -221,6 +221,7 @@ export type FarTerrainOptions = {
    * fades settle, scan resident tiles again on a new detail plan or when
    * eviction is due. Chunk coverage still follows each frame's visibility.
    * A chunk inside a single aligned tile needs just one stand-in probe.
+   * Retain 16 KiB of mask scratch to skip uploading unchanged coverage.
    * Off by default. The world enables this with a streaming corridor.
    *
    * @example
@@ -655,6 +656,10 @@ export class FarTerrain extends Group {
   private coverage: Uint8Array;
 
   private coverageTexture: DataTexture;
+
+  private coverageScratch?: Uint8Array;
+  private coveredCount = 0;
+  private readonly settledNames: string[] = [];
 
   private coverageGeneration = -1;
 
@@ -1787,23 +1792,39 @@ export class FarTerrain extends Group {
     this.coverageGeneration = world.loadedGeneration;
     this.coverageRadius = world.renderRadius;
     this.coverageStandIns = this.standInGeneration;
-    const covered: [number, number][] = [];
-    let stoodIn = 0;
-    for (const column of pendingChunksWithin(
+    const reuse = this.options.deferIdleWork;
+    const mask = reuse
+      ? (this.coverageScratch ??= new Uint8Array(this.coverage.length))
+      : this.coverage;
+    mask.fill(0);
+    let changed = !reuse;
+    let count = 0;
+    // Pending and meshed columns can overlap. Count distinct texels. The
+    // image is identical if every new texel was set and the count matches,
+    // even if the origin moved or the reason for covering a cell changed.
+    const cover = (x: number, z: number) => {
+      const index = coverageIndex(x, z, originCx, originCz, COVERAGE_SIZE);
+      if (index < 0 || mask[index]) return;
+      if (!this.coverage[index]) changed = true;
+      mask[index] = 255;
+      count++;
+    };
+    this.stats.pendingCovered = 0;
+    this.stats.pendingStoodIn = 0;
+    visitPendingChunks(
       cx,
       cz,
       world.renderRadius,
       world.isChunkPending,
-    )) {
-      if (
-        !this.isGuarded(column[0], column[1]) &&
-        this.isStoodIn(column[0], column[1], world.chunkSize)
-      )
-        stoodIn += 1;
-      else covered.push(column);
-    }
-    this.stats.pendingCovered = covered.length;
-    this.stats.pendingStoodIn = stoodIn;
+      (x, z) => {
+        if (!this.isGuarded(x, z) && this.isStoodIn(x, z, world.chunkSize)) {
+          this.stats.pendingStoodIn++;
+        } else {
+          this.stats.pendingCovered++;
+          cover(x, z);
+        }
+      },
+    );
     // A chunk landing where the far layer draws keeps the far layer until
     // every section of it has meshed: the world hides it meanwhile
     // (`hidesChunk`), and both change hands in one frame instead of the
@@ -1812,35 +1833,41 @@ export class FarTerrain extends Group {
     // neither. Only a first landing is held; a chunk that has settled once
     // keeps drawing through a remesh.
     const held = new Set<string>();
-    const settled = new Set<string>();
+    const settled = this.settledNames;
+    let size = 0;
+    let joined = false;
     world.forEachMeshedChunk((x, z, column) => {
       const key = column?.name ?? ChunkUtils.getChunkName([x, z]);
       if (hidden?.has(key)) {
         held.add(key);
         return;
       }
-      if (this.settledColumns.has(key) || !world.isChunkPending(x, z)) {
-        settled.add(key);
+      const known = this.settledColumns.has(key);
+      if (known || !world.isChunkPending(x, z)) {
+        if (!known) joined = true;
+        settled[size++] = key;
       }
-      covered.push(column?.coords ?? [x, z]);
+      cover(x, z);
     });
     this.heldColumns = held;
-    this.settledColumns = settled;
+    // A remesh often changes no membership. Retain the set if all
+    // addresses still match, including when their iteration order changed.
+    settled.length = size;
+    if (!reuse || joined || size !== this.settledColumns.size) {
+      this.settledColumns = new Set(settled);
+    }
     this.stats.chunksHeld = held.size;
-    buildCoverageMask(
-      covered,
-      originCx,
-      originCz,
-      COVERAGE_SIZE,
-      this.coverage,
-    );
+    if (changed || count !== this.coveredCount) {
+      if (reuse) this.coverage.set(mask);
+      this.coverageTexture.needsUpdate = true;
+    }
+    this.coveredCount = count;
     this.shared.farCover.value.set(
       originCx,
       originCz,
       world.chunkSize,
       COVERAGE_SIZE,
     );
-    this.coverageTexture.needsUpdate = true;
     this.stats.maskRebuilds += 1;
   }
 

@@ -409,18 +409,44 @@ export function pendingChunksWithin(
   renderRadius: number,
   isPending: (cx: number, cz: number) => boolean,
 ): [number, number][] {
+  const pending: [number, number][] = [];
+  visitPendingChunks(centerCx, centerCz, renderRadius, isPending, (cx, cz) =>
+    pending.push([cx, cz]),
+  );
+  return pending;
+}
+
+/** Walk the same disc directly when a renderer only needs mask texels. */
+export function visitPendingChunks(
+  centerCx: number,
+  centerCz: number,
+  renderRadius: number,
+  isPending: (cx: number, cz: number) => boolean,
+  visit: (cx: number, cz: number) => void,
+) {
   const radius = Math.max(0, Math.floor(renderRadius));
   const radiusSquared = radius * radius;
-  const pending: [number, number][] = [];
   for (let ox = -radius; ox <= radius; ox++) {
     for (let oz = -radius; oz <= radius; oz++) {
       if (ox * ox + oz * oz > radiusSquared) continue;
       const cx = centerCx + ox;
       const cz = centerCz + oz;
-      if (isPending(cx, cz)) pending.push([cx, cz]);
+      if (isPending(cx, cz)) visit(cx, cz);
     }
   }
-  return pending;
+}
+
+/** Chunk-column texel, or -1 beyond the moving mask. */
+export function coverageIndex(
+  cx: number,
+  cz: number,
+  originCx: number,
+  originCz: number,
+  size: number,
+): number {
+  const i = cx - originCx;
+  const j = cz - originCz;
+  return i < 0 || j < 0 || i >= size || j >= size ? -1 : j * size + i;
 }
 
 /**
@@ -440,10 +466,8 @@ export function buildCoverageMask(
     into && into.length === size * size ? into : new Uint8Array(size * size);
   mask.fill(0);
   for (const [cx, cz] of meshedChunks) {
-    const i = cx - originCx;
-    const j = cz - originCz;
-    if (i < 0 || j < 0 || i >= size || j >= size) continue;
-    mask[j * size + i] = 255;
+    const index = coverageIndex(cx, cz, originCx, originCz, size);
+    if (index >= 0) mask[index] = 255;
   }
   return mask;
 }

@@ -1,6 +1,7 @@
 import { DataTexture, Vector3 } from "three/webgpu";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { ChunkUtils } from "../../utils/chunk-utils";
 import { ChunkRenderer } from "./chunk-renderer";
 import { FAR_NO_SEA, type FarTerrainUniforms } from "./shading/far-terrain";
 import {
@@ -821,6 +822,51 @@ describe("FarTerrain coverage", () => {
     far.distance = 0;
     land();
     expect(far.drawsColumn(0, 0)).toBe(false);
+  });
+
+  it("keeps the mask upload through a remesh but catches same-count swaps and eviction", () => {
+    const uniforms = shared();
+    const far = new FarTerrain(uniforms, {
+      distance: 1,
+      deferIdleWork: true,
+      buildMesh: syncBuild,
+    });
+    far.configure({ ...descriptor, tileSamples: 9 });
+    const texture = must(uniforms.farCoverMask.value) as DataTexture;
+    const at = new Vector3(8, 80, 8);
+    let generation = 0;
+    const frame = (xs: number[], pending: number | null = null) => {
+      far.update(at, {
+        ...world,
+        loadedGeneration: ++generation,
+        isChunkPending: (x, z) => z === 0 && x === pending,
+        forEachMeshedChunk: (visit) => xs.forEach((x) => visit(x, 0)),
+      });
+      return texture.version;
+    };
+    const cover = uniforms.farCover.value;
+    const pixel = (x: number) =>
+      (texture.image.data as Uint8Array)[-cover.y * cover.w + x - cover.x];
+    // A partial column is both pending and meshed. It stamps one texel.
+    const initial = frame([-1, 0], -1);
+    expect(pixel(-1)).toBe(255);
+    expect(frame([0, -1])).toBe(initial);
+    expect(frame([0, -1, 128])).toBe(initial);
+    expect(frame([0, 1])).toBe(initial + 1);
+    expect(pixel(-1)).toBe(0);
+    expect(pixel(1)).toBe(255);
+    expect(frame([1])).toBe(initial + 2);
+    expect(pixel(0)).toBe(0);
+    // Move the window and the sole column together. The origin changes,
+    // the image can stay and the retired column must lose settlement.
+    at.x += 16;
+    expect(frame([2])).toBe(initial + 2);
+    expect(pixel(2)).toBe(255);
+    expect(far.isSettled(ChunkUtils.getChunkName([1, 0]))).toBe(false);
+    expect(far.isSettled(ChunkUtils.getChunkName([2, 0]))).toBe(true);
+    expect(frame([])).toBe(initial + 3);
+    expect(pixel(2)).toBe(0);
+    far.dispose();
   });
 
   it("can trade a partial chunk for a newly opaque tile in the same draw", async () => {
