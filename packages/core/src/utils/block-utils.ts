@@ -10,6 +10,12 @@ import { Coords3 } from "../types";
 
 import { LightColor } from "./light-utils";
 
+type RuleLookups = {
+  getVoxelAt: (x: number, y: number, z: number) => number;
+  getVoxelRotationAt: (x: number, y: number, z: number) => BlockRotation;
+  getVoxelStageAt: (x: number, y: number, z: number) => number;
+};
+
 const ROTATION_MASK = 0xfff0ffff;
 const Y_ROTATION_MASK = 0xff0fffff;
 const STAGE_MASK = 0xf0ffffff;
@@ -319,19 +325,30 @@ export class BlockUtils {
   static evaluateBlockRule = (
     rule: BlockRule,
     voxel: Coords3,
-    functions: {
-      getVoxelAt: (x: number, y: number, z: number) => number;
-      getVoxelRotationAt: (x: number, y: number, z: number) => BlockRotation;
-      getVoxelStageAt: (x: number, y: number, z: number) => number;
-    },
-  ): boolean => {
+    functions: RuleLookups,
+  ): boolean =>
+    BlockUtils.evaluateBlockRuleAt(
+      rule,
+      voxel[0],
+      voxel[1],
+      voxel[2],
+      functions,
+    );
+
+  /** Evaluate the same rule directly from voxel coordinates during a bulk scan. */
+  static evaluateBlockRuleAt(
+    rule: BlockRule,
+    vx: number,
+    vy: number,
+    vz: number,
+    functions: RuleLookups,
+  ): boolean {
     if (rule.type === "none") {
       return true;
     }
 
     if (rule.type === "simple") {
       const { offset, id, rotation, stage } = rule;
-      const [vx, vy, vz] = voxel;
       const ox = offset[0] + vx;
       const oy = offset[1] + vy;
       const oz = offset[2] + vz;
@@ -366,26 +383,23 @@ export class BlockUtils {
     if (rule.type === "combination") {
       const { logic, rules } = rule;
 
-      switch (logic) {
-        case BlockRuleLogic.And:
-          return rules.every((subRule) =>
-            BlockUtils.evaluateBlockRule(subRule, voxel, functions),
-          );
-        case BlockRuleLogic.Or:
-          return rules.some((subRule) =>
-            BlockUtils.evaluateBlockRule(subRule, voxel, functions),
-          );
-        case BlockRuleLogic.Not:
-          return !rules.some((subRule) =>
-            BlockUtils.evaluateBlockRule(subRule, voxel, functions),
-          );
-        default:
-          return false; // Unsupported logic
+      if (logic === BlockRuleLogic.And) {
+        for (const sub of rules) {
+          if (!BlockUtils.evaluateBlockRuleAt(sub, vx, vy, vz, functions))
+            return false;
+        }
+        return true;
+      }
+      if (logic === BlockRuleLogic.Or || logic === BlockRuleLogic.Not) {
+        for (const sub of rules) {
+          if (BlockUtils.evaluateBlockRuleAt(sub, vx, vy, vz, functions))
+            return logic === BlockRuleLogic.Or;
+        }
+        return logic === BlockRuleLogic.Not;
       }
     }
-
-    return false; // Default case for safety
-  };
+    return false;
+  }
 
   static getBlockEntityId(id: string, voxel: Coords3) {
     const [vx, vy, vz] = voxel;

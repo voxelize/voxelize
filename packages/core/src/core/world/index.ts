@@ -5898,6 +5898,33 @@ export class World<T = any> extends Scene implements NetIntercept {
     return block.aabbs;
   };
 
+  /**
+   * Highest local maxY from getBlockAABBsByIdAt, or undefined for no
+   * boxes. Pass the voxel's block id. Reads live neighbour rules and
+   * stages without materializing lists of dynamic boxes. No transforms,
+   * passability tests or unit-height clamp are applied.
+   */
+  getBlockAABBTopByIdAt(
+    id: number,
+    vx: number,
+    vy: number,
+    vz: number,
+  ): number | undefined {
+    const block = this.getBlockById(id);
+    if (!block) return;
+    const branch = block.branch || block.branchShell;
+    if (!branch && block.dynamicPatterns?.length) {
+      return this.scanPatternBoxes(vx, vy, vz, block.dynamicPatterns);
+    }
+    const boxes = branch
+      ? this.getBranchAABBsAt(block, vx, vy, vz)
+      : block.aabbs;
+    if (!boxes.length) return;
+    let top = boxes[0].maxY;
+    for (let i = 1; i < boxes.length; i++) top = Math.max(top, boxes[i].maxY);
+    return top;
+  }
+
   getBlockAABBsAt = (vx: number, vy: number, vz: number) => {
     const id = this.getVoxelAt(vx, vy, vz);
     return this.getBlockAABBsByIdAt(id, vx, vy, vz);
@@ -6136,53 +6163,54 @@ export class World<T = any> extends Scene implements NetIntercept {
     vz: number,
     dynamicPatterns: BlockDynamicPattern[],
   ): { aabb: AABB; worldSpace: boolean }[] => {
-    // A part guarded on a stage the voxel is not at cannot match, so it is
-    // passed over without reading its rule (a wire carries one per stage).
+    const boxes: { aabb: AABB; worldSpace: boolean }[] = [];
+    this.scanPatternBoxes(vx, vy, vz, dynamicPatterns, boxes);
+    return boxes;
+  };
+
+  /** First pattern with any boxes wins. All its matching parts contribute.
+   * Without a destination compute just the height, including negative tops. */
+  private scanPatternBoxes(
+    vx: number,
+    vy: number,
+    vz: number,
+    patterns: BlockDynamicPattern[],
+    boxes?: { aabb: AABB; worldSpace: boolean }[],
+  ): number | undefined {
     const stage = this.getVoxelStageAt(vx, vy, vz);
-    for (const dynamicPattern of dynamicPatterns) {
-      const aabbsWithFlags: { aabb: AABB; worldSpace: boolean }[] = [];
-
-      for (const part of BlockUtils.partsAtStage(dynamicPattern, stage)) {
-        const patternsMatched = BlockUtils.evaluateBlockRule(
-          part.rule,
-          [vx, vy, vz],
-          {
-            getVoxelAt: (vx: number, vy: number, vz: number) =>
-              this.getVoxelAt(vx, vy, vz),
-            getVoxelRotationAt: (vx: number, vy: number, vz: number) =>
-              this.getVoxelRotationAt(vx, vy, vz),
-            getVoxelStageAt: (vx: number, vy: number, vz: number) =>
-              this.getVoxelStageAt(vx, vy, vz),
-          },
-        );
-
-        if (patternsMatched) {
-          const worldSpace =
-            (part as { worldSpace?: boolean }).worldSpace ?? false;
-          for (const aabb of part.aabbs) {
-            const resolvedAabb =
-              aabb instanceof AABB
-                ? aabb
-                : new AABB(
-                    (aabb as AABB).minX,
-                    (aabb as AABB).minY,
-                    (aabb as AABB).minZ,
-                    (aabb as AABB).maxX,
-                    (aabb as AABB).maxY,
-                    (aabb as AABB).maxZ,
-                  );
-            aabbsWithFlags.push({ aabb: resolvedAabb, worldSpace });
-          }
+    for (const pattern of patterns) {
+      let top: number | undefined;
+      for (const part of BlockUtils.partsAtStage(pattern, stage)) {
+        if (
+          !part.aabbs.length ||
+          !BlockUtils.evaluateBlockRuleAt(part.rule, vx, vy, vz, this)
+        )
+          continue;
+        if (!boxes) {
+          for (const box of part.aabbs)
+            top = Math.max(top ?? -Infinity, box.maxY);
+          continue;
+        }
+        const worldSpace =
+          (part as { worldSpace?: boolean }).worldSpace ?? false;
+        for (const aabb of part.aabbs) {
+          const resolved =
+            aabb instanceof AABB
+              ? aabb
+              : new AABB(
+                  (aabb as AABB).minX,
+                  (aabb as AABB).minY,
+                  (aabb as AABB).minZ,
+                  (aabb as AABB).maxX,
+                  (aabb as AABB).maxY,
+                  (aabb as AABB).maxZ,
+                );
+          boxes.push({ aabb: resolved, worldSpace });
         }
       }
-
-      if (aabbsWithFlags.length > 0) {
-        return aabbsWithFlags;
-      }
+      if (top !== undefined || boxes?.length) return top;
     }
-
-    return [];
-  };
+  }
 
   getBlockPassableForDynamicPatterns = (
     vx: number,

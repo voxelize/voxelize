@@ -1,3 +1,4 @@
+import { AABB } from "@voxelize/aabb";
 import { EntityProtocol, MessageProtocol } from "@voxelize/protocol";
 import {
   Group,
@@ -40,7 +41,7 @@ vi.mock("../../libs/workers/interval-worker?worker&inline", () => ({
   default: SilentWorker,
 }));
 
-import { Block } from "./block";
+import { Block, BlockRuleLogic } from "./block";
 import { Chunk } from "./chunk";
 
 import { BlockEntityUpdateData, World } from "./index";
@@ -93,6 +94,92 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+describe("World.getBlockAABBTopByIdAt", () => {
+  const box = (y: number) => new AABB(0, y - 0.5, 0, 1, y, 1);
+  it("follows first nonempty pattern, merged parts, plain data and live neighbours", () => {
+    const world = joinedWorld();
+    let neighbour = 9;
+    let stage = 3;
+    world.getVoxelAt = (x, y, z) =>
+      x === -3 && y === 7 && z === -6 ? neighbour : 0;
+    world.getVoxelStageAt = () => stage;
+    const any = { type: "none" };
+    const guard = { type: "simple", offset: [0, 0, 0], id: null, stage: 3 };
+    const beside = { type: "simple", offset: [-1, 0, 0], id: 9, stage: null };
+    const both = {
+      type: "combination",
+      logic: BlockRuleLogic.And,
+      rules: [guard, beside],
+    };
+    const block = {
+      dynamicPatterns: [
+        { parts: [{ rule: any, aabbs: [] }] },
+        {
+          parts: [
+            { rule: guard, aabbs: [box(-0.2)] },
+            {
+              rule: both,
+              worldSpace: true,
+              aabbs: [{ ...box(1.75) }, box(0.875)],
+            },
+          ],
+        },
+        {
+          parts: [
+            {
+              rule: {
+                type: "combination",
+                logic: BlockRuleLogic.Not,
+                rules: [beside],
+              },
+              aabbs: [box(0)],
+            },
+          ],
+        },
+      ],
+    } as unknown as Block;
+    world.getBlockById = () => block;
+    const at = [1, -2, 7, -6] as const;
+    const compare = (expected?: number) => {
+      const list = world.getBlockAABBsByIdAt(...at);
+      expect(
+        list.length ? Math.max(...list.map((b) => b.maxY)) : undefined,
+      ).toBe(expected);
+      expect(world.getBlockAABBTopByIdAt(...at)).toBe(expected);
+    };
+    compare(1.75);
+    const hits = world.getBlockAABBsForDynamicPatterns(
+      -2,
+      7,
+      -6,
+      block.dynamicPatterns,
+    );
+    expect(hits.map((h) => h.worldSpace)).toEqual([false, true, true]);
+    expect(hits.every((h) => h.aabb instanceof AABB)).toBe(true);
+    neighbour = 0;
+    compare(-0.2);
+    stage = 4;
+    compare(0);
+    neighbour = 9;
+    compare();
+  });
+
+  it("uses branch boxes before patterns and leaves empty blocks empty", () => {
+    const world = joinedWorld();
+    const block = { aabbs: [box(0.25), box(0.75), box(0.125)] } as Block;
+    world.getBlockById = () => block;
+    expect(world.getBlockAABBTopByIdAt(1, 0, 0, 0)).toBe(0.75);
+    block.aabbs = [];
+    expect(world.getBlockAABBTopByIdAt(1, 0, 0, 0)).toBeUndefined();
+    Object.assign(block, {
+      branchShell: true,
+      dynamicPatterns: [{ parts: [] }],
+    });
+    world.getBranchAABBsAt = () => [box(1.25)];
+    expect(world.getBlockAABBTopByIdAt(1, 0, 0, 0)).toBe(1.25);
+  });
 });
 
 describe("World hidden draw leaves", () => {
