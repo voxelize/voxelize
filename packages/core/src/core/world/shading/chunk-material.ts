@@ -90,6 +90,7 @@ import type {
 } from "./chunk-uniforms";
 import {
   chunkVertex,
+  positionWithProfile,
   type ChunkSwayInputs,
   type ChunkVaryings,
 } from "./chunk-vertex";
@@ -243,6 +244,8 @@ export type ChunkShadingHooks = {
 export type ChunkShadingInputs = {
   /** Distinguishes worlds in program caches (their uniform nodes differ). */
   readonly id: number;
+  /** Must match the far layer for the whole lifetime of these inputs. */
+  readonly hardSeam?: boolean;
   readonly chunk: ChunkUniforms;
   readonly lighting: ShaderLightingUniforms;
   readonly cones: LightConeUniforms;
@@ -487,15 +490,19 @@ function casterPositionNode(
 
 /**
  * A GPU terrain section's origin and reveal, read by the vertex's
- * `sectionId` from the bucket the drawn mesh belongs to; null for a mesh
- * outside one.
+ * id from the bucket the drawn mesh belongs to. Rigid quantized buckets
+ * can replace the separate id attribute with the unused sway lane. Both
+ * the main and caster graphs use this lookup. The different attribute
+ * lists keep the two layouts separate in Three's geometry cache key.
  */
 function gpuSectionOf(object: Object3D | undefined) {
   const bucket = object?.userData?.gpuTerrain as
-    | { sections: GpuTerrainSections }
+    | { sections: GpuTerrainSections; packsSectionIds: boolean }
     | undefined;
   if (!bucket) return null;
-  const id = attribute("sectionId", "uint");
+  const id = bucket.packsSectionIds
+    ? positionWithProfile().w.toUint()
+    : attribute("sectionId", "uint");
   const record = bucket.sections.records.element(id.mul(2));
   return { origin: record.xyz, reveal: record.w };
 }
@@ -891,7 +898,8 @@ export class ChunkMaterial extends NodeMaterial {
 
   override customProgramCacheKey(): string {
     const cut = this.cutsSolidTexels ? ":cut" : "";
-    return `chunk:${this.shading.id}:${this.variantKey}${cut}:${super.customProgramCacheKey()}`;
+    const edge = this.shading.hardSeam ? ":hard" : "";
+    return `chunk:${this.shading.id}:${this.variantKey}${cut}${edge}:${super.customProgramCacheKey()}`;
   }
 
   /**
@@ -1034,7 +1042,7 @@ export class ChunkMaterial extends NodeMaterial {
     // The seam with the far layer: over the outer half chunk of the loaded
     // area this fragment yields to the far layer by an ordered dither.
     // Fluids keep drawing; the far water plane lies under them anyway.
-    if (kind !== "fluid") {
+    if (kind !== "fluid" && !this.shading.hardSeam) {
       If(farSeam(chunk).chunkYields(v.worldPosition.xz), () => {
         Discard();
       });

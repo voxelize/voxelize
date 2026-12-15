@@ -49,6 +49,10 @@ pub fn setup_flat_world(registry: &Registry) -> World {
         .save_dir("data/worlds/flat")
         .time_per_day(24000)
         .default_time(12000.0)
+        // A new box may take the index of another one between ticks.
+        .incremental_entity_index(true)
+        // One column lookup table for both the sky scan and all light queues.
+        .indexed_light_propagation(true)
         // Proximity voice: a speaker is heard by the clients within 24
         // blocks, fading with distance (examples/client/src/voice.ts).
         .voice_range(Some(24.0))

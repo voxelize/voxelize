@@ -130,6 +130,12 @@ export type OrderIndependentTransparencyOptions = {
    */
   gpuSectionCullLimit?: number;
   /**
+   * Include opaque GPU terrain in `gpuSectionCullLimit` for the main
+   * view. Useful for sparse accent materials. Off by default. Has no
+   * effect with a zero limit, in shadow passes or on a sorted fallback.
+   */
+  cullOpaqueGpuTerrain?: boolean;
+  /**
    * Submit both sides of a double-sided GPU terrain layer together during
    * weighted accumulation. Only for side-independent materials without
    * depth or stencil writes. Sorted rendering, cutouts and water surfaces
@@ -372,6 +378,8 @@ export class OrderIndependentTransparency {
   >();
   private frame = 0;
   private readonly gpuSectionCullLimit: number;
+  /** Apply the bounded main-view prepass to solid buckets as well. */
+  readonly cullOpaqueGpuTerrain: boolean;
   private readonly singlePassGpuLayers: boolean;
   private readonly terrainView?: Matrix4;
 
@@ -457,6 +465,7 @@ export class OrderIndependentTransparency {
       throw new RangeError("gpuSectionCullLimit must be a nonnegative integer");
     }
     this.gpuSectionCullLimit = limit;
+    this.cullOpaqueGpuTerrain = options.cullOpaqueGpuTerrain === true;
     this.singlePassGpuLayers = options.singlePassGpuLayers === true;
     if (limit) this.terrainView = new Matrix4();
     this.setWeights(options.weights);
@@ -616,7 +625,7 @@ export class OrderIndependentTransparency {
         // them. Other views and ordinary transparent meshes are untouched.
         if (
           view &&
-          material.transparent &&
+          (material.transparent || this.cullOpaqueGpuTerrain) &&
           drawScene === scene &&
           drawCamera === camera
         ) {

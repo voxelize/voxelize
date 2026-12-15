@@ -1,5 +1,19 @@
 import { MessageProtocol } from "@voxelize/protocol";
 
+/** @internal Immutable registry snapshot shared by a world's decode jobs. */
+export type VoxelScanIndex = {
+  readonly ids: Uint16Array;
+  readonly revision: number;
+  readonly volume: number;
+};
+
+/** @internal Local decode result, valid only for this exact voxel array. */
+export interface VoxelScan {
+  readonly revision: number;
+  readonly voxels: Uint32Array;
+  readonly offsets: Uint32Array;
+}
+
 /**
  * An interceptor for the network layer. When registered to a network
  * instance, the network instance will run through all network packets
@@ -53,4 +67,12 @@ export interface NetIntercept {
    * sync tick. Polled per packet, so it must be cheap.
    */
   wantsMessagesOnArrival?: () => boolean;
+
+  /**
+   * @internal Optional block IDs for the decode worker to locate in a
+   * complete LOAD column. Reuse the snapshot between jobs and change its
+   * revision whenever the registry or column dimensions change. Receivers
+   * must check the revision and voxel array identity before using offsets.
+   */
+  getVoxelScanIndex?: () => VoxelScanIndex | undefined;
 }

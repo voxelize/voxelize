@@ -33,6 +33,72 @@ const protocolFor = (coords: Coords2): ChunkProtocol => ({
   lights: new Uint32Array(),
 });
 
+describe.each([false, true])(
+  "indexedChunkLookups = %s",
+  (indexedChunkLookups) => {
+    it("invalidates membership only when a loaded address leaves", () => {
+      const pipeline = new ChunkPipeline({ indexedChunkLookups });
+      const a: Coords2 = [-2, 1];
+      const b: Coords2 = [0, 0];
+      pipeline.markLoaded(a, makeChunk(a));
+      pipeline.markLoaded(b, makeChunk(b));
+      pipeline.markProcessing(a, "load", protocolFor(a));
+      pipeline.markLoaded(a, makeChunk(a));
+      expect(pipeline.loadedGeneration).toBe(3);
+      expect(pipeline.evictionGeneration).toBe(0);
+      pipeline.markRequested(b);
+      expect(pipeline.evictionGeneration).toBe(1);
+      pipeline.resyncForRejoin();
+      expect(pipeline.evictionGeneration).toBe(1);
+      pipeline.remove("-2|1");
+      expect(pipeline.evictionGeneration).toBe(2);
+      expect(pipeline.loadedGeneration).toBe(5);
+    });
+
+    it("tracks the exact live set through replacement, refresh and rejoin", () => {
+      const pipeline = new ChunkPipeline({ indexedChunkLookups });
+      const addresses: Coords2[] = [
+        [-1, 1],
+        [65535, 1],
+        [-1, -65535],
+        [65535, -65535],
+      ];
+      const chunks = addresses.map(makeChunk);
+      const [a, b, c, d] = addresses;
+      const exact = () => {
+        const visited: string[] = [];
+        pipeline.forEachLoaded((chunk, name) => {
+          visited.push(name);
+          expect(chunk).toBe(pipeline.getLoadedChunk(name));
+        });
+        expect(visited).toEqual([...pipeline.getInStage("loaded")]);
+        for (const [x, z] of addresses)
+          expect(pipeline.getLoadedByCoords(x, z)).toBe(
+            pipeline.getLoadedChunk(`${x}|${z}`),
+          );
+      };
+      for (let i = 0; i < addresses.length; i++) {
+        pipeline.markLoaded(addresses[i], chunks[i]);
+      }
+      exact();
+      pipeline.markProcessing(a, "load", protocolFor(a));
+      pipeline.markRequested(b);
+      pipeline.markLoaded(c, makeChunk(c));
+      pipeline.remove(ChunkUtils.getChunkName(d));
+      exact();
+      pipeline.resyncForRejoin();
+      exact();
+      expect(pipeline.getLoadedByCoords(...a)).toBe(chunks[0]);
+      expect(pipeline.getLoadedByCoords(...c)).not.toBe(chunks[2]);
+      pipeline.forEachLoaded((_, name) => pipeline.remove(name));
+      exact();
+      expect(pipeline.loadedCount).toBe(0);
+      pipeline.markLoaded(b, chunks[1]);
+      exact();
+    });
+  },
+);
+
 describe("ChunkPipeline.resyncForRejoin", () => {
   it("drops requested chunks so they are reissued immediately", () => {
     const pipeline = new ChunkPipeline();

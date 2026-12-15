@@ -131,6 +131,40 @@ describe("wide blocks", () => {
     expect(box[3] - box[0]).toBeCloseTo(0.18);
   });
 
+  it("reads only indexed words and replaces colliders even for an empty index", () => {
+    const { wide, boxes } = setUp();
+    const full = setUp();
+    const turned = BlockUtils.insertRotation(
+      SCREEN,
+      BlockRotation.encode(PY_ROTATION, 4),
+    );
+    const source = chunk(-2, 1, [
+      [0, 0, 0, SCREEN],
+      [3, 2, 1, STONE], // Another consumer's candidate.
+      [15, 63, 15, turned],
+    ]);
+    full.wide.handleChunkLoaded(-2, 1, source);
+    let reads = 0;
+    const watched = new Proxy(source.voxels.data, {
+      get(target, key) {
+        if (key !== "length") reads++;
+        return Reflect.get(target, key);
+      },
+    });
+    const offsets = Uint32Array.of(
+      0,
+      source.voxels.index(3, 2, 1),
+      source.voxels.data.length - 1,
+    );
+    const voxels = { data: watched, stride: source.voxels.stride, offset: 0 };
+    wide.handleChunkLoaded(-2, 1, { min: source.min, voxels }, offsets);
+    expect(reads).toBe(3);
+    expect(boxes()).toEqual(full.boxes());
+    expect(wide.count).toBe(2);
+    wide.handleChunkLoaded(-2, 1, chunk(-2, 1, []), new Uint32Array());
+    expect(wide.count).toBe(0);
+  });
+
   it("follows placing, turning and breaking", () => {
     const { wide, boxes } = setUp();
     wide.handleBlockUpdate(8, 10, 8, 0, STONE);

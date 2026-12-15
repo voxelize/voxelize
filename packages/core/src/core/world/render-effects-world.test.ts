@@ -43,8 +43,17 @@ import {
 } from "three";
 
 import { Chunk } from "./chunk";
-import { isChunkMaterial, SHARED_OPAQUE_MATERIAL_KEY } from "./chunk-materials";
-import { GpuTerrainArenas } from "./gpu-terrain-bucket";
+import {
+  isChunkMaterial,
+  SHARED_BLENDED_MATERIAL_KEY,
+  SHARED_CUTOUT_CUBE_MATERIAL_KEY,
+  SHARED_CUTOUT_PLANT_MATERIAL_KEY,
+  SHARED_OPAQUE_MATERIAL_KEY,
+  SHARED_STANDALONE_MATERIAL_KEY,
+  SHARED_TUFTS_MATERIAL_KEY,
+} from "./chunk-materials";
+import { GpuTerrainArenas, GpuTerrainBucket } from "./gpu-terrain-bucket";
+import { MeshPipeline } from "./pipelines";
 import type { ChunkMaterial } from "./shading/chunk-material";
 import { separatorBiasOf } from "./oit-covering";
 import { defaultOrderIndependentTransparencyOptions } from "./order-independent-transparency";
@@ -132,9 +141,9 @@ const init = (
   },
 });
 
+
 const chunkMaterials = (world: World) =>
   [...world.chunkRenderer.materials.values()].filter(isChunkMaterial);
-
 
 beforeEach(() => {
   SilentWorker.posted = [];
@@ -217,6 +226,107 @@ describe("gpuTerrainCullPadding", () => {
   });
 });
 
+describe("packGpuSectionIds", () => {
+  it("packs rigid uint16 draws only and keeps warmup layouts on arrival", async () => {
+    const shape = { isSeeThrough: true, isOpaque: false, lightAttenuation: 0 };
+    const blocks = {
+      ...registry(),
+      Grid: block(6, "Grid", { ...shape, transparentStandalone: true }),
+      Haze: block(7, "Haze", shape),
+      Pool: block(8, "Pool", { ...shape, isFluid: true }),
+    };
+    for (const packGpuSectionIds of [undefined, true]) {
+      const world = new World({
+        packGpuSectionIds,
+        gpuStandaloneCutouts: ["Grid"],
+        gpuBlendedBlocks: ["Haze"],
+        orderIndependentTransparency: defaultOrderIndependentTransparencyOptions,
+      });
+      world.onMessage(init(blocks, SHORT) as never);
+      await world.initialize();
+      for (const name of [
+        SHARED_OPAQUE_MATERIAL_KEY,
+        SHARED_STANDALONE_MATERIAL_KEY,
+        SHARED_BLENDED_MATERIAL_KEY,
+        SHARED_CUTOUT_CUBE_MATERIAL_KEY,
+        SHARED_CUTOUT_PLANT_MATERIAL_KEY,
+        SHARED_TUFTS_MATERIAL_KEY,
+        "1",
+        "8",
+      ]) {
+        const arenas = world["makeGpuTerrain"](name, 1024);
+        const packed =
+          !!packGpuSectionIds &&
+          (name === SHARED_OPAQUE_MATERIAL_KEY ||
+            name === SHARED_STANDALONE_MATERIAL_KEY);
+        const { bucket } = arenas;
+        expect(bucket.packsSectionIds).toBe(packed);
+        expect(bucket.mesh.geometry.hasAttribute("sectionId")).toBe(!packed);
+        if (name === SHARED_OPAQUE_MATERIAL_KEY) {
+          world["arenaSets"].set(name, arenas);
+          const { quad } = stoneSection(world);
+          for (const level of [0, 1]) {
+            world["buildChunkMesh"](0, 0, { level, geometries: [quad] });
+          }
+          const { vertexStart } = bucket["slots"].get("0,0,1")!;
+          const pos = bucket.mesh.geometry.getAttribute("position");
+          expect(pos.getW(vertexStart)).toBe(packed ? 1 : 0);
+          expect(bucket.mesh.geometry.hasAttribute("sectionId")).toBe(!packed);
+          world["arenaSets"].delete(name);
+        }
+        arenas.dispose();
+      }
+    }
+  });
+});
+
+describe("tightGpuTerrainBounds", () => {
+  it("opts in rigid atlas groups and preserves fluid, wind and per-block bounds", async () => {
+    const shape = { isSeeThrough: true, isOpaque: false, lightAttenuation: 0 };
+    const blocks = {
+      ...registry(),
+      Grid: block(6, "Grid", { ...shape, transparentStandalone: true }),
+      Haze: block(7, "Haze", shape),
+      Pool: block(8, "Pool", { ...shape, isFluid: true }),
+    };
+    for (const tightGpuTerrainBounds of [undefined, true]) {
+      const world = new World({
+        tightGpuTerrainBounds,
+        gpuStandaloneCutouts: ["Grid"],
+        gpuBlendedBlocks: ["Haze"],
+        orderIndependentTransparency: defaultOrderIndependentTransparencyOptions,
+      });
+      world.onMessage(init(blocks, SHORT) as never);
+      await world.initialize();
+      const tight = (name: string) => {
+        const arenas = world["makeGpuTerrain"](name, 64);
+        const enabled = arenas.bucket["options"].tightBounds;
+        arenas.dispose();
+        return enabled;
+      };
+      for (const name of [
+        SHARED_OPAQUE_MATERIAL_KEY,
+        SHARED_STANDALONE_MATERIAL_KEY,
+        SHARED_BLENDED_MATERIAL_KEY,
+      ]) {
+        expect(tight(name)).toBe(!!tightGpuTerrainBounds);
+      }
+      world.customizeMaterial("Stone", null, {
+        hooks: { key: "moving", displace: ({ restWorld }) => restWorld },
+      });
+      for (const name of [
+        SHARED_CUTOUT_CUBE_MATERIAL_KEY,
+        SHARED_CUTOUT_PLANT_MATERIAL_KEY,
+        SHARED_TUFTS_MATERIAL_KEY,
+        "1",
+        "8",
+      ]) {
+        expect(tight(name)).toBe(false);
+      }
+    }
+  });
+});
+
 function stoneSection(world: World) {
   const chunk = new Chunk("test", [0, 0], {
     size: SHORT.chunkSize,
@@ -236,6 +346,60 @@ function stoneSection(world: World) {
 }
 
 describe("reuseSectionVisibility", () => {
+  it("protects an extra draw between the first upload and the next camera vote", async () => {
+    for (const enabled of [false, true]) {
+      const world = new World({
+        regionArenas: null,
+        reuseSectionVisibility: true,
+        farTerrainSyncVisibility: enabled,
+      });
+      world.onMessage(init(registry(), SHORT) as never);
+      await world.initialize();
+      const { chunk, quad } = stoneSection(world);
+      const hold = vi
+        .spyOn(world.farTerrain, "holdFirstMesh")
+        .mockReturnValue(true);
+      world["prepareMeshLandings"](true);
+      world["applySectionVisibility"](chunk, 15);
+      for (const level of [1, 2]) {
+        world["buildChunkMesh"](0, 0, { level, geometries: [quad] });
+        expect(chunk.group.visible).toBe(!enabled);
+        expect(chunk.meshes.get(level)![0].visible).toBe(!enabled);
+      }
+      expect(hold).toHaveBeenCalledTimes(enabled ? 1 : 0);
+      world["prepareMeshLandings"](false);
+      expect(chunk.group.visible).toBe(true);
+      expect(chunk.meshes.get(1)![0].visible).toBe(true);
+    }
+  });
+
+  it("holds fresh arena slots with the group and releases them together", async () => {
+    const world = new World({
+      gpuOpaqueBlocks: ["Stone"],
+      reuseSectionVisibility: true,
+      farTerrainSyncVisibility: true,
+    });
+    world.onMessage(init(registry(), SHORT) as never);
+    await world.initialize();
+    world.customizeMaterial("Stone", null, { hooks: { key: "test" } });
+    const { chunk, quad } = stoneSection(world);
+    vi.spyOn(world.farTerrain, "holdFirstMesh").mockReturnValue(true);
+    world["prepareMeshLandings"](true);
+    world["buildChunkMesh"](0, 0, { level: 0, geometries: [quad] });
+    expect(chunk.sectionVisibleMask).toBe(0);
+    const arenas = world["arenaSets"].get("1");
+    if (!(arenas instanceof GpuTerrainArenas)) throw new Error("no GPU draw");
+    const shown = vi.spyOn(arenas, "setSectionVisible");
+    world["buildChunkMesh"](0, 0, { level: 1, geometries: [quad] });
+    expect(shown.mock.calls).toEqual([[0, 0, 1, false]]);
+    shown.mockClear();
+    world["applySectionVisibility"](chunk, 3);
+    expect(shown.mock.calls).toEqual([
+      [0, 0, 0, true],
+      [0, 0, 1, true],
+    ]);
+  });
+
   it("keeps replacement meshes hidden until the covering tile leaves", async () => {
     for (const enabled of [false, true]) {
       const world = new World({
@@ -289,6 +453,149 @@ describe("reuseSectionVisibility", () => {
     world["applySectionVisibility"](chunk, 2);
     add(0);
     expect(shown.mock.calls).toEqual([[0, 0, 0, false]]);
+  });
+});
+
+describe("compactGpuTerrain", () => {
+  it("only requests vertex comparisons when enabled", async () => {
+    for (const reuseGpuTerrainVertices of [undefined, true]) {
+      const world = new World({
+        compactGpuTerrain: true,
+        reuseGpuTerrainVertices,
+      });
+      world.onMessage(init(registry(), SHORT) as never);
+      await world.initialize();
+      const { bucket } = world["makeGpuTerrain"](
+        SHARED_OPAQUE_MATERIAL_KEY,
+        1024,
+      );
+      expect(!!bucket["options"].reuseVertices).toBe(!!reuseGpuTerrainVertices);
+    }
+  });
+
+  it("touches only the section's own draws through edits, fading and eviction", async () => {
+    const world = new World({
+      compactGpuTerrain: true,
+      gpuOpaqueBlocks: ["Stone", "Ice"],
+      reuseSectionVisibility: true,
+    });
+    world.onMessage(init(registry(), SHORT) as never);
+    await world.initialize();
+    for (const name of ["Stone", "Ice"]) {
+      world.customizeMaterial(name, null, { hooks: { key: "test" } });
+    }
+    const { chunk, quad } = stoneSection(world);
+    const replace = (level: number, ...ids: number[]) =>
+      world["buildChunkMesh"](0, 0, {
+        level,
+        geometries: ids.map((voxel) => ({ ...quad, voxel })),
+      });
+    replace(0, 1);
+    world["applySectionVisibility"](chunk, 1);
+    const stone = world["arenaSets"].get("1");
+    if (!(stone instanceof GpuTerrainArenas)) throw new Error("no stone draw");
+    const clear = vi.spyOn(stone, "clearSection");
+    const shown = vi.spyOn(stone, "setSectionVisible");
+    const fade = vi.spyOn(stone, "setSectionReveal");
+
+    replace(1, 4);
+    const ice = world["arenaSets"].get("4");
+    if (!(ice instanceof GpuTerrainArenas)) throw new Error("no ice draw");
+    const iceShown = vi.spyOn(ice, "setSectionVisible");
+    world["applySectionVisibility"](chunk, 3);
+    world["applySectionVisibility"](chunk, 1);
+    expect(iceShown.mock.calls).toEqual([
+      [0, 0, 1, true],
+      [0, 0, 1, false],
+    ]);
+    expect(world.setSectionReveal(0, 0, 1, 0.5)).toBe(true);
+    expect(clear).not.toHaveBeenCalled();
+    expect(shown).not.toHaveBeenCalled();
+    expect(fade).not.toHaveBeenCalled();
+
+    // The new slot inherits the last mask and pending reveal. The old
+    // slot survives until the remesh that actually removes its faces.
+    replace(1, 4, 1);
+    expect(shown.mock.calls).toEqual([[0, 0, 1, false]]);
+    expect(fade.mock.calls).toEqual([[0, 0, 1, 0.5, "0,0,1"]]);
+    expect(ice.stats.sections).toBe(1);
+    replace(1, 1);
+    expect(ice.stats.sections).toBe(0);
+    expect(stone.stats.sections).toBe(2);
+    expect(clear).not.toHaveBeenCalled();
+    replace(1);
+    expect(clear.mock.calls).toEqual([[0, 0, 1]]);
+    expect(stone.stats.sections).toBe(1);
+    expect(world.setSectionReveal(0, 0, 1, 0.75)).toBe(false);
+    expect(fade.mock.calls).toHaveLength(2);
+
+    world["maintainChunks"]([100, 100]);
+    expect(stone.stats.sections).toBe(0);
+    expect(world["sectionArenas"]?.has(chunk)).toBe(false);
+    fade.mockClear();
+    const fresh = stoneSection(world).chunk;
+    replace(1, 1);
+    expect(fresh.meshes.has(1)).toBe(true);
+    expect(fade).not.toHaveBeenCalled();
+    expect(stone.stats.sections).toBe(1);
+  });
+});
+
+describe("prepareSharedGpuTerrain", () => {
+  it("warms exact section bindings without a redundant example of their state", async () => {
+    const makeWorld = async () => {
+      const blocks = {
+        ...registry(),
+        Amber: block(6, "Amber", {}),
+        Slate: block(7, "Slate", {}),
+      };
+      const world = new World({ gpuOpaqueBlocks: ["Stone", "Amber", "Slate"] });
+      world.onMessage(init(blocks, SHORT) as never);
+      await world.initialize();
+      for (const name of ["Stone", "Amber", "Slate"]) {
+        world.customizeMaterial(name, null, { hooks: { key: "ore" } });
+      }
+      // Skip the world-sized buffers. Keep the actual per-block draws.
+      world["batchedArenaBuckets"] = () => [];
+      return world;
+    };
+    const compile = vi
+      .spyOn(GpuTerrainBucket.prototype, "compileCulls")
+      .mockResolvedValue(undefined);
+    try {
+      const plain = await makeWorld();
+      await plain.prepareSharedGpuTerrain({} as never);
+      expect(plain["arenaSets"].has("1")).toBe(true);
+      expect(plain["arenaSets"].has("6")).toBe(false);
+      const world = await makeWorld();
+      const blocks = ["AMBER", "Slate", "amber", "unknown", "Ice"];
+      await world.prepareSharedGpuTerrain({} as never, blocks);
+      const arenas = world["arenaSets"];
+      expect(arenas.has("1")).toBe(false);
+      expect(arenas.has("4")).toBe(false);
+      for (const id of ["6", "7"]) {
+        const arena = arenas.get(id);
+        if (!(arena instanceof GpuTerrainArenas)) throw new Error("no GPU draw");
+        expect(arena.bucket.mesh.geometry.hasAttribute("sectionId")).toBe(true);
+      }
+      const initial = arenas.get("6");
+      await world.prepareSharedGpuTerrain({} as never, blocks);
+      expect(arenas.get("6")).toBe(initial);
+
+      // The initial mesh can win the race against warmup. The name still
+      // requests its kernels, even when the draw already has its buffers.
+      const early = await makeWorld();
+      const resident = early["ensureRegionArenas"]("6");
+      if (!(resident instanceof GpuTerrainArenas))
+        throw new Error("no GPU draw");
+      const warm = vi.fn(async () => {});
+      resident.bucket.compileCulls = warm;
+      await early.prepareSharedGpuTerrain({} as never, blocks);
+      expect(early["arenaSets"].get("6")).toBe(resident);
+      expect(warm.mock.calls).toHaveLength(1);
+    } finally {
+      compile.mockRestore();
+    }
   });
 });
 
@@ -362,6 +669,299 @@ describe("gpuOpaqueBlocks", () => {
   });
 });
 
+describe("gpuStandaloneCutouts", () => {
+  const standard = {
+    orderIndependentTransparency: defaultOrderIndependentTransparencyOptions,
+  };
+  const shape = (id: number, name: string, extra = {}) =>
+    block(id, name, {
+      isOpaque: false,
+      isSeeThrough: true,
+      transparentStandalone: true,
+      lightAttenuation: 0,
+      ...extra,
+    });
+  const shapes = () => ({
+    ...registry(),
+    Grid: shape(6, "Grid"),
+    Vine: shape(7, "Vine"),
+    Panel: shape(8, "Panel", { castsShadow: true }),
+    Fan: shape(9, "Fan", { isAnimated: true }),
+    Display: shape(10, "Display", {
+      faces: [{ ...face("py"), independent: true }],
+    }),
+    Tripod: shape(11, "Tripod", { isEntity: true }),
+    Foliage: shape(12, "Foliage", { isPlant: true }),
+    Mask: shape(13, "Mask"),
+  });
+  const group = SHARED_STANDALONE_MATERIAL_KEY;
+  const enabled = {
+    ...standard,
+    gpuStandaloneCutouts: [
+      "GRID",
+      "Vine",
+      "Panel",
+      "Fan",
+      "Display",
+      "Tripod",
+      "Foliage",
+    ],
+  };
+
+  it("leaves defaults, sorted blending and individual meshes alone", async () => {
+    for (const world of [
+      new World(standard),
+      new World({ ...enabled, orderIndependentTransparency: null }),
+      new World({ ...enabled, regionArenas: null }),
+    ]) {
+      world.onMessage(init(shapes(), SHORT) as never);
+      await world.initialize();
+      expect(world.chunkRenderer.materials.has(group)).toBe(false);
+      expect(world["getChunkMaterialBucket"](6)).toBe("6");
+    }
+  });
+
+  it("excludes moving, independent, plant, shadow, unlisted and custom materials", async () => {
+    const world = new World(enabled);
+    world.onMessage(init(shapes(), SHORT) as never);
+    await world.initialize();
+    expect(world["getChunkMaterialBucket"](6)).toBe(group);
+    for (let i = 8; i <= 13; i++)
+      expect(world["getChunkMaterialBucket"](i)).not.toBe(group);
+    expect(() => world.customizeMaterial("Grid", "py", {})).toThrow(/shared/);
+    world.customizeMaterial("Grid", null, { hooks: { key: "test" } });
+    expect(world["getChunkMaterialBucket"](6)).toBe("6");
+    expect(world["getChunkMaterialBucket"](7)).toBe(group);
+    expect(world["blocksInBucket"](group).map((b) => b.id)).toEqual([7]);
+  });
+
+  it("draws two shapes in one GPU slot and preserves both sides and the non-caster", async () => {
+    const world = new World(enabled);
+    world.onMessage(init(shapes(), SHORT) as never);
+    await world.initialize();
+    const { chunk, quad } = stoneSection(world);
+    const replace = (...ids: number[]) =>
+      world["buildChunkMesh"](0, 0, {
+        level: 0,
+        geometries: ids.map((voxel) => ({ ...quad, voxel })),
+      });
+    replace(6, 7);
+    const arena = world["arenaSets"].get(group);
+    if (!(arena instanceof GpuTerrainArenas)) throw new Error("no GPU bucket");
+    expect(chunk.meshes.get(0)).toEqual([]);
+    expect(arena.stats).toMatchObject({ pages: 1, sections: 1 });
+    const mat = arena.bucket.mesh.material as ChunkMaterial;
+    expect(mat.kind).toBe("seeThrough");
+    expect(mat.side).toBe(DoubleSide);
+    expect(mat.depthWrite).toBe(true);
+    expect(mat.userData.skipShadow).toBe(true);
+    expect(world["blocksInBucket"](group).map((b) => b.id)).toEqual([6, 7]);
+    expect(world["arenaSets"].has("6")).toBe(false);
+    expect(world["arenaSets"].has("7")).toBe(false);
+    replace(7);
+    expect(arena.stats.sections).toBe(1);
+    replace();
+    expect(arena.stats.sections).toBe(0);
+  });
+});
+
+describe("gpuBlendedBlocks", () => {
+  const group = SHARED_BLENDED_MATERIAL_KEY;
+  const standard = {
+    orderIndependentTransparency: defaultOrderIndependentTransparencyOptions,
+  };
+  const enabled = { ...standard, gpuBlendedBlocks: ["HAZE", "Mist"] };
+  const pane = (id: number, name: string, extra = {}) =>
+    block(id, name, { isOpaque: false, isSeeThrough: true, ...extra });
+  const blocks = () => ({
+    ...registry(),
+    Haze: pane(6, "Haze"),
+    Mist: pane(7, "Mist"),
+  });
+  const load = async (world: World) => {
+    world.onMessage(init(blocks(), SHORT) as never);
+    await world.initialize();
+  };
+  const section = (world: World) => {
+    const { quad } = stoneSection(world);
+    return (level: number, ...ids: number[]) =>
+      world["buildChunkMesh"](0, 0, {
+        level,
+        geometries: ids.map((voxel) => ({
+          ...quad,
+          voxel,
+          uvs: new Float32Array(8).fill(voxel / 8),
+        })),
+      });
+  };
+
+  it("leaves defaults, sorted transparency, meshes and coloured shadows alone", async () => {
+    for (const world of [
+      new World(standard),
+      new World({ ...enabled, orderIndependentTransparency: null }),
+      new World({ ...enabled, regionArenas: null }),
+      new World({ ...enabled, clientOnlyMeshing: false }),
+      new World({ ...enabled, renderEffects: { translucentShadows: true } }),
+    ]) {
+      await load(world);
+      expect(world.chunkRenderer.materials.has(group)).toBe(false);
+      expect(world["getChunkMaterialBucket"](6)).toBe("6");
+    }
+  });
+
+  it("keeps own textures, framed panes, motion, glass and shader overrides out", async () => {
+    const registry = {
+      ...blocks(),
+      Frame: pane(8, "Frame", { connected: {} }),
+      Shade: pane(9, "Shade", { castsShadow: true }),
+      Display: pane(10, "Display", {
+        faces: [{ ...face("py"), independent: true }],
+      }),
+      Poster: pane(11, "Poster", {
+        faces: [{ ...face("py"), isolated: true }],
+      }),
+      Fan: pane(12, "Fan", { isAnimated: true }),
+      Door: pane(13, "Door", { isDynamic: true }),
+      Leaf: pane(14, "Leaf", { isPlant: true }),
+      Stand: pane(15, "Stand", { transparentStandalone: true }),
+      Sign: pane(16, "Sign", { isEntity: true }),
+      Pattern: pane(17, "Pattern", { dynamicPatterns: [{ parts: [] }] }),
+    };
+    const world = new World({
+      ...standard,
+      gpuBlendedBlocks: Object.keys(registry),
+    });
+    world.setBlockGlass("Glass", {});
+    world.onMessage(init(registry, SHORT) as never);
+    await world.initialize();
+    const members = () => world["blocksInBucket"](group).map((b) => b.id);
+    expect(members()).toEqual([6, 7]);
+    expect(() => world.customizeMaterial("Mist", "py", {})).toThrow(/shared/);
+    world.customizeMaterial("Mist", null, { hooks: { key: "test" } });
+    expect(world["getChunkMaterialBucket"](7)).toBe("7");
+    expect(members()).toEqual([6]);
+  });
+
+  it("packs both atlas ranges in one float slot across edits", async () => {
+    const world = new World(enabled);
+    await load(world);
+    const mat = world.chunkRenderer.materials.get(group)!;
+    expect(mat.map).toBe(world.chunkRenderer.materials.get("6")!.map);
+    expect(mat.side).toBe(DoubleSide);
+    expect(mat.depthWrite).toBe(false);
+    expect(mat.userData.skipShadow).toBe(true);
+    const replace = section(world);
+    replace(0, 6, 7);
+    const arena = world["arenaSets"].get(group);
+    if (!(arena instanceof GpuTerrainArenas)) throw new Error("no GPU bucket");
+    const slot = () => arena.bucket["slots"].get("0,0,0");
+    const geometry = arena.bucket.mesh.geometry;
+    const uv = geometry.getAttribute("uv");
+    expect(geometry.getAttribute("position").itemSize).toBe(3);
+    expect(geometry.getAttribute("position").array).toBeInstanceOf(
+      Float32Array,
+    );
+    expect(uv.array).toBeInstanceOf(Float32Array);
+    expect(uv.normalized).toBe(false);
+    expect(slot()?.indexCount).toBe(12);
+    expect(uv.getX(slot()!.vertexStart)).toBe(6 / 8);
+    expect(uv.getX(slot()!.vertexStart + 4)).toBe(7 / 8);
+    expect(world["arenaSets"].has("6")).toBe(false);
+    expect(world["arenaSets"].has("7")).toBe(false);
+    replace(0, 7);
+    expect(slot()?.indexCount).toBe(6);
+    expect(uv.getX(slot()!.vertexStart)).toBe(7 / 8);
+    replace(0);
+    expect(slot()).toBeUndefined();
+  });
+
+  it("keeps both texel layers visible through a live material change", async () => {
+    const world = new World(enabled);
+    await load(world);
+    const atlas = world.getBlockFaceMaterial(6)!.map as AtlasTexture;
+    const haze = world.getBlockById(6).faces[0].range;
+    vi.spyOn(atlas, "rangeTexelClasses").mockImplementation((range) => ({
+      solid: range !== haze,
+      translucent: range === haze,
+    }));
+    world["noteBlockTextureWritten"]();
+    const replace = section(world);
+    replace(0, 6, 7);
+    const arena = world["arenaSets"].get(group);
+    if (!(arena instanceof GpuTerrainArenas)) throw new Error("no GPU bucket");
+    const mesh = arena.bucket.mesh;
+    expect(mesh.userData.texelPlan).toBe("split");
+    const layer = world["seeThroughTexels"]!.layerOf(mesh)!;
+    expect(layer.geometry).toBe(mesh.geometry);
+    world["scheduleDirtyChunkProcessing"] = vi.fn();
+    world.customizeMaterial("Haze", null, { hooks: { key: "test" } });
+    world["planSeeThroughTexels"](mesh);
+    expect(mesh.userData.texelPlan).toBe("split");
+    expect(layer.visible).toBe(true);
+    replace(0, 6, 7);
+    expect(world.regionArenaStats.buckets["6"].sections).toBe(1);
+    expect(world.regionArenaStats.buckets[group].sections).toBe(1);
+  });
+
+  it("retires live members without clearing faces or superseding edits", async () => {
+    const world = new World(enabled);
+    await load(world);
+    const replace = section(world);
+    const queue = world.meshPipeline;
+    const schedule = vi.fn();
+    world["scheduleDirtyChunkProcessing"] = schedule;
+    for (let level = 0; level < 4; level++) {
+      replace(level, ...(level === 3 ? [2] : [6, 7]));
+      queue.markFreshFromServer(0, 0, level);
+    }
+    const key = (level: number) => MeshPipeline.makeKey(0, 0, level);
+    queue.onVoxelChange(0, 0, 1, true);
+    queue.onVoxelChange(0, 0, 2, true);
+    const running = queue.startJob(key(2));
+    const compile = vi.fn(async () => {});
+    world["gpuTerrainRenderer"] = {
+      compileComputeAsync: compile,
+      _attributes: { update: () => {} },
+    } as never;
+    // Warmup has cached the individual bucket as disabled.
+    expect(world["isBlockGpuBucket"]("6", 6)).toBe(false);
+    world.setBlockGlass(6, {});
+    expect(world["isBlockGpuBucket"]("6", 6)).toBe(true);
+    expect(world["getChunkMaterialBucket"](7)).toBe(group);
+    expect(queue.getDirtyKeys()).toEqual([key(1), key(0)]);
+    expect(queue.isUrgent(key(1))).toBe(true);
+    expect(queue.isCurrentGeneration(key(2), running)).toBe(true);
+    expect(schedule).toHaveBeenCalledTimes(1);
+    const stats = () => world.regionArenaStats.buckets;
+    expect(stats()[group].sections).toBe(3);
+    replace(0, 6, 7);
+    expect(stats()["6"].sections).toBe(1);
+    expect(stats()[group].sections).toBe(3);
+    queue.markFreshFromServer(0, 0, 0);
+    world.setRenderEffects({ translucentShadows: true });
+    expect(queue.getDirtyKeys()).toEqual([key(1), key(0)]);
+    expect(world["getChunkMaterialBucket"](7)).toBe("7");
+    expect(queue.isCurrentGeneration(key(2), running)).toBe(true);
+    const arena = world["arenaSets"].get(group);
+    if (!(arena instanceof GpuTerrainArenas)) throw new Error("no GPU bucket");
+    const old = arena.bucket.mesh;
+    const caster = world["translucentCasters"];
+    const material = old.material as ChunkMaterial;
+    expect(caster.materialFor(old, material)).toBeNull();
+    expect(caster.latticeMaterialFor!(old, material)).toBeNull();
+    for (let level = 0; level < 3; level++) replace(level, 6, 7);
+    expect(stats()[group].sections).toBe(0);
+    expect(stats()["6"].sections).toBe(3);
+    expect(stats()["7"].sections).toBe(3);
+    // A late change swaps visible slots. An async cull compile here would
+    // leave those slots hidden during the handoff.
+    expect(compile).not.toHaveBeenCalled();
+    expect(world.getBlockFaceMaterial(6)!.meanTransmittance).not.toBe(
+      world.getBlockFaceMaterial(7)!.meanTransmittance,
+    );
+  });
+});
+
 describe("gpuWindowedFluids", () => {
   const blocks = () => ({
     ...registry(),
@@ -398,6 +998,7 @@ describe("gpuWindowedFluids", () => {
     const world = new World({
       orderIndependentTransparency: defaultOrderIndependentTransparencyOptions,
       gpuWindowedFluids: true,
+      gpuBlendedBlocks: ["Glass", "Pool"],
     });
     world.onMessage(init(blocks(), SHORT) as never);
     await world.initialize();
@@ -408,8 +1009,11 @@ describe("gpuWindowedFluids", () => {
       subChunks: SHORT.subChunks,
     });
     world.chunkPipeline.markLoaded([0, 0], chunk);
-    const apply = (level: number, pane: boolean) =>
-      world["buildChunkMesh"](0, 0, { level, geometries: [surface(pane)] });
+    const apply = (level: number, pane: boolean) => {
+      const geometries = [surface(pane)];
+      if (pane) geometries.push({ ...surface(true), voxel: 2 });
+      world["buildChunkMesh"](0, 0, { level, geometries });
+    };
     apply(0, false);
     apply(1, true);
     const open = world["arenaSets"].get("6");
@@ -428,15 +1032,19 @@ describe("gpuWindowedFluids", () => {
       true,
     );
     expect(chunk.meshes.get(1)).toEqual([]);
+    const panes = world["arenaSets"].get(SHARED_BLENDED_MATERIAL_KEY)!;
+    expect(panes.stats.sections).toBe(1);
     expect(windows.stats.sections).toBe(1);
     expect(open.stats.sections).toBe(1);
     apply(1, false);
+    expect(panes.stats.sections).toBe(0);
     expect(windows.stats.sections).toBe(0);
     expect(open.stats.sections).toBe(2);
     apply(0, true);
     apply(1, true);
     expect(open.stats.sections).toBe(0);
     expect(windows.stats.sections).toBe(2);
+    expect(panes.stats.sections).toBe(2);
     windows.clearChunk(0, 0);
     expect(windows.stats.sections).toBe(0);
     windows.dispose();

@@ -1,6 +1,29 @@
 import { Object3D } from "three/webgpu";
 
 const plainMatrixWalk = Object3D.prototype.updateMatrixWorld;
+const compose = Object3D.prototype.updateMatrix;
+
+interface DrawLeaf extends Object3D {
+  isMesh?: boolean;
+  isSprite?: boolean;
+  isLine?: boolean;
+  isPoints?: boolean;
+}
+
+// The root of a world can hold invisible audio, cameras, simulation
+// anchors and custom matrix hooks. Only ordinary drawing leaves can
+// safely be parked under the narrower contract.
+function ordinaryDrawLeaf(child: DrawLeaf): boolean {
+  return (
+    child.children.length === 0 &&
+    child.updateMatrixWorld === plainMatrixWalk &&
+    child.updateMatrix === compose &&
+    (child.isMesh === true ||
+      child.isSprite === true ||
+      child.isLine === true ||
+      child.isPoints === true)
+  );
+}
 
 /**
  * three's world-matrix walk of `node` and what is below it, passing over
@@ -24,10 +47,18 @@ const plainMatrixWalk = Object3D.prototype.updateMatrixWorld;
  * }
  * ```
  *
+ * Use `"drawLeaves"` on a mixed scene to skip only hidden meshes,
+ * sprites, lines and points directly under this node with no children
+ * and plain matrix methods. Other branches retain their usual walks.
+ *
  * A descendant whose class has a walk of its own (a skinned mesh, a settled
  * group) keeps it, and that walk covers its subtree its own way.
  */
-export function updateShownMatrixWorld(node: Object3D, force = false): void {
+export function updateShownMatrixWorld(
+  node: Object3D,
+  force = false,
+  scope: "subtrees" | "drawLeaves" = "subtrees",
+): void {
   if (node.matrixAutoUpdate) node.updateMatrix();
   if (node.matrixWorldNeedsUpdate || force) {
     if (node.matrixWorldAutoUpdate === true) {
@@ -42,13 +73,13 @@ export function updateShownMatrixWorld(node: Object3D, force = false): void {
   const children = node.children;
   for (let i = 0, l = children.length; i < l; i++) {
     const child = children[i];
-    if (!child.visible) {
+    if (!child.visible && (scope === "subtrees" || ordinaryDrawLeaf(child))) {
       if (force && !child.matrixWorldNeedsUpdate) {
         child.matrixWorldNeedsUpdate = true;
       }
       continue;
     }
-    if (child.updateMatrixWorld === plainMatrixWalk) {
+    if (scope === "subtrees" && child.updateMatrixWorld === plainMatrixWalk) {
       updateShownMatrixWorld(child, force);
     } else {
       child.updateMatrixWorld(force);

@@ -6,6 +6,26 @@ sidebar_position: 3
 
 Chunk meshing transforms raw voxel data into renderable 3D geometry. Understanding how meshes are built helps you customize the visual appearance of your world.
 
+## Lighting newly loaded terrain
+
+In a world with many lamps, the server can spend much of its generation
+time looking up neighbouring voxels. Enable the same option as in the
+flat server example to index the columns once before lighting a chunk.
+
+```rust
+let config = voxelize::WorldConfig::new()
+    .chunk_size(16)
+    .indexed_light_propagation(true)
+    .build();
+```
+
+This option defaults to false. It borrows the nine columns of a complete
+3×3 space for both the sunlight scan and the four light queues. It requires
+a power-of-two chunk size and falls back to normal lookups at world edges
+or on other layouts. Both paths use the same lighting rules. Edits and the
+save format are unchanged. Compare the server profiler's scan and flood
+times while entering new terrain.
+
 ## The Meshing Pipeline
 
 ```mermaid
@@ -17,7 +37,41 @@ graph LR
     E --> F[Client Rendering]
 ```
 
-The server handles steps A-E, sending compressed geometry to clients. The client reconstructs geometry and applies textures.
+With server meshing, the server handles steps A–E and sends compressed
+geometry to clients. With client meshing, the server sends voxel data
+and the client's mesh workers produce geometry using the same mesher.
+
+## Transferring small surfaces
+
+When a section has many materials, the browser can spend time receiving
+dozens of separate buffers from one mesh worker. Try the example client's
+setting on a route where the profiler shows this cost.
+
+```ts title="Group small surfaces in each worker reply"
+import * as VOXELIZE from "@voxelize/core";
+
+const world = new VOXELIZE.World({ compactMeshTransfers: "paged" });
+```
+
+The worker copies the six channels of each small surface into a page of
+up to 64 KiB. Only surfaces from the same section share a page. Each typed
+array keeps its format and length. Use its `byteOffset` and `byteLength`
+when reading bytes.
+
+Terrain arenas copy the data into their slots. An individual mesh can
+keep a page alive as long as it uses any of its arrays. Choose `true`
+for one buffer per small surface if most meshes stay independent.
+Position-keyed surfaces such as animated blocks and isolated faces
+keep their own buffer in both modes.
+
+The default keeps separate buffers. Geometries larger than 32 KiB including
+alignment, unfamiliar layouts and standalone voxel boxes also keep their
+original transfers. Compare time spent receiving worker messages and time
+until the last visible mesh arrives. A busy worker may take longer to finish
+its queue with the extra copies.
+Run `pnpm bench:mesh-worker --scenes <dir>` with `--paged-transfers`,
+`--compact-transfers` and neither flag to compare buffer counts and
+geometry hashes on the same scenes.
 
 ## Customizing Appearance
 

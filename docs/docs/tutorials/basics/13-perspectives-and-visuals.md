@@ -34,6 +34,24 @@ Press `C` to cycle perspectives. But you won't see anything because there's no c
 
 ![](../assets/2nd-person.png)
 
+## Keep a moving subject visible
+
+The usual loop needs only `perspectives.update()`. If a moving platform or
+interpolated character changes the viewer's position later in the frame,
+check the new camera path once before culling and rendering.
+
+```javascript
+perspectives.update();
+entities.update(); // Carries the player with the final pose.
+perspectives.clampToSightline();
+```
+
+In second and third person this checks the segment from the updated eye
+to the lens, including an elevated or offset camera. It respects
+`blockMargin`, `ignoreSeeThrough` and `ignoreFluids`, and returns true when
+it shortens the view. The usual zoom delay and easing restore the distance
+when the view clears. First person has no extra ray.
+
 ## Add a Character
 
 ```javascript title="main.js"

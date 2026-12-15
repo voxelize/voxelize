@@ -62,6 +62,27 @@ export type WorldClientOptions = {
   outerShadowRefresh?: readonly ShadowRefresh[];
 
   /**
+   * Cast directional shadows from the moon below the horizon handoff.
+   * Defaults to true. Set false for nights with diffuse illumination:
+   * the sun still fades at dusk, then the cascades sleep until dawn.
+   * The sky, light direction, voxel lighting and local shadows are unchanged.
+   *
+   * @example
+   * new World({ moonShadows: false });
+   */
+  moonShadows?: boolean;
+
+  /**
+   * Skip the pool bounds and scene visibility walks when directional
+   * shadows have faded and no local shadow slots are active. A forced
+   * shader warmup still prepares every caster. Off by default.
+   *
+   * @example
+   * new World({ moonShadows: false, skipIdleShadowSetup: true });
+   */
+  skipIdleShadowSetup?: boolean;
+
+  /**
    * The maximum amount of chunks received from the server that can be processed per world update.
    * By process, it means to be turned into a `Chunk` instance. Defaults to `8` chunks.
    */
@@ -109,6 +130,31 @@ export type WorldClientOptions = {
    * dead and replaced. Defaults to `30000`.
    */
   meshJobTimeoutMs: number;
+
+  /**
+   * Reduce the number of buffers received from a mesh worker by copying
+   * up to 32 KiB per geometry. `true` sends one buffer per small surface.
+   * `"paged"` also groups small surfaces of one section into pages up to
+   * 64 KiB. Keeping one surface retains its page. Animated and isolated
+   * surfaces keyed by position always get their own buffer in both modes.
+   * Each typed array keeps its own offset and length. Larger geometries
+   * and the default (`false`) keep separate transfers per channel.
+   *
+   * @example
+   * const world = new World({ compactMeshTransfers: "paged" });
+   */
+  compactMeshTransfers?: boolean | "paged";
+
+  /**
+   * Test four voxel words at a time when checking for empty sections
+   * before worker dispatch. Useful with tall columns and large empty
+   * ranges. Reads the current voxels on every check. Any nonzero word,
+   * including metadata alone, still requests a mesh. Defaults to false.
+   *
+   * @example
+   * const world = new World({ batchAirChecks: true });
+   */
+  batchAirChecks?: boolean;
 
   /**
    * Chunk sections the mesh dispatcher may start in about a frame, air
@@ -445,8 +491,8 @@ export type WorldClientOptions = {
   farTerrainPalette: number[];
 
   /**
-   * World-scale RGBA maps for selected far wall classes, with alpha as
-   * their self-lighting mask. Omit to use the block faces at every level.
+   * World-scale RGBA maps for selected far walls and ground surfaces,
+   * with alpha as their self-lighting mask. Omit for ordinary block faces.
    * @example
    * new World({ farTerrainWallMaps: { maps: { 2: new Uint8Array(1024).fill(80) } } });
    */
@@ -470,6 +516,32 @@ export type WorldClientOptions = {
    * new World({ farTerrainDistance: 384, farTerrainMergeSkyFaces: true });
    */
   farTerrainMergeSkyFaces?: boolean;
+  /**
+   * Resolve the frame's distant tiles before culling local sections.
+   * Useful for fast movement through tall, progressively meshed columns.
+   * An opaque tile can cover a partial column on the very frame the tile
+   * arrives. Runs the distant pass before physics and uses the last sky
+   * direction for distant shadows. With reuseSectionVisibility, the
+   * first mesh attaching under a presented tile also waits for the next
+   * camera pass. With clientOnlyMeshing and streamCorridor.betweenFrames,
+   * the tile stays until each required local section first displays,
+   * even after a long pause. Defaults to false.
+   *
+   * @example
+   * new World({ farTerrainDistance: 384, farTerrainSyncVisibility: true });
+   */
+  farTerrainSyncVisibility?: boolean;
+
+  /**
+   * Duration of the dissolve between distant tile resolutions in
+   * milliseconds (default 450). Use zero to switch complete tiles in
+   * one frame during fast travel. This can make detail changes more
+   * apparent. Does not change the handoff to local chunk meshes.
+   *
+   * @example
+   * new World({ farTerrainDistance: 384, farTerrainFadeMs: 0 });
+   */
+  farTerrainFadeMs?: number;
 
   /** The far water plane's colour. Defaults to a deep sea blue. */
   farTerrainWaterColor: string;
@@ -562,6 +634,18 @@ export type WorldClientOptions = {
   farTerrainSeamBand: number;
 
   /**
+   * Compile out the transition on both sides of a zero-width seam. Opaque
+   * chunk fragments no longer need a coverage lookup or a discard, allowing
+   * early depth rejection. The distant layer still masks loaded columns.
+   * Off by default. A positive farTerrainSeamBand at construction keeps
+   * the adjustable shader. Otherwise, when enabled, the edge stays hard
+   * for the lifetime of the world even if the band is changed later.
+   *
+   * @example new World({ fixedFarTerrainSeam: true })
+   */
+  fixedFarTerrainSeam?: boolean;
+
+  /**
    * Starting values for the chunk shading's numeric uniforms (their nodes
    * are shared by every material, so they are set, never replaced).
    * Defaults to `{}`.
@@ -642,7 +726,7 @@ export type WorldClientOptions = {
 
   /**
    * Extra blocks around each plane of the main GPU terrain cull. Small
-   * translations within this margin reuse the visible sections. A turn
+   * translations within this margin reuse the visible sections. By default a turn
    * or a change to a section still refreshes the list. A larger value
    * trades extra triangles at the edges for fewer compute dispatches.
    * Must be finite and nonnegative. Defaults to 0 (exact view).
@@ -650,16 +734,106 @@ export type WorldClientOptions = {
    * const world = new World({ gpuTerrainCullPadding: 0.125 });
    */
   gpuTerrainCullPadding?: number;
+
+  /**
+   * Reuse a padded GPU terrain list through small rotations when the
+   * previous planes cover the new view across the bucket's bounds.
+   * Requires positive {@link gpuTerrainCullPadding}. Main camera only.
+   * Defaults to false. A stale or very wide bound can reduce reuse.
+   * @example
+   * const world = new World({
+   *   gpuTerrainCullPadding: 1,
+   *   reuseGpuTerrainTurns: true,
+   * });
+   */
+  reuseGpuTerrainTurns?: boolean;
+
+  /**
+   * Cull rigid, shared GPU terrain against each section's axis-aligned
+   * bounds. Helps narrow views and tall sections. Outward rounding keeps
+   * edge faces visible. Per-block materials, fluids and swaying cutouts
+   * keep their spheres. Off by default. No effect with regionArenas: null.
+   *
+   * @example
+   * const world = new World({ tightGpuTerrainBounds: true });
+   */
+  tightGpuTerrainBounds?: boolean;
+
+  /**
+   * Locate wide colliders and block lights in the network decode workers.
+   * Reduces main-thread work for tall, sparsely lit columns. Off by default.
+   * Dense or partial columns and synchronous loads keep the local scan.
+   * The block registry must stay fixed after initialization. Light profiles
+   * and edits to loaded voxels can still change.
+   *
+   * @example
+   * const world = new World({ indexedBlockScans: true });
+   */
+  indexedBlockScans?: boolean;
+
+  /**
+   * Keep server block edits in delivery order across replacement loads.
+   * For an ordered connection where a complete voxel snapshot includes all
+   * earlier writes. New edits wait for the replacement data before being
+   * compared with it. Mesh refreshes alone do not supersede edits. Off by
+   * default. Local predicted edits keep the normal queue.
+   *
+   * @example
+   * const world = new World({ orderedChunkReloads: true });
+   */
+  orderedChunkReloads?: boolean;
+
   /**
    * Pack new GPU sections side by side so adjacent writes can be sent
    * together. Saves upload calls during streaming. A section that grows
    * on its first edit may have to move, then retains normal headroom.
-   * Default false. Has no effect on individual meshes or CPU arenas.
+   * Tracks the material buckets used by each section so an edit, visibility
+   * change or fade skips unrelated draws. The index lasts until eviction.
+   * The GPU merge writes triangle indices at their final vertex offsets.
+   * Complete worker UV and light arrays also go straight to the slot.
+   * Both paths save an intermediate copy without splitting uploads.
+   * Default false. Does not change how individual meshes are drawn.
    *
    * @example
    * const world = new World({ compactGpuTerrain: true });
    */
   compactGpuTerrain?: boolean;
+
+  /**
+   * Store a rigid GPU section's id in the spare fourth component of
+   * quantized positions. Saves four bytes per vertex and one upload per
+   * fresh vertex range. Only rigid shared atlas draws with at most 65,536
+   * section slots qualify. Float, wind and per-block draws retain separate
+   * ids. Off by default. Can be combined with `compactGpuTerrain`.
+   *
+   * @example
+   * const world = new World({ packGpuSectionIds: true });
+   */
+  packGpuSectionIds?: boolean;
+
+  /**
+   * Reuse unchanged draw bindings on GPU terrain buckets. Camera
+   * culling, indirect draws and shared uniforms still run. Graphs with
+   * custom per-object work or extra storage keep the usual refresh.
+   * Off by default. Requires GPU terrain.
+   *
+   * @example
+   * const world = new World({ reuseGpuTerrainBindings: true });
+   */
+  reuseGpuTerrainBindings?: boolean;
+
+  /**
+   * Compare vertex and index data on in-place GPU terrain remeshes,
+   * including the retained prefix when a section shrinks. A change in
+   * winding can upload only the affected index span. Trades CPU work for
+   * fewer GPU queue writes. New slots, growing channels and replacements
+   * after arena growth use full writes. Off by default. Requires
+   * compactGpuTerrain.
+   *
+   * @example
+   * const world = new World({ compactGpuTerrain: true, reuseGpuTerrainVertices: true });
+   */
+  reuseGpuTerrainVertices?: boolean;
 
   /**
    * Avoid rechecking sibling GPU terrain buckets for each draw in a
@@ -675,14 +849,51 @@ export type WorldClientOptions = {
   /**
    * Give a replacement section the column's last visibility and foliage
    * decisions immediately, including while a distant tile covers the
-   * column. Subsequent walks only touch levels whose visibility changed.
-   * Useful for tall columns streaming a few sections at a time. Off by
+   * column. Reuse the reached mask inside the shadow-safe ring until
+   * the eye section or connectivity changes. Frustum and fog are still
+   * evaluated per view. Only touch levels whose visibility changed.
+   * Lend loaded column addresses to the distant coverage pass to avoid
+   * rebuilding them as new sections arrive. Useful for tall columns. Off by
    * default, which asks the next visibility walk to update every level.
    * Requires frustum culling.
    * @example
    * const world = new World({ reuseSectionVisibility: true });
    */
   reuseSectionVisibility?: boolean;
+
+  /**
+   * By default chunk and cascade culling update the camera and its
+   * children. Set false to update just the parent chain and camera for
+   * those tests. Audio listeners and held props then update with the
+   * scene draw. Leave enabled if a child must run before a cull.
+   * @example
+   * const world = new World({ updateCameraChildrenOnCull: false });
+   */
+  updateCameraChildrenOnCull?: boolean;
+
+  /**
+   * Defer the scene walk of invisible mesh, sprite, line and points
+   * leaves attached directly to the world. Defaults to false. Custom
+   * matrix hooks, cameras and objects with children keep updating.
+   * A deferred leaf catches up on the first walk after it becomes
+   * visible. Keep the default when reading hidden matrixWorld values
+   * directly, or call updateWorldMatrix(true, false) before such a read.
+   * @example
+   * const world = new World({ deferHiddenLeafMatrices: true });
+   */
+  deferHiddenLeafMatrices?: boolean;
+  /**
+   * Maintain an ordered list and a numeric address index of live chunks.
+   * Useful when many independent bodies sample different columns each frame.
+   * Trades a few references per loaded chunk and work on load and eviction
+   * for fewer temporary strings and map probes. With a stream corridor,
+   * also reuse address strings for pending columns up to radius 32.
+   * Retries always check the live pipeline. Off by default.
+   *
+   * @example
+   * const world = new World({ indexedChunkLookups: true });
+   */
+  indexedChunkLookups?: boolean;
 
   /**
    * Static opaque blocks with a block-wide `customizeMaterial` shader to
@@ -697,6 +908,40 @@ export type WorldClientOptions = {
    * const world = new World({ gpuOpaqueBlocks: ["Andesite"] });
    */
   gpuOpaqueBlocks?: readonly string[];
+
+  /**
+   * Names of static, non-shadow-casting standalone cutouts that can
+   * share one GPU bucket. Useful for families of small atlas shapes with
+   * a common depth-writing material. Names are case insensitive. Empty by
+   * default. Requires region arenas and order-independent transparency.
+   * Independent surfaces, animation, glass, plants and shader overrides
+   * keep their original paths. Configure before the first meshes arrive.
+   * @example
+   * const world = new World({
+   *   orderIndependentTransparency: defaultOrderIndependentTransparencyOptions,
+   *   gpuStandaloneCutouts: ["Lattice", "Grille"],
+   * });
+   */
+  gpuStandaloneCutouts?: readonly string[];
+
+  /**
+   * Static, unframed see-through blocks sharing a blended atlas draw.
+   * Names are case insensitive. Defaults to none. Requires client meshing,
+   * region arenas and order-independent transparency. Only non-shadow-casting blocks
+   * that write no depth qualify. Fluids, plants, independent textures,
+   * glass optics and shader overrides keep their own materials.
+   *
+   * Translucent shadows need each block's own light transmission and
+   * disable the group. Enabling them later, declaring glass or changing
+   * a shader retires the affected members for this session. Loaded
+   * sections switch as the normal mesh queue rebuilds them.
+   * @example
+   * const world = new World({
+   *   orderIndependentTransparency: defaultOrderIndependentTransparencyOptions,
+   *   gpuBlendedBlocks: ["Haze", "Mist"],
+   * });
+   */
+  gpuBlendedBlocks?: readonly string[];
 
   /**
    * Batch fluid touching see-through solids in its own GPU draw per
@@ -727,6 +972,33 @@ export type WorldClientOptions = {
    * Defaults to `3`.
    */
   meshApplyBudgetMs: number;
+
+  /**
+   * Optional second limit for the regular mesh queue, in decoded geometry
+   * bytes per frame. Useful when fast CPU attachment schedules more GPU
+   * writes than the next draw can absorb. Uses {@link World.meshApplyStats}
+   * bytes, which need not equal the driver's final upload size.
+   *
+   * Finish the section that crosses this limit, even if it is the first.
+   * Frames borrowing extra time for fresh terrain scale the allowance by
+   * elapsed frame time at the same 60 Hz reference rate as chunk requests.
+   * Urgent edits, immediate arrivals and initial loading bypass the limit.
+   * Omit or set to 0 for no limit.
+   *
+   * @example
+   * const world = new World({ meshApplyBudgetMs: 1, meshApplyBudgetBytes: 512 * 1024 });
+   */
+  meshApplyBudgetBytes?: number;
+
+  /**
+   * Minimum duration in milliseconds of an isolated long frame before
+   * queued mesh uploads can borrow extra time from the streaming budget.
+   * A single pause can otherwise cause a second spike from buffer writes.
+   * Consecutive long frames always allow catch-up, even below this limit.
+   * Requests, worker refills, and immediate uploads are unaffected.
+   * Defaults to 0 (allow catch-up after every long frame).
+   */
+  meshApplyCatchUpMs?: number;
 
   /**
    * Draw every blended surface order-independently (see
@@ -810,6 +1082,7 @@ export const defaultWorldClientOptions: WorldClientOptions = {
   borderSwapHoldMs: 20000,
   maxMeshWorkers: 4,
   maxUrgentMeshWorkers: 4,
+  skipIdleShadowSetup: false,
   isCullingChunksByFrustum: true,
   chunkCullShadowSafeDistance: 160,
   isCullingChunksByOcclusion: true,
@@ -842,6 +1115,7 @@ export const defaultWorldClientOptions: WorldClientOptions = {
   farTerrainPalette: [],
   farTerrainSea: true,
   farTerrainMergeSkyFaces: false,
+  farTerrainSyncVisibility: false,
   farTerrainWaterColor: "#2d6a9a",
   farTerrainSkyTopColor: "#6f9d4e",
   farTerrainSkySideColor: "#6e665c",

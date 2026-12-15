@@ -158,7 +158,7 @@ impl World {
         *self.write_resource::<MessageQueues>() = MessageQueues::new();
         *self.write_resource::<EncodedMessageQueue>() = EncodedMessageQueue::new();
         *self.write_resource::<Events>() = Events::new();
-        *self.write_resource::<KdTree>() = KdTree::new();
+        *self.write_resource::<KdTree>() = KdTree::from_config(&config);
         *self.write_resource::<Physics>() = Physics::new();
         *self.write_resource::<Mesher>() = Mesher::new();
         // Close the old log (its writer drains to disk) before the new one

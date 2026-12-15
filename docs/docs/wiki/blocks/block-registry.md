@@ -500,6 +500,23 @@ let fence = Block::new("Fence")
     .build();
 ```
 
+### Sampling a surface
+
+When scanning columns with a known block ID, call
+`world.getBlockAABBTopByIdAt(id, x, y, z)` to get just the highest local
+`maxY` that `getBlockAABBsByIdAt` would return. The result is
+`undefined` for an empty list. No setup is required. Dynamic blocks
+read live stages and neighbours without allocating a list of boxes.
+Branch shapes use their normal resolver. A top can extend past one block.
+
+```ts
+const top = world.getBlockAABBTopByIdAt(id, x, y, z);
+if (top !== undefined) return y + top;
+```
+
+For movement use `getCollisionAABBsAt`. The surface query has no
+passability filter, rotation transform or world translation.
+
 ### Block Rules
 
 Rules determine when conditional geometry appears:

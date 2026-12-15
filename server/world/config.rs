@@ -258,6 +258,19 @@ pub struct WorldConfig {
     #[serde(skip)]
     pub chunk_scoped_block_entities: bool,
 
+    /// Reconcile the spatial index against live ECS handles before moving
+    /// points. Useful when an index can be recycled between two ticks, even
+    /// at the exact same position. No per-tick set of numeric IDs is built.
+    /// Off by default. This is a server-side option only.
+    #[serde(skip)]
+    pub incremental_entity_index: bool,
+
+    /// Borrow the surrounding columns by index during initial lighting.
+    /// Off by default. This server-only option leaves edits and saved
+    /// light data alone. See [`WorldConfigBuilder::indexed_light_propagation`].
+    #[serde(skip)]
+    pub indexed_light_propagation: bool,
+
     /// Radius in blocks within which an entity enters a client's interest set
     /// and starts streaming to that client. Default is 24 chunks worth of blocks.
     pub entity_visible_radius: f32,
@@ -508,6 +521,8 @@ pub struct WorldConfigBuilder {
     save_pristine_chunks: bool,
     client_only_meshing: bool,
     chunk_scoped_block_entities: bool,
+    incremental_entity_index: bool,
+    indexed_light_propagation: bool,
     entity_visible_radius: f32,
     entity_release_radius: f32,
     entity_keep_alive_interval: u64,
@@ -578,6 +593,8 @@ impl WorldConfigBuilder {
             save_pristine_chunks: DEFAULT_SAVE_PRISTINE_CHUNKS,
             client_only_meshing: DEFAULT_CLIENT_ONLY_MESHING,
             chunk_scoped_block_entities: false,
+            incremental_entity_index: false,
+            indexed_light_propagation: false,
             entity_visible_radius: 0.0,
             entity_release_radius: 0.0,
             entity_keep_alive_interval: DEFAULT_ENTITY_KEEP_ALIVE_INTERVAL,
@@ -922,6 +939,33 @@ impl WorldConfigBuilder {
         self
     }
 
+    /// Track slot generations in the spatial index. See
+    /// [`WorldConfig::incremental_entity_index`].
+    ///
+    /// ```
+    /// let config = voxelize::WorldConfig::new().incremental_entity_index(true).build();
+    /// assert!(config.incremental_entity_index);
+    /// ```
+    pub fn incremental_entity_index(mut self, enabled: bool) -> Self {
+        self.incremental_entity_index = enabled;
+        self
+    }
+
+    /// Skip repeated coordinate conversions and map lookups while lighting
+    /// fresh chunks. Uses a complete 3×3 neighbourhood with power-of-two
+    /// chunk size. Skips neighbours already at or above the strongest
+    /// possible incoming channel. Other layouts and incremental edits use
+    /// the usual propagation path. Defaults to false.
+    ///
+    /// ```
+    /// let config = voxelize::WorldConfig::new().indexed_light_propagation(true).build();
+    /// assert!(config.indexed_light_propagation);
+    /// ```
+    pub fn indexed_light_propagation(mut self, enabled: bool) -> Self {
+        self.indexed_light_propagation = enabled;
+        self
+    }
+
     pub fn entity_visible_radius(mut self, entity_visible_radius: f32) -> Self {
         self.entity_visible_radius = entity_visible_radius;
         self
@@ -1167,6 +1211,8 @@ impl WorldConfigBuilder {
             save_pristine_chunks: self.save_pristine_chunks,
             client_only_meshing: self.client_only_meshing,
             chunk_scoped_block_entities: self.chunk_scoped_block_entities,
+            incremental_entity_index: self.incremental_entity_index,
+            indexed_light_propagation: self.indexed_light_propagation,
             entity_visible_radius,
             entity_release_radius,
             entity_keep_alive_interval: self.entity_keep_alive_interval,

@@ -284,13 +284,15 @@ export class SectionTracker {
 
   /**
    * Scan one section of a loaded chunk and reconcile the registry with what
-   * is actually there. Safe to call for load, edit, and re-load alike.
+   * is actually there. Optional offsets are candidate word indices in this
+   * section, in storage order. An empty list still clears stale lights.
    */
   rescanSection(
     key: string,
     chunk: ScannableChunk,
     sectionY: number,
     table: BlockProfileTable,
+    offsets?: readonly number[],
   ) {
     const { chunkSize, maxHeight, sectionHeight } = this;
     const voxels = chunk.voxels.data;
@@ -303,22 +305,42 @@ export class SectionTracker {
     keys.length = 0;
     ids.length = 0;
 
-    for (let lx = 0; lx < chunkSize; lx++) {
-      const xBase = lx * maxHeight * chunkSize;
-      for (let ly = 0; ly < sectionHeight; ly++) {
-        const yBase = xBase + (yStart + ly) * chunkSize;
-        for (let lz = 0; lz < chunkSize; lz++) {
-          const raw = voxels[yBase + lz];
-          const id = raw & 0xffff;
-          if (id < isLightById.length && isLightById[id]) {
-            if (skipById?.[id]) {
-              sawSkipped = true;
-              continue;
+    // The index includes candidates for other consumers too. Read both
+    // id and rotation from the current word, and apply the current profile.
+    if (offsets) {
+      const strideX = maxHeight * chunkSize;
+      for (let n = 0; n < offsets.length; n++) {
+        const index = offsets[n];
+        const raw = voxels[index];
+        const id = raw & 0xffff;
+        if (!isLightById[id]) continue;
+        if (skipById?.[id]) {
+          sawSkipped = true;
+          continue;
+        }
+        const lx = Math.floor(index / strideX);
+        const ly = Math.floor((index % strideX) / chunkSize) - yStart;
+        keys.push(packLocalKey(lx, ly, index % chunkSize, chunkSize));
+        ids.push(raw & 0xffffff);
+      }
+    } else {
+      for (let lx = 0; lx < chunkSize; lx++) {
+        const xBase = lx * maxHeight * chunkSize;
+        for (let ly = 0; ly < sectionHeight; ly++) {
+          const yBase = xBase + (yStart + ly) * chunkSize;
+          for (let lz = 0; lz < chunkSize; lz++) {
+            const raw = voxels[yBase + lz];
+            const id = raw & 0xffff;
+            if (id < isLightById.length && isLightById[id]) {
+              if (skipById?.[id]) {
+                sawSkipped = true;
+                continue;
+              }
+              keys.push(packLocalKey(lx, ly, lz, chunkSize));
+              // Signature keeps the rotation bits (16–23 of the raw voxel):
+              // a wall torch's anchor rotates with its stick.
+              ids.push(raw & 0xffffff);
             }
-            keys.push(packLocalKey(lx, ly, lz, chunkSize));
-            // Signature keeps the rotation bits (16–23 of the raw voxel):
-            // a wall torch's anchor rotates with its stick.
-            ids.push(raw & 0xffffff);
           }
         }
       }

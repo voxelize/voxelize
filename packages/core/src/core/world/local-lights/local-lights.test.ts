@@ -1,6 +1,7 @@
 import { Vector3 } from "three/webgpu";
 import { describe, expect, it, vi } from "vitest";
 
+import { NY_ROTATION } from "../block";
 import {
   BLOCK_LIGHT_TRANSFER,
   blockLightAdapt,
@@ -149,6 +150,156 @@ const cellSlotIndices = (
 ) => cellSlots(grid, cellX, cellY, cellZ).map((slot) => slot.index);
 
 describe("compact light storage", () => {
+  it("wraps negative and positive offer bounds on all three odd axes", () => {
+    const registry = new LightSourceRegistry(64);
+    const lamp = registry.add(pointLight({ range: 2 }), 0, 0, 0);
+    const make = (compactGrid: boolean) =>
+      new LightClusterGrid(registry, {
+        ...defaultLocalLightsOptions,
+        compactGrid,
+        gridDims: [7, 5, 9],
+        gridCellSize: 8,
+        slotFadeMs: 0,
+      });
+    const wide = make(false);
+    const compact = make(true);
+    // Move the lamp through all eight corners, far beyond one wrap.
+    for (let step = 0; step < 16; step++) {
+      const base = (step - 8) * 53;
+      const x = base + (step & 1 ? -3 : 3);
+      const y = base + (step & 2 ? -2 : 2);
+      const z = base + (step & 4 ? -4 : 4);
+      registry.setPosition(lamp, x * 8 + 4, y * 8 + 4, z * 8 + 4);
+      const center = base * 8 + 4;
+      for (const grid of [wide, compact]) {
+        grid.update(center, center, center, makeStats(), step * 16);
+        expect(cellSlotIndices(grid, x, y, z)).toHaveLength(1);
+      }
+      expect(
+        compact["gridData"].every((v, j) => v === wide["gridData"][j]),
+      ).toBe(true);
+    }
+    compact.dispose();
+    wide.dispose();
+  });
+
+  it("indexes only the current cell when packed rows move or disappear", () => {
+    for (const maxLightsPerCell of [3, 8]) {
+      const registry = new LightSourceRegistry(64);
+      const lamps = Array.from({ length: 24 }, (_, i) =>
+        registry.add(
+          pointLight({ range: 12, intensity: 1 + (i % 4) }),
+          (i % 8) * 3 - 10,
+          1,
+          Math.floor(i / 8) * 6 - 6,
+        ),
+      );
+      const make = (compactGrid: boolean) =>
+        new LightClusterGrid(registry, {
+          ...defaultLocalLightsOptions,
+          compactGrid,
+          gridDims: [6, 4, 6],
+          maxLightsPerCell,
+          slotFadeMs: 80,
+        });
+      const wide = make(false);
+      const compact = make(true);
+      let spill = false;
+      for (const now of [0, 120, 136, 160, 224, 320, 336]) {
+        if (now === 136) {
+          for (let i = 0; i < 12; i++)
+            registry.setPosition(lamps[i], 10 - i, 1, 5);
+        }
+        if (now === 224) {
+          for (const lamp of lamps.slice(4, 20)) registry.remove(lamp);
+        }
+        for (const grid of [wide, compact])
+          grid.update(now < 160 ? -1 : 12, 0, 0, makeStats(), now);
+        // A slot left over from the previous cell must never dim a lamp
+        // that is entirely in this cell's overflow.
+        for (const key of ["gridData", "overflowData"] as const)
+          expect(wide[key].every((v, i) => compact[key][i] === v)).toBe(true);
+        spill ||= compact["overflowData"].some((word) => word > 255);
+      }
+      expect(spill).toBe(true);
+      wide.dispose();
+      compact.dispose();
+    }
+  });
+
+  it("shares one entry fade across cells through row swaps, wrap and slot reuse", () => {
+    const registry = new LightSourceRegistry(16);
+    const lamp = (x: number, intensity: number) =>
+      registry.add(pointLight({ range: 16, intensity }), x, 0, 0);
+    const moving = lamp(2, 4);
+    const make = (compactGrid: boolean) =>
+      new LightClusterGrid(registry, {
+        ...defaultLocalLightsOptions,
+        compactGrid,
+        gridDims: [5, 4, 5],
+        maxLightsPerCell: 1,
+        slotFadeMs: 320,
+      });
+    const full = make(false);
+    const compact = make(true);
+    const reads = vi.spyOn(
+      compact as unknown as { presenceByte(index: number): number },
+      "presenceByte",
+    );
+    let spill = false;
+    const update = (t: number, x: number) => {
+      reads.mockClear();
+      for (const grid of [full, compact]) grid.update(x, 0, 0, makeStats(), t);
+      expect(reads.mock.calls.length).toBeLessThanOrEqual(
+        compact.selectedCount,
+      );
+      for (const key of ["gridData", "overflowData", "lightData"] as const)
+        expect(full[key].every((v, i) => compact[key][i] === v)).toBe(true);
+      spill ||= compact["overflowData"].some((v) => v > 255 && v < 0xff00);
+    };
+    update(0, -2);
+    const first = lamp(-3, 2);
+    lamp(4, 3);
+    update(16, -2);
+    update(80, -2);
+    registry.setPosition(moving, 14, 1, 1);
+    update(96, 9);
+    registry.remove(first);
+    lamp(-3, 2);
+    update(112, 9);
+    update(160, -9);
+    update(208, -9);
+    for (const grid of [full, compact]) grid.resetHysteresis();
+    update(240, -9);
+    update(560, -9);
+    expect(spill).toBe(true);
+    reads.mockRestore();
+    full.dispose();
+    compact.dispose();
+  });
+
+  it("gives new overflow sources full brightness when fades are disabled", () => {
+    for (const compactGrid of [false, true]) {
+      const registry = new LightSourceRegistry(8);
+      const grid = new LightClusterGrid(registry, {
+        ...defaultLocalLightsOptions,
+        compactGrid,
+        gridDims: [4, 4, 4],
+        maxLightsPerCell: 1,
+        slotFadeMs: 0,
+      });
+      const lamp = () => registry.add(pointLight({ range: 2 }), 4, 4, 4);
+      lamp();
+      grid.update(4, 4, 4, makeStats(), 0);
+      lamp();
+      grid.update(4, 4, 4, makeStats(), 16);
+      expect(grid["overflowData"].filter(Boolean).map((v) => v >> 8)[0]).toBe(
+        255,
+      );
+      grid.dispose();
+    }
+  });
+
   it("clears old spill without searching settled cells below capacity", () => {
     const registry = new LightSourceRegistry(12);
     const lights = Array.from({ length: 5 }, (_, i) =>
@@ -186,7 +337,12 @@ describe("compact light storage", () => {
   it("refreshes only entering offers and independent slot fades between packs", () => {
     const registry = new LightSourceRegistry(48);
     const lamp = (x: number, z: number, intensity = 1) =>
-      registry.add(pointLight({ isStatic: true, range: 2, intensity }), x, 4, z);
+      registry.add(
+        pointLight({ isStatic: true, range: 2, intensity }),
+        x,
+        4,
+        z,
+      );
     // One steady lamp per cell. A stronger one holds the sole slot at -4.
     for (let z = -20; z <= 20; z += 8)
       for (let x = -20; x <= 20; x += 8) lamp(x, z);
@@ -286,32 +442,45 @@ describe("compact light storage", () => {
     compact.dispose();
   });
 
-  it("patches resident rows in place across scrolling, fading and removals", () => {
+  const patchRows = (
+    compactGrid: true | "horizontal",
+    compactGridGapRows?: number,
+  ) => {
     const registry = new LightSourceRegistry(48);
     const handles = Array.from({ length: 32 }, (_, i) =>
       registry.add(pointLight({ range: 7 }), i - 16, 9, i % 3),
     );
     const grid = new LightClusterGrid(registry, {
       ...defaultLocalLightsOptions,
-      compactGrid: true,
+      compactGridGapRows,
+      compactGrid,
       gridDims: [16, 12, 16],
       maxLightsPerCell: 1,
     });
     const tables = [grid["gridTexture"], grid["overflowTexture"]];
     const slots = [grid["gridData"], grid["overflowData"]];
     const images = slots.map((data) => new Uint16Array(data.length));
+    const batches = new Map<number, [object, object, object]>();
     let calls = 0,
       bytes = 0,
+      fullRows = 0,
+      nonzeroLeft = 0,
+      lookups = 0,
+      reused = 0,
       resident = false;
     const renderer = {
       backend: {
         isWebGPUBackend: true,
-        get: (texture: (typeof tables)[number]) => ({
-          texture: {
-            format: resident ? "r16uint" : "rgba8unorm",
-            index: tables.indexOf(texture),
-          },
-        }),
+        get: (texture: (typeof tables)[number]) => {
+          if (!tables.includes(texture)) return {};
+          lookups++;
+          return {
+            texture: {
+              format: resident ? "r16uint" : "rgba8unorm",
+              index: tables.indexOf(texture),
+            },
+          };
+        },
         device: {
           queue: {
             writeTexture: (
@@ -320,25 +489,50 @@ describe("compact light storage", () => {
                 origin: { x: number; y: number };
               },
               data: Uint32Array,
-              layout: { offset: number; bytesPerRow: number },
+              layout: {
+                offset: number;
+                bytesPerRow: number;
+                rowsPerImage: number;
+              },
               size: { width: number; height: number },
             ) => {
               const { index } = dst.texture;
               expect(resident).toBe(true);
-              expect(dst.origin.x).toBe(0);
-              expect(layout.bytesPerRow).toBe(size.width * 2);
-              expect(layout.offset).toBe(dst.origin.y * layout.bytesPerRow);
-              expect(size.width).toBe(tables[index].image.width);
-              const count = size.width * size.height;
-              images[index].set(
-                new Uint16Array(
-                  data.buffer,
-                  data.byteOffset + layout.offset,
-                  count,
-                ),
-                layout.offset / 2,
+              const first = batches.get(index);
+              if (first) {
+                expect(dst).toBe(first[0]);
+                expect(layout).toBe(first[1]);
+                expect(size).toBe(first[2]);
+                reused++;
+              } else {
+                batches.set(index, [dst, layout, size]);
+              }
+              const { x, y } = dst.origin;
+              const width = tables[index].image.width;
+              expect(x + size.width).toBeLessThanOrEqual(width);
+              expect(x % 2).toBe(0);
+              expect(size.width % 2).toBe(0);
+              expect(size.width).toBeGreaterThan(0);
+              expect(layout.rowsPerImage).toBe(size.height);
+              expect(layout.bytesPerRow).toBe(width * 2);
+              expect(layout.offset).toBe(y * layout.bytesPerRow + x * 2);
+              expect(size.height).toBeLessThanOrEqual(
+                tables[index].image.height / 2,
               );
-              bytes += count * 2;
+              for (let row = 0; row < size.height; row++) {
+                const source = layout.offset + row * layout.bytesPerRow;
+                images[index].set(
+                  new Uint16Array(
+                    data.buffer,
+                    data.byteOffset + source,
+                    size.width,
+                  ),
+                  (y + row) * width + x,
+                );
+              }
+              if (x) nonzeroLeft++;
+              bytes += size.width * size.height * 2;
+              fullRows += width * size.height * 2;
               calls++;
             },
           },
@@ -350,19 +544,234 @@ describe("compact light storage", () => {
       resident = t > 0;
       if (t === 32)
         for (const handle of handles.slice(0, 15)) registry.remove(handle);
-      if (t < 55) registry.setPosition(handles[22], t - 19, 9, -4);
+      if (t < 55) {
+        registry.setPosition(handles[22], t - 19, 9, -4);
+        // A second light in another band leaves clean rows between updates.
+        registry.setPosition(handles[24], t - 19, 9, 46);
+      }
       const before = calls;
       const versions = tables.map((texture) => texture.version);
+      batches.clear();
+      lookups = 0;
       grid.update(t, 9, -t / 2, stats, t * 20, renderer);
+      if (resident) {
+        expect(lookups).toBe(batches.size);
+      } else {
+        // Wrong GPU format. Queue a complete refresh before any partial write.
+        expect(lookups).toBeGreaterThan(0);
+        expect(calls).toBe(before);
+        expect(tables[0].version).toBeGreaterThan(versions[0]);
+      }
       expect(calls - before).toBeLessThanOrEqual(32);
       for (let k = 0; k < 2; k++) {
         if (tables[k].version !== versions[k]) images[k].set(slots[k]);
         expect(images[k].every((v, i) => v === slots[k][i])).toBe(true);
       }
     }
-    expect(calls).toBeGreaterThan(0);
+    if (!compactGridGapRows) expect(reused).toBeGreaterThan(0);
+    expect(bytes).toBeLessThan(fullRows);
+    expect(nonzeroLeft).toBeGreaterThan(0);
     expect(bytes).toBeLessThan((80 * 144 * 1024) / 2);
     grid.dispose();
+    return { calls, bytes, fullRows };
+  };
+
+  it("patches resident rows in place across scrolling, fading and removals", () => {
+    const regular = patchRows(true);
+    const horizontal = patchRows("horizontal");
+    expect(horizontal.fullRows).toBe(regular.fullRows);
+    expect(horizontal.calls).toBeLessThan(regular.calls);
+  });
+
+  it("can trade small clean gaps for fewer queue calls without losing fades", () => {
+    const separate = patchRows("horizontal");
+    const grouped = patchRows("horizontal", 4);
+    expect(grouped.calls).toBeLessThan(separate.calls);
+    expect(grouped.bytes).toBeGreaterThan(separate.bytes);
+    expect(patchRows("horizontal", 4.5)).toEqual(grouped);
+    for (const invalid of [-1, NaN, Infinity]) {
+      expect(patchRows("horizontal", invalid)).toEqual(separate);
+    }
+  });
+
+  it("keeps every scheduled and overflow slot in the cell sampled by the shader", () => {
+    const registry = new LightSourceRegistry(64);
+    const lamps = Array.from({ length: 36 }, (_, i) =>
+      registry.add(pointLight({ range: 9 }), i - 17, (i % 3) - 1, (i % 7) - 5),
+    );
+    const sample = () => ({
+      color: [0, 0, 0] as [number, number, number],
+      count: 0,
+      claim: 0,
+      windowFade: 1,
+    });
+    for (const [w, h, d, band] of [
+      [16, 12, 16, 2],
+      [24, 12, 7, 4],
+      [32, 4, 9, 1],
+      [7, 5, 9, 0],
+    ]) {
+      const make = (compactGrid: true | "horizontal") =>
+        new LightClusterGrid(registry, {
+          ...defaultLocalLightsOptions,
+          compactGrid,
+          gridDims: [w, h, d],
+          maxLightsPerCell: 1,
+          slotFadeMs: 240,
+        });
+      const base = make(true);
+      const alt = make("horizontal");
+      expect(alt.bandHeight).toBe(band);
+      let overflow = false;
+      const slots = new Uint32Array(w * h * d);
+      for (let z = 0; z < d; z++)
+        for (let y = 0; y < h; y++)
+          for (let x = 0; x < w; x++) {
+            const cell = (z * h + y) * w + x;
+            const slice = band
+              ? (Math.floor(y / band) * d + z) * band + (y % band)
+              : z * h + y;
+            slots[cell] = slice * w + x;
+          }
+      for (let t = 0; t < 18; t++) {
+        const a = t < 9 ? t * 4 - 20 : 56 - t * 5;
+        registry.setPosition(lamps[0], a, t - 9, 4);
+        for (const g of [base, alt])
+          g.update(a, 0, -a / 2, makeStats(), t * 57);
+        for (const table of ["gridData", "overflowData"] as const) {
+          const original = base[table],
+            mapped = alt[table];
+          const n = original.length / Math.ceil(slots.length / 32) / 32;
+          expect(
+            original.every((value, i) =>
+              i >= slots.length * n
+                ? value === 0 && mapped[i] === 0
+                : value === mapped[slots[Math.floor(i / n)] * n + (i % n)],
+            ),
+          ).toBe(true);
+        }
+        overflow ||= alt["overflowData"].some((value) => value > 255);
+        const left = sample(),
+          right = sample();
+        base.sampleIrradiance([a, 2, 1], left);
+        alt.sampleIrradiance([a, 2, 1], right);
+        expect(right).toEqual(left);
+      }
+      expect(overflow).toBe(true);
+      base.dispose();
+      alt.dispose();
+    }
+  });
+
+  it("publishes only the live WebGPU records and neutralizes a retired flame", () => {
+    const registry = new LightSourceRegistry(8);
+    const handles = [1, 2, 3].map((i) =>
+      registry.add(
+        pointLight({ flicker: { speed: 3, amplitude: 0.8 } }),
+        i,
+        1,
+        0,
+      ),
+    );
+    const make = (compactGrid: boolean) =>
+      new LightClusterGrid(registry, {
+        ...defaultLocalLightsOptions,
+        compactGrid,
+        slotFadeMs: 0,
+      });
+    const grid = make(true);
+    const legacy = make(false);
+    const textures = [grid["dataTexture"], grid["flickerTexture"]];
+    const input = [grid["lightData"], grid["flickerData"]];
+    const gpu = input.map((v) => v.slice());
+    const sizes: number[][] = [];
+    let format = "rgba32float";
+    const renderer = {
+      backend: {
+        isWebGPUBackend: true,
+        get(texture: (typeof textures)[number]) {
+          return !textures.includes(texture)
+            ? {}
+            : { texture: { index: textures.indexOf(texture), format } };
+        },
+        device: {
+          queue: {
+            writeTexture(
+              destination: {
+                texture: { index: number };
+                origin: { x: number; y: number };
+              },
+              data: Float32Array,
+              layout: { offset: number; bytesPerRow: number },
+              size: { width: number; height: number },
+            ) {
+              const i = destination.texture.index;
+              expect(data).toBe(input[i]);
+              expect(destination.origin).toEqual({ x: 0, y: 0 });
+              expect(layout.offset).toBe(0);
+              expect(layout.bytesPerRow).toBe(16 * size.width);
+              expect(size.width).toBe(i === 0 ? 6 : 1);
+              const n = size.width * 4 * size.height;
+              gpu[i].set(data.subarray(0, n));
+              sizes.push([i, size.height]);
+            },
+          },
+        },
+      },
+    } as unknown as import("three/webgpu").Renderer;
+    const versions = () => textures.map((t) => t.version);
+    const initial = versions();
+    const move = (time: number) => {
+      for (const g of [grid, legacy]) {
+        g.update(0, 0, 0, makeStats(), time, renderer);
+        g.updateFlicker(time, renderer);
+      }
+      expect(grid["packedCount"]).toBe(legacy["packedCount"]);
+      for (let i = 0; i < 2; i++) {
+        const n = grid["packedCount"] * (i === 0 ? 24 : 4);
+        expect(input[i].subarray(0, n)).toEqual(
+          (i === 0 ? legacy["lightData"] : legacy["flickerData"]).subarray(
+            0,
+            n,
+          ),
+        );
+        if (format === "rgba32float")
+          expect(gpu[i].subarray(0, n)).toEqual(input[i].subarray(0, n));
+      }
+    };
+    move(10);
+    expect(sizes).toEqual([
+      [0, 3],
+      [1, 3],
+    ]);
+    move(30);
+    expect(sizes.slice(2)).toEqual([[1, 3]]);
+    sizes.length = 0;
+    for (const handle of handles) registry.remove(handle);
+    registry.add(pointLight(), 1, 1, 0);
+    move(50);
+    expect(sizes).toEqual([
+      [0, 1],
+      [1, 3],
+    ]);
+    expect([...gpu[1].slice(0, 12)]).toEqual([
+      1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0,
+    ]);
+    move(70);
+    expect(sizes).toHaveLength(2);
+    expect(versions()).toEqual(initial);
+    format = "rgba16float";
+    registry.add(
+      pointLight({ flicker: { speed: 2, amplitude: 0.4 } }),
+      2,
+      1,
+      0,
+    );
+    move(90);
+    expect(sizes).toHaveLength(2);
+    expect(versions()).toEqual(initial.map((v) => v + 1));
+    grid.dispose();
+    legacy.dispose();
   });
 
   it("updates moving light records without resending identical slots", () => {
@@ -490,6 +899,141 @@ describe("compact light storage", () => {
     expect(overflow).toBe(true);
     wide.dispose();
     narrow.dispose();
+  });
+});
+
+describe("static light cell cache", () => {
+  const compare = (
+    full: LightClusterGrid,
+    cached: LightClusterGrid,
+    t: number,
+    x = 0,
+    y = 0,
+    z = 0,
+  ) => {
+    const a = makeStats();
+    const b = makeStats();
+    full.update(x, y, z, a, t);
+    cached.update(x, y, z, b, t);
+    expect(b.cellsOverflowed).toBe(a.cellsOverflowed);
+    expect(b.fadingSlots).toBe(a.fadingSlots);
+    expect(b.fadingLights).toBe(a.fadingLights);
+    expect(b.gridTextureUploads).toBe(a.gridTextureUploads);
+    expect(cached["offerCount"]).toBe(full["offerCount"]);
+    for (const key of ["offerLight", "offerNext", "offerImportance"] as const)
+      expect(
+        full[key]
+          .subarray(0, full["offerCount"])
+          .every((value, i) => cached[key][i] === value),
+      ).toBe(true);
+    for (const key of ["gridData", "overflowData", "lightData"] as const)
+      expect(full[key].every((value, i) => cached[key][i] === value)).toBe(true);
+  };
+
+  it("replays clipped cells across signed scrolls, fades, changes and slot reuse", () => {
+    for (const compactGrid of [true, "horizontal"] as const) {
+      const registry = new LightSourceRegistry(32);
+      const lamps = Array.from({ length: 16 }, (_, i) =>
+        registry.add(
+          pointLight({
+            isStatic: true,
+            shape: i === 0 ? "spot" : i === 1 ? "capsule" : "point",
+            endOffset: [8, 2, -5],
+            shadowPolicy: i % 2 ? "none" : "voxelMask",
+            range: 10,
+          }),
+          (i % 4) * 3 - 5.5,
+          2,
+          Math.floor(i / 4) * 4 - 7,
+        ),
+      );
+      const moving = registry.add(pointLight({ intensity: 0.1 }), 0, 0, 0);
+      const make = (cacheStaticLightCells: boolean) =>
+        new LightClusterGrid(registry, {
+          ...defaultLocalLightsOptions,
+          gridDims: compactGrid === true ? [7, 5, 9] : [16, 6, 9],
+          compactGrid,
+          cacheStaticLightCells,
+          maxLightsPerCell: 2,
+          slotFadeMs: 160,
+        });
+      const full = make(false);
+      const cached = make(true);
+      expect(full["staticCells"]).toBeUndefined();
+      const cache = cached["staticCells"]!;
+      const lookup = cache.lookup.bind(cache);
+      let hits = 0;
+      const reads = vi.spyOn(cache, "lookup").mockImplementation((...args) => {
+        const entry = lookup(...args);
+        if (entry && entry.count > 0) hits++;
+        return entry;
+      });
+      compare(full, cached, 0);
+      expect(hits).toBe(0);
+      registry.setPosition(moving, 8, 1, -2);
+      registry.setDirection(lamps[0], 1, 0, 0);
+      registry.setColor(lamps[2], [1, 0.1, 0.6]);
+      registry.setIntensity(lamps[2], 20);
+      compare(full, cached, 16);
+      // All static points and spots hit. The capsule and mover bypass.
+      expect(hits).toBe(15);
+      // Same clipped bounds, different falloff.
+      registry.setRange(lamps[4], 9.875);
+      compare(full, cached, 32);
+      expect(hits).toBe(29);
+      compare(full, cached, 48, -9, -9, 9);
+      compare(full, cached, 64, 23, 16, -23);
+      registry.remove(lamps[2]);
+      registry.add(pointLight({ isStatic: true }), 2.5, -3, -6);
+      compare(full, cached, 80);
+      compare(full, cached, 96);
+      // Oversized footprints must never replay a truncated list.
+      registry.setRange(lamps[3], 48);
+      compare(full, cached, 112);
+      registry.setPosition(moving, -1, 0, 1);
+      compare(full, cached, 128);
+      registry.setRange(lamps[3], 10);
+      compare(full, cached, 144);
+      compare(full, cached, 480);
+      reads.mockRestore();
+      full.dispose();
+      cached.dispose();
+    }
+  });
+
+  it("bounds storage through selection churn and skips wide grids", () => {
+    const registry = new LightSourceRegistry(300);
+    const lights = Array.from({ length: 300 }, (_, i) =>
+      registry.add(
+        pointLight({ isStatic: true, range: 3 }),
+        (i % 15) - 7,
+        0,
+        Math.floor(i / 15) - 10,
+      ),
+    );
+    const make = (compactGrid: boolean, cacheStaticLightCells: boolean) =>
+      new LightClusterGrid(registry, {
+        ...defaultLocalLightsOptions,
+        gridDims: [6, 4, 6],
+        compactGrid,
+        cacheStaticLightCells,
+        maxClusteredLights: 255,
+        fadingRowReserve: 0,
+      });
+    const wide = make(false, true);
+    expect(wide["staticCells"]).toBeUndefined();
+    wide.dispose();
+    const full = make(true, false);
+    const cached = make(true, true);
+    for (let pass = 0; pass < 6; pass++) {
+      for (let i = 0; i < lights.length; i++)
+        registry.setEnabled(lights[i], (i + pass * 45) % 300 < 255);
+      compare(full, cached, pass * 40);
+      expect(cached.selectedCount).toBe(255);
+    }
+    expect(cached["staticCells"]!["entries"]).toHaveLength(255);
+    full.dispose();
+    cached.dispose();
   });
 });
 
@@ -814,7 +1358,11 @@ describe("block-light ownership", () => {
     }
     // On the lamp, under a maxed flood: fully owned, as before.
     expect(
-      blockLightFloodRemainder({ scaledClaim: 0.7, floodLevel: 1, windowFade: 1 }),
+      blockLightFloodRemainder({
+        scaledClaim: 0.7,
+        floodLevel: 1,
+        windowFade: 1,
+      }),
     ).toBe(0);
     // Out in the tail the same flood level keeps most of itself.
     expect(
@@ -1358,7 +1906,7 @@ describe("SectionTracker", () => {
   });
 
   it("aggregates dense fields into few proxies, deterministically", () => {
-    const build = () => {
+    const build = (indexed = false) => {
       const registry = new LightSourceRegistry(256);
       const tracker = new SectionTracker(
         registry,
@@ -1370,13 +1918,21 @@ describe("SectionTracker", () => {
         [LAVA.id, { aggregateThreshold: 6, maxProxiesPerSection: 4 }],
       ]);
       const chunk = makeChunk(0, 0);
+      const offsets: number[] = [];
       // A 10x10 lava patch: 100 emitters, far past the threshold.
       for (let lx = 2; lx < 12; lx++) {
         for (let lz = 2; lz < 12; lz++) {
           setVoxel(chunk, lx, 10, lz, LAVA.id);
+          offsets.push((lx * MAX_HEIGHT + 10) * CHUNK_SIZE + lz);
         }
       }
-      tracker.rescanSection(tracker.sectionKey(0, 0, 0), chunk, 0, table);
+      tracker.rescanSection(
+        tracker.sectionKey(0, 0, 0),
+        chunk,
+        0,
+        table,
+        indexed ? offsets : undefined,
+      );
       const records: number[] = [];
       for (let k = 0; k < registry.aliveCount; k++) {
         const i = registry.aliveIndices[k];
@@ -1395,6 +1951,7 @@ describe("SectionTracker", () => {
     expect(first.length / 5).toBeLessThanOrEqual(4);
     expect(first.length / 5).toBeGreaterThan(0);
     expect(build()).toEqual(first);
+    expect(build(true)).toEqual(first);
   });
 
   it("keeps sparse aggregatable blocks individual", () => {
@@ -1588,6 +2145,117 @@ describe("skipZeroShareBlocks", () => {
     lights.clearBlockProfile("Field");
     expect(lookup).not.toHaveBeenCalled();
     notify.mockRestore();
+    lights.dispose();
+  });
+});
+
+describe("indexed column scans", () => {
+  const camera = new Vector3(2, 31, 2);
+  const fixture = () => {
+    const other = { ...STONE };
+    const lights = new LocalLights(
+      {
+        maxSectionScansPerFrame: 1,
+        sectionRescanWindowMs: 0,
+        skipZeroShareBlocks: true,
+      },
+      () => ({
+        chunkSize: CHUNK_SIZE,
+        maxHeight: MAX_HEIGHT,
+        subChunks: SUB_CHUNKS,
+        maxLightLevel: MAX_LIGHT_LEVEL,
+      }),
+      () => [TORCH, LAVA, other],
+    );
+    const chunk = makeChunk(0, 0);
+    lights.getLoadedChunk = () => chunk;
+    return { lights, chunk, other };
+  };
+  const index = (x: number, y: number, z: number) =>
+    (x * MAX_HEIGHT + y) * CHUNK_SIZE + z;
+
+  it("partitions candidates once and clears old lights on an empty reload", () => {
+    const { lights, chunk } = fixture();
+    lights.setBlockProfile(TORCH.id, { offset: [0.5, 0.75, 0.5] });
+    const offsets = Uint32Array.of(
+      index(0, 0, 0),
+      index(0, 32, 1),
+      index(8, 31, 6),
+      index(15, 63, 15),
+    );
+    for (const offset of offsets) chunk.voxels.data[offset] = TORCH.id;
+    chunk.voxels.data[0] = STONE.id;
+    chunk.voxels.data[offsets[3]] |= NY_ROTATION << 16;
+    const reads: number[] = [];
+    const data = new Proxy(chunk.voxels.data, {
+      get(target, key) {
+        reads.push(Number(key));
+        return Reflect.get(target, key);
+      },
+    });
+    const column = { min: chunk.min, voxels: { data } };
+    lights.handleChunkLoaded(0, 0, column, offsets);
+    lights.update(camera);
+    expect(reads).toEqual([offsets[0], offsets[2]]);
+    expect(lights.stats.sectionsPendingScan).toBe(1);
+    lights.update(camera);
+    expect(reads).toEqual([offsets[0], offsets[2], offsets[1], offsets[3]]);
+    const { aliveCount, aliveIndices, positions } = lights.registry;
+    expect(aliveCount).toBe(3);
+    expect(
+      [...aliveIndices.slice(0, aliveCount)].map((i) => [
+        ...positions.slice(i * 3, i * 3 + 3),
+      ]),
+    ).toEqual([
+      [8.5, 31.75, 6.5],
+      [0.5, 32.75, 1.5],
+      [15.5, 63.25, 15.5],
+    ]);
+    chunk.voxels.data.fill(0);
+    lights.handleChunkLoaded(0, 0, column, new Uint32Array());
+    lights.update(camera);
+    lights.update(camera);
+    expect(reads).toHaveLength(4);
+    expect(lights.registry.aliveCount).toBe(0);
+    lights.dispose();
+  });
+
+  it("replaces a pending empty index on an edit, including skipped emitters", () => {
+    const { lights, chunk } = fixture();
+    lights.setBlockProfile(LAVA.id, { analyticShare: 0 });
+    setVoxel(chunk, 1, 8, 3, LAVA.id);
+    lights.handleChunkLoaded(0, 0, chunk, Uint32Array.of(index(1, 8, 3)));
+    lights.update(camera);
+    expect(lights.registry.aliveCount).toBe(0);
+    setVoxel(chunk, 5, 44, 2, LAVA.id);
+    lights.handleBlockUpdate({
+      voxel: [5, 44, 2],
+      oldValue: 0,
+      newValue: LAVA.id,
+      chunk,
+    });
+    lights.update(camera);
+    expect(lights.registry.aliveCount).toBe(0);
+    lights.clearBlockProfile(LAVA.id);
+    lights.update(camera);
+    lights.update(camera);
+    expect(lights.registry.aliveCount).toBe(2);
+    lights.dispose();
+  });
+
+  it("drops pending indices when the registry changes before the first scan", () => {
+    const { lights, chunk, other } = fixture();
+    setVoxel(chunk, 2, 9, 7, other.id);
+    lights.handleChunkLoaded(0, 0, chunk, new Uint32Array());
+    other.isLight = true;
+    other.redLightLevel = 8;
+    lights.rebuildProfiles();
+    lights.update(camera);
+    expect(lights.registry.aliveCount).toBe(1);
+    lights.handleChunkUnloaded(0, 0);
+    lights.update(camera);
+    expect(lights.registry.aliveCount).toBe(0);
+    expect(lights.stats.sectionsPendingScan).toBe(0);
     lights.dispose();
   });
 });

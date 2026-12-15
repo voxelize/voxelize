@@ -11,6 +11,20 @@ const world = { id: 1 } as unknown as ChunkShadingInputs;
 // A double-sided see-through draw is two passes, back faces then front, and
 // a material whose program never reads its side builds once for both.
 describe("chunk material sides", () => {
+  it("keeps fixed edges distinct and shares them with forks", () => {
+    const live = new ChunkMaterial(world, { kind: "opaque" });
+    const fixed = new ChunkMaterial(
+      { ...world, hardSeam: true },
+      { kind: "opaque" },
+    );
+    expect(fixed.customProgramCacheKey()).not.toBe(
+      live.customProgramCacheKey(),
+    );
+    expect(fixed.fork().customProgramCacheKey()).toBe(
+      fixed.customProgramCacheKey(),
+    );
+  });
+
   it("says every kind but the fluid builds one program for all sides", () => {
     for (const kind of ["opaque", "cutout", "seeThrough"] as const) {
       expect(new ChunkMaterial(world, { kind }).isSideAgnosticProgram).toBe(

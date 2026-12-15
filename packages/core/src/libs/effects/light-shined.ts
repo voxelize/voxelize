@@ -28,7 +28,7 @@ import {
   WATER_OPTICS,
   WATER_SURFACE_SCATTER_COLOR,
 } from "../../core/world/water-optics";
-import { ChunkUtils } from "../../utils";
+import { ChunkUtils, LightUtils } from "../../utils";
 import { NameTag } from "../nametag";
 
 const position = new Vector3();
@@ -177,6 +177,12 @@ export type LightShinedOptions = {
    * by default. Defaults to `false`.
    */
   skipDetached: boolean;
+  /**
+   * Read sun and RGB from one packed chunk word, then reuse the transfer
+   * curve prepared for local lights. Leaves the sample cadence unchanged.
+   * Off by default so custom World.getLightValuesAt implementations run.
+   */
+  packedSamples?: boolean;
 };
 
 const defaultOptions: LightShinedOptions = {
@@ -185,6 +191,7 @@ const defaultOptions: LightShinedOptions = {
   sampleIntervalFrames: 4,
   resampleDistance: 0.5,
   skipDetached: false,
+  packedSamples: false,
 };
 
 type LightSample = {
@@ -711,15 +718,33 @@ export class LightShined {
       this.world.chunkRenderer.shaderLightingUniforms;
     const maxLightLevel = this.world.options.maxLightLevel;
 
-    const voxel = ChunkUtils.mapWorldToVoxel(pos.toArray());
-    const lightValues = this.world.getLightValuesAt(...voxel);
+    const packed = this.options.packedSamples;
+    if (packed) {
+      const x = Math.floor(pos.x);
+      const y = Math.floor(pos.y);
+      const z = Math.floor(pos.z);
+      const chunk = this.world.getChunkByPosition(x, y, z);
+      const raw = chunk?.getRawLight(x, y, z) ?? 0;
+      // getRawLight reads zero beyond the data. getSunlight treats the
+      // sky above a loaded column as open, and a missing column as dark.
+      lightSample.sunExposure =
+        (chunk && y >= chunk.options.maxHeight
+          ? chunk.options.maxLightLevel
+          : LightUtils.extractSunlight(raw)) / maxLightLevel;
+      lightSample.floodR = LightUtils.extractRedLight(raw) / maxLightLevel;
+      lightSample.floodG = LightUtils.extractGreenLight(raw) / maxLightLevel;
+      lightSample.floodB = LightUtils.extractBlueLight(raw) / maxLightLevel;
+    } else {
+      const voxel = ChunkUtils.mapWorldToVoxel(pos.toArray());
+      const lightValues = this.world.getLightValuesAt(...voxel);
 
-    lightSample.sunExposure = lightValues
-      ? lightValues.sunlight / maxLightLevel
-      : 0;
-    lightSample.floodR = lightValues ? lightValues.red / maxLightLevel : 0;
-    lightSample.floodG = lightValues ? lightValues.green / maxLightLevel : 0;
-    lightSample.floodB = lightValues ? lightValues.blue / maxLightLevel : 0;
+      lightSample.sunExposure = lightValues
+        ? lightValues.sunlight / maxLightLevel
+        : 0;
+      lightSample.floodR = lightValues ? lightValues.red / maxLightLevel : 0;
+      lightSample.floodG = lightValues ? lightValues.green / maxLightLevel : 0;
+      lightSample.floodB = lightValues ? lightValues.blue / maxLightLevel : 0;
+    }
     lightSample.shadowFactor = this.computeShadowFactor(pos);
     lightSample.sunlightIntensity = sunlightIntensity.value;
     lightSample.sunColor.copy(sunColor.value);
@@ -797,7 +822,11 @@ export class LightShined {
     floodRemainderArgs.windowFade = localLightSample.windowFade;
     lightSample.floodRemainder = blockLightFloodRemainder(floodRemainderArgs);
 
-    composeEntityLight(lightSample, tempColor);
+    composeEntityLight(
+      lightSample,
+      tempColor,
+      packed ? floodCurveScratch : undefined,
+    );
     return tempColor.setRGB(
       Math.min(tempColor.r, this.options.maxBrightness),
       Math.min(tempColor.g, this.options.maxBrightness),

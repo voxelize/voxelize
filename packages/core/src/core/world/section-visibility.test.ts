@@ -461,6 +461,50 @@ describe("SectionVisibilityGraph, the kept walk", () => {
     return answers(graph);
   };
 
+  it("reuses only shadow-safe answers until the start or graph changes", () => {
+    const graph = new SectionVisibilityGraph({
+      subChunks: SUB_CHUNKS,
+      chunkSize: CHUNK_SIZE,
+      maxHeight: MAX_HEIGHT,
+      reuseSectionVisibility: true,
+    });
+    fill(graph);
+    const eye = new Vector3(8, 20, 8);
+    const ahead = new Vector3(100, 20, 8);
+    const back = new Vector3(-100, 20, 8);
+    for (const [view, fog] of [
+      [ahead, Infinity],
+      [back, 25],
+      [ahead, 50],
+    ] as const) {
+      look(graph, eye, view, fog, true);
+      const mask = graph.columnMask(2, 0, true);
+      expect(answers(graph)).toBe(fresh(eye, view, fog));
+      expect(graph.columnMask(2, 0, true)).toBe(mask);
+    }
+    expect(graph.stats.walks).toBe(1);
+    const edit = (g: SectionVisibilityGraph) => {
+      for (let level = 0; level < SUB_CHUNKS; level++)
+        g.setConnectivity(1, 0, level, 0);
+    };
+    edit(graph);
+    look(graph, eye, ahead, Infinity, true);
+    expect(answers(graph)).toBe(fresh(eye, ahead, Infinity, edit));
+    expect(graph.columnMask(2, 0, true)).toBe(0);
+    // The same graph can still be queried while a chunk is replaced.
+    graph.removeChunk(2, 0);
+    graph.setConnectivity(2, 0, 0, 0);
+    expect(graph.columnMask(2, 0, true)).toBe(14);
+    graph.setConnectivity(2, 0, 1, 0);
+    expect(graph.columnMask(2, 0, true)).toBe(12);
+    graph.addChunk(2, 0);
+    look(graph, new Vector3(40, 20, 8), back);
+    expect(graph.columnMask(2, 0, true) & 2).toBe(2);
+    answers(graph);
+    graph.clear();
+    expect(graph.columnMask(2, 0, true)).toBe(15);
+  });
+
   it("turning and moving inside a section reuses the walk and answers as a new one would", () => {
     const graph = makeGraph();
     fill(graph);

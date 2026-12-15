@@ -1,4 +1,4 @@
-import { MessageProtocol } from "@voxelize/protocol";
+import { MessageProtocol, protocol } from "@voxelize/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const fakes = vi.hoisted(() => {
@@ -27,8 +27,11 @@ const fakes = vi.hoisted(() => {
       FakeDecodeWorker.spawned.push(this);
     }
 
-    postMessage(data: unknown): void {
-      const buffers = (Array.isArray(data) ? data : [data]) as ArrayBuffer[];
+    postMessage(message: unknown, options?: StructuredSerializeOptions): void {
+      // A dead worker also takes ownership of every transferred buffer.
+      const data = structuredClone(message, options);
+      const job = (data as { buffers?: ArrayBuffer[] }).buffers ?? data;
+      const buffers = (Array.isArray(job) ? job : [job]) as ArrayBuffer[];
       if (buffers.some((buffer) => new Uint8Array(buffer)[0] === POISON)) {
         this.isDead = true;
       }
@@ -62,6 +65,7 @@ vi.mock("../../libs/setWorkerInterval", () => ({
 }));
 
 import { Network } from "./index";
+import { decodeMessages } from "./workers/decode-utils";
 
 const { FakeDecodeWorker, GARBLED, INIT, POISON, REFUSAL } = fakes;
 const EVENT = 0;
@@ -139,6 +143,90 @@ describe("Network decode recovery", () => {
     expect(errors.some((line) => line.includes("Decoding them again"))).toBe(
       true,
     );
+  });
+
+  it("clones a single registry for retries and omits ambiguous registries", async () => {
+    const posted = vi.spyOn(FakeDecodeWorker.prototype, "postMessage");
+    const { network, received } = connectedNetwork({});
+    const index = { ids: Uint16Array.of(9), revision: 42, volume: 512 };
+    network.register({ getVoxelScanIndex: () => index });
+    FakeDecodeWorker.spawned[0].isDead = true;
+
+    receive(network, packet(EVENT, 1));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(received).toEqual(["1"]);
+    expect(posted).toHaveBeenCalledTimes(2);
+    for (const [job] of posted.mock.calls) {
+      expect(job).toMatchObject({ voxelScanIndex: index });
+    }
+    expect(index.ids[0]).toBe(9);
+
+    network.register({
+      getVoxelScanIndex: () => ({ ...index, revision: 43 }),
+    });
+    receive(network, packet(EVENT, 2));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(received).toEqual(["1", "2"]);
+    expect(Array.isArray(posted.mock.calls[2][0])).toBe(true);
+  });
+
+  it("expands transferred poses in order across a retry", async () => {
+    const { network } = connectedNetwork({ transferMotionBatches: true });
+    const seen: MessageProtocol[] = [];
+    network.register({ onMessage: (message) => seen.push(message) });
+    const first = FakeDecodeWorker.spawned[0];
+    first.isDead = true;
+    const posted = vi
+      .spyOn(FakeDecodeWorker.prototype, "postMessage")
+      .mockImplementation(function (this: typeof first, job, options) {
+        const data = structuredClone(job, options) as {
+          buffers: ArrayBuffer[];
+          transferMotionBatches: boolean;
+        };
+        if (this.isDead) return;
+        const transfer: ArrayBuffer[] = [];
+        const slots = decodeMessages(
+          data.buffers,
+          transfer,
+          undefined,
+          undefined,
+          data.transferMotionBatches,
+        );
+        expect(transfer).toHaveLength(1);
+        const response = structuredClone(slots, { transfer });
+        queueMicrotask(() =>
+          this.dispatchEvent(new MessageEvent("message", { data: response })),
+        );
+      });
+    const { Entity, Message } = protocol;
+    const encode = (tick: number) =>
+      Uint8Array.from(
+        Message.encode(
+          Message.create({
+            type: Message.Type.ENTITY,
+            tick,
+            entities: Array.from({ length: 8 }, (_, i) => ({
+              operation: Entity.Operation.UPDATE,
+              id: String(i),
+              type: "walker",
+              motion: Uint8Array.of(
+                1, 0, 0, i * 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+              ),
+            })),
+          }),
+        ).finish(),
+      ).buffer;
+    receive(network, encode(11));
+    receive(network, encode(12));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(seen).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(posted).toHaveBeenCalledTimes(3);
+    expect(seen.map((message) => message.tick)).toEqual([11, 12]);
+    for (const message of seen) {
+      expect(message).not.toHaveProperty("motionBatch");
+      expect(message.entities?.[7].motion?.position).toEqual([7, 0, 0]);
+    }
   });
 
   it("gives up loudly on packets that kill every worker, and moves on", async () => {

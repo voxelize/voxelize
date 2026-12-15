@@ -3,6 +3,7 @@ import { EventEmitter } from "events";
 import { AABB } from "@voxelize/aabb";
 import { Engine as PhysicsEngine } from "@voxelize/physics-engine";
 import {
+  ChunkProtocol,
   EntityOperation,
   EntityProtocol,
   GeometryProtocol,
@@ -52,7 +53,7 @@ import {
   transparentChunkRenderOrder,
   type TransparentMedium,
 } from "../../common";
-import { NetIntercept } from "../../core/network";
+import { NetIntercept, VoxelScan, VoxelScanIndex } from "../../core/network";
 import {
   prepareTransparentMesh,
   sortTransparentMesh,
@@ -87,6 +88,7 @@ import {
   ThreeUtils,
   findSimilar,
   formatSuggestion,
+  updateShownMatrixWorld,
 } from "../../utils";
 
 /** Flat normals from `positions`, three-wide (a quantized geometry's
@@ -140,10 +142,13 @@ import { ChunkIdReplacementReport } from "./chunk-id-replacements";
 import {
   ChunkMaterial,
   SEE_THROUGH_ALPHA_TEST,
+  SHARED_BLENDED_MATERIAL_KEY,
   SHARED_CUTOUT_CUBE_MATERIAL_KEY,
   SHARED_CUTOUT_PLANT_MATERIAL_KEY,
   SHARED_OPAQUE_MATERIAL_KEY,
+  SHARED_STANDALONE_MATERIAL_KEY,
   SHARED_TUFTS_MATERIAL_KEY,
+  blockCastsShadow,
   forkChunkMaterial,
   forkVoxelBoxMaterial,
   isOwnTextureFace,
@@ -368,7 +373,11 @@ import {
   type WaterRippleInput,
   WaterRipples,
 } from "./water-waves";
-import { refuseBlockedWideUpdates, WideBlocks } from "./wide-blocks";
+import {
+  isWideBlock,
+  refuseBlockedWideUpdates,
+  WideBlocks,
+} from "./wide-blocks";
 import { lightJobOptions, meshJobOptions } from "./workers/job-options";
 import LightWorker from "./workers/light-worker.ts?worker";
 import MeshWorker from "./workers/mesh-worker.ts?worker";
@@ -472,6 +481,8 @@ const GPU_TERRAIN_BUCKETS: ReadonlySet<string> = new Set([
   SHARED_CUTOUT_PLANT_MATERIAL_KEY,
   SHARED_TUFTS_MATERIAL_KEY,
 ]);
+
+type SectionArenas = Map<string, ChunkRegionArenas | GpuTerrainArenas>;
 
 /**
  * Vertices a GPU terrain bucket starts with: about what a large world holds at a
@@ -627,6 +638,9 @@ function rotationInWord(block: Block, raw: number): BlockRotation {
   return BlockUtils.extractRotation(raw);
 }
 
+/** Only inbound updates carry an identity for the data they follow. */
+type PendingBlockUpdate = BlockUpdateWithSource & { snapshot?: object };
+
 export type BlockUpdateListener = (args: {
   oldValue: number;
   newValue: number;
@@ -696,6 +710,10 @@ export type MeshApplyStats = {
   bytes: number;
 };
 
+// A decode worker can outlive a World and a registry can be preloaded.
+// Allocate a distinct revision even if two worlds use the same dimensions.
+let nextScanRevision = 1;
+
 /**
  * A Voxelize world handles the chunk loading and rendering, as well as any 3D objects.
  * **This class extends the [ThreeJS `Scene` class](https://threejs.org/docs/#api/en/scenes/Scene).**
@@ -741,6 +759,14 @@ export class World<T = any> extends Scene implements NetIntercept {
    * The options to create the world.
    */
   public options: WorldOptions;
+
+  override updateMatrixWorld(force?: boolean): void {
+    if (this.options?.deferHiddenLeafMatrices) {
+      updateShownMatrixWorld(this, force, "drawLeaves");
+    } else {
+      super.updateMatrixWorld(force);
+    }
+  }
 
   /**
    * The block registry that holds all block data, such as texture and block properties.
@@ -859,10 +885,14 @@ export class World<T = any> extends Scene implements NetIntercept {
   /** The last draw owns the compact light textures, with or without GPU terrain. */
   private lightGridRenderer: Renderer | null = null;
 
-  private readonly arenaSets = new Map<
-    string,
-    ChunkRegionArenas | GpuTerrainArenas
-  >();
+  private readonly arenaSets: SectionArenas = new Map();
+  /**
+   * Compact terrain tracks the few buckets a section actually uses. A
+   * material stays in arenaSets after leaving the view, so probing every
+   * bucket on each edit, reveal and visibility change grows with travel.
+   * A reload keeps its Chunk and its slots. Eviction clears both.
+   */
+  private readonly sectionArenas?: WeakMap<Chunk, SectionArenas[]>;
 
   /** Whether tufts draw at all ({@link setTuftsShown}). */
   private tuftsShown = true;
@@ -968,6 +998,8 @@ export class World<T = any> extends Scene implements NetIntercept {
   private readonly streamCorridor?: StreamCorridor;
   /** Temporary dispatch origin only. The last draw still owns centerChunk. */
   private streamDestination?: Coords2;
+  /** One extra worker pass for a footprint growing inside the current column. */
+  private advancedFootprint = false;
   private edgeWaiting = false;
 
   /** Which way the camera faced at the last {@link update}: its sections mesh first. */
@@ -1006,6 +1038,7 @@ export class World<T = any> extends Scene implements NetIntercept {
 
   /** Bumped when a chunk's meshes land or leave, for the far layer's mask. */
   private meshGeneration = 0;
+  private syncLandings = false;
 
   /**
    * The camera-driven underwater optics state, updated via
@@ -1060,6 +1093,8 @@ export class World<T = any> extends Scene implements NetIntercept {
    */
   public lightCones = new LightCones();
 
+  // One immutable choice for both halves, even across world reloads.
+  private readonly hardSeam: boolean;
   private shadingInputsCache: ChunkShadingInputs | null = null;
   private static nextShadingId = 1;
 
@@ -1071,6 +1106,7 @@ export class World<T = any> extends Scene implements NetIntercept {
   get shadingInputs(): ChunkShadingInputs {
     this.shadingInputsCache ??= {
       id: World.nextShadingId++,
+      hardSeam: this.hardSeam,
       chunk: this.chunkRenderer.uniforms,
       lighting: this.chunkRenderer.shaderLightingUniforms,
       cones: this.lightCones.uniforms,
@@ -1107,6 +1143,29 @@ export class World<T = any> extends Scene implements NetIntercept {
    * looks, kept solid for the bodies this client simulates.
    */
   private wideBlocks: WideBlocks;
+
+  private voxelScanIndex?: VoxelScanIndex;
+
+  /** @internal A read-only snapshot for the network's decode workers. */
+  getVoxelScanIndex(): VoxelScanIndex | undefined {
+    if (!this.options.indexedBlockScans || !this.isInitialized) return;
+    const { chunkSize, maxHeight } = this.options;
+    const volume = chunkSize * chunkSize * maxHeight;
+    if (this.voxelScanIndex?.volume !== volume) {
+      const ids: number[] = [];
+      for (const [id, block] of this.registry.blocksById) {
+        if (id > 0 && id <= 0xffff && (block.isLight || isWideBlock(block))) {
+          ids.push(id);
+        }
+      }
+      this.voxelScanIndex = {
+        ids: new Uint16Array(ids),
+        revision: nextScanRevision++,
+        volume,
+      };
+    }
+    return this.voxelScanIndex;
+  }
 
   /**
    * How animated blocks (`Block.isAnimated`: doors, and whatever else moves
@@ -1175,6 +1234,9 @@ export class World<T = any> extends Scene implements NetIntercept {
   private displayBlocks: DisplayBlocks | null = null;
   /** By chunk name: the voxels holding a block a display override changed. */
   private readonly displayVoxelsByChunk = new Map<string, Coords3[]>();
+  // Glass receivers share the same cascades as opaque geometry.
+  private translucentShadowWeight = 1;
+
   /** The optional effects on now (`setRenderEffects`). */
   private renderEffectsState: WorldRenderEffects = {
     ...DEFAULT_WORLD_RENDER_EFFECTS,
@@ -1231,12 +1293,18 @@ export class World<T = any> extends Scene implements NetIntercept {
     // The face casters draw every texel of a face (`castsMean`,
     // `castsLattice`), so a see-through split's translucent child, which
     // draws the same faces from the same buffers, would cast them twice.
+    // The blended group has no single transmission. When shadows turn
+    // on, its occupied sections switch to per-block casters as they land.
     materialFor: (object, material) =>
-      object.userData?.isSeeThroughLayer
+      object.userData?.isSeeThroughLayer ||
+      object.userData?.materialBucket === SHARED_BLENDED_MATERIAL_KEY
         ? null
         : this.transmittanceForkOf(material),
     latticeMaterialFor: (object, material) =>
-      object.userData?.isSeeThroughLayer ? null : this.latticeForkOf(material),
+      object.userData?.isSeeThroughLayer ||
+      object.userData?.materialBucket === SHARED_BLENDED_MATERIAL_KEY
+        ? null
+        : this.latticeForkOf(material),
     beginLattice: (frame) => {
       const lighting = this.chunkRenderer.shaderLightingUniforms;
       lighting.translucentLatticeOrigin.value.copy(frame.origin);
@@ -1516,10 +1584,18 @@ export class World<T = any> extends Scene implements NetIntercept {
       return cached.classes;
     }
     const classes: TexelClasses = { solid: false, translucent: false };
-    for (const block of this.blocksInBucket(bucket)) {
+    // A live material override can leave old faces in the blended draw
+    // until their replacement arrives. Keep the original atlas coverage
+    // so a newly all-solid group cannot depth-write those blended faces.
+    const sharedBlend = bucket === SHARED_BLENDED_MATERIAL_KEY;
+    const members = sharedBlend
+      ? this.blendedAtlasBlocks
+      : this.blocksInBucket(bucket);
+    for (const block of members) {
       // A glass block's clear texels draw as panes in the blended layer,
       // while the effect is on (off, the block draws as it always did).
       if (
+        !sharedBlend &&
         this.orderIndependent &&
         this.renderEffectsState.glass &&
         this.glassOpticsOf(block)
@@ -1554,6 +1630,9 @@ export class World<T = any> extends Scene implements NetIntercept {
         // A tufted block also draws in the tufts' bucket.
         const keys = [makeChunkMaterialKey(this, block.id)];
         if (block.tufts) keys.push(SHARED_TUFTS_MATERIAL_KEY);
+        // Movable voxel boxes keep each blended material of their own.
+        if (keys[0] === SHARED_BLENDED_MATERIAL_KEY)
+          keys.push(String(block.id));
         for (const key of keys) {
           const blocks = buckets.get(key);
           if (blocks) blocks.push(block);
@@ -1593,11 +1672,18 @@ export class World<T = any> extends Scene implements NetIntercept {
    * warmup that then compiles their draws with the scene. Each is sized for
    * a whole world's sections; made when its first section lands, the
    * buffers were allocated and uploaded in one frame, often after the
-   * world showed (a world whose first window holds no leaves). A block's
-   * own bucket is left to its first section: there are many, most rare,
-   * and each starts small.
+   * world showed (a world whose first window holds no leaves).
+   *
+   * @param blocks Registered names of individual GPU draws to include
+   * before the scene compile. The default warms one example per state.
+   * A named bucket brings its own section bindings even when another
+   * block has the same base program. Prefer a short list of measured
+   * first-use stalls. Unknown and unbatched blocks are ignored.
    */
-  prepareSharedGpuTerrain(renderer: Renderer): Promise<unknown> {
+  prepareSharedGpuTerrain(
+    renderer: Renderer,
+    blocks: readonly string[] = [],
+  ): Promise<unknown> {
     if (!this.options.regionArenas) return Promise.resolve();
     const compiles: Promise<void>[] = [];
     for (const bucket of this.batchedArenaBuckets()) {
@@ -1608,7 +1694,21 @@ export class World<T = any> extends Scene implements NetIntercept {
         compiles.push(arenas.bucket.compileCulls(renderer));
       }
     }
-    compiles.push(...this.prepareGpuTerrainStates(renderer));
+    // Named groups use the same texel split as a single block. Warm
+    // their real draws before any of the sparse sections arrive.
+    for (const bucket of [
+      SHARED_STANDALONE_MATERIAL_KEY,
+      SHARED_BLENDED_MATERIAL_KEY,
+    ]) {
+      if (!this.chunkRenderer.materials.has(bucket)) continue;
+      if (bucket === SHARED_BLENDED_MATERIAL_KEY && !this.hasBlendedBlocks)
+        continue;
+      const arenas = this.ensureRegionArenas(bucket);
+      if (arenas instanceof GpuTerrainArenas) {
+        compiles.push(arenas.bucket.compileCulls(renderer));
+      }
+    }
+    compiles.push(...this.prepareGpuTerrainStates(renderer, blocks));
     // Every bucket made from here on (a block's own, at its first section)
     // compiles its kernels before it draws.
     this.gpuTerrainRenderer = renderer;
@@ -1621,14 +1721,18 @@ export class World<T = any> extends Scene implements NetIntercept {
    * bucket draws a fork of its material, and the first bucket of a state
    * (its program and render state) built that state's pipelines in the
    * frame it first drew: a first stained glass or a first glowing plant
-   * met in play. Later buckets of the state reuse them. There are a few
+   * met in play. Later buckets of the state can still need their own
+   * node graph to address their section records. There are a few
    * such states among a world's hundreds of blocks; each stand-in is the
    * real bucket of its block, made small, laid out as its sections will
    * be: quantized like the shared opaque bucket's, or with the float
    * positions of the blocks the sorter rewrites (fluids, glass that writes
    * no depth), as the material says (`userData.isQuantized`).
    */
-  private prepareGpuTerrainStates(renderer: Renderer): Promise<void>[] {
+  private prepareGpuTerrainStates(
+    renderer: Renderer,
+    blocks: readonly string[],
+  ): Promise<void>[] {
     // Quantized: the shared opaque bucket's own layout once its land has
     // meshed, else the chunk stand-in's (with the climate tint), which a
     // load that reaches here before any land meshed still has. Float: the
@@ -1652,6 +1756,13 @@ export class World<T = any> extends Scene implements NetIntercept {
         block.isPlant,
         block.isFluid,
       ].join("/");
+    // A section can arrive before warmup creates its stand-in. Include
+    // those real bindings too, once per requested block even for aliases.
+    const namedBuckets = new Set<string>();
+    for (const name of blocks) {
+      const id = this.registry.nameMap.get(name.toLowerCase());
+      if (id !== undefined) namedBuckets.add(String(id));
+    }
     const drawn = new Set<string>();
     const compiles: Promise<void>[] = [];
     for (const [bucket, arenas] of this.arenaSets) {
@@ -1660,19 +1771,19 @@ export class World<T = any> extends Scene implements NetIntercept {
       const block = this.getBlockByIdSafe(Number(source));
       if (arenas instanceof GpuTerrainArenas && material && block) {
         drawn.add(stateOf(material, block));
-        if (source !== bucket)
+        if (source !== bucket || namedBuckets.has(bucket))
           compiles.push(arenas.bucket.compileCulls(renderer));
       }
     }
-    for (const [bucket, material] of this.chunkRenderer.materials) {
-      if (this.arenaSets.has(bucket)) continue;
+    const prepare = (bucket: string, material: ChunkMaterial, named: boolean) => {
+      if (this.arenaSets.has(bucket)) return;
       const voxel = Number(bucket);
       const block = Number.isInteger(voxel)
         ? this.getBlockByIdSafe(voxel)
         : null;
-      if (!block || !this.isBlockGpuBucket(bucket, voxel)) continue;
+      if (!block || !this.isBlockGpuBucket(bucket, voxel)) return;
       const state = stateOf(material, block);
-      if (drawn.has(state)) continue;
+      if (!named && drawn.has(state)) return;
       drawn.add(state);
       // Small, unless it is a fluid's: water spans oceans.
       const arenas = this.makeGpuTerrain(
@@ -1685,6 +1796,16 @@ export class World<T = any> extends Scene implements NetIntercept {
       );
       this.arenaSets.set(bucket, arenas);
       compiles.push(arenas.bucket.compileCulls(renderer));
+    };
+    // Named draws also serve as the representatives for their state.
+    // Never allocate an extra example just because it registered first.
+    const materials = this.chunkRenderer.materials;
+    for (const bucket of namedBuckets) {
+      const material = materials.get(bucket);
+      if (material) prepare(bucket, material, true);
+    }
+    for (const [bucket, material] of materials) {
+      prepare(bucket, material, false);
     }
     if (!isSharedLaidOut) quantized.dispose();
     float.dispose();
@@ -1733,6 +1854,7 @@ export class World<T = any> extends Scene implements NetIntercept {
       camera,
       undefined,
       this.orderIndependent?.terrainCullLimit(renderer, camera, target),
+      this.orderIndependent?.cullOpaqueGpuTerrain,
     );
     if (!this.orderIndependent) {
       this.waterDepth.render(renderer, camera);
@@ -1987,6 +2109,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     // A preset's water half (`WATER_QUALITY_PRESETS`), laid over the water.
     if (effects.water) this.setWater(effects.water);
     const { glass, translucentShadows } = this.renderEffectsState;
+    if (translucentShadows) this.releaseBlendedBlocks();
     // Smooth water is a program of its own on the fluid materials, built
     // when first switched on, never while off.
     applySmoothWaterVariant(
@@ -2020,7 +2143,7 @@ export class World<T = any> extends Scene implements NetIntercept {
       this.renderEffectsState.fixtureShadows === true,
     );
     this.chunkRenderer.shaderLightingUniforms.translucentShadowStrength.value =
-      translucentShadows && this.csmRenderer ? 1 : 0;
+      translucentShadows && this.csmRenderer ? this.translucentShadowWeight : 0;
     this.csmRenderer?.setTranslucentCasters(
       translucentShadows ? this.translucentCasters : null,
     );
@@ -2409,6 +2532,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     const materials = this.chunkRenderer.materials;
     for (const block of this.registry.blocksById.values()) {
       const optics = this.glassOpticsOf(block);
+      if (optics) this.releaseBlendedBlocks(block.id);
       const material = materials.get(`${block.id}`);
       if (!isChunkMaterial(material)) continue;
       if (optics && (!block.isSeeThrough || material.kind !== "seeThrough")) {
@@ -2707,6 +2831,72 @@ export class World<T = any> extends Scene implements NetIntercept {
 
   /** Names from gpuOpaqueBlocks, resolved once when the registry lands. */
   private readonly gpuOpaqueBlockIds = new Set<number>();
+  private readonly standaloneCutoutIds = new Set<number>();
+  private readonly blendedBlockIds = new Set<number>();
+  private readonly blendedAtlasBlocks: Block[] = [];
+
+  /** The registry has at least one eligible standalone cutout. */
+  get hasStandaloneCutouts() {
+    return this.standaloneCutoutIds.size !== 0;
+  }
+
+  /** Whether this shape uses the shared standalone atlas material. */
+  sharesStandaloneCutout(block: Block): boolean {
+    return (
+      this.standaloneCutoutIds.has(block.id) &&
+      !this.hasCustomBlockMaterial(block.id) &&
+      !this.glassOpticsOf(block)
+    );
+  }
+
+  /** @internal The registry has an eligible blended atlas group. */
+  get hasBlendedBlocks() {
+    return this.blendedBlockIds.size !== 0;
+  }
+
+  /** @internal Whether this block still draws with the blended atlas group. */
+  sharesBlendedBlock(block: Block): boolean {
+    return this.blendedBlockIds.has(block.id);
+  }
+
+  private captureBlendedAtlasMembers() {
+    this.blendedAtlasBlocks.length = 0;
+    for (const id of this.blendedBlockIds)
+      this.blendedAtlasBlocks.push(this.getBlockById(id));
+  }
+
+  /**
+   * A per-block shader, glass or transmitted sunlight needs the original
+   * material back. A queued mesh already takes the new grouping on apply.
+   * Leave those jobs (especially urgent edits) and their generations alone.
+   */
+  private releaseBlendedBlocks(id?: number) {
+    if (!this.hasBlendedBlocks) return;
+    if (id === undefined) this.blendedBlockIds.clear();
+    else if (!this.blendedBlockIds.delete(id)) return;
+    this.blockGpuBuckets.clear();
+    this.bucketBlocks = null;
+    this.bucketTexelClasses.clear();
+    this.seeThroughPlanGeneration = -1;
+    const arena = this.arenaSets.get(SHARED_BLENDED_MATERIAL_KEY);
+    if (!(arena instanceof GpuTerrainArenas) || !arena.stats.sections) {
+      // Setup-time exclusions cannot leave a split draw behind.
+      this.captureBlendedAtlasMembers();
+      return;
+    }
+    let added = false;
+    arena.forEachSection((cx, cz, level) => {
+      const key = MeshPipeline.makeKey(cx, cz, level);
+      if (
+        this.meshPipeline.isDirty(key) ||
+        this.meshPipeline.hasInFlightJob(key)
+      )
+        return;
+      this.meshPipeline.onVoxelChange(cx, cz, level);
+      added = true;
+    });
+    if (added) this.scheduleDirtyChunkProcessing();
+  }
 
   /**
    * The vec4-pair table the shared cutout buckets sway by (params: speed,
@@ -2735,7 +2925,7 @@ export class World<T = any> extends Scene implements NetIntercept {
   /** Whether the update being written is one this client made itself. */
   private isActiveBlockUpdateOwnEdit = false;
 
-  private blockUpdatesQueue: BlockUpdateWithSource[] = [];
+  private blockUpdatesQueue: PendingBlockUpdate[] = [];
   /**
    * Where the queue's unapplied updates begin. A slice moves this on instead
    * of cutting the applied ones off the array's front, which shifted the
@@ -2805,10 +2995,19 @@ export class World<T = any> extends Scene implements NetIntercept {
     this.gpuTerrainCulls = new GpuTerrainCulls({
       reuseSweep: options.reuseGpuTerrainSweep,
     });
+    if (options.compactGpuTerrain && options.regionArenas !== null) {
+      this.sectionArenas = new WeakMap();
+    }
     if (options.streamCorridor) {
       this.streamCorridor = new StreamCorridor(options.streamCorridor);
     }
 
+    const fade = options.farTerrainFadeMs;
+    if (fade !== undefined && (!Number.isFinite(fade) || fade < 0)) {
+      throw new RangeError(
+        `farTerrainFadeMs must be a finite, nonnegative duration in milliseconds, got ${fade}.`,
+      );
+    }
     const padding = options.gpuTerrainCullPadding ?? 0;
     const bytes = options.blockAnimationCacheBytes ?? 0;
     if (!Number.isSafeInteger(bytes) || bytes < 0) {
@@ -2840,6 +3039,10 @@ export class World<T = any> extends Scene implements NetIntercept {
       ...defaultWorldClientOptions,
       ...options,
     });
+
+    this.hardSeam =
+      !!this.options.fixedFarTerrainSeam &&
+      this.options.farTerrainSeamBand === 0;
 
     const maxMeshWorkers = Math.max(
       1,
@@ -3003,7 +3206,10 @@ export class World<T = any> extends Scene implements NetIntercept {
     this.oldBlocks.clear();
     this.lightJobsCompleteResolvers.splice(0).forEach((resolve) => resolve());
 
-    this.chunkPipeline.forEachLoaded((chunk) => chunk.dispose());
+    this.chunkPipeline.forEachLoaded((chunk) => {
+      this.sectionArenas?.delete(chunk);
+      chunk.dispose();
+    });
     for (const arenas of this.arenaSets.values()) arenas.dispose();
     this.arenaSets.clear();
     this.sectionReveals.clear();
@@ -3203,7 +3409,11 @@ export class World<T = any> extends Scene implements NetIntercept {
       subChunkMin[1] >= subChunkMax[1] ||
       (centerChunk.isReady &&
         this.registry.blocksById.get(0)?.isEmpty === true &&
-        centerChunk.isAirRange(subChunkMin[1], subChunkMax[1]))
+        centerChunk.isAirRange(
+          subChunkMin[1],
+          subChunkMax[1],
+          this.options.batchAirChecks,
+        ))
     ) {
       // The WASM mesher returns exactly this for an all-air section. Avoid
       // serializing/copying nine full-height columns just to discover it.
@@ -3241,6 +3451,9 @@ export class World<T = any> extends Scene implements NetIntercept {
     const data = {
       chunksData,
       options: meshJobOptions(this.options),
+      ...(this.options.compactMeshTransfers && {
+        compactMeshTransfers: this.options.compactMeshTransfers,
+      }),
       min: subChunkMin,
       max: subChunkMax,
     };
@@ -3526,11 +3739,21 @@ export class World<T = any> extends Scene implements NetIntercept {
       >();
       for (const geo of geometries) {
         const at = geo.at && geo.at.length ? geo.at : undefined;
+        // A movable box outlives a terrain remesh. Keep its per-block
+        // transmission when translucent shadows are enabled later.
+        const terrain = this.getChunkMaterialBucket(
+          geo.voxel,
+          geo.faceName,
+          at,
+        );
+        const blended = terrain === SHARED_BLENDED_MATERIAL_KEY;
+        const key = blended ? String(geo.voxel) : terrain;
         // An isolated face draws a texture of its own for one voxel (a
         // display): it has no shared material for a box to borrow.
-        const material = this.getBlockFaceMaterial(geo.voxel, geo.faceName, at);
+        const material = blended
+          ? this.chunkRenderer.materials.get(key)
+          : this.getBlockFaceMaterial(geo.voxel, geo.faceName, at);
         if (!material) continue;
-        const key = this.getChunkMaterialBucket(geo.voxel, geo.faceName, at);
         const bucket = buckets.get(key) ?? {
           material: ownMaterial(material),
           pieces: [],
@@ -3800,6 +4023,14 @@ export class World<T = any> extends Scene implements NetIntercept {
     return geometry;
   }
 
+  private obsoleteStreamMesh(key: string, generation: number) {
+    return (
+      this.options.streamCorridor?.betweenFrames &&
+      this.options.clientOnlyMeshing &&
+      !this.meshPipeline.isCurrentGeneration(key, generation)
+    );
+  }
+
   private applyMeshResult(
     cx: number,
     cz: number,
@@ -3818,6 +4049,9 @@ export class World<T = any> extends Scene implements NetIntercept {
       generation !== undefined &&
       this.options.borderSwapHoldMs > 0 &&
       this.meshPipeline.hasDisplayed(key) &&
+      // A valid result can go stale in the upload queue. Let completion
+      // release its reservation now, even if a neighbour is still missing.
+      !this.obsoleteStreamMesh(key, generation) &&
       this.hasUndrawnNeighbor(cx, cz)
     ) {
       this.borderSwapHold.hold({
@@ -4710,7 +4944,9 @@ export class World<T = any> extends Scene implements NetIntercept {
     if (memo.cx === cx && memo.cz === cz && memo.generation === generation) {
       return memo.chunk;
     }
-    const chunk = this.getChunkByName(`${cx}|${cz}`);
+    const chunk = this.options.indexedChunkLookups
+      ? this.chunkPipeline.getLoadedByCoords(cx, cz)
+      : this.getChunkByName(`${cx}|${cz}`);
     memo.cx = cx;
     memo.cz = cz;
     memo.generation = generation;
@@ -5689,6 +5925,36 @@ export class World<T = any> extends Scene implements NetIntercept {
     return block.aabbs;
   };
 
+  /**
+   * Highest local maxY from getBlockAABBsByIdAt, or undefined for no
+   * boxes. Pass the voxel's block id. Reads live neighbour rules and
+   * stages without materializing lists of dynamic boxes. No transforms,
+   * passability tests or unit-height clamp are applied.
+   */
+  getBlockAABBTopByIdAt(
+    id: number,
+    vx: number,
+    vy: number,
+    vz: number,
+  ): number | undefined {
+    const block = this.getBlockById(id);
+    if (!block) return;
+    const branch = block.branch || block.branchShell;
+    if (!branch && block.dynamicPatterns?.length) {
+      const top = this.scanPatternTop(vx, vy, vz, block.dynamicPatterns);
+      // Without a matching pattern the static boxes apply, as in
+      // getBlockAABBsByIdAt.
+      if (top !== undefined || !block.aabbs?.length) return top;
+    }
+    const boxes = branch
+      ? this.getBranchAABBsAt(block, vx, vy, vz)
+      : block.aabbs;
+    if (!boxes.length) return;
+    let top = boxes[0].maxY;
+    for (let i = 1; i < boxes.length; i++) top = Math.max(top, boxes[i].maxY);
+    return top;
+  }
+
   getBlockAABBsAt = (vx: number, vy: number, vz: number) => {
     const id = this.getVoxelAt(vx, vy, vz);
     return this.getBlockAABBsByIdAt(id, vx, vy, vz);
@@ -6022,6 +6288,30 @@ export class World<T = any> extends Scene implements NetIntercept {
     return fallback.map((aabb) => ({ aabb, worldSpace: false }));
   }
 
+  /**
+   * The top resolveDynamicBoxes would report without a sweep: the first
+   * pattern with any boxes wins and all its matching parts contribute.
+   * Undefined when no pattern supplies boxes. Builds no box lists.
+   */
+  private scanPatternTop(
+    vx: number,
+    vy: number,
+    vz: number,
+    patterns: BlockDynamicPattern[],
+  ): number | undefined {
+    const stage = this.getVoxelStageAt(vx, vy, vz);
+    for (const pattern of patterns) {
+      let top: number | undefined;
+      for (const part of BlockUtils.partsAtStage(pattern, stage)) {
+        if (!part.aabbs.length || !this.matchesDynamicPart(part, vx, vy, vz))
+          continue;
+        for (const box of part.aabbs)
+          top = Math.max(top ?? -Infinity, box.maxY);
+      }
+      if (top !== undefined) return top;
+    }
+  }
+
   getBlockPassableForDynamicPatterns = (
     vx: number,
     vy: number,
@@ -6308,8 +6598,11 @@ export class World<T = any> extends Scene implements NetIntercept {
 
   private convertServerUpdates(
     updates: UpdateProtocol[],
-  ): BlockUpdateWithSource[] {
-    const blockUpdates: BlockUpdateWithSource[] = [];
+  ): PendingBlockUpdate[] {
+    const blockUpdates: PendingBlockUpdate[] = [];
+    const ordered = this.options.orderedChunkReloads;
+    const reloads = ordered && this.chunkPipeline.getReloads();
+    const backlog = ordered && (this.queuedBlockUpdates > 0 || this.isTrackingChunks);
 
     for (const update of updates) {
       const { vx, vy, vz, voxel } = update;
@@ -6322,7 +6615,16 @@ export class World<T = any> extends Scene implements NetIntercept {
       // is nothing to write into (and light analysis against a missing chunk
       // would dereference null blocks), but dropping one is only safe when
       // the snapshot this client applies later is newer than it.
-      if (!this.getChunkByPosition(vx, vy, vz)?.isReady) {
+      // A chunk stays ready while a replacement waits for its frame.
+      // Comparing with that old data can suppress a real update or write
+      // it into the outgoing buffer. Mesh-only packets replace no words.
+      const chunk = this.getChunkByPosition(vx, vy, vz);
+      if (
+        !chunk?.isReady ||
+        (reloads &&
+          reloads.size &&
+          reloads.get(chunk.name)?.data.voxels?.byteLength)
+      ) {
         const chunkName = ChunkUtils.getChunkName(
           ChunkUtils.mapVoxelToChunk([vx, vy, vz], this.options.chunkSize),
         );
@@ -6354,24 +6656,24 @@ export class World<T = any> extends Scene implements NetIntercept {
       const isWaterlogged = BlockUtils.extractWaterlogged(voxel);
       const waterlogLevel = BlockUtils.extractWaterlogLevel(voxel);
 
-      const currentType = this.getVoxelAt(vx, vy, vz);
-      const currentRotation = this.getVoxelRotationAt(vx, vy, vz);
-      const currentStage = this.getVoxelStageAt(vx, vy, vz);
-      const isCurrentWaterlogged = this.getVoxelWaterloggedAt(vx, vy, vz);
-      const currentWaterlogLevel = this.getVoxelWaterlogLevelAt(vx, vy, vz);
-
-      const needsUpdate =
-        currentType !== type ||
-        currentRotation.value !== rotation.value ||
-        currentRotation.yRotation !== rotation.yRotation ||
-        currentStage !== stage ||
-        isCurrentWaterlogged !== isWaterlogged ||
-        currentWaterlogLevel !== waterlogLevel ||
-        (stateBits !== undefined &&
-          stateBits !== ((this.getRawVoxelAt(vx, vy, vz) >>> 16) & 0xff));
+      // An earlier queued write can change this word before our turn,
+      // even when the later update restores the current value.
+      let needsUpdate = ordered && (backlog || blockUpdates.length > 0);
+      if (!needsUpdate) {
+        const currentRotation = this.getVoxelRotationAt(vx, vy, vz);
+        needsUpdate =
+          this.getVoxelAt(vx, vy, vz) !== type ||
+          currentRotation.value !== rotation.value ||
+          currentRotation.yRotation !== rotation.yRotation ||
+          this.getVoxelStageAt(vx, vy, vz) !== stage ||
+          this.getVoxelWaterloggedAt(vx, vy, vz) !== isWaterlogged ||
+          this.getVoxelWaterlogLevelAt(vx, vy, vz) !== waterlogLevel ||
+          (stateBits !== undefined &&
+            stateBits !== ((this.getRawVoxelAt(vx, vy, vz) >>> 16) & 0xff));
+      }
 
       if (needsUpdate) {
-        blockUpdates.push({
+        const entry: PendingBlockUpdate = {
           source: "server",
           update: {
             vx,
@@ -6385,7 +6687,11 @@ export class World<T = any> extends Scene implements NetIntercept {
             isWaterlogged,
             waterlogLevel,
           },
-        });
+        };
+        // Worker serialization can replace the buffer mid-batch. Retain
+        // only the payload identity, without keeping the chunk alive.
+        if (ordered) entry.snapshot = chunk.voxelSnapshotId;
+        blockUpdates.push(entry);
       }
     }
 
@@ -6422,7 +6728,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     this.applyServerUpdatesImmediately(blockUpdates);
   }
 
-  private applyServerUpdatesImmediately(blockUpdates: BlockUpdateWithSource[]) {
+  private applyServerUpdatesImmediately(blockUpdates: PendingBlockUpdate[]) {
     this.isTrackingChunks = true;
 
     const applied = this.processLightUpdates(blockUpdates);
@@ -6807,7 +7113,9 @@ export class World<T = any> extends Scene implements NetIntercept {
     // reads this set, and a block-level customization on a shared-bucket
     // block must land on the block's own material, never the shared one.
     if (faceName === null) {
-      this.customMaterialBlockIds.add(this.getBlockOf(idOrName).id);
+      const id = this.getBlockOf(idOrName).id;
+      this.customMaterialBlockIds.add(id);
+      this.releaseBlendedBlocks(id);
     }
 
     let mat = this.getBlockFaceMaterial(idOrName, faceName);
@@ -6838,7 +7146,10 @@ export class World<T = any> extends Scene implements NetIntercept {
     }
 
     mat.setVariant(customization);
-    if (faceName === null && this.gpuOpaqueBlockIds.size) {
+    if (
+      faceName === null &&
+      (this.gpuOpaqueBlockIds.size || this.standaloneCutoutIds.size)
+    ) {
       // A warmup may have checked this block before it had its own shader.
       this.blockGpuBuckets.delete(String(this.getBlockOf(idOrName).id));
     }
@@ -7007,6 +7318,7 @@ export class World<T = any> extends Scene implements NetIntercept {
 
   /** Normalize the server's block definitions and index them by id and name. */
   private loadBlockRegistry(blocks: Record<string, any>) {
+    this.voxelScanIndex = undefined;
     Object.keys(blocks).forEach((name) => {
       const block = blocks[name];
       const { id, aabbs, isDynamic } = block;
@@ -7109,6 +7421,9 @@ export class World<T = any> extends Scene implements NetIntercept {
       }
     }
 
+    this.standaloneCutoutIds.clear();
+    this.resolveAtlasGroup("gpuStandaloneCutouts", this.standaloneCutoutIds);
+
     // The client's looks over the server's blocks, after the world's own.
     this.displayBlocks = null;
     this.displayVoxelsByChunk.clear();
@@ -7130,6 +7445,65 @@ export class World<T = any> extends Scene implements NetIntercept {
         if (displayBlocks.serverBlocks.size > 0) {
           this.displayBlocks = displayBlocks;
         }
+      }
+    }
+    this.blendedBlockIds.clear();
+    // A later material change must be able to rebuild the loaded
+    // sections without asking the server for a voxel edit.
+    if (
+      this.options.clientOnlyMeshing &&
+      !this.renderEffectsState.translucentShadows
+    ) {
+      this.resolveAtlasGroup("gpuBlendedBlocks", this.blendedBlockIds);
+    }
+    this.captureBlendedAtlasMembers();
+  }
+
+  /**
+   * The static atlas groups share culling and shadow rules, but differ
+   * in depth writes and the vertex layout baked into the material.
+   */
+  private resolveAtlasGroup(
+    option: "gpuStandaloneCutouts" | "gpuBlendedBlocks",
+    ids: Set<number>,
+  ) {
+    const names = this.options[option];
+    if (!this.options.regionArenas || !this.orderIndependent || !names) return;
+    for (const name of names) {
+      const id = this.registry.nameMap.get(name.toLowerCase());
+      const block =
+        id === undefined ? undefined : this.registry.blocksById.get(id);
+      if (!block) {
+        console.warn(
+          `[${option}] Unknown block "${name}". Use its registered name.`,
+        );
+        continue;
+      }
+      if (
+        !block.isSeeThrough ||
+        block.isFluid ||
+        block.isPlant ||
+        block.isAnimated ||
+        block.isDynamic ||
+        block.isEntity ||
+        blockCastsShadow(block) ||
+        sharedCutoutMaterialKeyFor(block) !== null
+      )
+        continue;
+      if (option === "gpuStandaloneCutouts") {
+        if (block.transparentStandalone && !block.faces.some(isOwnTextureFace))
+          ids.add(block.id);
+      } else if (
+        isMainThreadSortedBlock(block) &&
+        !block.dynamicPatterns?.length &&
+        !block.branch &&
+        !block.branchShell &&
+        !everyFaceOf(block).some(isOwnTextureFace) &&
+        (block as { connected?: unknown }).connected == null &&
+        !this.hasCustomBlockMaterial(block.id) &&
+        !this.glassOpticsOf(block)
+      ) {
+        ids.add(block.id);
       }
     }
   }
@@ -7212,6 +7586,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     // the client defaults would never find the camera's own section.
     this.sectionVisibility = this.options.isCullingChunksByOcclusion
       ? new SectionVisibilityGraph({
+          reuseSectionVisibility: this.options.reuseSectionVisibility,
           subChunks: this.options.subChunks,
           chunkSize: this.options.chunkSize,
           maxHeight: this.options.maxHeight,
@@ -7281,6 +7656,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     this.isTicking = true;
     const previousCenter = this.centerChunk;
     this.streamDestination = undefined;
+    this.advancedFootprint = false;
     this.centerChunk = center;
     this.centerY = position.y;
     this.updateDistantCullState();
@@ -7291,40 +7667,7 @@ export class World<T = any> extends Scene implements NetIntercept {
 
     const startRequestChunks = performance.now();
     if (this.streamCorridor) {
-      const { chunkSize } = this.options;
-      this.streamCorridor.sample(
-        position.x,
-        position.z,
-        startRequestChunks,
-        chunkSize,
-      );
-      this.meshView.travel = this.streamCorridor.direction;
-      this.meshView.thirdColumn = this.streamCorridor.needsThirdColumn;
-      if (
-        this.edgeWaiting &&
-        (!this.meshView.travel ||
-          this.meshView.thirdColumn ||
-          previousCenter[0] !== center[0] ||
-          previousCenter[1] !== center[1])
-      ) {
-        // No further packet is guaranteed after stopping or reversing.
-        this.nextNeighbourRetryMs = 0;
-      }
-      // A single neighbour timeout can last longer than the entire
-      // two-column lead. When frames are slow, expose the edges of new
-      // sections on the path until their neighbours arrive and remesh
-      // the border. Existing geometry still waits for a complete seam.
-      this.meshView.allowOpenLead =
-        this.options.streamCorridor?.betweenFrames === true &&
-        this.options.clientOnlyMeshing &&
-        this.streamPacer.isLongFrame;
-      // A discontinuity resets travel. Work on the new centre instead
-      // of waiting a second frame to discover a reliable heading.
-      this.meshView.arrival =
-        this.meshView.allowOpenLead &&
-        !this.meshView.travel &&
-        (previousCenter[0] !== center[0] || previousCenter[1] !== center[1]);
-      this.setMeshFocus(position);
+      this.updateStreamFocus(position, previousCenter, startRequestChunks);
     }
     this.requestChunks(center, direction);
     const requestChunksDuration = performance.now() - startRequestChunks;
@@ -7341,7 +7684,15 @@ export class World<T = any> extends Scene implements NetIntercept {
 
     this.refineNearbyChunkDetail();
 
-    if (camera) {
+    // Vote on native visibility against the tiles this draw will actually
+    // present. Physics can consult the completed vote before moving.
+    const syncTiles = this.options.farTerrainSyncVisibility && !!camera;
+    this.prepareMeshLandings(!!camera);
+    if (syncTiles) {
+      this.updateFarTerrain(position, () =>
+        this.updateChunkVisibility(camera, isSpectating),
+      );
+    } else if (camera) {
       this.updateChunkVisibility(camera, isSpectating);
     }
 
@@ -7358,7 +7709,10 @@ export class World<T = any> extends Scene implements NetIntercept {
     const startUpdateUniforms = performance.now();
     this.updateUniforms(delta);
     // The flames' flicker at the clock just set, once a light.
-    this.localLights.updateFlicker(this.chunkRenderer.uniforms.time.value);
+    this.localLights.updateFlicker(
+      this.chunkRenderer.uniforms.time.value,
+      this.lightGridRenderer,
+    );
     const updateUniformsDuration = performance.now() - startUpdateUniforms;
 
     const startUpdateSkyAndClouds = performance.now();
@@ -7366,7 +7720,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     const updateSkyAndCloudsDuration =
       performance.now() - startUpdateSkyAndClouds;
 
-    this.updateFarTerrain(position);
+    if (!syncTiles) this.updateFarTerrain(position);
 
     const startEmitServerUpdates = performance.now();
     this.emitServerUpdates();
@@ -7504,6 +7858,26 @@ export class World<T = any> extends Scene implements NetIntercept {
   };
 
   /**
+   * The bulk lane delivers snapshots and edits in order. The latest
+   * snapshot wins over earlier held edits, but a mesh refresh has no
+   * such authority. Protobuf represents absent bytes as empty arrays.
+   */
+  private orderedLoad(data: ChunkProtocol): ChunkProtocol {
+    const name = ChunkUtils.getChunkName([data.x, data.z]);
+    if (data.voxels?.byteLength) this.heldServerUpdates.supersede(name);
+    if (data.voxels?.byteLength && data.lights?.byteLength) return data;
+    const older =
+      this.chunkPipeline.getReloads().get(name) ??
+      this.chunkPipeline.getProcessingData(name);
+    if (!older) return data;
+    return {
+      ...data,
+      voxels: data.voxels?.byteLength ? data.voxels : older.data.voxels,
+      lights: data.lights?.byteLength ? data.lights : older.data.lights,
+    };
+  }
+
+  /**
    * The message interceptor.
    *
    * @hidden
@@ -7605,7 +7979,7 @@ export class World<T = any> extends Scene implements NetIntercept {
           this.chunkPipeline.markProcessing(
             [x, z],
             "load",
-            chunk,
+            this.options.orderedChunkReloads ? this.orderedLoad(chunk) : chunk,
             message.perfArrivedAt,
           );
         });
@@ -7903,21 +8277,25 @@ export class World<T = any> extends Scene implements NetIntercept {
   // genuinely empty; nor is one that has owed its mesh past the grace
   // (`CHUNK_PENDING_GRACE_MS`), so a section a missing neighbour keeps
   // failing never pins sky over the far layer.
-  private isFarColumnPending(cx: number, cz: number) {
+  private readonly isFarColumnPending = (cx: number, cz: number) => {
     if (!this.isWithinWorld(cx, cz)) return false;
-    const name = ChunkUtils.getChunkName([cx, cz]);
-    const chunk = this.chunkPipeline.getLoadedChunk(name);
+    const chunk = this.chunkPipeline.getLoadedByCoords(cx, cz);
     if (!chunk) return true;
     // A displayed column stays local during a border rebuild. Both
     // visibility and the far mask ask this for the same resident disc.
     if (
       chunk.isReady &&
       this.options.streamCorridor?.betweenFrames &&
-      this.options.clientOnlyMeshing &&
-      this.isReadyChunkDrawn(chunk)
-    )
-      return false;
-    const loadedAt = this.chunkPipeline.getTiming(name)?.loadedAt;
+      this.options.clientOnlyMeshing
+    ) {
+      if (this.isReadyChunkDrawn(chunk)) return false;
+      // In paired mode the column's first display is the handoff.
+      // A suspended tab or blocked submit can outlast the normal grace
+      // with finished sections still in the upload queue. Settling now
+      // would retire the tile over a partially empty local column.
+      if (this.options.farTerrainSyncVisibility) return true;
+    }
+    const loadedAt = this.chunkPipeline.getTiming(chunk.name)?.loadedAt;
     const loadedForMs = loadedAt == null ? 0 : performance.now() - loadedAt;
     // Owed means scheduled: a section's job waiting to be dispatched
     // or running. A generation left behind by a failed job is not
@@ -7942,22 +8320,50 @@ export class World<T = any> extends Scene implements NetIntercept {
       isMeshOwed,
       loadedForMs,
     });
+  };
+
+  /** Keep newly attached groups in the last camera pass until a new
+   * pass can update both sides. A host dropping its camera (or turning
+   * off culling) must still be able to draw those sections. */
+  private prepareMeshLandings(camera: boolean) {
+    const voting = camera && this.options.isCullingChunksByFrustum;
+    if (this.syncLandings && !voting) {
+      const all = (1 << this.options.subChunks) - 1;
+      this.chunkPipeline.forEachLoaded((chunk) => {
+        chunk.group.visible = true;
+        this.applySectionVisibility(chunk, all);
+      });
+    }
+    this.syncLandings =
+      voting &&
+      !!this.options.farTerrainSyncVisibility &&
+      !!this.options.reuseSectionVisibility;
   }
 
-  private updateFarTerrain(position: Vector3) {
+  private updateFarTerrain(position: Vector3, beforeCoverage?: () => void) {
     const far = this.farTerrain;
-    far.update(position, {
-      renderRadius: this._renderRadius,
-      chunkSize: this.options.chunkSize,
-      loadedGeneration:
-        this.chunkPipeline.loadedGeneration + this.meshGeneration,
-      forEachMeshedChunk: (callback) => {
-        this.chunkPipeline.forEachLoaded((chunk) => {
-          if (chunk.group.parent) callback(chunk.coords[0], chunk.coords[1]);
-        });
+    const reuse = this.options.reuseSectionVisibility;
+    far.update(
+      position,
+      {
+        renderRadius: this._renderRadius,
+        chunkSize: this.options.chunkSize,
+        loadedGeneration:
+          this.chunkPipeline.loadedGeneration + this.meshGeneration,
+        forEachMeshedChunk: (callback) => {
+          this.chunkPipeline.forEachLoaded((chunk) => {
+            if (chunk.group.parent)
+              callback(
+                chunk.coords[0],
+                chunk.coords[1],
+                reuse ? chunk : undefined,
+              );
+          });
+        },
+        isChunkPending: this.isFarColumnPending,
       },
-      isChunkPending: (cx, cz) => this.isFarColumnPending(cx, cz),
-    });
+      beforeCoverage,
+    );
     const packets = far.takePackets();
     if (packets.length) this.packets.push(...packets);
   }
@@ -8068,7 +8474,7 @@ export class World<T = any> extends Scene implements NetIntercept {
         : Math.max(ratio ** chunkLoadExponent, 0.1);
 
     const [centerX, centerZ] = center;
-    const candidates: ChunkRequestCandidate[] = [];
+    const candidates: (ChunkRequestCandidate & { fresh: boolean })[] = [];
     // A slow jump can otherwise enqueue the entire disc in one packet,
     // ahead of the very next destination. Keep the ordinary join intact.
     const aim =
@@ -8078,11 +8484,30 @@ export class World<T = any> extends Scene implements NetIntercept {
 
     const renderRadiusSquared = renderRadius * renderRadius;
 
+    const indexed = this.options.indexedChunkLookups;
+    const cache = this.streamCorridor?.residentOffsets(
+      centerX,
+      centerZ,
+      renderRadius,
+      indexed
+        ? this.chunkPipeline.evictionGeneration
+        : this.chunkPipeline.loadedGeneration,
+    );
+    const resident = cache?.offsets;
+    // Limit retained strings to a single small request window.
+    const names = indexed && renderRadius <= 32 ? cache?.names : undefined;
+    // Seed positives without building names for most of a moving disc.
+    // On subsequent frames only pending or new columns need a stage lookup.
+    const seed =
+      indexed && loadedCount > 0 && cache?.reset ? resident : undefined;
+    const side = 2 * renderRadius + 1;
     for (let ox = -renderRadius; ox <= renderRadius; ox++) {
       for (let oz = -renderRadius; oz <= renderRadius; oz++) {
         const distanceSquared = ox * ox + oz * oz;
         if (distanceSquared > renderRadiusSquared) continue;
 
+        const offset = (ox + renderRadius) * side + oz + renderRadius;
+        if (resident?.[offset]) continue;
         const cx = centerX + ox;
         const cz = centerZ + oz;
 
@@ -8090,8 +8515,14 @@ export class World<T = any> extends Scene implements NetIntercept {
           continue;
         }
 
-        const chunkName = ChunkUtils.getChunkName([cx, cz]);
+        if (seed && this.chunkPipeline.getLoadedByCoords(cx, cz)) {
+          seed[offset] = 1;
+          continue;
+        }
 
+        const chunkName = names
+          ? (names[offset] ??= ChunkUtils.getChunkName([cx, cz]))
+          : ChunkUtils.getChunkName([cx, cz]);
         const stage = this.chunkPipeline.getStage(chunkName);
 
         // Always service retries. Only untouched columns can wait.
@@ -8104,6 +8535,7 @@ export class World<T = any> extends Scene implements NetIntercept {
         }
 
         if (stage === "loaded" || stage === "processing") {
+          if (resident && stage === "loaded") resident[offset] = 1;
           continue;
         }
 
@@ -8128,7 +8560,13 @@ export class World<T = any> extends Scene implements NetIntercept {
           !hasDirection ||
           this.isChunkInView(center, [cx, cz], direction, angleThreshold);
 
-        candidates.push({ cx, cz, distanceSquared, isInView });
+        candidates.push({
+          cx,
+          cz,
+          distanceSquared,
+          isInView,
+          fresh: stage === null,
+        });
       }
     }
 
@@ -8139,9 +8577,25 @@ export class World<T = any> extends Scene implements NetIntercept {
     const requestLimit = this.streamPacer.requestLimit(
       maxChunkRequestsPerUpdate,
     );
-    const toRequest = candidates
-      .slice(0, requestLimit)
-      .map(({ cx, cz }) => [cx, cz]);
+    const toRequest: number[][] = [];
+    const corridor = this.streamCorridor;
+    const immediate = corridor?.immediateRadiusSquared ?? Infinity;
+    let rowTime: number | undefined;
+    for (const { cx, cz, distanceSquared, fresh } of candidates) {
+      if (toRequest.length >= requestLimit) break;
+      // Never mark a deferred column as requested. The next frame
+      // reconsiders it in the new view and travel direction.
+      if (
+        fresh &&
+        distanceSquared > immediate &&
+        corridor &&
+        this.farTerrain.drawsColumn(cx, cz, center) &&
+        !corridor.takeFrontierSlot((rowTime ??= performance.now()))
+      ) {
+        continue;
+      }
+      toRequest.push([cx, cz]);
+    }
 
     // Drain rejoin refreshes with the same per-update budget. These chunks
     // keep their local data; the request only re-registers server-side
@@ -8191,6 +8645,53 @@ export class World<T = any> extends Scene implements NetIntercept {
     }
   }
 
+  /** Retarget first meshes following the actual motion of the camera. */
+  private updateStreamFocus(
+    position: Vector3,
+    previousCenter: Coords2,
+    now: number,
+  ) {
+    const corridor = this.streamCorridor!;
+    const view = this.meshView;
+    // sample and footprint reuse their vectors.
+    const oldX = view.travel?.x;
+    const oldZ = view.travel?.z;
+    const wasOpen = view.allowOpenLead;
+    const oldLevel = view.level;
+    const moved =
+      previousCenter[0] !== this.centerChunk[0] ||
+      previousCenter[1] !== this.centerChunk[1];
+    corridor.sample(position.x, position.z, now, this.options.chunkSize);
+    view.travel = corridor.direction;
+    view.thirdColumn = corridor.needsThirdColumn;
+    if (this.edgeWaiting && (!view.travel || view.thirdColumn || moved)) {
+      this.nextNeighbourRetryMs = 0;
+    }
+    const options = this.options.streamCorridor!;
+    const long = options.betweenFrames === true && this.streamPacer.isLongFrame;
+    const atSpeed = options.openLeadAtSpeed === true && !!view.travel;
+    // A neighbour timeout can outlast the entire lead. Expose first
+    // meshes provisionally, then close the seam when the neighbour lands.
+    view.allowOpenLead = this.options.clientOnlyMeshing && (long || atSpeed);
+    view.arrival = view.allowOpenLead && !view.travel && moved;
+    const edgeChanged = this.setMeshFocus(position);
+    if (
+      options.openLeadAtSpeed &&
+      (wasOpen || view.allowOpenLead) &&
+      (wasOpen !== view.allowOpenLead ||
+        moved ||
+        edgeChanged ||
+        oldLevel !== view.level ||
+        oldX !== view.travel?.x ||
+        oldZ !== view.travel?.z)
+    ) {
+      // The only pending packet might be late. Wake the scheduled pass
+      // on a turn without borrowing a dispatch or resetting its clock.
+      this.meshCandidates.length = 0;
+      if (this.nextNeighbourRetryMs < Infinity) this.nextNeighbourRetryMs = 0;
+    }
+  }
+
   /** A preview and a real arrival must rank the same levels underfoot. */
   private setMeshFocus(position: Vector3) {
     const { chunkSize, subChunks, maxHeight } = this.options;
@@ -8202,20 +8703,62 @@ export class World<T = any> extends Scene implements NetIntercept {
         Math.floor(position.y / Math.floor(maxHeight / subChunks)),
       ),
     );
+    const oldX = view.footprint?.x;
+    const oldZ = view.footprint?.z;
     view.footprint =
       view.allowOpenLead && (view.travel || view.arrival)
         ? this.streamCorridor?.footprint(position.x, position.z, chunkSize)
         : undefined;
     // A pick from the last window may be waiting for a worker when the
     // position changes. Re-rank without resetting the dispatch budget.
-    if (view.footprint) this.meshCandidates.length = 0;
+    const changed = oldX !== view.footprint?.x || oldZ !== view.footprint?.z;
+    if (changed || (view.footprint && this.streamPacer.isLongFrame)) {
+      this.meshCandidates.length = 0;
+    }
+    return changed;
+  }
+
+  /** The footprint can reach a neighbour before the camera crosses. */
+  private previewFootprint(x: number, z: number) {
+    const view = this.meshView;
+    if (!view.footprint || !this.streamCorridor) return;
+    // footprint() reuses its result. Save the offsets before sampling.
+    const { x: oldX, z: oldZ } = view.footprint;
+    const edge = this.streamCorridor.footprint(x, z, this.options.chunkSize);
+    if (!edge || (edge.x === oldX && edge.z === oldZ)) return;
+    // Retarget even on a retreat so a cached pick cannot skip the
+    // neighbour wait for a section that has left the footprint.
+    view.footprint = edge;
+    this.meshCandidates.length = 0;
+    const gained =
+      (edge.x !== 0 && edge.x !== oldX) || (edge.z !== 0 && edge.z !== oldZ);
+    if (
+      gained &&
+      !this.advancedFootprint &&
+      this.meshPipeline.dirtyCount &&
+      this.streamPacer.canRefill(true)
+    ) {
+      this.advancedFootprint = true;
+      this.advanceTravelMeshes();
+    }
+  }
+
+  /**
+   * Whether the last update measured fast travel in a configured
+   * streamCorridor. Applications can pause speculative work until
+   * this clears. Uses the same speed hysteresis as chunk requests.
+   * Clears after a stop or jump. Always false without a corridor.
+   */
+  get isStreamingAhead(): boolean {
+    return this.streamCorridor?.direction !== undefined;
   }
 
   /**
    * Hint the next camera position between draws. Only active after a
    * long frame in a client-meshed world with streamCorridor.betweenFrames.
-   * The first crossing per tick can start up to one batch of nine columns
-   * (centre first). No eviction, physics, camera move or extra time budget.
+   * An active fullHeightRadius can retarget workers inside the same column.
+   * The first centre crossing per tick can still start one batch of up to
+   * nine columns. No eviction, physics, camera move or extra time budget.
    * The next update takes precedence even if it goes somewhere else.
    *
    * @example
@@ -8230,18 +8773,20 @@ export class World<T = any> extends Scene implements NetIntercept {
       this.streamDestination ||
       !this.options.streamCorridor?.betweenFrames ||
       !this.options.clientOnlyMeshing ||
-      !this.streamPacer.canGoPastCap()
+      !this.streamPacer.isLongFrame
     )
       return;
     const { chunkSize, maxChunkRequestsPerUpdate } = this.options;
     const x = Math.floor(position.x / chunkSize);
     const z = Math.floor(position.z / chunkSize);
-    if (
-      (x === this.centerChunk[0] && z === this.centerChunk[1]) ||
-      !Number.isFinite(position.y) ||
-      !this.isWithinWorld(x, z)
-    )
+    if (!Number.isFinite(position.y) || !this.isWithinWorld(x, z)) return;
+    if (x === this.centerChunk[0] && z === this.centerChunk[1]) {
+      // A retreat must invalidate old picks even after spending the
+      // allowance. Starting work still requires time in that allowance.
+      this.previewFootprint(position.x, position.z);
       return;
+    }
+    if (!this.streamPacer.canGoPastCap()) return;
 
     const start = performance.now();
     const center: Coords2 = [x, z];
@@ -8386,7 +8931,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     const toProcessArray: Array<{
       name: string;
       source: "update" | "load";
-      data: import("@voxelize/protocol").ChunkProtocol;
+      data: ChunkProtocol & { voxelScan?: VoxelScan };
     }> = [];
     for (const name of processingSet) {
       const procData = this.chunkPipeline.getProcessingData(name);
@@ -8458,8 +9003,17 @@ export class World<T = any> extends Scene implements NetIntercept {
       this.chunkPipeline.markLoaded([x, z], chunk);
       arrived.push([x, z]);
       this.sectionVisibility?.addChunk(x, z);
-      this.localLights.handleChunkLoaded(x, z, chunk);
-      this.wideBlocks.handleChunkLoaded(x, z, chunk);
+      // A mesh packet may be merged with pending voxels, or a later
+      // packet may have replaced them. Trust only the exact decoded array.
+      const scan = item.data.voxelScan;
+      const index = scan && this.getVoxelScanIndex();
+      const offsets =
+        scan && index && scan.revision === index.revision &&
+        scan.voxels === item.data.voxels && scan.voxels.length === index.volume
+          ? scan.offsets
+          : undefined;
+      this.localLights.handleChunkLoaded(x, z, chunk, offsets);
+      this.wideBlocks.handleChunkLoaded(x, z, chunk, offsets);
 
       this.emitChunkEvent("chunk-data-loaded", {
         chunk,
@@ -8659,11 +9213,10 @@ export class World<T = any> extends Scene implements NetIntercept {
     return !!chunk && chunk.isReady;
   }
 
-  private maintainChunks(center: Coords2) {
+  private evictLoaded(center: Coords2, deleted: Coords2[]) {
     const { deleteRadius } = this;
 
     const [centerX, centerZ] = center;
-    const deleted: Coords2[] = [];
     const toRemove: string[] = [];
 
     this.chunkPipeline.forEachLoaded((chunk, name) => {
@@ -8696,9 +9249,13 @@ export class World<T = any> extends Scene implements NetIntercept {
         this.sectionVisibility?.removeChunk(x, z);
         this.localLights.handleChunkUnloaded(x, z);
         this.wideBlocks.handleChunkUnloaded(x, z);
-        for (const level of chunk.meshes.keys()) {
+        // A compact level can still be fading after an edit has removed
+        // its last face and hence its entry in chunk.meshes.
+        const levels = this.sectionArenas?.get(chunk) ?? chunk.meshes;
+        for (const level of levels.keys()) {
           this.sectionReveals.delete(`${x},${z},${level}`);
         }
+        this.sectionArenas?.delete(chunk);
         this.remove(chunk.group);
         chunk.dispose();
         this.meshPipeline.remove(x, z);
@@ -8718,6 +9275,23 @@ export class World<T = any> extends Scene implements NetIntercept {
       const [x, z] = ChunkUtils.parseChunkName(name);
       this.releaseBorderSwaps(x, z);
     });
+  }
+
+  private maintainChunks(center: Coords2) {
+    const { deleteRadius } = this;
+    const [centerX, centerZ] = center;
+    const deleted: Coords2[] = [];
+    if (
+      !this.streamCorridor ||
+      this.streamCorridor.needsResidentSweep(
+        centerX,
+        centerZ,
+        deleteRadius,
+        this.chunkPipeline.loadedGeneration,
+      )
+    ) {
+      this.evictLoaded(center, deleted);
+    }
 
     const { renderRadius } = this;
     const { chunkRerequestIntervalMs } = this.options;
@@ -9032,6 +9606,24 @@ export class World<T = any> extends Scene implements NetIntercept {
       lightY = Math.max(minElevation, sunY * (1 - smoothT) + moonY * smoothT);
       const dip = 1.0 - Math.sin(smoothT * Math.PI);
       shadowStrength = (0.3 * (1 - smoothT) + 0.6 * smoothT) * dip;
+    }
+
+    // The existing handoff dips to zero exactly at the horizon. Hold
+    // that value on the moon side so casters and receivers agree, and
+    // a sleeping cascade can never project its last daytime shadow.
+    if (this.options.moonShadows === false) {
+      if (sunY <= 0) shadowStrength = 0;
+      // A stained pane has an independent strength. Bring its tint
+      // back only after the sun owns the maps again.
+      this.translucentShadowWeight = ThreeMathUtils.smoothstep(
+        sunY,
+        horizonThreshold,
+        shadowFadeThreshold,
+      );
+      if (this.renderEffectsState.translucentShadows && this.csmRenderer) {
+        this.chunkRenderer.shaderLightingUniforms.translucentShadowStrength.value =
+          this.translucentShadowWeight;
+      }
     }
 
     sunDirection.value.set(lightX, lightY, 0.3);
@@ -9559,6 +10151,23 @@ export class World<T = any> extends Scene implements NetIntercept {
     this.localLights.shadows.invalidateAll("incompleteDraw");
   }
 
+  /**
+   * Whether the next shadow pass needs the host's entity and pool lists.
+   * Query after updating lighting. Pass true for a forced warmup.
+   * With skipIdleShadowSetup enabled, a sleeping sun and an empty local
+   * atlas can share an empty list. Always call renderShadowMaps so its
+   * bindings and frame counters still advance.
+   */
+  needsShadowCasters(force = false): boolean {
+    return (
+      !!this.csmRenderer &&
+      (force ||
+        !this.options.skipIdleShadowSetup ||
+        !this.csmRenderer.isShadowSkipped ||
+        this.localLights.shadows.activeSlotCount !== 0)
+    );
+  }
+
   renderShadowMaps(
     renderer: Renderer,
     entities?: Object3D[],
@@ -9578,7 +10187,13 @@ export class World<T = any> extends Scene implements NetIntercept {
     // Live world bounds per pool, folded once and shared by both shadow
     // consumers so each can skip pools with no caster anywhere near its
     // light or cascade instead of paying a render call per pool per face.
-    const poolBounds = this.foldPoolCasterBounds(instancePools);
+    // Both depth consumers can sleep through the same frame. Their
+    // render methods still handle coordinate systems, ledger counters
+    // and texture bindings. Only the caster walks can be omitted.
+    const needCasters = this.needsShadowCasters(options.force);
+    const poolBounds = needCasters
+      ? this.foldPoolCasterBounds(instancePools)
+      : undefined;
 
     // One budget, opened once per frame: dynamic local faces reserve first
     // (a held light must not go stale because a far cascade landed), the
@@ -9596,7 +10211,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     // See-through scene effects and registered exclusions leave the graph
     // for both depth consumers at once, so a torch's atlas and the sun's
     // cascades can never disagree about them.
-    this.csmRenderer.hideNonCasters(this);
+    if (needCasters) this.csmRenderer.hideNonCasters(this);
     try {
       this.csmRenderer.render(
         renderer,
@@ -9616,7 +10231,7 @@ export class World<T = any> extends Scene implements NetIntercept {
         poolBounds,
       );
     } finally {
-      this.csmRenderer.restoreNonCasters();
+      if (needCasters) this.csmRenderer.restoreNonCasters();
     }
 
     // The cascade matrices move inside render(), atomically with the maps,
@@ -9886,6 +10501,17 @@ export class World<T = any> extends Scene implements NetIntercept {
       this.options.reuseSectionVisibility &&
       this.options.isCullingChunksByFrustum;
     if (!inherit) chunk.sectionVisibleMask = null;
+    else if (
+      this.syncLandings &&
+      !chunk.group.parent &&
+      this.farTerrain.holdFirstMesh(cx, cz, chunk.name)
+    ) {
+      // The first upload can follow a visibility walk that saw no
+      // attached section. An extra draw before the next walk (e.g. a
+      // still capture) must not layer the tower over the distant tile.
+      chunk.group.visible = false;
+      chunk.sectionVisibleMask = 0;
+    }
 
     const oldMeshes = chunk.meshes.get(level);
     if (oldMeshes) {
@@ -9928,19 +10554,41 @@ export class World<T = any> extends Scene implements NetIntercept {
         if (list) list.push(geo);
         else arenaGeometries.set(bucket, [geo]);
       }
-      // The shared buckets, the blocks' own buckets this section lands in,
-      // and any it held before (cleared when it no longer has their faces).
+      // A compact section owns its list across remeshes. Otherwise the
+      // world checks all arenas for a previously installed slot.
+      let occupied: SectionArenas | undefined;
+      if (this.sectionArenas) {
+        let levels = this.sectionArenas.get(chunk);
+        if (!levels) {
+          levels = [];
+          this.sectionArenas.set(chunk, levels);
+        }
+        levels[level] ??= new Map();
+        occupied = levels[level];
+      }
+      // Shared buckets keep their draw creation order. The others follow
+      // the order of their first face in the section.
+      const previous = occupied ?? this.arenaSets;
       const buckets = new Set<string>(ARENA_BUCKETS);
       for (const bucket of arenaGeometries.keys()) buckets.add(bucket);
-      for (const bucket of this.arenaSets.keys()) buckets.add(bucket);
+      for (const bucket of previous.keys()) buckets.add(bucket);
       for (const bucket of buckets) {
-        this.applyArenaSectionGeometry(
+        const parts = arenaGeometries.get(bucket);
+        if (!parts) {
+          // Retire old slots even on an empty result or a material change.
+          previous.get(bucket)?.clearSection(cx, cz, level);
+          occupied?.delete(bucket);
+          continue;
+        }
+        const arenas = this.applyArenaSectionGeometry(
           bucket,
           chunk,
           level,
-          arenaGeometries.get(bucket) ?? [],
+          parts,
           heightPerSubChunk,
         );
+        if (arenas) occupied?.set(bucket, arenas);
+        else occupied?.delete(bucket);
       }
     }
 
@@ -10341,11 +10989,9 @@ export class World<T = any> extends Scene implements NetIntercept {
     heightPerSubChunk: number,
   ) {
     const [cx, cz] = chunk.coords;
-    if (geometries.length === 0) {
-      this.arenaSets.get(bucket)?.clearSection(cx, cz, level);
-      return;
-    }
     const arenas = this.ensureRegionArenas(bucket);
+    const gpu = arenas instanceof GpuTerrainArenas ? arenas.bucket : null;
+    const packIds = gpu?.packsSectionIds === true;
 
     // The slot copies the merge at once, so it is written into scratch
     // arrays every section reuses.
@@ -10353,6 +10999,10 @@ export class World<T = any> extends Scene implements NetIntercept {
       geometries,
       this.chunkMergeExtras(cx, cz, geometries[0].voxel),
       this.arenaMergeScratch.take,
+      gpu && (packIds || this.options.compactGpuTerrain)
+        ? this.arenaMergeScratch.forGpuSlot
+        : undefined,
+      packIds,
     );
     if (!merged) {
       console.error(
@@ -10381,6 +11031,7 @@ export class World<T = any> extends Scene implements NetIntercept {
       level,
       this.isArenaSectionShown(bucket, chunk, level, chunk.sectionVisibleMask),
     );
+    return arenas;
   }
 
   /** Scratch arrays the region arena merges write into (see applyArenaSectionGeometry). */
@@ -10442,14 +11093,16 @@ export class World<T = any> extends Scene implements NetIntercept {
     }
 
     let isApplied = false;
-    for (const arenas of this.arenaSets.values()) {
+    const chunk = this.getChunkByCoords(cx, cz);
+    const occupied = chunk && this.sectionArenas?.get(chunk)?.[level];
+    for (const arenas of (occupied ?? this.arenaSets).values()) {
       // One key for the lot: a fading section is set every frame, in
       // every bucket.
       if (arenas.setSectionReveal(cx, cz, level, clamped, key)) {
         isApplied = true;
       }
     }
-    const meshes = this.getChunkByCoords(cx, cz)?.meshes.get(level);
+    const meshes = chunk?.meshes.get(level);
     if (meshes) {
       for (const mesh of meshes) {
         if (!mesh) continue;
@@ -10540,6 +11193,13 @@ export class World<T = any> extends Scene implements NetIntercept {
     const { subChunks } = this.options;
     // Room for every section of a render radius well past the game's.
     const radius = 24;
+    // These atlas groups stay rigid for their entire lifetime. Cutout
+    // vertices can sway, fluids rise, and per-block shaders can acquire
+    // displacement hooks after the first mesh lands.
+    const rigid =
+      bucket === SHARED_OPAQUE_MATERIAL_KEY ||
+      bucket === SHARED_STANDALONE_MATERIAL_KEY ||
+      bucket === SHARED_BLENDED_MATERIAL_KEY;
     const gpu: GpuTerrainArenas = new GpuTerrainArenas(
       new GpuTerrainBucket(material, {
         vertexCapacity,
@@ -10547,6 +11207,14 @@ export class World<T = any> extends Scene implements NetIntercept {
         positionUnits: this.chunkPositionUnits,
         culls: this.gpuTerrainCulls,
         cullPadding: this.options.gpuTerrainCullPadding,
+        reuseSmallTurns: this.options.reuseGpuTerrainTurns,
+        reuseBindings: this.options.reuseGpuTerrainBindings,
+        reuseVertices: this.options.reuseGpuTerrainVertices,
+        tightBounds: rigid && this.options.tightGpuTerrainBounds === true,
+        packSectionIds:
+          rigid &&
+          base.userData.isQuantized === true &&
+          this.options.packGpuSectionIds === true,
         mergeUploadRanges: !!this.streamCorridor,
         compact: this.options.compactGpuTerrain,
         beforeDraw: () => {
@@ -10580,7 +11248,14 @@ export class World<T = any> extends Scene implements NetIntercept {
       gpu.bucket.adoptLayout(layout);
       layout.dispose();
     }
-    if (compilesAhead && this.gpuTerrainRenderer) {
+    // A late material change swaps a visible slot in the same frame.
+    // Those few replacements need their first cull on first use. Hiding
+    // them during compilation would leave holes where the old faces were.
+    if (
+      compilesAhead &&
+      this.gpuTerrainRenderer &&
+      !this.blendedAtlasBlocks.some((block) => String(block.id) === bucket)
+    ) {
       const shadowRenderer = this.localShadowProgramRenderer;
       void gpu.bucket.compileBeforeShowing(
         this.gpuTerrainRenderer,
@@ -10656,7 +11331,9 @@ export class World<T = any> extends Scene implements NetIntercept {
     this.items = new ItemRegistry();
     this.items.setWorld(this);
     this.loader = new Loader();
-    this.chunkPipeline = new ChunkPipeline();
+    this.chunkPipeline = new ChunkPipeline({
+      indexedChunkLookups: this.options.indexedChunkLookups,
+    });
     this.meshPipeline = new MeshPipeline();
     this.chunkRenderer = new ChunkRenderer();
     this.refractionCapture = makeSceneColorTexture();
@@ -10823,6 +11500,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     this.csmRenderer = new CSMRenderer({
       cascades: 3,
       outerShadowRefresh: this.options.outerShadowRefresh,
+      updateCameraChildrenOnCull: this.options.updateCameraChildrenOnCull,
       shadowMapSize: 2048,
       farShadowMapSize: 2048,
       maxShadowDistance: 128,
@@ -10898,6 +11576,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     this.farTerrain = new FarTerrain(
       {
         ...this.skyFogInputsOf(chunkUniforms),
+        hardSeam: this.hardSeam,
         sunDirection: lighting.sunDirection,
         sunColor: lighting.sunColor,
         ambientColor: lighting.ambientColor,
@@ -10911,6 +11590,9 @@ export class World<T = any> extends Scene implements NetIntercept {
       },
       {
         distance: this.options.farTerrainDistance,
+        ...(this.options.farTerrainFadeMs !== undefined && {
+          fadeMs: this.options.farTerrainFadeMs,
+        }),
         deferIdleWork: !!this.streamCorridor,
         sea: this.options.farTerrainSea,
         mergeSkyFaces: this.options.farTerrainMergeSkyFaces,
@@ -10999,7 +11681,7 @@ export class World<T = any> extends Scene implements NetIntercept {
    * stopped at: everything before it is applied and analysed for light.
    */
   private processLightUpdates = (
-    updates: BlockUpdateWithSource[],
+    updates: PendingBlockUpdate[],
     from = 0,
     limit = Infinity,
   ): number => {
@@ -11057,6 +11739,12 @@ export class World<T = any> extends Scene implements NetIntercept {
         // One read of the voxel's word answers everything about what it held;
         // one write below puts the whole new word in.
         const chunk = this.getChunkByPosition(vx, vy, vz);
+        const snapshot = updates[consumed].snapshot;
+        // A replacement already includes the older server write. Local
+        // predictions have no snapshot and still drain and emit as usual.
+        if (snapshot && chunk?.voxelSnapshotId !== snapshot) {
+          continue;
+        }
         const oldRaw = chunk ? chunk.getRawValue(vx, vy, vz) : 0;
         const currentId = BlockUtils.extractID(oldRaw);
         const currentBlock = this.getBlockById(currentId);
@@ -11078,6 +11766,7 @@ export class World<T = any> extends Scene implements NetIntercept {
         const newValue = newBlock.rotationBitsAreState
           ? withStateBits(packed, stateBits ?? 0)
           : packed;
+        if (snapshot && oldRaw === newValue) continue;
         if (chunk && oldRaw !== newValue) {
           this.recordVoxelHistory(vx, vy, vz, oldRaw);
           this.triggerBlockUpdateListeners(
@@ -11593,6 +12282,22 @@ export class World<T = any> extends Scene implements NetIntercept {
         generation,
       );
       if (ahead) this.streamPacer.spendPastCap(performance.now() - start);
+    } else if (this.obsoleteStreamMesh(key, generation)) {
+      // The result cannot reach the screen. Give other work the freed
+      // worker before releasing this key so a stream of neighbour arrivals
+      // cannot immediately redispatch the same first mesh on every reply.
+      // A waiting edit gets the worker first, through the usual urgent lane.
+      const edited = this.meshPipeline.isUrgent(key);
+      try {
+        if (!edited) this.refillMeshWorkers();
+      } finally {
+        this.meshPipeline.onJobComplete(key, generation);
+        if (this.meshPipeline.shouldStartJob(key)) {
+          this.scheduleDirtyChunkProcessing();
+        }
+      }
+      if (edited) this.refillMeshWorkers();
+      return;
     } else {
       const queue = this.meshPipeline.hasDisplayed(key)
         ? this.pendingMeshResults
@@ -11702,7 +12407,19 @@ export class World<T = any> extends Scene implements NetIntercept {
     const budgetMs = this.streamPacer.applyBudgetMs(
       configuredMs,
       fresh.length > 0,
+      this.options.meshApplyCatchUpMs,
     );
+    // The clock measures attachment, while the corresponding GPU writes
+    // happen later. Count only accepted geometry, reusing the existing tally.
+    const bytes = this.options.meshApplyBudgetBytes;
+    let stopAtBytes = Infinity;
+    if (bytes && bytes > 0) {
+      // Slow arrivals can spend the bytes of the missed frames, like
+      // requests. Unlimited catch-up can swamp the draw after a pause.
+      const allowance =
+        budgetMs > configuredMs ? this.streamPacer.requestLimit(bytes) : bytes;
+      stopAtBytes = this.meshApplyStats.bytes + allowance;
+    }
     const start = performance.now();
 
     while (fresh.length > 0 || rebuilt.length > 0) {
@@ -11723,7 +12440,12 @@ export class World<T = any> extends Scene implements NetIntercept {
         result.connectivity,
         result.generation,
       );
-      if (performance.now() - start >= budgetMs) break;
+      if (
+        performance.now() - start >= budgetMs ||
+        this.meshApplyStats.bytes >= stopAtBytes
+      ) {
+        break;
+      }
     }
     // Uploads past the configured budget come out of the frame's share.
     this.streamPacer.spendPastCap(performance.now() - start - configuredMs);
@@ -12678,12 +13400,13 @@ export class World<T = any> extends Scene implements NetIntercept {
         ? previous ^ sectionMask
         : -1;
     const [cx, cz] = chunk.coords;
+    const levels = this.sectionArenas?.get(chunk);
 
     for (const [level, meshes] of chunk.meshes) {
       if (((changed >> level) & 1) === 0) continue;
       const isLevelVisible = ((sectionMask >> level) & 1) === 1;
       this.applyMeshVisibility(chunk, meshes, isLevelVisible);
-      for (const [bucket, arenas] of this.arenaSets) {
+      for (const [bucket, arenas] of levels?.[level] ?? this.arenaSets) {
         arenas.setSectionVisible(
           cx,
           cz,
@@ -12728,7 +13451,9 @@ export class World<T = any> extends Scene implements NetIntercept {
     // The renderer only refreshes these during its own pass, which has not run
     // yet this frame; culling against last frame's camera lags the view by a
     // frame and shows up as chunks blinking in at the edge of a fast turn.
-    camera.updateMatrixWorld();
+    const onlyCamera = this.options.updateCameraChildrenOnCull === false;
+    if (onlyCamera) camera.updateWorldMatrix(true, false);
+    else camera.updateMatrixWorld();
     this.chunkCullMatrix.multiplyMatrices(
       camera.projectionMatrix,
       camera.matrixWorldInverse,
@@ -12737,7 +13462,9 @@ export class World<T = any> extends Scene implements NetIntercept {
 
     let graph: SectionVisibilityGraph | null = null;
     if (isCullingChunksByOcclusion && this.sectionVisibility) {
-      camera.getWorldPosition(this.chunkCullCameraPosition);
+      if (onlyCamera)
+        this.chunkCullCameraPosition.setFromMatrixPosition(camera.matrixWorld);
+      else camera.getWorldPosition(this.chunkCullCameraPosition);
       const fogFar = isCullingChunksByFog
         ? this.chunkRenderer.uniforms.fogFar.value + fogCullSlack
         : Infinity;
@@ -12767,7 +13494,8 @@ export class World<T = any> extends Scene implements NetIntercept {
     const { maxHeight } = this.options;
     const allVisibleMask = (1 << subChunks) - 1;
 
-    this.chunkPipeline.forEachLoaded((chunk) => {
+    const reuse = this.options.reuseSectionVisibility;
+    this.chunkPipeline.forEachLoaded((chunk, name) => {
       const [cx, cz] = chunk.coords;
       const dx = cx - centerX;
       const dz = cz - centerZ;
@@ -12779,19 +13507,24 @@ export class World<T = any> extends Scene implements NetIntercept {
       // A chunk landing where the far layer draws stays hidden until all
       // of it has meshed, the far layer drawing its column meanwhile
       // (`FarTerrain.hidesChunk`): asked live, before the far layer's
-      // update, which holds exactly what this hides, so the frame it lands
+      // coverage pass, which holds exactly what this hides, so the frame it lands
       // it hides and the frame it finishes it shows as the far layer steps
       // aside. A chunk with nothing in the scene has nothing to hide.
       // (With the far layer off it hides nothing, and the question is not
-      // even put: asking builds a closure a chunk a frame.)
+      // even put.) A shared pending query avoids closing over each
+      // coordinate pair even on frames with no holds.
       if (
         chunk.group.parent &&
         this.farTerrain.visible &&
+        // Reuse the pipeline's address for settled columns. A first
+        // landing must still vote on this frame's distant coverage.
+        !(reuse && this.farTerrain.isSettled(name)) &&
         this.farTerrain.hidesChunk(
           cx,
           cz,
-          () => this.isFarColumnPending(cx, cz),
+          this.isFarColumnPending,
           this.streamCorridor ? this.centerChunk : undefined,
+          reuse ? name : undefined,
         )
       ) {
         chunk.group.visible = false;

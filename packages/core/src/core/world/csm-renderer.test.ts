@@ -63,6 +63,22 @@ const drain = (csm: CSMRenderer, scene: Scene, counter: DrawCounter) => {
 };
 
 describe("CSMRenderer redraw policy", () => {
+  it("can sample a moving rig without walking the listener", () => {
+    const rig = new Group();
+    const camera = new PerspectiveCamera();
+    const child = new Object3D();
+    const walk = vi.spyOn(child, "updateMatrixWorld");
+    rig.add(camera);
+    camera.add(child);
+    rig.position.x = 30;
+    camera.position.x = 2;
+    new CSMRenderer({ updateCameraChildrenOnCull: false }).update(camera, SUN);
+    expect(walk).not.toHaveBeenCalled();
+    expect(camera.matrixWorldInverse.elements[12]).toBe(-32);
+    new CSMRenderer().update(camera, SUN);
+    expect(walk).toHaveBeenCalledOnce();
+  });
+
   it("does not redraw any cascade for camera rotation alone", () => {
     const csm = new CSMRenderer();
     const scene = new Scene();

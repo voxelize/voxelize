@@ -143,8 +143,15 @@ const curveScratch: [number, number, number] = [0, 0, 0];
  * AO, the per-axis face shade, the bright-texture sun reduction, cone
  * lights, and the emissive bypass. Zero cluster light is an exact identity
  * through the blend, matching the shader's guarded cluster stage.
+ *
+ * Pass preparedFlood only when the caller already evaluated
+ * blockLightCurveRGB for these exact flood channels and lightHue.
  */
-export function composeEntityLight(s: EntityLightSample, out: Color): Color {
+export function composeEntityLight(
+  s: EntityLightSample,
+  out: Color,
+  preparedFlood?: readonly [number, number, number],
+): Color {
   const sunExposure = clamp01(s.sunExposure);
   const sunVisibility = sunExposure;
   const ambientFloor = Math.max(s.ambientFloor, 0);
@@ -199,13 +206,9 @@ export function composeEntityLight(s: EntityLightSample, out: Color): Color {
 
   // `vec3 smoothTorch = blockLightCurve(cpuTorchLight);`, or
   // `blockLightCurveFilled(cpuTorchLight, llLightHue)` near analytic lights.
-  const [smoothR, smoothG, smoothB] = blockLightCurveRGB(
-    s.floodR,
-    s.floodG,
-    s.floodB,
-    curveScratch,
-    s.lightHue,
-  );
+  const smooth =
+    preparedFlood ??
+    blockLightCurveRGB(s.floodR, s.floodG, s.floodB, curveScratch, s.lightHue);
 
   // Daylight washes analytic block light and hands the washed share back to
   // the flood term: `clusterLight *= llSunWash; llFloodRemainder = mix(1.0,
@@ -222,11 +225,11 @@ export function composeEntityLight(s: EntityLightSample, out: Color): Color {
 
   // `vec3 torchLight = smoothTorch * (uBlockLightGain * llFloodRemainder);`
   const gain = BLOCK_LIGHT_TRANSFER.gain;
-  const torchR = smoothR * gain * floodRemainder;
-  const torchG = smoothG * gain * floodRemainder;
-  const torchB = smoothB * gain * floodRemainder;
+  const torchR = smooth[0] * gain * floodRemainder;
+  const torchG = smooth[1] * gain * floodRemainder;
+  const torchB = smooth[2] * gain * floodRemainder;
   const torchBrightness = Math.max(
-    Math.max(smoothR, smoothG, smoothB) * floodRemainder,
+    Math.max(smooth[0], smooth[1], smooth[2]) * floodRemainder,
     Math.min(Math.max(clusterR, clusterG, clusterB), 1),
   );
 

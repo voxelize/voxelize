@@ -19,6 +19,8 @@ import {
   quantizeUvs,
 } from "../vertex-quantization";
 
+import { meshTransferBuffers } from "./mesh-transfer";
+
 // The worker hands the main thread geometry already packed for upload
 // (`mesh_chunk_packed`: crates/mesher/src/mesher/pack.rs). A server mesh is
 // still packed on the main thread by the script (vertex-quantization.ts,
@@ -412,6 +414,40 @@ describe("the mesher packs a geometry exactly as the script does", () => {
   it("meshes the same geometries through either entry", () => {
     expect(raw.length).toBeGreaterThanOrEqual(BLOCKS.length - 1);
     expect(packed.map(keyOf).sort()).toEqual(raw.map(keyOf).sort());
+  });
+
+  it("transfers the first quad of each meshed surface byte for byte", () => {
+    // Whole surfaces in the stress scene can exceed the copy limit.
+    const quads = packed.map((g) => ({
+      ...g,
+      positions: g.positions.subarray(0, 12),
+      uvs: g.uvs.subarray(0, 8),
+      normals: g.normals.subarray(0, 12),
+      indices: g.indices.subarray(0, 6),
+      lights: g.lights.subarray(0, 4),
+      lightTwist: g.lightTwist.subarray(0, 16),
+    }));
+    for (const mode of [true, "paged"] as const) {
+      const geometries = quads.map((g) => ({ ...g }));
+      const transfer = meshTransferBuffers(geometries, mode);
+      expect(transfer).toHaveLength(mode === "paged" ? 1 : quads.length);
+      const reply = structuredClone(geometries, { transfer });
+      for (let i = 0; i < reply.length; i++) {
+        for (const key of [
+          "positions",
+          "uvs",
+          "normals",
+          "indices",
+          "lights",
+          "lightTwist",
+        ] as const) {
+          const view = reply[i][key];
+          const source = quads[i][key];
+          expect(view.constructor.name).toBe(source.constructor.name);
+          expect(bytes(view)).toEqual(bytes(source));
+        }
+      }
+    }
   });
 
   it("keeps floats for the blocks the main thread sorts and packs the rest", () => {

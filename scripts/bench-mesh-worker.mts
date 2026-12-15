@@ -8,7 +8,11 @@
  *   cargo run --release -p voxelize-mesher --example stress -- --dump /tmp/scenes
  *   pnpm bench:mesh-worker --scenes /tmp/scenes [--fixture <dir>]...
  *     [--save out.json] [--compare saved.json] [--seconds 1.5] [--only name]
- *     [--tree <another voxelize checkout>]
+ *     [--tree <another voxelize checkout>] [--compact-transfers | --paged-transfers]
+ *
+ * --compact-transfers packs each small geometry. --paged-transfers also
+ * groups small surfaces of one section. The buffers column counts distinct
+ * backing stores. Timing ends before structured clone.
  *
  * `--tree` runs another checkout's worker and wasm build (a worktree of the
  * commit before a change) on the same scenes, so a before/after is the same
@@ -36,6 +40,7 @@ type Result = {
   quads: number;
   bytes: number;
   geometries: number;
+  buffers: number;
   timings?: Record<string, number>;
 };
 
@@ -54,6 +59,9 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const tree = path.resolve(flag("tree") ?? path.join(here, ".."));
 const seconds = Number(flag("seconds") ?? "1.5");
 const only = flag("only");
+const compact = process.argv.includes("--paged-transfers")
+  ? "paged"
+  : process.argv.includes("--compact-transfers");
 
 const wasmBytes = readFileSync(
   path.join(tree, "crates/wasm-mesher/pkg/voxelize_wasm_mesher_bg.wasm"),
@@ -118,6 +126,7 @@ function summarize(payload: Posted) {
     geometryKey(a).localeCompare(geometryKey(b)),
   );
   let hash = 0xcbf29ce484222325n;
+  const buffers = new Set<ArrayBufferLike>();
   let bytes = 0;
   let quads = 0;
   const encoder = new TextEncoder();
@@ -136,6 +145,7 @@ function summarize(payload: Posted) {
           hash,
           new Uint8Array(view.buffer, view.byteOffset, view.byteLength),
         );
+        buffers.add(view.buffer);
         bytes += view.byteLength;
       } else if (name !== "voxel" && name !== "faceName" && name !== "at") {
         hash = fnvBytes(
@@ -151,6 +161,7 @@ function summarize(payload: Posted) {
     bytes,
     quads,
     geometries: geometries.length,
+    buffers: buffers.size,
   };
 }
 
@@ -188,6 +199,7 @@ async function runScene(dir: string): Promise<Result | null> {
   const sectionHeight = Math.floor(maxHeight / subChunks);
   const message = {
     chunksData,
+    ...(compact && { compactMeshTransfers: compact }),
     // The quantization scale reads these; the defaults a world ships with.
     options: { chunkSize, maxHeight, subChunks, ...options.world },
     min: [cx * chunkSize, sectionHeight * level, cz * chunkSize],
@@ -265,7 +277,7 @@ const saved: Record<string, Result> | null = flag("compare")
 
 const results: Record<string, Result> = {};
 console.log(
-  `${"scene".padEnd(26)} ${"median ms".padStart(9)} ${"min ms".padStart(8)} ${"quads".padStart(8)} ${"MB".padStart(7)}  ${saved ? "vs saved" : "hash"}`,
+  `${"scene".padEnd(26)} ${"median ms".padStart(9)} ${"min ms".padStart(8)} ${"quads".padStart(8)} ${"MB".padStart(7)} ${"buffers".padStart(7)}  ${saved ? "vs saved" : "hash"}`,
 );
 for (const [name, dir] of sceneDirs) {
   if (only && !name.includes(only)) continue;
@@ -279,7 +291,7 @@ for (const [name, dir] of sceneDirs) {
       }`
     : result.hash;
   console.log(
-    `${name.padEnd(26)} ${result.medianMs.toFixed(2).padStart(9)} ${result.minMs.toFixed(2).padStart(8)} ${String(result.quads).padStart(8)} ${(result.bytes / 1e6).toFixed(2).padStart(7)}  ${tail}`,
+    `${name.padEnd(26)} ${result.medianMs.toFixed(2).padStart(9)} ${result.minMs.toFixed(2).padStart(8)} ${String(result.quads).padStart(8)} ${(result.bytes / 1e6).toFixed(2).padStart(7)} ${String(result.buffers).padStart(7)}  ${tail}`,
   );
   if (result.timings) {
     console.log(

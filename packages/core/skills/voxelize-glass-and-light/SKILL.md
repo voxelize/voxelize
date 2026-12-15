@@ -4,13 +4,20 @@ description: The lighting engine upgrade - make a Voxelize game's glass, sunligh
 library: "@voxelize/core"
 library_version: "3.0.0"
 sources:
+  - server/world/config.rs
+  - server/world/voxels/space/lighting.rs
+  - examples/server/worlds/flat/mod.rs
+  - docs/docs/wiki/blocks/chunk-meshing.md
+  - packages/core/src/core/network/workers/decode-utils.ts
   - packages/core/src/core/world/world-options.ts
+  - packages/core/src/core/world/workers/mesh-transfer.ts
   - packages/core/src/core/world/stream-corridor.ts
   - packages/physics-engine/src/rigid-body.ts
   - packages/physics-engine/src/index.ts
   - docs/docs/tutorials/basics/10-player-control.md
   - packages/core/src/core/world/local-lights/clustering.ts
   - packages/core/src/core/world/gpu-terrain-bucket.ts
+  - packages/core/src/core/world/chunk-materials.ts
   - packages/core/src/core/world/order-independent-transparency.ts
   - packages/core/src/core/world/water-depth.ts
   - packages/core/src/core/world/clouds.ts
@@ -98,6 +105,15 @@ if (lensFlare) world.getCelestialLight(lensFlare.light);
 
 `world.setRenderEffects(...)` switches the world's half at run time. No chunk program is rebuilt, but what then draws in a new way builds once (the glass buckets' blended layer, the caster forks on the first translucent-shadow cast), so apply it at a pause such as a settings screen. The frame's buffers are made with the composer: a new frame quality applies on the next join.
 
+## Lighting fresh chunks on the server
+
+If the generation profiler spends time in the light scan or flood, try
+`WorldConfig::new().indexed_light_propagation(true).build()` as in
+`examples/server/worlds/flat/mod.rs`. This borrows a full 3×3 window
+of power-of-two chunks for the existing queues. The default is off.
+Edges and other layouts retain the ordinary lookup. Compare scan and
+flood on the same route with new chunks. This setting leaves edits alone.
+
 ## Batching opaque fixtures
 
 For a static solid with a custom shader repeated across many sections,
@@ -110,22 +126,95 @@ Check `world.regionArenaStats.buckets` by block id. Ordinary shared solids
 already batch. Per-face, animated and displaced shaders keep their usual
 path, and `regionArenas: null` disables batching entirely.
 
+## Warming a measured first draw
+
+If profiling finds a graph build on a specific terrain bucket after
+loading, call `await world.prepareSharedGpuTerrain(renderer, ["Glass"])`
+before compiling the scene. Each eligible registered name warms the
+real section bindings of that bucket. Keep this list short. The default
+prepares shared buckets and one example per state to save memory.
+
+## Grouping see-through atlas faces
+
+For many small static atlas shapes, list the registered names in
+`gpuStandaloneCutouts: ["Lattice", "Grille"]`. This optional list groups
+non-shadow-casting, see-through `transparentStandalone` shapes in
+`shared-standalone` when region arenas and order-independent transparency
+are active. Look for fewer GPU buckets. Match the texel coverage within
+the group to avoid an extra split pass. Set per-block shader and glass
+overrides before meshing to keep them separate.
+
+For static translucent finishes that write no depth, use
+`gpuBlendedBlocks: ["Haze", "Mist"]` on the same world options. Defaults
+to none. Use client meshing so live changes can rebuild occupied sections.
+Check `world.regionArenaStats.buckets["shared-blended"]` and
+compare draws and section counts through edits. Skip connected frames,
+glass optics, custom materials, separate textures, moving surfaces,
+shadow casters, plants, entities and fluids. Translucent shadows need
+individual transmission and disable this group. Live overrides replace
+affected sections via the mesh queue. Those members stay separate until
+the next world load.
+
 ## Reuse terrain culls through camera sway
+
+For tall, narrow sections where walls outside the frustum still cost
+triangles, try `new World({ tightGpuTerrainBounds: true })`. It tests a
+box around each rigid shared section for both the camera and shadows.
+The default uses spheres. Fluids, wind-driven cutouts and per-block
+shaders keep spheres. As in `examples/client/src/main.ts`, the main
+camera's `gpuTerrainCullPadding` can still allow small translations.
+Sample `world.countGpuTerrainTriangles(camera)` at the same views in
+each mode. This walks the loaded sections so keep it outside gameplay.
+
+When receiving many small surfaces from mesh workers costs frame time,
+try `new World({ compactMeshTransfers: "paged" })` as in the example
+client. The worker copies up to 32 KiB per geometry, grouping the small
+surfaces of one section into pages of up to 64 KiB. Position-keyed
+surfaces stay independent. If individual meshes keep too many pages
+alive, use `true` for one buffer per small surface. Large surfaces and
+the default (`false`) keep separate transfers per channel. Check the time
+to finish a moving view as well as time in message handlers.
 
 When small GPU section uploads dominate a moving view, try
 `new World({ compactGpuTerrain: true })`. Fresh neighbours can share
-a write per channel. Check both upload counts and relocation costs on
+a write per channel. Quantized sections without anchored sway measure
+their bounds while merging. Keep the scratch geometry local to the
+synchronous copy. Check both upload counts and relocation costs on
 the first edit that grows a section. The default keeps spare room.
+
+For rigid shared draws try `new World({ packGpuSectionIds: true })`.
+The fourth component of each quantized position can hold a section
+id when no vertex uses it for wind. This removes a four-byte attribute
+and one upload per fresh range. Buckets above 65,536 slots, float
+positions, wind and per-block materials keep separate ids. The option
+defaults off and works with or without `compactGpuTerrain`. Compare
+upload bytes during a flight and check the shadows after editing.
 
 For GPU terrain, `new World({ gpuTerrainCullPadding: 0.125 })` lets small
 translations reuse a view's section list. Choose a finite, nonnegative
 margin in blocks. Zero keeps the default exact cull. The example client
 uses one eighth of a block. Measure dispatches with the camera swaying
-and check the extra triangles near the edges of the view. A turn, an
-edit or a visibility change still triggers a fresh cull. The margin
-does not apply to shadow cameras.
+and check the extra triangles near the edges of the view. By default a
+turn triggers a fresh cull. With padding, `reuseGpuTerrainTurns: true`
+also permits small rotations when the previous planes still cover
+the new view throughout the bucket. Check dispatches during slow
+pans. An edit or visibility change still invalidates the list.
+The margin does not apply to shadow cameras.
 
 ## Stream detail along a fast camera path
+
+For a fixed registry and tall columns with sparse block lights and wide
+colliders, try `new World({ indexedBlockScans: true })`. The decode worker
+indexes their offsets together. Compare decode latency and main-thread
+chunk and light work on the same route. The default is off. Dense columns,
+synchronous packets and partial data can still scan locally. Player edits
+and changing light profiles keep working.
+
+If full snapshots and edits arrive in order, use
+`new World({ orderedChunkReloads: true })` to keep edits that arrive while
+a replacement column waits for its frame. Each voxel snapshot must already
+include earlier server writes. Mesh-only packets do not replace those
+writes. This is independent of the worker index and defaults to off.
 
 For a world with far terrain, `streamCorridor: { minSpeed: 18, halfWidth: 3 }`
 on `new World` concentrates new requests along the actual motion above
@@ -144,8 +233,14 @@ If a long frame changes columns and loses the travel heading, try
 batch keeps a three-column disc plus the forward view. Test a sudden
 turn, a vertical view and the stationary fill on the following update.
 
+With client meshes, use `openLeadAtSpeed: true` to let the first
+meshes along a fast path start before pending neighbours arrive even
+on short frames. Test a turn with a late packet at 8 ms cadence. Check
+that no additional upload time is charged. Defaults to false.
+
 For a whole-column handoff add `fullHeightRadius: 2` to cover a
-four-block-wide body. With `betweenFrames` this lets first meshes at
+four-block-wide body. With `betweenFrames` on long frames or
+`openLeadAtSpeed` during sustained travel this lets first meshes at
 every height under that body start while neighbours are pending. The
 radius defaults to zero and is capped at half a chunk. Check for extra
 border work and cross a seam at an angle to test all four columns.
@@ -156,8 +251,15 @@ after moving it. Or set `prefetchExactMoves: true` inside the corridor
 to do that automatically on `RigidControls.teleportToExact`. This takes
 at most one batch of nine columns after a long frame. Verify that
 `betweenFrames` and client-side meshing are both on.
+Test a move where only the edge of the square crosses a seam, then a
+retreat. Workers should follow the footprint while the network batch
+stays available for the first centre crossing.
 Set `maxContinuousSpeed` to a plausible upper speed in blocks per second
-to keep a third column ahead during long steps. With a drawn far layer,
+to keep a third column ahead during long steps. Add `smoothLongStrides: true`
+if steering corrections swing distant requests across the path. This aims
+new requests along two consecutive whole-column steps within that speed
+while first meshes follow the latest step. Test a right-angle turn to
+check that requests follow it immediately. With a drawn far layer,
 `edgeWaitMs: 750` can avoid meshing the outer ring twice while the next
 row loads. The wait is capped at one second and defaults to zero.
 The corridor sets `world.farTerrain.options.deferIdleWork` to true.
@@ -182,6 +284,14 @@ the component heading into missing terrain in place and keep motion
 parallel to the boundary. Handle zero duration. Restore the previous
 hook when dismounting. It defaults to `undefined`. The Player Control
 tutorial shows a horizontal travel limit.
+
+## Diffuse nights
+
+Use `new World({ moonShadows: false })` to let the directional cascades
+sleep at night. By default the moon casts shadows. Check the same wall
+behind a stained pane at noon, midnight and after dawn. The pane should
+cast colour again after sunrise. Local lamps keep their own shadows.
+An explicit warmup still exercises the depth programs.
 
 ## Share distant directional shadow draws during continuous movement
 
@@ -351,6 +461,15 @@ This omits the global sea plane, seabed and sea-depth updates. A tile's
 water heights and regional colours still work. Omit the option for a
 world with an ocean. See `examples/client/src/main.ts`.
 
+### Switching distant tile detail
+
+Use `new World({ farTerrainDistance: 384, farTerrainFadeMs: 0 })` if the
+viewer can cross several detail boundaries during a single dissolve.
+Each complete replacement then appears in one frame. Watch a distant
+ridge during a turn. If a step in its silhouette is too abrupt, try
+180 ms or omit the option for the default 450 ms. See
+`examples/client/src/main.ts`.
+
 ### Flat spans on distant floating land
 
 Use `new World({ farTerrainDistance: 384, farTerrainMergeSkyFaces: true })`
@@ -371,6 +490,11 @@ bands and let the texture array handle mipmaps. For a longer vertical
 repeat, set `panels: 2` and concatenate two panels per class, top panel
 first. Count one array layer per panel and include all the block faces
 when checking the 256-layer limit.
+
+For a world-aligned upper face use `{ maps: {}, tops: { 2: pixels } }`.
+It replaces the flat covers on solid ground and follows the same scale
+and light mask. Provide one square per top even with multiple wall panels.
+Share the same Uint8Array between top classes to pay for one layer.
 
 For two texels per block, use `{ span: 16, texelsPerSide: 32, panels: 2, maps: { 2: pair } }`.
 Supply 4,096 bytes per panel (8,192 bytes in `pair`). Each mapped class uses

@@ -137,9 +137,10 @@ export class RawChunk {
    * Used before serializing a meshing stencil: empty sky needs no worker.
    * Reads current storage every time, so bulk loads, edits and shared-buffer
    * replacement cannot leave a stale occupancy cache. Nonzero metadata is
-   * conservatively sent to the mesher too.
+   * conservatively sent to the mesher too. Set `batch` to combine
+   * four adjacent Uint32 words per test on large empty spans.
    */
-  isAirRange(minY: number, maxY: number): boolean {
+  isAirRange(minY: number, maxY: number, batch = false): boolean {
     const { size, maxHeight } = this.options;
     const data = this.voxels.data;
     if (
@@ -155,7 +156,16 @@ export class RawChunk {
     for (let x = 0; x < size; x++) {
       const start = (x * maxHeight + minY) * size;
       const end = (x * maxHeight + maxY) * size;
-      for (let i = start; i < end; i++) {
+      let i = start;
+      if (batch) {
+        // Each X span has its own tail. Crossing it would inspect a
+        // different section, including on odd strides and sliced views.
+        for (; i + 3 < end; i += 4) {
+          if ((data[i] | data[i + 1] | data[i + 2] | data[i + 3]) !== 0)
+            return false;
+        }
+      }
+      for (; i < end; i++) {
         if (data[i] !== 0) return false;
       }
     }
