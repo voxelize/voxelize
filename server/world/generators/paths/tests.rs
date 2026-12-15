@@ -21,7 +21,7 @@ fn footprint(route: &Route, min: [i32; 2], max: [i32; 2]) -> BTreeMap<[i32; 3], 
 }
 
 #[test]
-fn all_widths_share_a_tread_on_each_step_and_reverse_exactly() {
+fn all_lanes_cross_each_step_and_reverse_exactly() {
     for width in 1..=3 {
         for alignment in [
             Alignment::Straight,
@@ -45,7 +45,8 @@ fn all_widths_share_a_tread_on_each_step_and_reverse_exactly() {
                 assert!(s.high - s.low + 1 >= i32::from(width));
                 if let Some(p) = prior {
                     assert!((s.height - p.height).abs() <= 1);
-                    assert!(s.low <= p.high && s.high >= p.low);
+                    let shared = s.high.min(p.high) - s.low.max(p.low) + 1;
+                    assert!(shared >= i32::from(width));
                 }
                 prior = Some(s);
             }
@@ -55,6 +56,20 @@ fn all_widths_share_a_tread_on_each_step_and_reverse_exactly() {
                 footprint(&reversed, [-50, -50], [50, 50])
             );
         }
+    }
+}
+
+#[test]
+fn a_two_lane_diagonal_has_two_separate_ways_across_a_chunk_seam() {
+    let r = Route::between([-1, 2, 0], [1, 3, 2], options(2, Alignment::Straight)).unwrap();
+    let mut left = footprint(&r, [-1, -2], [-1, 5]);
+    left.extend(footprint(&r, [0, -2], [1, 5]));
+    for (x, height, low, high) in [(-1, 2, 0, 1), (0, 3, 0, 2), (1, 3, 1, 3)] {
+        for z in low..=high {
+            assert_eq!(left[&[x, height, z]].part, Part::Deck);
+        }
+        assert_eq!(left[&[x, height, low - 1]].part, Part::Trim);
+        assert_eq!(left[&[x, height, high + 1]].part, Part::Trim);
     }
 }
 
