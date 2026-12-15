@@ -188,3 +188,66 @@ edits count, and an external edit wins over a simulation update at the same
 position. The predicate can run more than once per position. For a single
 inclusive box use `pending_updates_in_bounds(min, max)`. Both calls leave the
 queues untouched. Read the committed voxel again before acting on a later tick.
+
+## Paths across chunk borders
+
+The optional `voxelize::paths` module plans a strip between two deck
+anchors in world coordinates. `Route::new(a, b)?` gives a one-block
+direct connection. A stage can share the same footprint with a route
+follower or use it to test terrain before writing any blocks.
+
+```rust
+use voxelize::{Chunk, paths::{Alignment, Axis, Part, Piers,
+    Profile, Route, RouteError, RouteOptions}};
+
+fn crossing(chunk: &mut Chunk, solid: impl Fn([i32; 3]) -> bool,
+            ids: [u32; 5]) -> Result<usize, RouteError> {
+    let route = Route::between([-29, 32, 0], [28, 36, 8], RouteOptions {
+        width: 2,
+        alignment: Alignment::Elbow { along: Axis::X, landing: 3 },
+    })?;
+    if route.obstruction(3, solid).is_some() {
+        return Ok(0);
+    }
+    let profile = Profile {
+        trim: true, rail_height: 1,
+        piers: Some(Piers { every: 7, depth: 24 }),
+    };
+    Ok(route.stamp(chunk, profile, |tile| match tile.part {
+        Part::Deck if tile.weave(2) => ids[0],
+        Part::Deck => ids[1],
+        Part::Trim => ids[2],
+        Part::Rail => ids[3],
+        Part::Support => ids[4],
+    }))
+}
+```
+
+Both ends are inclusive. Heights are floor voxels. Each step rises
+at most one voxel. A steeper climb needs a longer approach. For even
+widths the extra lane is on the positive cross axis, so reversing the
+endpoints gives identical writes. At an elbow reserve at least the width
+in free stations between landings for a full-width turn. An intentionally
+tighter landing restricts the transverse section. The crossing above uses
+a two-lane stair and a trim and rail on each side. A stage can instead
+place a central guide by inspecting `tile.lane` or a shaped tread by
+comparing adjacent `route.section(u)` heights.
+
+Every worker must use the same full-world terrain function for
+`obstruction`. It returns the first blocked headroom voxel. Try another
+alignment or skip that connection on **all** workers. Never choose a
+detour from one partly filled chunk. `stamp` clips to the owning chunk,
+preserves occupied voxels and ends each support at its first contact.
+`Route::visit` accepts inclusive XZ bounds and an independent callback
+for stages replacing the surface or using a bulk writer. Both evaluate
+the neighbouring sections at a seam. Saved chunks retain their edits.
+
+For natural networks create `let field = CellField::new(42, 48);`.
+`field.road(x, z, 3)` tests a three-wide connected boundary between
+Voronoi cells. `field.sample(x, z)` returns the site ID and the difference
+between the two nearest distances (F2 − F1) in voxels. Pick a material per
+site, then use a small gap to draw mortar or wear along the edges.
+For a winding connection between fixed anchors choose
+`Alignment::Winding { cells: field, amplitude: 4 }`. The offset is smooth
+between knots and fades to zero at both ends. The sampler and route
+have no mutable random stream or per-tile allocations.

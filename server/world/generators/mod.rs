@@ -4,6 +4,7 @@ mod lsystem;
 mod mesher;
 mod noise;
 mod pathfinding;
+pub mod paths;
 mod pipeline;
 mod spline;
 #[cfg(test)]
