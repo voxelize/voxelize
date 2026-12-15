@@ -29,9 +29,9 @@ pub enum Alignment {
     /// Follow the chord, including the last voxel at both ends.
     #[default]
     Straight,
-    /// Two right-angle turns at mid-span. Preserve this many straight
-    /// cross-sections at each end (including the anchor). The transverse
-    /// lane narrows only if the two landings leave less room than its width.
+    /// Two right-angle turns at mid-span. Reserve `landing` straight
+    /// sections at each end, including the anchor (minimum one). An
+    /// offset crossing needs `width` more sections between the landings.
     Elbow { along: Axis, landing: u8 },
     /// Bend laterally by at most `amplitude` voxels. The disturbance
     /// tapers to zero at each anchor.
@@ -60,6 +60,8 @@ pub enum RouteError {
     ZeroWidth,
     NoRun,
     TooSteep,
+    /// A full-width bend cannot fit. Shorten the landings, move the
+    /// anchors farther apart along the route axis or request fewer lanes.
     NoTurnSpace,
     OutOfRange,
 }
@@ -96,6 +98,23 @@ impl Route {
     }
 
     /// Plan in world coordinates [x, deck height, z]. No chunk reads.
+    ///
+    /// An offset [`Alignment::Elbow`] returns [`RouteError::NoTurnSpace`]
+    /// if there are fewer stations than the two landings plus the width.
+    /// For example, two lanes and two landings of three need eight stations.
+    ///
+    /// ```
+    /// use voxelize::paths::{Alignment, Axis, Route, RouteError, RouteOptions};
+    /// let options = RouteOptions {
+    ///     width: 2,
+    ///     alignment: Alignment::Elbow { along: Axis::X, landing: 3 },
+    /// };
+    /// let start = [0, 4, 0];
+    /// assert!(matches!(Route::between(start, [6, 4, 9], options),
+    ///                  Err(RouteError::NoTurnSpace)));
+    /// let walk = Route::between(start, [7, 4, 9], options).unwrap();
+    /// assert_eq!(walk.stations().count(), 8);
+    /// ```
     pub fn between(a: [i32; 3], b: [i32; 3], options: RouteOptions) -> Result<Self, RouteError> {
         let width = i32::from(options.width);
         if width == 0 {
@@ -121,7 +140,10 @@ impl Route {
             return Err(RouteError::TooSteep);
         }
         if let Alignment::Elbow { landing, .. } = options.alignment {
-            if from != to && run < 2 * i32::from(landing.max(1)) {
+            // The run excludes the first station. Check space before
+            // clipping, so every worker makes the same routing decision.
+            let minimum_run = 2 * i32::from(landing.max(1)) + width - 1;
+            if from != to && run < minimum_run {
                 return Err(RouteError::NoTurnSpace);
             }
         }
@@ -192,11 +214,10 @@ impl Route {
         let height = self.base + self.scale(d, self.rise);
         let left = (self.width - 1) / 2;
         let right = self.width / 2;
-        if let Alignment::Elbow { landing, .. } = self.alignment {
+        if let Alignment::Elbow { .. } = self.alignment {
             let middle = run / 2;
             let centre = if d <= middle { self.from } else { self.to };
-            let keep = i32::from(landing.max(1));
-            let turn = d >= (middle - left).max(keep) && d <= (middle + right).min(run - keep);
+            let turn = d >= middle - left && d <= middle + right;
             let (a, b) = if turn {
                 (self.from.min(self.to), self.from.max(self.to))
             } else {

@@ -226,9 +226,12 @@ fn crossing(chunk: &mut Chunk, solid: impl Fn([i32; 3]) -> bool,
 Both ends are inclusive. Heights are floor voxels. Each step rises
 at most one voxel. A steeper climb needs a longer approach. For even
 widths the extra lane is on the positive cross axis, so reversing the
-endpoints gives identical writes. At an elbow reserve at least the width
-in free stations between landings for a full-width turn. An intentionally
-tighter landing restricts the transverse section. The crossing above uses
+endpoints gives identical writes. An offset elbow needs at least
+`2 * max(landing, 1) + width` stations, including both anchors. In the
+example a two-lane bend and two three-station landings need eight stations
+along X. If a shorter span returns `RouteError::NoTurnSpace`, shorten the
+landings or request fewer lanes. Aligned anchors need no bend.
+The crossing above uses
 a two-lane stair and a trim and rail on each side. A stage can instead
 place a central guide by inspecting `tile.lane` or a shaped tread by
 comparing adjacent `route.section(u)` heights.

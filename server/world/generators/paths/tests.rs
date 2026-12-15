@@ -87,6 +87,52 @@ fn sloped_returns_guard_the_high_tread_without_doubling_single_piers() {
 }
 
 #[test]
+fn short_elbows_keep_every_lane_across_the_turn_or_decline_the_route() {
+    for width in 1..=3 {
+        for landing in [0, 1, 3, u8::MAX] {
+            let keep = i32::from(landing.max(1));
+            let lanes = i32::from(width);
+            let run = keep * 2 + lanes - 1;
+            for axis in [Axis::X, Axis::Z] {
+                let config = options(
+                    width,
+                    Alignment::Elbow {
+                        along: axis,
+                        landing,
+                    },
+                );
+                let anchor = |u, v| {
+                    let (x, z) = axis.project(u - keep, v);
+                    [x, 11, z]
+                };
+                let a = anchor(0, -5);
+                let b = anchor(run, 5);
+                assert!(matches!(
+                    Route::between(a, anchor(run - 1, 5), config),
+                    Err(RouteError::NoTurnSpace)
+                ));
+                // No bend is needed to connect aligned anchors.
+                assert!(Route::between(a, anchor(1, -5), config).is_ok());
+
+                // The transverse lane falls exactly on a seam at zero.
+                // A traveller crossing v=0 needs the full requested width.
+                for (start, end) in [(a, b), (b, a)] {
+                    let route = Route::between(start, end, config).unwrap();
+                    for u in route.stations() {
+                        let row = route.section(u).unwrap();
+                        let crosses = (row.low..=row.high).contains(&0);
+                        assert_eq!(crosses, (0..lanes).contains(&u));
+                        if !crosses {
+                            assert_eq!(row.high - row.low + 1, lanes);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn two_lanes_at_the_elbow_with_an_unbroken_outer_guard() {
     let r = Route::between(
         [8, 4, -6],
