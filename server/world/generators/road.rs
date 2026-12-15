@@ -522,13 +522,13 @@ mod tests {
     #[test]
     fn district_roads_join_at_corners_and_keep_the_same_width_across_four_chunks() {
         let roads = |w, min, max| RoadCell::streets(43, 7, w, min, max).unwrap();
-        let skeleton: BTreeSet<_> = roads(1, [-18, -18], [18, 18]).into_iter().collect();
-        assert!(skeleton.len() > 100);
-        for &p in &skeleton {
+        let centerlines: BTreeSet<_> = roads(1, [-18, -18], [18, 18]).into_iter().collect();
+        assert!(centerlines.len() > 100);
+        for &p in &centerlines {
             if p.iter().all(|v| v.abs() < 16) {
                 assert!(
                     DIRS.iter()
-                        .filter(|&&d| skeleton.contains(&add(p, d)))
+                        .filter(|&&d| centerlines.contains(&add(p, d)))
                         .count()
                         >= 2
                 );
@@ -546,7 +546,7 @@ mod tests {
             assert_eq!(whole, split);
             let mut brushed = BTreeSet::new();
             let offsets = -(i32::from(w) - 1) / 2..=i32::from(w) / 2;
-            for &p in &skeleton {
+            for &p in &centerlines {
                 for u in offsets.clone() {
                     for v in offsets.clone() {
                         let q = add(p, [u, v]);
