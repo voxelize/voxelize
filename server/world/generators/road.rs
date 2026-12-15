@@ -39,7 +39,7 @@ impl RoadCell {
                 // SplitMix64 finalizer on the signed cell key.
                 let mut h = seed
                     ^ (a as u64).wrapping_mul(0x9e3779b97f4a7c15)
-                    ^ (b as u64).wrapping_mul(0xd1b54a32d192ed03);
+                    ^ (b as u64).wrapping_mul(0xd1b54a32d192ed03).rotate_left(29);
                 h = (h ^ (h >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
                 h = (h ^ (h >> 27)).wrapping_mul(0x94d049bb133111eb);
                 h ^= h >> 31;
@@ -352,6 +352,13 @@ impl RoadPlan {
                 }
             }
         }
+        // This planner emits a single grade per column. A loop cannot
+        // silently replace an earlier tread with an overpass.
+        for &[x, y, z] in &centerline {
+            if deck.get(&[x, z]).is_none_or(|v| v.at[1] != y) {
+                return Err(RoadError::Grade);
+            }
+        }
         let mut rails = BTreeMap::new();
         let mut voxels = Vec::with_capacity(deck.len());
         let last = centerline.len() - 1;
@@ -380,7 +387,11 @@ impl RoadPlan {
                 }
                 tile.part = RoadPart::Trim;
                 if opt.rail_height > 0 {
-                    rails.entry(q).or_insert(tile);
+                    // The inside post of a rising corner can touch both
+                    // the lower and the upper flight. Guard both edges.
+                    let (_, low, high) = rails.entry(q).or_insert((tile, y, y));
+                    *low = (*low).min(y);
+                    *high = (*high).max(y);
                 }
             }
             voxels.push(tile);
@@ -398,9 +409,9 @@ impl RoadPlan {
                 }
             }
         }
-        for ([x, z], tile) in rails {
-            for up in 0..=opt.rail_height {
-                let at = [x, tile.at[1] + i32::from(up), z];
+        for ([x, z], (tile, low, high)) in rails {
+            for y in low..=high + i32::from(opt.rail_height) {
+                let at = [x, y, z];
                 if blocked(at) {
                     return Err(RoadError::Blocked);
                 }
@@ -503,6 +514,36 @@ mod tests {
         assert_eq!(
             RoadPlan::between(&[[0, 1, 0], [1, 5, 0]], opt, |_| false).unwrap_err(),
             RoadError::Grade
+        );
+    }
+
+    #[test]
+    fn a_rising_elbow_has_one_continuous_post_beside_both_stairs() {
+        let opt = RoadOptions {
+            rail_height: 1,
+            ..Default::default()
+        };
+        let steps = [[0, 0, 0], [2, 2, 0], [2, 4, 2]];
+        let plan = RoadPlan::between(&steps, opt, |_| false).unwrap();
+        let post = plan
+            .voxels
+            .iter()
+            .filter(|v| v.part == RoadPart::Rail && v.at[0] == 1 && v.at[2] == 1)
+            .map(|v| v.at[1])
+            .collect::<Vec<_>>();
+        assert_eq!(post, [1, 2, 3, 4]);
+        let loopback = [[0, 0, 0], [1, 1, 0], [0, 1, 0]];
+        assert_eq!(
+            RoadPlan::between(&loopback, opt, |_| false).unwrap_err(),
+            RoadError::Grade
+        );
+    }
+
+    #[test]
+    fn opposite_districts_have_independent_sites() {
+        assert_ne!(
+            RoadCell::sample(7, 20, 30, 30).id,
+            RoadCell::sample(7, 20, -10, -10).id
         );
     }
 
