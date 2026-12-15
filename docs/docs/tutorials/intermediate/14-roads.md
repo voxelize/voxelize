@@ -26,6 +26,19 @@ The protected-cell callback must see identical terrain from every chunk, includi
 
 For a guard wall, set rail_height to 1. This includes a curb alongside the deck and one course above it, leaving the ends open. Use support_every and support_depth for bents. Map step and lane to stripes, ties and alternating motifs. Use surface(x,z) to reserve a road before planting trees. See examples/server/worlds/roads.rs.
 
-For district streets, sample `RoadCell::sample(seed, 64, x, z).edge()` at world coordinates. This is F2 − F1 in blocks. Values below 2 trace irregular connected boundaries. Use the cell id to select the interior material. For a constant-width street, pick junction anchors on that field and set cell_size to 64 and winding to 80. This makes a route cheaper near boundaries. Zero winding skips noise entirely. Sample the field again with a smaller size such as 4 for worn paving and cobble joints. Both scales work through zero and across negative chunk seams.
+For a district grid use the Voronoi boundaries directly. Each call includes a width-dependent border in its inputs and returns each street tile in the requested rectangle once. Adjacent chunks can run in any order. Use the same terrain sampler at shared boundaries. The grid is a horizontal mask, so the generator controls grading and lot exclusions.
+
+```rust
+use voxelize::RoadCell;
+
+for [x, z] in RoadCell::streets(seed, 64, 2, [min_x, min_z], [max_x, max_z])? {
+    let stone = RoadCell::sample(seed, 4, x, z);
+    if !protected(x, grade, z) {
+        chunk.set_voxel(x, grade, z, if stone.edge() < 0.4 { grout } else { paver });
+    }
+}
+```
+
+`edge()` measures F2 − F1 in blocks. Near zero the two closest sites are nearly equidistant. The street grid follows changes of nearest site to keep corners connected even at width one. For an individual route between doors, set `RoadOptions.winding` to 90 and `cell_size` to 16 to bias the search toward small edge distances. Zero winding skips noise entirely. Use a finer scale for joints and the cell id for individual tile variations.
 
 For a temporary crossing in a saved world, reserve a distinct block stage. During setup, call `world.chunks_mut().set_discard_on_load(Some(is_temporary))` with a predicate of type `fn(u32) -> bool` over packed voxels. Only use this for single solid cells without attachments. The loader removes matching stages before meshing and rebuilds heights on changes. Runtime teardown still belongs to the system that placed the crossing. Leave this unset for permanent roads.

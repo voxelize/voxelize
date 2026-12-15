@@ -16,3 +16,5 @@ Build a server plan with `voxelize::RoadPlan::between` once per region. Pass ord
 Use `plan.within(min, max)` with exclusive world XZ limits in each chunk. Choose registered materials by role, lane and step. Query `plan.surface(x,z)` for grading or exclusions. The example places rails and stops the piers at terrain. Keep other props away from the reserved headroom.
 
 The cell edge value from `voxelize::RoadCell::sample(seed, size, x, z).edge()` traces streets near zero. Use the same seed and cell_size with nonzero winding to bias a planned route along them. Use a second smaller scale for grout. Keep all seeds and coordinates independent of chunk order.
+
+For a connected street grid use `RoadCell::streets(seed, 64, width, min, max)?` per chunk. It returns unique world XZ cells with exclusive upper bounds. The caller controls surface elevations and protected lots. Use `RoadPlan` for individual graded routes requiring obstacles, curbs or supports.

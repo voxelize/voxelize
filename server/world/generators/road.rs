@@ -22,6 +22,71 @@ impl RoadCell {
         self.f2 - self.f1
     }
 
+    /// A cardinal, fixed-width street network in half-open world XZ bounds.
+    /// Every edge shared by two different districts contributes both of its
+    /// corner vertices. This follows the zeroes of F2 - F1 without leaving
+    /// diagonal gaps or widening the road between nearby sites.
+    ///
+    /// Use small regions or individual chunks. The scan includes the halo
+    /// needed for the given width and uses only one previous row of sites.
+    /// The caller supplies grades, materials and any protected-lot policy.
+    pub fn streets(
+        seed: u64,
+        size: u16,
+        width: u8,
+        min: Point,
+        max: Point,
+    ) -> Result<Vec<Point>, RoadError> {
+        if !(1..=32).contains(&width)
+            || size == 0
+            || min
+                .iter()
+                .chain(max.iter())
+                .any(|c| c.unsigned_abs() > 500_000_000)
+            || min[0] >= max[0]
+            || min[1] >= max[1]
+        {
+            return Err(RoadError::Invalid);
+        }
+        let w = i32::from(width);
+        let lo = -(w - 1) / 2;
+        let hi = w / 2;
+        let x0 = min[0] - hi;
+        let z0 = min[1] - hi;
+        let x1 = max[0] - lo;
+        let z1 = max[1] - lo;
+        if i64::from(x1 - x0 + 1) * i64::from(z1 - z0 + 1) > 1_048_576 {
+            return Err(RoadError::Budget);
+        }
+        let owner = |x, z| Self::sample(seed, size, x, z).id;
+        let mut prior: Vec<_> = (z0 - 1..z1).map(|z| owner(x0 - 1, z)).collect();
+        let mut last_x = vec![x0 - w; prior.len() - 1];
+        let mut out = Vec::new();
+        for x in x0..x1 {
+            let mut left = owner(x, z0 - 1);
+            let mut diag = std::mem::replace(&mut prior[0], left);
+            let mut last_z = z0 - w;
+            for (i, z) in (z0..z1).enumerate() {
+                let site = owner(x, z);
+                let above = std::mem::replace(&mut prior[i + 1], site);
+                if site != left || site != above || site != diag {
+                    last_x[i] = x;
+                }
+                // Separable square brush. Each boundary only needs one
+                // visit, even when several districts meet in a junction.
+                if x - last_x[i] < w {
+                    last_z = z;
+                }
+                if z - last_z < w && x + lo >= min[0] && z + lo >= min[1] {
+                    out.push([x + lo, z + lo]);
+                }
+                diag = above;
+                left = site;
+            }
+        }
+        Ok(out)
+    }
+
     /// Stable at negative coordinates. Sites occupy the middle half of
     /// each cell, so a site two cells away cannot be among the nearest two.
     pub fn sample(seed: u64, size: u16, x: i32, z: i32) -> Self {
@@ -453,6 +518,51 @@ impl RoadPlan {
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn district_roads_join_at_corners_and_keep_the_same_width_across_four_chunks() {
+        let roads = |w, min, max| RoadCell::streets(43, 7, w, min, max).unwrap();
+        let skeleton: BTreeSet<_> = roads(1, [-18, -18], [18, 18]).into_iter().collect();
+        assert!(skeleton.len() > 100);
+        for &p in &skeleton {
+            if p.iter().all(|v| v.abs() < 16) {
+                assert!(
+                    DIRS.iter()
+                        .filter(|&&d| skeleton.contains(&add(p, d)))
+                        .count()
+                        >= 2
+                );
+            }
+        }
+        for w in 1..=3 {
+            let whole = roads(w, [-16, -16], [16, 16]);
+            let mut split = vec![];
+            for x in [-16, 0] {
+                for z in [-16, 0] {
+                    split.extend(roads(w, [x, z], [x + 16, z + 16]));
+                }
+            }
+            split.sort_unstable();
+            assert_eq!(whole, split);
+            let mut brushed = BTreeSet::new();
+            let offsets = -(i32::from(w) - 1) / 2..=i32::from(w) / 2;
+            for &p in &skeleton {
+                for u in offsets.clone() {
+                    for v in offsets.clone() {
+                        let q = add(p, [u, v]);
+                        if q.iter().all(|c| (-16..16).contains(c)) {
+                            brushed.insert(q);
+                        }
+                    }
+                }
+            }
+            assert_eq!(whole, brushed.into_iter().collect::<Vec<_>>());
+        }
+        assert_eq!(
+            RoadCell::streets(3, 8, 1, [-5000, 0], [1, 5000]),
+            Err(RoadError::Budget)
+        );
+    }
 
     #[test]
     fn lanes_have_flush_ends_and_a_square_miter_in_both_directions() {
