@@ -1,5 +1,6 @@
 import type { Renderer } from "three/webgpu";
 import { afterEach, describe, expect, it, vi } from "vitest";
+
 import { AtlasTexture } from "./textures";
 
 const first = { startU: 0.125, startV: 0.625, endU: 0.375, endV: 0.875 };
@@ -64,7 +65,9 @@ function scene(count = 2) {
   };
 }
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 describe("a byte budget for image sequences", () => {
   it("pads once per source, shares across faces and mirrors both tile orientations", () => {
