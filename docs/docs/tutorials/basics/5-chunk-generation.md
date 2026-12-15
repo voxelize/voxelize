@@ -165,3 +165,26 @@ impl ChunkStage for MyStage {
 :::info
 Using `Space` slows generation since neighboring chunks must be processed first.
 :::
+
+## Reacting to edits after generation
+
+A running simulation can see a block before the next queued edit reaches it.
+When visiting scattered positions, make one projection of the pending writes
+and skip positions whose contents are about to change.
+
+```rust
+use std::collections::HashSet;
+use voxelize::{Chunks, Vec3};
+
+fn unclaimed(chunks: &Chunks, probes: &HashSet<Vec3<i32>>) -> usize {
+    let edits = chunks.pending_updates_matching(|p| probes.contains(p));
+    probes.len() - edits.len()
+}
+```
+
+The result maps positions to raw voxel values. Zero means a queued removal.
+An absent position has no matching pending write. Staged, queued and parked
+edits count, and an external edit wins over a simulation update at the same
+position. The predicate can run more than once per position. For a single
+inclusive box use `pending_updates_in_bounds(min, max)`. Both calls leave the
+queues untouched. Read the committed voxel again before acting on a later tick.

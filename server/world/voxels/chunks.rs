@@ -1403,51 +1403,74 @@ impl Chunks {
         previous_count - self.pending_updates_count()
     }
 
+    /// Project pending raw values in the inclusive box from `min` to `max`.
+    /// For scattered probes use [Self::pending_updates_matching].
     pub fn pending_updates_in_bounds(
         &self,
         min: &Vec3<i32>,
         max: &Vec3<i32>,
     ) -> HashMap<Vec3<i32>, u32> {
-        let is_inside = |voxel: &Vec3<i32>| {
+        self.pending_updates_matching(|voxel| {
             voxel.0 >= min.0
                 && voxel.0 <= max.0
                 && voxel.1 >= min.1
                 && voxel.1 <= max.1
                 && voxel.2 >= min.2
                 && voxel.2 <= max.2
-        };
+        })
+    }
+
+    /// Project pending raw values at a sparse set of positions. This is a
+    /// read-only snapshot of the same queues as [Self::pending_updates_in_bounds].
+    /// A staged external edit wins over a conflicting simulation update.
+    /// The predicate may see a position more than once. Only matching
+    /// positions are copied. Prefer one call for a batch of probes.
+    ///
+    /// ```
+    /// use voxelize::{Chunks, Vec3, WorldConfig};
+    /// let mut chunks = Chunks::new(&WorldConfig::new().build());
+    /// let probes = [Vec3(3, 6, 9), Vec3(-9, 6, 3)];
+    /// chunks.update_voxel(&probes[0], 0);
+    /// let pending = chunks.pending_updates_matching(|p| probes.contains(p));
+    /// assert_eq!(pending.get(&probes[0]), Some(&0));
+    /// assert!(!pending.contains_key(&probes[1]));
+    /// ```
+    pub fn pending_updates_matching(
+        &self,
+        matches: impl Fn(&Vec3<i32>) -> bool,
+    ) -> HashMap<Vec3<i32>, u32> {
         let mut pending = HashMap::new();
         // Simulation lane first so an external write to the same voxel is the
         // one reported, matching the precedence `flush_staged_updates` applies.
         // Parked writes precede their lane's queue for the same reason: a
         // later write to the voxel is what would have displaced them.
         for (voxel, value, lane) in self.parked_updates.values().flatten() {
-            if *lane == UpdateLane::Active && is_inside(voxel) {
+            if *lane == UpdateLane::Active && matches(voxel) {
                 pending.insert(voxel.clone(), *value);
             }
         }
         for (voxel, value) in &self.active_updates {
-            if is_inside(voxel) {
+            if matches(voxel) {
                 pending.insert(voxel.clone(), *value);
             }
         }
         for (voxel, value) in &self.active_updates_staging {
-            if is_inside(voxel) {
+            if matches(voxel) {
                 pending.insert(voxel.clone(), *value);
             }
         }
         for (voxel, value, lane) in self.parked_updates.values().flatten() {
-            if *lane == UpdateLane::External && is_inside(voxel) {
+            if *lane == UpdateLane::External && matches(voxel) {
                 pending.insert(voxel.clone(), *value);
             }
         }
         for (voxel, value) in &self.updates {
-            if is_inside(voxel) {
+            if matches(voxel) {
                 pending.insert(voxel.clone(), *value);
             }
         }
         for (voxel, value) in &self.updates_staging {
-            if is_inside(voxel) {
+            if matches(voxel) {
                 pending.insert(voxel.clone(), *value);
             }
         }
@@ -2217,6 +2240,50 @@ mod update_lane_tests {
                 (Vec3(2, 0, 1), 9)
             ]
         );
+    }
+
+    #[test]
+    fn sparse_projection_matches_individual_probes_without_consuming_writes() {
+        let mut chunks = empty_chunks();
+        let probes = [Vec3(1, 1, 1), Vec3(9, 1, 1), Vec3(12, 2, 2), Vec3(2, 1, 3)];
+        chunks.park_updates(
+            Vec2(0, 0),
+            vec![
+                (probes[0].clone(), 2, UpdateLane::Active),
+                (probes[1].clone(), 3, UpdateLane::External),
+            ],
+        );
+        chunks.update_voxel(&probes[0], 7);
+        chunks.update_active_voxel(&probes[1], 6);
+        chunks.update_voxel(&Vec3(4, 1, 2), 5);
+        chunks.flush_staged_updates();
+        chunks.update_voxel(&probes[0], 0);
+        chunks.update_active_voxel(&probes[2], 8);
+        let count = chunks.pending_updates_count();
+        let sparse = chunks.pending_updates_matching(|p| probes.contains(p));
+        assert_eq!(sparse.len(), 3);
+        assert_eq!(sparse.get(&probes[0]), Some(&0));
+        assert_eq!(sparse.get(&probes[1]), Some(&3));
+        for p in &probes {
+            assert_eq!(sparse.get(p), chunks.pending_updates_in_bounds(p, p).get(p));
+        }
+        assert_eq!(chunks.pending_updates_count(), count);
+    }
+
+    #[test]
+    fn sparse_batch_visits_a_long_queue_once() {
+        let mut chunks = empty_chunks();
+        for x in 0..4_096 {
+            chunks.update_voxel(&Vec3(x, 1, 1), 7);
+        }
+        let probes: HashSet<_> = (0..64).map(|i| Vec3(i * 64, 1, 1)).collect();
+        let calls = std::cell::Cell::new(0usize);
+        let hits = chunks.pending_updates_matching(|p| {
+            calls.set(calls.get() + 1);
+            probes.contains(p)
+        });
+        assert_eq!(calls.get(), 4_096);
+        assert_eq!(hits.len(), probes.len());
     }
 
     #[test]
