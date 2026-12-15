@@ -6,7 +6,7 @@ import { setCloudGeometry } from "./cloud-geometry";
 function patch(quads = 1) {
   const positions = new Float32Array(quads * 12);
   positions.set([0, 0, 0, 2, 0, 0, 0, 0, 2, 2, 0, 2]);
-  const normals = new Int8Array(quads * 12);
+  const normals = new Float32Array(quads * 12);
   const indices = new Float32Array(quads * 6);
   const v = (quads - 1) * 4;
   indices.set([v, v + 1, v + 2, v + 2, v + 1, v + 3], indices.length - 6);
