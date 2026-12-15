@@ -880,13 +880,19 @@ describe("GpuTerrainBucket", () => {
         expect(ranges("light")).toHaveLength(1);
         mesh.getAttribute("position").array[6]++;
         put();
-        expect(ranges("position")).toHaveLength(1);
+        put();
+        // The first packed vertex matches, including the nonzero id.
+        // Untagged attributes still narrow to the exact changed word.
+        expect(ranges("position")).toEqual([
+          packSectionIds ? { start: 36, count: 60 } : { start: 38, count: 2 },
+        ]);
         expect(attributes.get("position")!.array[38]).toBe(1);
         bucket.clearSection("b");
         for (const attr of attributes.values()) attr.clearUpdateRanges();
         put();
         expect(ranges("normal")).toHaveLength(1);
         expect(ranges("light")).toHaveLength(1);
+        expect(ranges("position")[0].count).toBe(16 * 4);
         bucket.dispose();
       }
     });

@@ -378,11 +378,28 @@ describe("mergeSectionGeometries", () => {
         expect(packed["attributes"].get("light")!.updateRanges).toEqual([
           { start: (3 + 7) * 4 + 3, count: 1 },
         ]);
-        expect(packed["attributes"].get("position")!.updateRanges).toEqual([]);
-        put("b", [parts[0], relit, part(5, 11, 10)]);
-        expect(packed["attributes"].get("position")!.updateRanges).toHaveLength(
-          1,
-        );
+        const positions = packed["attributes"].get("position")!;
+        expect(positions.updateRanges).toEqual([]);
+        const tail = part(5, 11, 10);
+        put("b", [parts[0], relit, tail]);
+        const { vertexStart } = must(packed["slots"].get("b"));
+        const start = (vertexStart + (7 + 3) * 4) * POSITION_STRIDE;
+        const count = 11 * 4 * POSITION_STRIDE;
+        expect(positions.updateRanges).toEqual([{ start, count }]);
+
+        // Before the draw, move the last vertex of the middle part
+        // above the old box. The previous tail write must survive.
+        relit.positions[11 * 3 + 1] += 4 * UNITS;
+        put("b", [parts[0], relit, tail]);
+        put("b", [parts[0], relit, tail]);
+        expect(positions.updateRanges).toEqual([
+          { start, count },
+          { start: start - POSITION_STRIDE, count: POSITION_STRIDE },
+        ]);
+        packed["mergePendingUploads"]();
+        expect(positions.updateRanges).toEqual([
+          { start: start - POSITION_STRIDE, count: count + POSITION_STRIDE },
+        ]);
       }
       for (const bucket of [plain, packed]) {
         bucket.setSectionReveal("b", 0.25);

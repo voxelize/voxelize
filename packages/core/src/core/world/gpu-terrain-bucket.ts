@@ -1094,36 +1094,40 @@ export class GpuTerrainBucket {
       patch?.reset();
       if (name === "position" && !this.sectionIds) {
         const out = target.array as Uint16Array;
-        let changed = !compare;
         if (deferred) {
           const box = (geometry as CompactMergeGeometry).packedBox;
           let at = start;
           for (const part of deferred.parts) {
             const xyz = part.positions as Uint16Array;
-            changed = packAndMeasure(xyz, out, at, slot.id, box, changed);
+            // Each part has its own matching prefix. A change in one
+            // material can leave all subsequent materials untouched.
+            const first = packAndMeasure(xyz, out, at, slot.id, box, !!patch);
             at += (xyz.length / 3) * POSITION_STRIDE;
+            if (patch && first < at) patch.include(first, at);
           }
         } else {
           // An already merged input belongs to the caller. Tag only our copy.
           const xyz = source!.array as Uint16Array;
-          for (let i = 0; i < length; i += POSITION_STRIDE) {
-            if (
-              !changed &&
+          let i = 0;
+          if (patch) {
+            while (
+              i < length &&
               out[start + i] === xyz[i] &&
               out[start + i + 1] === xyz[i + 1] &&
               out[start + i + 2] === xyz[i + 2] &&
               out[start + i + 3] === slot.id
             )
-              continue;
-            changed = true;
+              i += POSITION_STRIDE;
+            if (i === length) continue;
+            patch.include(start + i, start + length);
+          }
+          for (; i < length; i += POSITION_STRIDE) {
             out[start + i] = xyz[i];
             out[start + i + 1] = xyz[i + 1];
             out[start + i + 2] = xyz[i + 2];
             out[start + i + 3] = slot.id;
           }
         }
-        if (changed) this.queueUpload(target, start, length);
-        continue;
       } else if (
         direct &&
         (name === "uv" || name === "light" || name === "lightTwist")

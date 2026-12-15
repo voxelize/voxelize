@@ -209,7 +209,10 @@ Turn on `reuseGpuTerrainVertices` to compare a replacement in the same
 slot against its previous CPU copy. Unchanged channels keep their GPU
 data. Within each light or index buffer, the first and last changed words
 bound a single upload, even across multiple material parts. Packed
-positions upload as a unit if they change.
+positions keep the unchanged vertices at the start of each material on
+the GPU. One upload covers the first changed vertex through the end of
+the last changed material. The renderer still measures all positions
+when it computes the section bounds.
 
 A new neighbour can hide faces at the end of a section. When the shorter
 index list matches the old prefix, the renderer updates the draw count
