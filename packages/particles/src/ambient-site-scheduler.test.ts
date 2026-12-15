@@ -210,6 +210,67 @@ describe("ambient chunk sweeps", () => {
     expect(a.counts.chunkReads).toBe(volume);
   });
 
+  it("spreads one paused sweep without holding edits or reading the old neighbourhood", () => {
+    const world = chunkWorld();
+    const center = new Vector3(0, 62, 0);
+    let wall = 0;
+    const scheduler = makeScheduler(world, [], {
+      radiusXZ: 2,
+      radiusY: 0,
+      maxSweepPerFrame: 5,
+      now: () => wall,
+    });
+    setAmbientSweepMode(world, "packed", { paceResume: true });
+    scheduler.update(center, 0);
+    // A whole box of 25. Initial row at x=0, remainder after moving.
+    world.voxels.set("32,62,2", EMITTER_ID);
+    world.voxels.set("0,62,2", EMITTER_ID);
+    wall += 2;
+    scheduler.update(center, 0.1);
+    expect(scheduler.stats.swept).toBe(5);
+    world.set(0, 62, 0, EMITTER_ID);
+    expect(scheduler.siteAt(0, 62, 0)).toBeDefined();
+    world.set(0, 62, 0, 0);
+    expect(scheduler.siteAt(0, 62, 0)).toBeUndefined();
+    center.x = 32;
+    for (let i = 2; i <= 5; i++) {
+      wall += 0.005;
+      scheduler.update(center, 0.005);
+      expect(scheduler.stats.swept).toBe(i * 5);
+    }
+    expect(scheduler.siteAt(0, 62, 2)).toBeUndefined();
+    expect(scheduler.siteAt(32, 62, 2)).toBeDefined();
+    wall += 0.005;
+    scheduler.update(center, 0.005);
+    expect(scheduler.stats.swept).toBe(25);
+  });
+
+  it("keeps full sweeps on sustained slow hosts and forgets remaining work on reset", () => {
+    const world = chunkWorld();
+    let wall = 0;
+    const scheduler = makeScheduler(world, [], {
+      radiusXZ: 2,
+      radiusY: 0,
+      maxSweepPerFrame: 5,
+      now: () => wall,
+    });
+    const step = (duration: number) => {
+      const before = scheduler.stats.swept;
+      wall += duration;
+      scheduler.update(new Vector3(0, 62, 0), Math.min(0.1, duration));
+      return scheduler.stats.swept - before;
+    };
+    setAmbientSweepMode(world, "chunks", { paceResume: true });
+    expect(step(0)).toBe(0);
+    expect(step(2)).toBe(5);
+    expect(step(2)).toBe(25);
+    expect(step(0)).toBe(0);
+    expect(step(2)).toBe(5);
+    setAmbientSweepMode(world, "chunks");
+    expect(step(0)).toBe(0);
+    expect(step(2)).toBe(25);
+  });
+
   it("keeps the exact sweep order and beat sequence with partial rows and moving centres", () => {
     const a = chunkWorld();
     const b = chunkWorld();

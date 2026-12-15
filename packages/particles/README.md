@@ -23,6 +23,21 @@ The order, frame budget and emission clock stay the same. Each run reads a
 fresh chunk reference so the next sweep sees replacements and unloads.
 Block edits still recheck the voxel and its six neighbours immediately.
 
+A long pause can otherwise cause every emitter to scan its full box at
+once. On a busy world you can spread discovery over several frames.
+
+```ts
+setAmbientSweepMode(world, "packed", { paceResume: true });
+```
+
+This option works in both chunk modes. It keeps the first interval over
+50 ms under each scheduler’s normal voxel ceiling. The scheduler uses spare
+capacity on subsequent frames to catch up, keeping at most one box of work.
+It always reads around the current position. Consecutive slow frames keep
+their usual real-time pacing. After a pause some new sources may appear
+later. Block edits still apply immediately and the shared beat clock keeps
+running. Omit the option or return to voxel mode to clear any remaining work.
+
 ## Fading soft particles near the camera
 
 To walk through a plume without a single sprite filling the view, set
