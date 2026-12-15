@@ -286,6 +286,78 @@ impl Leg {
 }
 
 impl RoadPlan {
+    // Two separately graded flights can meet at a double step inside a
+    // bend. Keep the center and both doorways locked. First bound each
+    // lane by the lowest locked height plus walking distance, then lift
+    // low spots to the highest remaining height minus walking distance.
+    // Both envelopes change by at most one per edge. Walking the deck
+    // graph prevents a switchback from grading across empty space.
+    fn grade_bend(
+        deck: &mut BTreeMap<Point, RoadVoxel>,
+        locked: impl Fn(Point, &RoadVoxel) -> bool,
+        headroom: u8,
+        blocked: &mut impl FnMut(Cell) -> bool,
+    ) -> Result<(), RoadError> {
+        let mut limits = HashMap::new();
+        let mut rising = BinaryHeap::new();
+        for (&p, v) in deck.iter() {
+            if locked(p, v) {
+                limits.insert(p, v.at[1]);
+                rising.push(Reverse((v.at[1], p)));
+            }
+        }
+        while let Some(Reverse((y, p))) = rising.pop() {
+            for d in DIRS {
+                let q = add(p, d);
+                if !deck.contains_key(&q) {
+                    continue;
+                }
+                // Every edge costs one, so the first neighbor to reach
+                // an unlocked point gives its tightest upper limit.
+                match limits.entry(q) {
+                    std::collections::hash_map::Entry::Vacant(slot) => {
+                        slot.insert(y + 1);
+                        rising.push(Reverse((y + 1, q)));
+                    }
+                    std::collections::hash_map::Entry::Occupied(slot) if *slot.get() > y + 1 => {
+                        return Err(RoadError::Grade);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut falling = BinaryHeap::new();
+        for (&p, v) in deck.iter() {
+            let y = limits.get_mut(&p).ok_or(RoadError::Grade)?;
+            *y = (*y).min(v.at[1]);
+            falling.push((*y, p));
+        }
+        while let Some((y, p)) = falling.pop() {
+            if limits[&p] != y {
+                continue;
+            }
+            for d in DIRS {
+                let q = add(p, d);
+                if let Some(h) = limits.get_mut(&q) {
+                    if *h < y - 1 {
+                        *h = y - 1;
+                        falling.push((*h, q));
+                    }
+                }
+            }
+        }
+        for (&[x, z], tile) in deck.iter_mut() {
+            let y = limits[&[x, z]];
+            if y != tile.at[1] {
+                if (0..=headroom).any(|up| blocked([x, y + i32::from(up), z])) {
+                    return Err(RoadError::Blocked);
+                }
+                tile.at[1] = y;
+            }
+        }
+        Ok(())
+    }
+
     /// Plan a complete path between ordered deck anchors. `blocked` must
     /// consistently report protected terrain in world coordinates. The
     /// planner tests the full brush and headroom, including at elbows.
@@ -424,16 +496,44 @@ impl RoadPlan {
                 return Err(RoadError::Grade);
             }
         }
+        let last = centerline.len() - 1;
+        // Both slopes and rails use the actual door tangents, including
+        // entrances that turn immediately after the first step.
+        let cap = |q: Point, offset: i32| {
+            [
+                (centerline[0], centerline[1]),
+                (centerline[last], centerline[last - 1]),
+            ]
+            .into_iter()
+            .any(|(a, b)| {
+                if a[0] == b[0] {
+                    q[1] == a[2] + offset * (a[2] - b[2]) && (lo..=hi).contains(&(q[0] - a[0]))
+                } else {
+                    q[0] == a[0] + offset * (a[0] - b[0]) && (lo..=hi).contains(&(q[1] - a[2]))
+                }
+            })
+        };
+        if anchors.len() > 2
+            && opt.width > 1
+            && deck.iter().any(|(&p, tile)| {
+                DIRS[..2].iter().any(|&d| {
+                    deck.get(&add(p, d))
+                        .is_some_and(|v| tile.at[1].abs_diff(v.at[1]) > 1)
+                })
+            })
+        {
+            Self::grade_bend(
+                &mut deck,
+                |p, v| {
+                    let [x, _, z] = centerline[v.step];
+                    p == [x, z] || cap(p, 0)
+                },
+                opt.headroom,
+                &mut blocked,
+            )?;
+        }
         let mut rails = BTreeMap::new();
         let mut voxels = Vec::with_capacity(deck.len());
-        let last = centerline.len() - 1;
-        let cap = |q: Point, a: Cell, b: Cell| {
-            if a[0] == b[0] {
-                q[1] == 2 * a[2] - b[2] && (lo..=hi).contains(&(q[0] - a[0]))
-            } else {
-                q[0] == 2 * a[0] - b[0] && (lo..=hi).contains(&(q[1] - a[2]))
-            }
-        };
         for (&p, &tile) in &deck {
             let mut tile = tile;
             let [x, y, z] = tile.at;
@@ -445,9 +545,7 @@ impl RoadPlan {
                     }
                     continue;
                 }
-                if cap(q, centerline[0], centerline[1])
-                    || cap(q, centerline[last], centerline[last - 1])
-                {
+                if cap(q, 1) {
                     continue;
                 }
                 tile.part = RoadPart::Trim;
@@ -625,6 +723,31 @@ mod tests {
             RoadPlan::between(&[[0, 1, 0], [1, 5, 0]], opt, |_| false).unwrap_err(),
             RoadError::Grade
         );
+    }
+
+    #[test]
+    fn wide_inside_steps_blend_between_fixed_doors_and_recheck_the_ceiling() {
+        let anchors = [[0, 0, 0], [-6, 5, 0], [-6, 8, 6]];
+        for width in [2, 3] {
+            let opt = RoadOptions {
+                width,
+                ..Default::default()
+            };
+            let plan = RoadPlan::between(&anchors, opt, |_| false).unwrap();
+            for i in 0..=6 {
+                assert_eq!(plan.surface(-i, 1).unwrap().at[1], i);
+            }
+            assert_eq!(plan.surface(-5, 6).unwrap().at[1], 8);
+            assert_eq!(
+                RoadPlan::between(&anchors, opt, |p| p == [-4, 6, 1]).unwrap_err(),
+                RoadError::Blocked
+            );
+            let steep = [[0, 0, 0], [-4, 4, 0], [-4, 6, 4]];
+            assert_eq!(
+                RoadPlan::between(&steep, opt, |_| false).unwrap_err(),
+                RoadError::Grade
+            );
+        }
     }
 
     #[test]

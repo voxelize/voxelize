@@ -20,7 +20,9 @@ for tile in plan.within([min_x, min_z], [max_x, max_z]) {
 }
 ```
 
-Use integer deck anchors in order. Width 1 suits a track. Width 2 occupies offsets 0 and +1 on the perpendicular axis even when walking west or south. Width 3 occupies −1 through +1. The maximum width is 32. A square brush fills bends and emits each cell once. The planner grades in whole steps and rejects excessive rises or conflicting grades. Insert an intermediate anchor for a landing.
+Use integer deck anchors in order. Width 1 suits a track. Width 2 occupies offsets 0 and +1 on the perpendicular axis even when walking west or south. Width 3 occupies −1 through +1. The maximum width is 32. A square brush fills bends and emits each cell once.
+
+The inside of a rising turn is shorter than the centerline. If the two flights would meet at a double step, the planner redistributes the rise across adjacent lanes while keeping the centerline and both entrances fixed. It checks headroom again at each adjusted tread. Use the height on each tile when placing stairs and supports. If even the shortest lane cannot fit the rise, the plan returns `RoadError::Grade`. Move the bend or add a landing.
 
 The protected-cell callback must see identical terrain from every chunk, including neighbors. Report any block that must survive, including unloaded cells at runtime. It tests deck and headroom, routes around obstructions with a bounded cardinal search and stops supports on contact. An occupied door, impossible grade or exhausted budget returns an error before any placement. Split long regions at shared anchors and cache the result. The upper XZ bounds are exclusive.
 
