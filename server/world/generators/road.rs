@@ -1,0 +1,564 @@
+//! Opt-in world-space road planning. Plan once from the same terrain
+//! sampler for all chunks. Material selection belongs to the caller.
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BinaryHeap, HashMap};
+
+type Point = [i32; 2];
+type Cell = [i32; 3];
+const DIRS: [Point; 4] = [[1, 0], [0, 1], [-1, 0], [0, -1]];
+
+/// Nearest Voronoi cell and Euclidean distances in world blocks.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RoadCell {
+    pub id: u64,
+    pub f1: f64,
+    pub f2: f64,
+}
+
+impl RoadCell {
+    /// Small near cell boundaries. Threshold this for a connected street
+    /// network at district scale or for grout at paving scale.
+    pub fn edge(self) -> f64 {
+        self.f2 - self.f1
+    }
+
+    /// Stable at negative coordinates. Sites occupy the middle half of
+    /// each cell, so a site two cells away cannot be among the nearest two.
+    pub fn sample(seed: u64, size: u16, x: i32, z: i32) -> Self {
+        let s = i64::from(size.max(1));
+        let (x, z) = (i64::from(x), i64::from(z));
+        let mut out = Self {
+            id: 0,
+            f1: f64::INFINITY,
+            f2: f64::INFINITY,
+        };
+        for i in -1..=1 {
+            for j in -1..=1 {
+                let a = x.div_euclid(s) + i;
+                let b = z.div_euclid(s) + j;
+                // SplitMix64 finalizer on the signed cell key.
+                let mut h = seed
+                    ^ (a as u64).wrapping_mul(0x9e3779b97f4a7c15)
+                    ^ (b as u64).wrapping_mul(0xd1b54a32d192ed03);
+                h = (h ^ (h >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+                h = (h ^ (h >> 27)).wrapping_mul(0x94d049bb133111eb);
+                h ^= h >> 31;
+                let offset = |bits: u64| (0.25 + (bits & 65535) as f64 / 131072.) * s as f64;
+                let dx = (a * s - x) as f64 + offset(h);
+                let dz = (b * s - z) as f64 + offset(h >> 16);
+                let d = dx * dx + dz * dz;
+                if d < out.f1 {
+                    out.f2 = out.f1;
+                    out.f1 = d;
+                    out.id = h;
+                } else if d < out.f2 {
+                    out.f2 = d;
+                }
+            }
+        }
+        out.f1 = out.f1.sqrt();
+        out.f2 = out.f2.sqrt();
+        out
+    }
+}
+
+/// Width counts walkable lanes. Even widths extend toward positive X/Z.
+/// Rails sit outside that width. Supports stop at occupied terrain.
+#[derive(Clone, Copy, Debug)]
+pub struct RoadOptions {
+    pub width: u8,
+    pub headroom: u8,
+    pub rail_height: u8,
+    pub support_every: u16,
+    pub support_depth: u8,
+    pub seed: u64,
+    /// World blocks per routing cell. Paving can sample a separate scale.
+    pub cell_size: u16,
+    /// Extra cost across cell interiors. Zero disables noise entirely.
+    pub winding: u8,
+    /// Upper bound on expanded centerline nodes across all legs.
+    pub budget: usize,
+}
+
+impl Default for RoadOptions {
+    fn default() -> Self {
+        Self {
+            width: 1,
+            headroom: 2,
+            rail_height: 0,
+            support_every: 0,
+            support_depth: 0,
+            seed: 0,
+            cell_size: 16,
+            winding: 0,
+            budget: 8192,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoadPart {
+    Deck,
+    Trim,
+    Rail,
+    Support,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RoadVoxel {
+    pub at: Cell,
+    pub part: RoadPart,
+    /// Distance along the route and signed cross-section offset on X or Z.
+    pub step: usize,
+    pub lane: i32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoadError {
+    Invalid,
+    Grade,
+    Blocked,
+    Budget,
+}
+
+/// Sorted by X/Z so each chunk can visit just its own columns.
+#[derive(Debug)]
+pub struct RoadPlan {
+    pub centerline: Vec<Cell>,
+    voxels: Vec<RoadVoxel>,
+}
+
+fn distance([x, z]: Point, [u, v]: Point) -> u32 {
+    x.abs_diff(u) + z.abs_diff(v)
+}
+
+fn add([x, z]: Point, [u, v]: Point) -> Point {
+    [x + u, z + v]
+}
+
+#[derive(Clone, Copy)]
+struct Leg {
+    start: Point,
+    end: Point,
+    y: i32,
+    rise: i32,
+    length: i64,
+}
+
+impl Leg {
+    // Project onto the anchor rectangle. A cardinal step changes progress
+    // by at most one, even across the inside of a bend or on a detour.
+    fn cell(self, p: Point) -> Cell {
+        let [x, z] = p;
+        let run = |i: usize| {
+            (p[i] - self.start[i])
+                .clamp(
+                    (self.end[i] - self.start[i]).min(0),
+                    (self.end[i] - self.start[i]).max(0),
+                )
+                .abs()
+        };
+        let along = i64::from(run(0) + run(1));
+        let up = (along * i64::from(self.rise.abs()) + self.length / 2) / self.length;
+        [x, self.y + self.rise.signum() * up as i32, z]
+    }
+
+    fn route(
+        self,
+        opt: RoadOptions,
+        budget: &mut usize,
+        free: &mut impl FnMut(Point) -> bool,
+    ) -> Result<Vec<Point>, RoadError> {
+        let mut frontier = BinaryHeap::new();
+        let mut visited = HashMap::new();
+        let mut allowed = HashMap::new();
+        let push = |p, g: u64, parent, frontier: &mut BinaryHeap<_>| {
+            let h = distance(p, self.end) as u64 * 10;
+            frontier.push(Reverse((g + h, h, p, parent)));
+        };
+        push(self.start, 0, self.start, &mut frontier);
+        // Key order is the tie breaker. No hash table traversal affects the path.
+        let mut best = HashMap::from([(self.start, 0)]);
+        while let Some(Reverse((cost, h, p, prev))) = frontier.pop() {
+            let g = cost - h;
+            if best[&p] != g || visited.contains_key(&p) {
+                continue;
+            }
+            *budget = budget.checked_sub(1).ok_or(RoadError::Budget)?;
+            visited.insert(p, prev);
+            if p == self.end {
+                let mut out = vec![p];
+                let mut at = p;
+                while at != self.start {
+                    at = visited[&at];
+                    out.push(at);
+                }
+                out.reverse();
+                return Ok(out);
+            }
+            for d in DIRS {
+                let q = add(p, d);
+                if visited.contains_key(&q) || !*allowed.entry(q).or_insert_with(|| free(q)) {
+                    continue;
+                }
+                let turn = u64::from(prev != p && add(prev, d) != p) * 5;
+                let noise = if opt.winding == 0 {
+                    0
+                } else {
+                    let size = opt.cell_size.max(1);
+                    let w = RoadCell::sample(opt.seed, size, q[0], q[1]);
+                    (w.edge() * f64::from(opt.winding) / f64::from(size)).round() as u64
+                };
+                let next = g + 10 + turn + noise;
+                if best.get(&q).is_none_or(|&old| next < old) {
+                    best.insert(q, next);
+                    push(q, next, p, &mut frontier);
+                }
+            }
+        }
+        Err(RoadError::Blocked)
+    }
+}
+
+impl RoadPlan {
+    /// Plan a complete path between ordered deck anchors. `blocked` must
+    /// consistently report protected terrain in world coordinates. The
+    /// planner tests the full brush and headroom, including at elbows.
+    /// A failure returns no partial writes. Never call per frame.
+    pub fn between(
+        anchors: &[Cell],
+        opt: RoadOptions,
+        mut blocked: impl FnMut(Cell) -> bool,
+    ) -> Result<Self, RoadError> {
+        if anchors.len() < 2
+            || !(1..=32).contains(&opt.width)
+            || opt.budget > 1_000_000
+            || anchors
+                .iter()
+                .flatten()
+                .any(|v| v.unsigned_abs() > 500_000_000)
+        {
+            return Err(RoadError::Invalid);
+        }
+        let lo = -(i32::from(opt.width) - 1) / 2;
+        let hi = i32::from(opt.width) / 2;
+        let mut budget = opt.budget;
+        let mut centerline = Vec::new();
+        let mut deck = BTreeMap::<Point, RoadVoxel>::new();
+        for (k, pair) in anchors.windows(2).enumerate() {
+            let [x, y, z] = pair[0];
+            let [u, t, v] = pair[1];
+            let length = distance([x, z], [u, v]) as i64;
+            if length == 0 || i64::from(y.abs_diff(t)) > length {
+                return Err(RoadError::Grade);
+            }
+            let leg = Leg {
+                start: [x, z],
+                end: [u, v],
+                y,
+                rise: t - y,
+                length,
+            };
+            let radius = i32::from(opt.rail_height > 0);
+            // For axial doors trim only the outside caps. Intermediate
+            // anchors keep the full square miter shared by the two legs.
+            let in_span = |p: Point| {
+                if x != u && z != v {
+                    return true;
+                }
+                let a = usize::from(x == u);
+                let sign = (leg.end[a] - leg.start[a]).signum();
+                (k != 0 || (p[a] - leg.start[a]) * sign >= 0)
+                    && (k + 2 != anchors.len() || (leg.end[a] - p[a]) * sign >= 0)
+            };
+            let mut clearance = HashMap::new();
+            let mut free = |p: Point| {
+                if !in_span(p) {
+                    return false;
+                }
+                (lo - radius..=hi + radius).all(|a| {
+                    (lo - radius..=hi + radius).all(|b| {
+                        if radius > 0 && (a < lo || a > hi) && (b < lo || b > hi) {
+                            return true;
+                        }
+                        let q = add(p, [a, b]);
+                        !in_span(q)
+                            || *clearance.entry(q).or_insert_with(|| {
+                                let [x, y, z] = leg.cell(q);
+                                (0..=opt.headroom.max(opt.rail_height))
+                                    .all(|up| !blocked([x, y + i32::from(up), z]))
+                            })
+                    })
+                })
+            };
+            if !free(leg.start) || !free(leg.end) {
+                return Err(RoadError::Blocked);
+            }
+            // No frontier for the common straight, unobstructed span.
+            let path = if (x == u || z == v)
+                && opt.winding == 0
+                && length < budget as i64
+                && (1..length as i32)
+                    .all(|i| free([x + i * (u - x).signum(), z + i * (v - z).signum()]))
+            {
+                budget -= length as usize + 1;
+                (0..=length as i32)
+                    .map(|i| [x + i * (u - x).signum(), z + i * (v - z).signum()])
+                    .collect()
+            } else {
+                leg.route(opt, &mut budget, &mut free)?
+            };
+            let start = centerline.len().saturating_sub(1);
+            for (i, &p) in path.iter().enumerate() {
+                if i != 0 || k == 0 {
+                    centerline.push(leg.cell(p));
+                }
+                let horizontal = path[if i == 0 { 1 } else { i - 1 }][0] != p[0];
+                for dx in lo..=hi {
+                    for dz in lo..=hi {
+                        let q = add(p, [dx, dz]);
+                        if !in_span(q) {
+                            continue;
+                        }
+                        // Trim diagonal routes at their actual doorway tangents too.
+                        let behind = |a: Point, b: Point| {
+                            (q[0] - a[0]) * (b[0] - a[0]) + (q[1] - a[1]) * (b[1] - a[1]) < 0
+                        };
+                        let n = path.len();
+                        if (k == 0 && i < opt.width as usize && behind(path[0], path[1]))
+                            || (k + 2 == anchors.len()
+                                && n - i <= opt.width as usize
+                                && behind(path[n - 1], path[n - 2]))
+                        {
+                            continue;
+                        }
+                        let at = leg.cell(q);
+                        if let Some(old) = deck.get(&q) {
+                            let line = centerline[old.step];
+                            if distance(q, [line[0], line[2]]) <= distance(q, p) {
+                                continue;
+                            }
+                        }
+                        deck.insert(
+                            q,
+                            RoadVoxel {
+                                at,
+                                step: start + i,
+                                lane: if horizontal { dz } else { dx },
+                                part: RoadPart::Deck,
+                            },
+                        );
+                    }
+                }
+            }
+        }
+        let mut rails = BTreeMap::new();
+        let mut voxels = Vec::with_capacity(deck.len());
+        let last = centerline.len() - 1;
+        let cap = |q: Point, a: Cell, b: Cell| {
+            if a[0] == b[0] {
+                q[1] == 2 * a[2] - b[2] && (lo..=hi).contains(&(q[0] - a[0]))
+            } else {
+                q[0] == 2 * a[0] - b[0] && (lo..=hi).contains(&(q[1] - a[2]))
+            }
+        };
+        for (&p, &tile) in &deck {
+            let mut tile = tile;
+            let [x, y, z] = tile.at;
+            for d in DIRS {
+                let q = add(p, d);
+                if let Some(other) = deck.get(&q) {
+                    if y.abs_diff(other.at[1]) > 1 {
+                        return Err(RoadError::Grade);
+                    }
+                    continue;
+                }
+                if cap(q, centerline[0], centerline[1])
+                    || cap(q, centerline[last], centerline[last - 1])
+                {
+                    continue;
+                }
+                tile.part = RoadPart::Trim;
+                if opt.rail_height > 0 {
+                    rails.entry(q).or_insert(tile);
+                }
+            }
+            voxels.push(tile);
+            if opt.support_every != 0 && tile.step % usize::from(opt.support_every) == 0 {
+                for down in 1..=opt.support_depth {
+                    let at = [x, y - i32::from(down), z];
+                    if blocked(at) {
+                        break;
+                    }
+                    voxels.push(RoadVoxel {
+                        at,
+                        part: RoadPart::Support,
+                        ..tile
+                    });
+                }
+            }
+        }
+        for ([x, z], tile) in rails {
+            for up in 0..=opt.rail_height {
+                let at = [x, tile.at[1] + i32::from(up), z];
+                if blocked(at) {
+                    return Err(RoadError::Blocked);
+                }
+                voxels.push(RoadVoxel {
+                    at,
+                    part: RoadPart::Rail,
+                    ..tile
+                });
+            }
+        }
+        voxels.sort_unstable_by_key(|v| [v.at[0], v.at[2], v.at[1]]);
+        Ok(Self { centerline, voxels })
+    }
+
+    pub fn voxels(&self) -> &[RoadVoxel] {
+        &self.voxels
+    }
+
+    /// Look up the walkable surface when grading terrain or placing props.
+    pub fn surface(&self, x: i32, z: i32) -> Option<&RoadVoxel> {
+        let first = self.voxels.partition_point(|v| [v.at[0], v.at[2]] < [x, z]);
+        self.voxels[first..]
+            .iter()
+            .take_while(|v| [v.at[0], v.at[2]] == [x, z])
+            .find(|v| matches!(v.part, RoadPart::Deck | RoadPart::Trim))
+    }
+
+    /// Half-open world XZ bounds, including negative chunks.
+    pub fn within(&self, min: Point, max: Point) -> impl Iterator<Item = &RoadVoxel> {
+        let first = self.voxels.partition_point(|v| v.at[0] < min[0]);
+        self.voxels[first..]
+            .iter()
+            .take_while(move |v| v.at[0] < max[0])
+            .filter(move |v| v.at[2] >= min[1] && v.at[2] < max[1])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn lanes_have_flush_ends_and_a_square_miter_in_both_directions() {
+        for width in 1..=3 {
+            let o = RoadOptions {
+                width,
+                ..Default::default()
+            };
+            let w = width as usize;
+            let coords = |anchors: &[Cell]| {
+                RoadPlan::between(anchors, o, |_| false)
+                    .unwrap()
+                    .voxels
+                    .into_iter()
+                    .map(|v| v.at)
+                    .collect::<BTreeSet<_>>()
+            };
+            let mut anchors = [[-20, 5, -16], [-12, 5, -16], [-12, 5, -1]];
+            let straight = coords(&anchors[..2]);
+            assert_eq!(straight.len(), 9 * w);
+            assert!(straight
+                .iter()
+                .all(|&[x, _, z]| (-20..=-12).contains(&x) && z + 16 <= 1));
+            let elbow = coords(&anchors);
+            anchors.reverse();
+            assert_eq!(elbow, coords(&anchors));
+            assert!(!elbow.contains(&[-14, 5, -14]));
+            assert_eq!(elbow.iter().filter(|p| p[2] == -4).count(), w);
+            assert!(straight.is_subset(&elbow));
+        }
+    }
+
+    #[test]
+    fn stairs_supports_and_railings_leave_doorways_and_stop_at_ground() {
+        let opt = RoadOptions {
+            width: 2,
+            rail_height: 1,
+            support_every: 3,
+            support_depth: 20,
+            ..Default::default()
+        };
+        let plan = RoadPlan::between(&[[0, 10, -1], [0, 16, 8]], opt, |p| p[1] < 8).unwrap();
+        for pair in plan.centerline.windows(2) {
+            assert!(pair[0][1].abs_diff(pair[1][1]) <= 1);
+        }
+        let unique = plan.voxels().iter().map(|v| v.at).collect::<BTreeSet<_>>();
+        assert_eq!(unique.len(), plan.voxels().len());
+        assert!(unique
+            .iter()
+            .all(|&[_, y, z]| y >= 8 && (-1..=8).contains(&z)));
+        assert_eq!(
+            plan.voxels
+                .iter()
+                .filter(|v| v.part == RoadPart::Rail)
+                .count(),
+            40
+        );
+        assert!(unique.contains(&[1, 8, 5]));
+        assert_eq!(
+            RoadPlan::between(&[[0, 1, 0], [1, 5, 0]], opt, |_| false).unwrap_err(),
+            RoadError::Grade
+        );
+    }
+
+    #[test]
+    fn detours_protect_the_outer_lane_and_head_clearance() {
+        let anchors = [[-8, 2, 0], [8, 2, 0]];
+        let opt = RoadOptions {
+            width: 3,
+            ..Default::default()
+        };
+        let plan = RoadPlan::between(&anchors, opt, |p| p == [0, 4, 1]).unwrap();
+        assert!(plan.centerline.iter().any(|p| p[2] != 0));
+        assert!(!plan.voxels.iter().any(|v| v.at == [0, 2, 1]));
+        assert_eq!(
+            RoadPlan::between(&anchors, opt, |p| p == [-8, 4, 1]).unwrap_err(),
+            RoadError::Blocked
+        );
+        assert_eq!(
+            RoadPlan::between(&anchors, RoadOptions { budget: 8, ..opt }, |_| false).unwrap_err(),
+            RoadError::Budget
+        );
+    }
+
+    #[test]
+    fn winding_and_cobble_ids_match_across_negative_chunk_seams() {
+        let route = |seed| {
+            RoadPlan::between(
+                &[[-34, 2, -6], [22, 2, -6]],
+                RoadOptions {
+                    width: 2,
+                    winding: 120,
+                    cell_size: 9,
+                    seed,
+                    ..Default::default()
+                },
+                |_| false,
+            )
+            .unwrap()
+        };
+        let plan = route(51);
+        assert!(plan.centerline.len() > 57);
+        assert_ne!(plan.centerline, route(52).centerline);
+        let tile = |v: &RoadVoxel| (v.at, RoadCell::sample(92, 4, v.at[0], v.at[2]));
+        let mut split = Vec::new();
+        for x in (-3..2).rev() {
+            for z in -2..2 {
+                split.extend(
+                    route(51)
+                        .within([16 * x, 16 * z], [16 * x + 16, 16 * z + 16])
+                        .map(tile),
+                );
+            }
+        }
+        split.sort_by_key(|v| v.0);
+        assert_eq!(split, plan.voxels().iter().map(tile).collect::<Vec<_>>());
+        assert!(split.iter().any(|v| v.1.edge() < 0.4));
+        assert!(split.iter().any(|v| v.1.edge() > 2.));
+    }
+}
