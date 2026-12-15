@@ -759,11 +759,12 @@ export type WorldClientOptions = {
   reuseGpuTerrainBindings?: boolean;
 
   /**
-   * Compare vertex channels on in-place GPU terrain remeshes. A lighting
-   * change can then upload only the changed light range, keeping the
-   * rest of the geometry resident. Trades a CPU comparison for fewer
-   * GPU queue writes. New sections, resizes and arena growth still get
-   * a full first write. Off by default. Requires compactGpuTerrain.
+   * Compare vertex and index data on in-place GPU terrain remeshes,
+   * including the retained prefix when a section shrinks. A change in
+   * winding can upload only the affected index span. Trades CPU work for
+   * fewer GPU queue writes. New slots, growing channels and replacements
+   * after arena growth use full writes. Off by default. Requires
+   * compactGpuTerrain.
    *
    * @example
    * const world = new World({ compactGpuTerrain: true, reuseGpuTerrainVertices: true });

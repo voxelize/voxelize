@@ -891,6 +891,101 @@ describe("GpuTerrainBucket", () => {
       }
     });
 
+    it("shortens a visible list without rewriting its prefix and initializes a regrown tail", () => {
+      for (const packSectionIds of [false, true]) {
+        const bucket = new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
+          compact: true,
+          reuseVertices: true,
+          packSectionIds,
+          vertexCapacity: 1024,
+          sectionCapacity: 64,
+          positionUnits: UNITS,
+        });
+        const { renderer } = gpu();
+        const camera = new PerspectiveCamera();
+        const matrix = new Matrix4();
+        const cull = () => bucket.prepareCull(renderer, camera, matrix);
+        const state = bucket as unknown as State;
+        const put = (n: number) =>
+          bucket.setSectionGeometry("b", section(n), 16, 0, 0);
+        bucket.setSectionGeometry("a", section(8), 0, 0, 0);
+        put(512);
+        expect(cull()).not.toBeNull();
+        const { vertexStart, indexStart, id } = state.slots.get("b")!;
+        const { sourceIndex, attributes, flags } = state;
+        for (const a of [sourceIndex, flags, ...attributes.values()])
+          a.clearUpdateRanges();
+
+        // Return the second half of the slot to the allocator. The new
+        // end must retire the missing triangles in every packed view.
+        put(80);
+        expect(bucket.stats.vertices).toBe(vertexStart + 256);
+        expect(flags.array[id * 4 + 1]).toBe(120);
+        expect(flags.array[id * 4 + 3]).toBe(2);
+        expect(flags.updateRanges).toHaveLength(1);
+        expect(cull()).not.toBeNull();
+        put(80);
+        expect(cull()).toBeNull();
+        for (const a of [sourceIndex, ...attributes.values()])
+          expect(a.updateRanges).toEqual([]);
+
+        // Old bytes still match by coincidence beyond the live prefix.
+        // A longer list must initialize those words again.
+        put(128);
+        expect(sourceIndex.updateRanges).toEqual([
+          { start: indexStart, count: 192 },
+        ]);
+        expect(attributes.get("light")!.updateRanges).toEqual([
+          { start: vertexStart, count: 128 },
+        ]);
+        expect(flags.array[id * 4 + 1]).toBe(192);
+        expect(flags.array[id * 4 + 3]).toBe(3);
+        bucket.dispose();
+      }
+    });
+
+    it("keeps pending winding edits through a shorter replacement", () => {
+      const bucket = new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
+        compact: true,
+        reuseVertices: true,
+        vertexCapacity: 1024,
+        sectionCapacity: 64,
+        positionUnits: UNITS,
+      });
+      const state = bucket as unknown as State;
+      const put = (mesh: BufferGeometry) =>
+        bucket.setSectionGeometry("b", mesh, 16, 0, 0);
+      bucket.setSectionGeometry("a", section(8), 0, 0, 0);
+      put(section(16));
+      const { vertexStart, indexStart, id } = state.slots.get("b")!;
+      const { sourceIndex, flags } = state;
+      sourceIndex.clearUpdateRanges();
+      const first = section(16);
+      first.getIndex()!.array.set([1, 0], 0);
+      put(first);
+      const smaller = section(8);
+      smaller.getIndex()!.array.set([1, 0], 0);
+      smaller.getIndex()!.array.set([7, 5], 10);
+      put(smaller);
+      put(smaller);
+      bucket.prepareCull(
+        gpu().renderer,
+        new PerspectiveCamera(),
+        new Matrix4(),
+      );
+      expect(sourceIndex.updateRanges).toEqual([
+        { start: indexStart, count: 2 },
+        { start: indexStart + 10, count: 2 },
+      ]);
+      for (let i = 0; i < 12; i++) {
+        expect(sourceIndex.array[indexStart + i]).toBe(
+          vertexStart + smaller.getIndex()!.array[i],
+        );
+      }
+      expect(flags.array[id * 4 + 3]).toBe(3);
+      bucket.dispose();
+    });
+
     it("compares float words including signed zero and NaN payloads", () => {
       const bucket = new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
         compact: true,
@@ -1015,6 +1110,35 @@ describe("GpuTerrainBucket", () => {
       bucket.setSectionGeometry("a", first, 0, 0, 0);
       expect(indices.updateRanges).toHaveLength(0);
       expect(state.flags.array[3]).toBe(2);
+    });
+
+    it("initializes a shorter prefix after a GPU-only grow", async () => {
+      const bucket = new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
+        compact: true,
+        reuseVertices: true,
+        vertexCapacity: 1024,
+        sectionCapacity: 64,
+        positionUnits: UNITS,
+      });
+      const { renderer, update } = gpu();
+      await bucket.compileCulls(renderer);
+      bucket.setSectionGeometry("a", section(512), 0, 0, 0);
+      draw(bucket, update);
+      bucket.setSectionGeometry("b", section(768), 16, 0, 0);
+      draw(bucket, update);
+      const { sourceIndex, attributes } = bucket as unknown as State;
+      const light = attributes.get("light")!;
+      expect(sourceIndex.array[1]).toBe(0);
+      expect(light.array[0]).toBe(0);
+      sourceIndex.clearUpdateRanges();
+      light.clearUpdateRanges();
+      const smaller = section(128);
+      smaller.getIndex()!.array.fill(0);
+      smaller.getAttribute("light").array.fill(0);
+      bucket.setSectionGeometry("a", smaller, 0, 0, 0);
+      expect(sourceIndex.updateRanges).toEqual([{ start: 0, count: 192 }]);
+      expect(light.updateRanges).toEqual([{ start: 0, count: 128 }]);
+      bucket.dispose();
     });
 
     it("merges nearby reveal edits on a reused cull and leaves distant ranges apart", () => {

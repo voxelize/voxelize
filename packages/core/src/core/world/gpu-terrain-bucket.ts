@@ -335,13 +335,18 @@ type Slot = {
 /** Collect the changed span of one channel across all its material parts.
  * Compare whole words so a signed zero or NaN payload survives exactly,
  * and the range handed to WebGPU always starts and ends on a word. */
-class VertexPatch {
+class UploadPatch {
   first = Infinity;
   end = 0;
 
   reset() {
     this.first = Infinity;
     this.end = 0;
+  }
+
+  include(first: number, end: number) {
+    this.first = Math.min(this.first, first);
+    this.end = Math.max(this.end, end);
   }
 
   put(
@@ -381,15 +386,14 @@ class VertexPatch {
       end = start + (hi * 4) / bytes;
     }
     target.set(source, start);
-    this.first = Math.min(this.first, first);
-    this.end = Math.max(this.end, end);
+    this.include(first, end);
   }
 }
 
 // An in-place remesh can change every light without changing the list
-// the GPU packed. Compare the rebased indices exactly up to the first
-// mismatch, then copy the remaining suffix once. Fresh sections take
-// only the copy loop.
+// the GPU packed. For a partial upload, compare each rebased part at both
+// ends and collect one span for the section. Without a patch, a first
+// mismatch still switches all remaining parts to a straight copy.
 function writeIndices(
   source: ArrayLike<number>,
   count: number,
@@ -397,13 +401,20 @@ function writeIndices(
   start: number,
   base: number,
   changed: boolean,
+  patch?: UploadPatch,
 ) {
   let i = 0;
-  if (!changed) {
+  let end = count;
+  if (!changed || patch) {
     while (i < count && indices[start + i] === source[i] + base) i++;
-    if (i === count) return false;
+    if (i === count) return changed;
+    if (patch) {
+      while (end > i + 1 && indices[start + end - 1] === source[end - 1] + base)
+        end--;
+      patch.include(start + i, start + end);
+    }
   }
-  for (; i < count; i++) indices[start + i] = source[i] + base;
+  for (; i < end; i++) indices[start + i] = source[i] + base;
   return true;
 }
 
@@ -815,7 +826,7 @@ export type GpuTerrainBucketOptions = {
   packSectionIds?: boolean;
   /** Allow narrow binding refresh for our section records. Off by default. */
   reuseBindings?: boolean;
-  /** Compare in-place vertex patches on compact buckets. Off by default. */
+  /** Compare in-place vertex and index patches on compact buckets. */
   reuseVertices?: boolean;
 };
 
@@ -892,7 +903,7 @@ export class GpuTerrainBucket {
   private emptyPrepass?: EmptyPrepass;
   /** Bumped when the buffers are replaced (a grow): every list repacks. */
   private layout = 0;
-  private readonly patch = new VertexPatch();
+  private readonly patch = new UploadPatch();
   /** The renderer the culls dispatch on, once one has (for compiles ahead). */
   private renderer: Renderer | null = null;
   /**
@@ -1059,15 +1070,15 @@ export class GpuTerrainBucket {
     // Vertices, each tagged with its section.
     const direct =
       "parts" in index && index.directChannels ? index.parts : undefined;
-    // Only a complete CPU copy in the current layout is comparable.
-    // Reuse the index layout stamp because we replace all channels in
-    // the same operation. A grow can carry their contents on GPU alone.
+    // Only the previous live prefix in this layout is known on the CPU.
+    // A shrink retains that prefix, even after returning the tail to the
+    // allocator. A grow can carry the old buffers on the GPU alone.
     const compare =
       this.options.compact &&
       this.options.reuseVertices &&
       !isFresh &&
       slot.indexLayout === this.layout &&
-      slot.vertexCount === vertexCount;
+      slot.vertexCount >= vertexCount;
     slot.vertexCount = vertexCount;
     for (const name of SECTION_ATTRIBUTES) {
       const target = this.attributes.get(name);
@@ -1160,38 +1171,53 @@ export class GpuTerrainBucket {
     // A grow may carry the old indices on the GPU alone. Only compare
     // against a CPU range written in full since the most recent grow.
     const indices = this.sourceIndex.array as Uint32Array;
-    let indicesChanged =
+    const countChanged = slot.indexCount !== index.count;
+    const indexPatch =
+      compare && index.count <= slot.indexCount ? this.patch : undefined;
+    indexPatch?.reset();
+    let writeIndex =
       !this.options.compact ||
-      slot.indexCount !== index.count ||
+      (countChanged && !indexPatch) ||
       slot.indexLayout !== this.layout;
     if ("parts" in index) {
       let base = slot.vertexStart;
       let out = slot.indexStart;
       for (const part of index.parts) {
         const source = part.indices;
-        indicesChanged = writeIndices(
+        writeIndex = writeIndices(
           source,
           source.length,
           indices,
           out,
           base,
-          indicesChanged,
+          writeIndex,
+          indexPatch,
         );
         out += source.length;
         base += part.positions.length / 3;
       }
     } else {
-      indicesChanged = writeIndices(
+      writeIndex = writeIndices(
         index.array,
         index.count,
         indices,
         slot.indexStart,
         slot.vertexStart,
-        indicesChanged,
+        writeIndex,
+        indexPatch,
       );
     }
+    if (writeIndex) {
+      this.queueUpload(
+        this.sourceIndex,
+        indexPatch?.first ?? slot.indexStart,
+        indexPatch ? indexPatch.end - indexPatch.first : index.count,
+      );
+    }
+    // A shorter list can match the old prefix exactly. The cull still
+    // needs a fresh stamp to retire the triangles past its new end.
+    const indicesChanged = countChanged || writeIndex;
     if (indicesChanged) {
-      this.queueUpload(this.sourceIndex, slot.indexStart, index.count);
       slot.indexCount = index.count;
       slot.indexLayout = this.layout;
     }

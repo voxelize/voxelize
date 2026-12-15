@@ -452,6 +452,57 @@ describe("mergeSectionGeometries", () => {
     direct.takeIndex();
   });
 
+  it("patches one rebased span across changed parts while dropping the tail", () => {
+    const bucket = new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
+      compact: true,
+      reuseVertices: true,
+      packSectionIds: true,
+      vertexCapacity: 128,
+      sectionCapacity: 16,
+      positionUnits: UNITS,
+    });
+    const scratch = new ScratchMergeStorage();
+    const put = (key: string, input: GeometryProtocol[]) => {
+      const mesh = must(
+        mergeSectionGeometries(
+          input,
+          { ...extras, swayProfileOf: undefined },
+          scratch.take,
+          scratch.forGpuSlot,
+          true,
+        ),
+      );
+      bucket.setSectionGeometry(key, mesh, 0, 0, 0);
+    };
+    put("a", [part(1, 2, 0)]);
+    const input = [1, 2, 3, 4, 5].map((id) => part(id, 1, id));
+    put("b", input);
+    const { vertexStart, indexStart } = must(bucket["slots"].get("b"));
+    const indices = bucket["sourceIndex"];
+    indices.clearUpdateRanges();
+    for (const attr of bucket["attributes"].values()) attr.clearUpdateRanges();
+
+    input.pop();
+    for (const p of [input[1], input[2]]) {
+      p.indices.set([0, 1, 2, 2, 1, 3]);
+      p.lightTwist = computeQuadLightTwist(p.lights, p.indices);
+    }
+    put("b", input);
+    expect(indices.updateRanges).toEqual([
+      { start: indexStart + 8, count: 10 },
+    ]);
+    for (const name of ["position", "normal", "uv", "light"])
+      expect(must(bucket["attributes"].get(name)).updateRanges).toEqual([]);
+    for (let i = 0; i < input.length; i++) {
+      for (let k = 0; k < 6; k++) {
+        expect(indices.array[indexStart + i * 6 + k]).toBe(
+          vertexStart + i * 4 + input[i].indices[k],
+        );
+      }
+    }
+    bucket.dispose();
+  });
+
   it("writes wide and float section indices at a nonzero GPU base", () => {
     for (const floating of [false, true]) {
       const bucket = new GpuTerrainBucket(new MeshBasicNodeMaterial(), {

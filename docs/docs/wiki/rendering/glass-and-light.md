@@ -205,13 +205,17 @@ const world = new VOXELIZE.World({
 });
 ```
 
-When lighting changes repeatedly, many sections keep the same geometry.
-Turn on `reuseGpuTerrainVertices` to compare a replacement of the same
-size in the same slot against the CPU copy. Unchanged channels keep their
-GPU data. For example, two changed light words upload a single range
-from the first changed word through the last. Packed positions upload
-as a unit if they change. First writes, relocations and arena growth
-still initialize the complete slot.
+Turn on `reuseGpuTerrainVertices` to compare a replacement in the same
+slot against its previous CPU copy. Unchanged channels keep their GPU
+data. Within each light or index buffer, the first and last changed words
+bound a single upload, even across multiple material parts. Packed
+positions upload as a unit if they change.
+
+A new neighbour can hide faces at the end of a section. When the shorter
+index list matches the old prefix, the renderer updates the draw count
+and invalidates the previous cull without uploading indices. The retained
+vertices can also stay on the GPU. Growing channels, new slots and the first
+replacement after arena growth still get full writes.
 
 The comparison costs CPU time. Check both section build time and queue
 writes on a representative edit or lighting workload. This option defaults
