@@ -3,10 +3,8 @@ import {
   BufferGeometry,
   Timer,
   Color,
-  Float32BufferAttribute,
   FrontSide,
   Group,
-  Int8BufferAttribute,
   Mesh,
   NodeMaterial,
   Vector2,
@@ -35,6 +33,7 @@ import { frameNow, frameStep } from "../../libs/frame-clock";
 import { WorkerPool } from "../../libs/worker-pool";
 import { Coords2, Coords3 } from "../../types";
 
+import { setCloudGeometry } from "./cloud-geometry";
 import { markNeverCaster } from "./shadow-casters";
 import { skyFog, type SkyFogInputs } from "./shading/sky-fog";
 import type { VolumetricCloudsSharedInputs } from "./shading/volumetric-clouds";
@@ -51,12 +50,35 @@ export type CloudsOptions = {
    * the meshed deck. Off by default. Uses `noiseScale` for the size of
    * the billows and `threshold` for the gaps. Lower the threshold for
    * more cover. The 3D noise options are unused in this mode. Eight or
-   * more vertical cells add drifting wisps above the banks.
+   * more vertical cells add drifting wisps above the banks. Billows
+   * blend with other translucent surfaces without writing depth.
    *
    * @example
    * new World({ cloudsOptions: { billows: true, height: 12, dimensions: [6, 3, 6] } });
    */
   billows?: boolean;
+
+  /**
+   * Shape of meshed billows. The default ("layered") gives each bank a
+   * single rounded crest. "cumulus" grows separate crowns over low banks
+   * and thins their edges using the surrounding cells. Use at least 12
+   * vertical cells to see the gaps. Has no effect without `billows`.
+   *
+   * @example
+   * new World({ cloudsOptions: { billows: true, billowProfile: "cumulus", height: 16 } });
+   */
+  billowProfile?: "layered" | "cumulus";
+
+  /**
+   * Fade meshed billows in with distance from the camera, in world blocks.
+   * Faces are invisible through the first distance and reach their usual
+   * opacity at the second. Defaults to `[0, 8]`. A wider range keeps a
+   * flier's view clear while crossing a bank. Only applies with `billows`.
+   *
+   * @example
+   * new World({ cloudsOptions: { billows: true, billowFadeIn: [6, 42] } });
+   */
+  billowFadeIn?: readonly [start: number, end: number];
 
   /**
    * The scale of the noise used to generate the clouds. Defaults to `0.08`.
@@ -194,6 +216,8 @@ export type CloudsOptions = {
   endFadeFarRatio: number;
 };
 
+const defaultBillowFadeIn = [0, 8] as const;
+
 const defaultOptions: CloudsOptions = {
   alpha: 0.8,
   color: "#fff",
@@ -289,10 +313,7 @@ export class Clouds extends Group {
   /**
    * The worker pool used to generate the clouds.
    */
-  private pool = new WorkerPool(CloudWorker, {
-    maxWorker: 2,
-    name: "cloud-worker",
-  });
+  private pool: WorkerPool;
 
   /**
    * A inner THREE.JS clock used to determine the time delta between frames.
@@ -319,7 +340,26 @@ export class Clouds extends Group {
   constructor(options: Partial<CloudsOptions> = {}) {
     super();
 
-    this.options = { ...defaultOptions, ...options };
+    // Check the two shader edges before starting workers. Coincident or
+    // reversed edges make smoothstep undefined.
+    const { billowFadeIn = defaultBillowFadeIn } = options;
+    if (
+      !Array.isArray(billowFadeIn) ||
+      billowFadeIn.length !== 2 ||
+      !Number.isFinite(billowFadeIn[0]) ||
+      !Number.isFinite(billowFadeIn[1]) ||
+      billowFadeIn[0] < 0 ||
+      billowFadeIn[1] <= billowFadeIn[0]
+    ) {
+      throw new RangeError(
+        `Invalid billowFadeIn [${billowFadeIn}]. Use two finite distances in blocks with 0 <= start < end, e.g. [0, 8].`,
+      );
+    }
+    this.options = { ...defaultOptions, ...options, billowFadeIn };
+    this.pool = new WorkerPool(CloudWorker, {
+      maxWorker: 2,
+      name: "cloud-worker",
+    });
 
     const { seed, color, alpha } = this.options;
 
@@ -669,6 +709,7 @@ export class Clouds extends Group {
             min,
             max,
             billows: this.options.billows,
+            billowProfile: this.options.billowProfile,
             noiseScale,
             verticalNoiseScale,
             threshold,
@@ -685,25 +726,20 @@ export class Clouds extends Group {
 
     array.data = data;
 
-    const { positions, indices, normals, values } = await cull(array, {
+    const surface = await cull(array, {
       dimensions,
-      includeValues: this.options.billows,
+      includeValues:
+        this.options.billows && this.options.billowProfile === "cumulus"
+          ? "corners"
+          : this.options.billows,
       min: [1, 0, 1],
       max: [count + 1, height, count + 1],
       realMin: [0, 0, 0],
       realMax: [count + 2, height, count + 2],
     });
 
-    const geometry = mesh ? mesh.geometry : new BufferGeometry();
-    geometry.setAttribute("position", new Float32BufferAttribute(positions, 3));
-    geometry.setAttribute("normal", new Int8BufferAttribute(normals, 3));
-    if (values) {
-      geometry.setAttribute("cloudMass", new Float32BufferAttribute(values, 1));
-    }
-    geometry.setIndex(Array.from(indices));
-    geometry.computeBoundingBox();
-
-    mesh = mesh || new Mesh(geometry, this.material);
+    mesh = mesh || new Mesh(new BufferGeometry(), this.material);
+    setCloudGeometry(mesh, surface);
 
     mesh.position.setX((-width / 2 + x) * count * dimensions[0]);
     mesh.position.setY(cloudHeight);
@@ -809,11 +845,23 @@ function createCloudMaterial(
     // low optical weight even when it faces the camera squarely.
     const height = Math.max(1, options.dimensions[1] * options.height);
     const rise = positionWorld.y.sub(options.cloudHeight).div(height);
-    const high = smoothstep(0.2, 0.8, rise);
-    const shadow = mix(shared.atmosphere.skyFogTopColor, u.cloudColor, 0.44);
+    const cumulus = options.billowProfile === "cumulus";
+    const high = cumulus
+      ? smoothstep(0.3, 0.86, rise)
+      : smoothstep(0.2, 0.8, rise);
+    const shadow = mix(
+      shared.atmosphere.skyFogTopColor,
+      u.cloudColor,
+      cumulus ? 0.32 : 0.44,
+    );
     lit = mix(shadow, u.cloudColor, high).mul(shade);
-    const mass = varying(attribute("cloudMass", "float"));
-    const near = smoothstep(0, 8, length(positionWorld.sub(cameraPosition)));
+    // A single exposed corner (0.25) stays translucent. Two dense cells
+    // along a step (0.5) should look almost as full as the flat above it,
+    // or every stair on a tall bank admits a bright stripe of sky.
+    const weight = attribute("cloudMass", "float");
+    const mass = varying(cumulus ? smoothstep(0.12, 0.52, weight) : weight);
+    const [start, end] = options.billowFadeIn ?? defaultBillowFadeIn;
+    const near = smoothstep(start, end, length(positionWorld.sub(cameraPosition)));
     alpha = u.cloudAlpha.mul(mass).mul(near);
   }
   const flatDistance = length(positionWorld.xz.sub(cameraPosition.xz)).div(
@@ -836,6 +884,11 @@ function createCloudMaterial(
   const material = new NodeMaterial();
   material.name = "clouds";
   material.transparent = true;
+  // A near billow fades all the way to zero at the eye. Writing a
+  // solid depth there cuts a hole in water, glass and particles drawn
+  // behind that face. Let the normal blended pass weigh the bank.
+  // Keep the original deck's occlusion when billows are off.
+  if (options.billows) material.depthWrite = false;
   material.side = FrontSide;
   material.fog = false;
   material.lights = false;

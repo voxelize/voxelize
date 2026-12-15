@@ -8813,6 +8813,8 @@ export class World<T = any> extends Scene implements NetIntercept {
   private updatePhysics = (delta: number) => {
     if (!this.physics || !this.options.gravity) return;
 
+    const limit = this.options.maxPhysicsStepSeconds;
+    const step = limit !== undefined && limit > 0 ? Math.min(delta, limit) : delta;
     const noGravity =
       this.options.gravity[0] ** 2 +
         this.options.gravity[1] ** 2 +
@@ -8830,7 +8832,7 @@ export class World<T = any> extends Scene implements NetIntercept {
         return;
       }
 
-      this.physics.iterateBody(body, delta, noGravity);
+      this.physics.iterateBody(body, step, noGravity);
     });
   };
 
@@ -10920,6 +10922,7 @@ export class World<T = any> extends Scene implements NetIntercept {
         skyTopColor: this.options.farTerrainSkyTopColor,
         skySideColor: this.options.farTerrainSkySideColor,
         skyCanopy: this.options.farTerrainSkyCanopy,
+        shareLayers: this.options.farTerrainShareLayers,
         skyClasses: this.options.farTerrainSkyClasses,
         detailVoxels: this.options.farTerrainDetailVoxels,
         strata: this.options.farTerrainStrata,

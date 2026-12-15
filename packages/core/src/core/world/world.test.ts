@@ -40,6 +40,7 @@ import { REBUILD_COOLDOWN_MS } from "./pipelines";
 
 type WorldInternals = {
   maintainChunks: (center: Coords2) => void;
+  updatePhysics: (delta: number) => void;
 };
 
 const internals = (world: World) => world as unknown as WorldInternals;
@@ -322,6 +323,29 @@ describe("World requests during fast travel", () => {
     corridor.sample(6, 0, (now += 200), 16);
     request();
     expect(pending(0, -6)).toBe("requested");
+  });
+});
+
+describe("client physics clock", () => {
+  it("bounds a hitch only on opt-in and carries no surplus into the next frame", () => {
+    const world = joinedWorld();
+    const iterateBody = vi.fn();
+    const body = { getPosition: () => [1, 1, 1] };
+    Object.assign(world, {
+      physics: { bodies: new Set([body]), iterateBody },
+      getChunkByPosition: () => ({ isReady: true }),
+    });
+    world.options.gravity = [0, -16, 0];
+    const { updatePhysics } = internals(world);
+    updatePhysics(0.7);
+    world.options.maxPhysicsStepSeconds = 0.1;
+    updatePhysics(0.7);
+    updatePhysics(1 / 120);
+    world.options.maxPhysicsStepSeconds = 0;
+    updatePhysics(0.7);
+    expect(iterateBody.mock.calls.map(([, dt]) => dt)).toEqual([
+      0.7, 0.1, 1 / 120, 0.7,
+    ]);
   });
 });
 

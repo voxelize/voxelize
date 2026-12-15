@@ -82,6 +82,11 @@ for (let y = 0; y < 32; y++) {
   }
 }
 
+
+// Set true to fly through meshed billows at y=256. Nearby faces clear
+// the view while banks beyond 42 blocks keep their full silhouette.
+const flyThroughClouds = false;
+
 const world = new VOXELIZE.World({
   // setupWorld gives this light-emitting solid its own shader.
   gpuOpaqueBlocks: ["Andesite"],
@@ -124,11 +129,21 @@ const world = new VOXELIZE.World({
     maps: { 2: veinWall },
   },
   textureUnitDimension: 8,
+  cloudsOptions: flyThroughClouds
+    ? {
+        billows: true,
+        billowProfile: "cumulus",
+        height: 12,
+        dimensions: [6, 3, 6],
+        billowFadeIn: [6, 42],
+      }
+    : {},
   // For floating worlds, keep only islands and their trees. Use
   // farTerrainSkyCanopy instead to keep ground and sea beneath the islands.
   // Worlds without a tile sampler draw no far terrain.
   farTerrainDistance: 384,
   farTerrainFloatingOnly: true,
+  farTerrainShareLayers: true,
   // Use the sampler's material index at each floating column.
   farTerrainSkyClasses: true,
   // Preserve thin features if the sampler supplies full-size voxels.

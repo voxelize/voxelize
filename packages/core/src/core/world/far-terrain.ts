@@ -200,6 +200,13 @@ export type FarTerrainOptions = {
    */
   skyCanopy?: boolean;
   /**
+   * Store identical far face texels only once in the GPU texture array.
+   * Off by default. Tint, fluid flags and class indices remain independent.
+   * @example
+   * new FarTerrain(shared, { distance: 384, shareLayers: true });
+   */
+  shareLayers?: boolean;
+  /**
    * Apply the tile's per-sample material classes to floating land too.
    * Defaults to false, using the descriptor's single `skyMaterial`.
    * @example
@@ -314,6 +321,7 @@ const DEFAULT_OPTIONS: FarTerrainOptions = {
   skyTopColor: "#6f9d4e",
   skySideColor: "#6e665c",
   skyCanopy: false,
+  shareLayers: false,
   skyClasses: false,
   detailVoxels: false,
   strata: false,
@@ -1487,7 +1495,12 @@ export class FarTerrain extends Group {
     const materials = this.descriptor?.materials;
     const faceLook = this.options.faceLook;
     if (!materials?.length || !faceLook) {
-      const table = farPaletteTable(this.palette, this.skyTop, this.skySide);
+      const table = farPaletteTable(
+        this.palette,
+        this.skyTop,
+        this.skySide,
+        this.options.shareLayers,
+      );
       this.installMaterials(table, table.classes - 1);
       return true;
     }
@@ -1542,6 +1555,7 @@ export class FarTerrain extends Group {
         this.faceLooks.get(farFaceKey(block, side, stage)) ?? GREY_LOOK,
       trees,
       this.options.wallMaps,
+      this.options.shareLayers,
     );
     const seabed = this.descriptor?.seabedMaterial;
     if (seabed !== undefined && materials[seabed]) {

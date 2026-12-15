@@ -13,6 +13,7 @@ sources:
   - packages/core/src/core/world/gpu-terrain-bucket.ts
   - packages/core/src/core/world/order-independent-transparency.ts
   - packages/core/src/core/world/water-depth.ts
+  - packages/core/src/core/world/clouds.ts
   - packages/core/src/core/world/render-effects.ts
   - packages/core/src/core/world/far-terrain.ts
   - packages/core/src/core/world/far-terrain-materials.ts
@@ -243,6 +244,15 @@ depth check above is independent. Opaque draws, shadow passes, XR and
 camera arrays keep their usual path. Measure CPU time and draw counts
 as small groups enter and leave view. A scene with every material visible
 can spend more time checking than it saves.
+
+
+## Flying through meshed clouds
+
+Set `flyThroughClouds` to true in `examples/client/src/main.ts` to try `cloudsOptions: { billows: true, billowProfile: "cumulus", height: 12, dimensions: [6, 3, 6], billowFadeIn: [6, 42] }` at world creation. Fly into the bank and look across a distant ridge. The nearest faces disappear within six blocks of the camera, with normal opacity from 42 blocks out. Widen that range if faces fill the view. The default is `[0, 8]`. Both distances must be finite, with `0 <= start < end`. The volumetric deck uses its own lighting and fade.
+
+Compare the overlapping crowns with the default `billowProfile: "layered"`. Cumulus uses the cull worker’s `includeValues: "corners"` to thin exposed tips. Check a cell boundary at grazing incidence. A one-cell margin lets neighbouring workers agree on the surface weights. Leave `billows` off for the original noise deck.
+
+For the volume, try `world.setVolumetricClouds({ edgeOpacity: 0.5, shadowSkyMix: 0.6 })` with classic clouds disabled. Look past a thin voxel edge at a distant object, then fly under a bank. Use the default 0.8 and 0.12 for comparison. Profile the grazing view since the ray can travel further through thinner edges. Soft uses only the shadow control.
 
 ## Glass (experimental)
 

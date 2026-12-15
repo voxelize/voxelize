@@ -1029,6 +1029,8 @@ Parameters used to create a new [Clouds](classes/Clouds.md) instance.
 | Name | Type | Description |
 | :------ | :------ | :------ |
 | `alpha` | `number` | The opacity of the clouds. Defaults to `0.8`. |
+| `billowFadeIn?` | `readonly [start: number, end: number]` | Distances from the camera in blocks over which meshed billows fade from invisible to normal opacity. Defaults to `[0, 8]`. Use finite distances with `0 <= start < end`. |
+| `billows?` | `boolean` | Grow rounded banks with translucent edges in the meshed deck. Off by default. |
 | `bottomShade` | `number` | Brightness of the underside of a cloud block relative to its top, `0..1`. Defaults to `0.7`. |
 | `cloudHeight` | `number` | The y-height at which the clouds are generated. Defaults to `256`. |
 | `color` | `string` | The color of the clouds. Defaults to `#fff`. |

@@ -362,6 +362,47 @@ change, more than 16 runs change, or the texture is unavailable.
 Measure the queue time during movement on the target device. Leave the
 option off (the default) if the renderer can fall back to WebGL.
 
+
+## Flying through meshed clouds
+
+Enable `billows` for rolling banks with translucent edges. Give a flier a clear view by setting the distances, in world blocks, over which the nearest faces fade into view.
+
+```ts title="Cumulus with room to fly"
+import * as VOXELIZE from "@voxelize/core";
+
+const world = new VOXELIZE.World({
+  cloudsOptions: {
+    billows: true,
+    billowProfile: "cumulus",
+    height: 12,
+    dimensions: [6, 3, 6],
+    billowFadeIn: [6, 42],
+  },
+});
+```
+
+In this example a face six blocks away or closer is invisible. Its opacity rises smoothly to the usual value at 42 blocks. More distant faces keep their voxel outlines. Both distances must be finite with `0 <= start < end`. The default range is `[0, 8]`. The setting changes two constants in the meshed billow material at construction. It leaves the worker mesh, the far fade and the separate volumetric renderer unchanged.
+
+The default `billowProfile` is `"layered"`. Choose `"cumulus"` to grow a second crown that can overhang the first bank. Start with 12 or more cells of height. Lower `threshold` to fill gaps or lower `noiseScale` for broader banks. Set `flyThroughClouds` in `examples/client/src/main.ts` to try the example.
+
+For cumulus the worker calls `cull` with `includeValues: "corners"`. Each vertex draws its opacity from the eight cells around it. A single full cell contributes a quarter, a flat surface contributes one. Keep a one-cell margin in `realMin` and `realMax` when splitting a field across meshes so both sides see the same neighbours. The mesh carries one float per vertex in either profile.
+
+## Lighting a volumetric deck
+
+Set the opacity of the thinnest voxel face and the sky colour in shadow without regenerating the noise field.
+
+```ts title="Let distant peaks show through the edges"
+import * as VOXELIZE from "@voxelize/core";
+
+const world = new VOXELIZE.World();
+world.setClassicCloudsEnabled(false);
+world.setVolumetricClouds({ edgeOpacity: 0.5, shadowSkyMix: 0.6 });
+```
+
+`edgeOpacity` defaults to 0.8. Lower values let more light through before extinction fills a voxel face. More of the ray can stay visible through thin layers, so measure at grazing angles. Soft cloud ignores this option.
+
+`shadowSkyMix` defaults to 0.12. Both styles use it to mix white (0) with the overhead sky hue (1) where direct sunlight falls away. Both controls clamp to 0–1. Pass `null` to `setVolumetricClouds` and enable classic clouds to return to the mesh.
+
 ## Glass Panes (experimental)
 
 Glass panes are in no preset: a host opts in with `renderEffects: { glass: true }` (or `world.setRenderEffects({ glass: true })`). They are experimental work, compiled and tested but off unless asked for.

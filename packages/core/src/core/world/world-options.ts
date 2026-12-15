@@ -17,6 +17,18 @@ import type { VolumetricCloudsOptions } from "./volumetric-clouds";
  */
 export type WorldClientOptions = {
   /**
+   * Optional upper bound on the time integrated by client rigid bodies
+   * per frame, in seconds. Match this to a controller's own step limit
+   * so a long frame cannot apply its forces for longer than intended.
+   * Excess time is discarded for physics only. World time, network
+   * handling and visual effects retain the full elapsed time.
+   * Omitted or non-positive means no limit, the default.
+   * @example
+   * new World({ maxPhysicsStepSeconds: 0.1 });
+   */
+  maxPhysicsStepSeconds?: number;
+
+  /**
    * The maximum chunk requests this world can request from the server per world update. Defaults to `12` chunks.
    */
   maxChunkRequestsPerUpdate: number;
@@ -476,6 +488,14 @@ export type WorldClientOptions = {
    * new World({ farTerrainDistance: 384, farTerrainSkyCanopy: true });
    */
   farTerrainSkyCanopy?: boolean;
+  /**
+   * Share identical 16 × 16 far face layers on upload. Useful when a
+   * large palette repeats textures across sides or material classes.
+   * Off by default. The remaining distinct layers must fit the device.
+   * @example
+   * new World({ farTerrainDistance: 384, farTerrainShareLayers: true });
+   */
+  farTerrainShareLayers?: boolean;
 
   /**
    * Give each floating column the material selected by the tile's `colors`
@@ -826,6 +846,7 @@ export const defaultWorldClientOptions: WorldClientOptions = {
   farTerrainSkyTopColor: "#6f9d4e",
   farTerrainSkySideColor: "#6e665c",
   farTerrainSkyCanopy: false,
+  farTerrainShareLayers: false,
   farTerrainSkyClasses: false,
   farTerrainDetailVoxels: false,
   farTerrainStrata: false,
