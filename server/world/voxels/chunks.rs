@@ -251,6 +251,7 @@ pub enum UpdateLane {
 /// A manager for all chunks in the Voxelize world.
 #[derive(Default)]
 pub struct Chunks {
+    discard_on_load: Option<fn(u32) -> bool>,
     /// A map of all the chunks, coords -> Chunk.
     pub map: HashMap<Vec2<i32>, Chunk>,
 
@@ -444,6 +445,28 @@ impl ChunkActivation {
 }
 
 impl Chunks {
+    /// Forget temporary packed voxel states when loading a saved chunk.
+    /// Install before the first request. No scan runs unless opted in.
+    /// Only use with solid, single-cell blocks without attached entities.
+    /// A changed column invalidates the saved height map before meshing.
+    pub fn set_discard_on_load(&mut self, predicate: Option<fn(u32) -> bool>) {
+        self.discard_on_load = predicate;
+    }
+
+    fn discard_temporary(&self, voxels: &mut [u32]) -> bool {
+        let Some(discard) = self.discard_on_load else {
+            return false;
+        };
+        let mut dirty = false;
+        for raw in voxels {
+            if *raw != 0 && discard(*raw) {
+                *raw = 0;
+                dirty = true;
+            }
+        }
+        dirty
+    }
+
     pub fn folder(&self) -> Option<&PathBuf> {
         self.folder.as_ref()
     }
@@ -623,7 +646,7 @@ impl Chunks {
         let voxels_result = decode_base64(&data.voxels);
         let height_map_result = decode_base64(&data.height_map);
 
-        let voxels = match voxels_result {
+        let mut voxels = match voxels_result {
             Ok(voxels) => voxels,
             Err(err) => {
                 self.remove_corrupt_chunk_file(&path, &format!("voxels: {err}"));
@@ -668,11 +691,14 @@ impl Chunks {
             },
         );
 
+        let discarded = self.discard_temporary(&mut voxels);
         Arc::make_mut(&mut chunk.voxels).data = voxels;
         chunk.top_filled_y = None;
 
-        let mut is_save_dirty = false;
-        if height_map.len() == expected_height_map {
+        let mut is_save_dirty = discarded;
+        if discarded {
+            chunk.calculate_max_height(registry);
+        } else if height_map.len() == expected_height_map {
             Arc::make_mut(&mut chunk.height_map).data = height_map;
         } else {
             if !height_map.is_empty() {
@@ -1873,6 +1899,20 @@ impl VoxelAccess for Chunks {
 #[cfg(test)]
 mod pending_save_queue_tests {
     use super::*;
+
+    #[test]
+    fn temporary_states_are_opt_in_and_keep_placed_blocks_of_the_same_type() {
+        let mut chunks = Chunks::default();
+        let staged = BlockUtils::insert_stage(18, 1);
+        let mut cells = [0, 18, staged, 19];
+        assert!(!chunks.discard_temporary(&mut cells));
+        chunks.set_discard_on_load(Some(|raw| {
+            BlockUtils::extract_id(raw) == 18 && BlockUtils::extract_stage(raw) == 1
+        }));
+        assert!(chunks.discard_temporary(&mut cells));
+        assert_eq!(cells, [0, 18, 0, 19]);
+        assert!(!chunks.discard_temporary(&mut cells));
+    }
 
     fn saving_chunks(label: &str) -> Chunks {
         let dir = std::env::temp_dir().join(format!(
