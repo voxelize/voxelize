@@ -438,11 +438,14 @@ const actSchema = z.discriminatedUnion("type", [
     type: z.literal("fill"),
     /** The host's fill method; the scenario SDK's default when absent. */
     method: z.string().optional(),
+    /** Optional ordered bulk equivalent taking { fills: [...] }. */
+    batchMethod: z.string().min(1).optional(),
     fills: z.array(fillBoxSchema).min(1),
     /** false: send and report the dispatches, read nothing back. */
     isVerifying: z.boolean().optional(),
     timeoutMs: z.number().positive().optional(),
     maxSends: z.number().int().min(1).max(10).optional(),
+    confirmedStallMs: z.number().int().positive().optional(),
   }),
   z.object({
     type: z.literal("read-voxels"),
@@ -2939,9 +2942,12 @@ export class AgentDaemon {
   ): Promise<unknown> {
     const method = action.method ?? DEFAULT_ARENA_METHODS.fill;
     const boxes = action.fills as FillBox[];
-    const send = async (box: FillBox): Promise<CommandDispatch> => {
+    const dispatch = async (
+      name: string,
+      payload: unknown,
+    ): Promise<CommandDispatch> => {
       try {
-        return (await this.callMethod(method, box)) as CommandDispatch;
+        return (await this.callMethod(name, payload)) as CommandDispatch;
       } catch (error) {
         if (isPageUnavailable(error)) {
           throw new FillPageUnavailableError(describeError(error));
@@ -2949,9 +2955,16 @@ export class AgentDaemon {
         throw error;
       }
     };
+    const send = (box: FillBox) => dispatch(method, box);
+    const { batchMethod } = action;
+    const sendBatch =
+      batchMethod && boxes.length > 1
+        ? (fills: FillBox[]) => dispatch(batchMethod, { fills })
+        : undefined;
     if (action.isVerifying === false) {
       const sends: CommandDispatch[] = [];
-      for (const box of boxes) sends.push(await send(box));
+      if (sendBatch) sends.push(await sendBatch(boxes));
+      else for (const box of boxes) sends.push(await send(box));
       return { isVerified: false, sends };
     }
     const volume = boxes.reduce((sum, box) => sum + boxVolume(box), 0);
@@ -2965,6 +2978,7 @@ export class AgentDaemon {
       boxes,
       {
         send,
+        sendBatch,
         census: async (censusBoxes) => {
           try {
             return await this.agent.voxelCensus(censusBoxes);
@@ -2983,6 +2997,7 @@ export class AgentDaemon {
         ...DEFAULT_FILL_LANDING,
         timeoutMs: action.timeoutMs ?? fillLandingTimeoutMs(volume),
         maxSends: action.maxSends ?? DEFAULT_FILL_LANDING.maxSends,
+        confirmedStallMs: action.confirmedStallMs,
       },
     );
     const resent = report.boxes.some((box) => box.sends.length > 1);

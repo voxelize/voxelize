@@ -12,10 +12,7 @@ export type Vec3Tuple = [number, number, number];
  * One box of a fill request: what the host's fill method writes, plus
  * whatever else its payload carries (rotation, stage), passed through.
  */
-export type FillBox = {
-  min: Vec3Tuple;
-  max: Vec3Tuple;
-  block: string;
+export type FillBox = VoxelCensusBox & {
   [field: string]: unknown;
 };
 
@@ -27,6 +24,10 @@ export type FillLandingOptions = {
   /** A box that read back no new voxel this long after its last send, its
    * last progress, or the session coming back, is sent again. */
   resendAfterMs: number;
+  /** For small edits, retry a confirmed write after this much time with
+   * live, loaded readings and no progress. After the last attempt, the
+   * same interval bounds the wait for a persistent mismatch. */
+  confirmedStallMs?: number;
   /** A send still on the connection it went out on this long after, with
    * the session live, reached the server: the core drops a page that stops
    * reading well inside it, and that drop is the loss. Under load the
@@ -41,6 +42,9 @@ export type FillLandingDeps = {
    * (an answer, not a loss) and `FillPageUnavailableError` when the page
    * could not take the call now. */
   send(box: FillBox): Promise<CommandDispatch>;
+  /** Hosts with an ordered bulk method can acknowledge the first pass in
+   * one round trip. Readback and repair still belong to each box. */
+  sendBatch?(boxes: FillBox[]): Promise<CommandDispatch>;
   /** Reads the boxes back through the page in one call. Throws
    * `FillPageUnavailableError` when the page cannot answer now. */
   census(boxes: VoxelCensusBox[]): Promise<VoxelCensus[]>;
@@ -197,7 +201,11 @@ function overlaps(a: FillBox, b: FillBox): boolean {
 }
 
 const sameBlock = (a: FillBox, b: FillBox) =>
-  a.block.toLowerCase() === b.block.toLowerCase();
+  a.block.toLowerCase() === b.block.toLowerCase() &&
+  a.rotation === b.rotation &&
+  a.yRotation === b.yRotation &&
+  a.stage === b.stage &&
+  a.stateBits === b.stateBits;
 
 function decodeBits(base64: string, volume: number): Uint8Array {
   const bits = Uint8Array.from(Buffer.from(base64, "base64"));
@@ -235,6 +243,7 @@ class BoxState {
   hasReading = false;
   sends: FillSend[] = [];
   lastProgressAtMs = 0;
+  private confirmedSinceMs: number | null = null;
   arrival: FillArrival | null = null;
 
   constructor(
@@ -306,6 +315,34 @@ class BoxState {
     return this.sends.filter((send) => send.dispatch !== null).length;
   }
 
+  noteSend(attempt: FillSend, nowMs: number): void {
+    this.sends.push(attempt);
+    this.confirmedSinceMs = nowMs;
+  }
+
+  /** Only count quiet time on the join that confirmed the latest write.
+   * An interrupted reading starts a fresh observation window. */
+  confirmedStalled(
+    liveReading: ConnectionSnapshot | null,
+    nowMs: number,
+    stallMs: number,
+  ): boolean {
+    const last = this.sends[this.sends.length - 1];
+    if (
+      !liveReading ||
+      liveReading.joinGeneration !== last.joinGeneration ||
+      last.dispatch?.outcome?.kind !== "ran" ||
+      this.unloaded > 0
+    ) {
+      this.confirmedSinceMs = null;
+      return false;
+    }
+    this.confirmedSinceMs ??= nowMs;
+    return (
+      nowMs - Math.max(this.confirmedSinceMs, this.lastProgressAtMs) >= stallMs
+    );
+  }
+
   absorb(census: VoxelCensus, nowMs: number): void {
     if (census.volume !== this.volume) {
       throw new Error(
@@ -323,6 +360,7 @@ class BoxState {
     if (landed > this.landed) this.lastProgressAtMs = nowMs;
     this.landed = landed;
     this.unloaded = census.unloaded;
+    if (this.unloaded > 0) this.confirmedSinceMs = null;
     this.refilled = census.refilled;
     this.hasReading = true;
     this.missing = census.mismatches.filter((m) => {
@@ -416,7 +454,8 @@ function summarize(
   options: FillLandingOptions,
 ): { status: FillLandingStatus; message: string } {
   const seconds = (elapsedMs / 1000).toFixed(1);
-  const sends = states.reduce((sum, s) => sum + s.sends.length, 0);
+  // A batch shares one dispatch across its boxes.
+  const sends = new Set(states.flatMap((state) => state.sends)).size;
   const owed = states.reduce((sum, s) => sum + s.owes, 0);
   const landed = states.reduce((sum, s) => sum + s.landed, 0);
   const rejoined =
@@ -486,37 +525,44 @@ export async function landFill(
   let wasLive = isLive(deps.connection());
   let liveSinceMs = startedAtMs;
 
-  const send = async (state: BoxState, reason: FillSendReason) => {
+  const send = async (group: BoxState[], reason: FillSendReason) => {
     const atMs = deps.now();
     const joinGeneration = deps.connection()?.joinGeneration ?? 0;
+    let attempt: FillSend;
     try {
-      const dispatch = await deps.send(state.box);
-      state.sends.push({ atMs, joinGeneration, reason, dispatch });
+      const dispatch =
+        group.length > 1 && deps.sendBatch
+          ? await deps.sendBatch(group.map((state) => state.box))
+          : await deps.send(group[0].box);
+      attempt = { atMs, joinGeneration, reason, dispatch };
     } catch (error) {
       if (!(error instanceof FillPageUnavailableError)) throw error;
-      state.sends.push({
+      attempt = {
         atMs,
         joinGeneration,
         reason,
         dispatch: null,
         error: error.message,
-      });
+      };
     }
+    const completedAtMs = deps.now();
+    for (const state of group) state.noteSend(attempt, completedAtMs);
   };
 
-  for (const state of states) await send(state, "first");
+  if (deps.sendBatch && states.length > 1) await send(states, "first");
+  else for (const state of states) await send([state], "first");
 
+  // A bulk acknowledgement often precedes the next world tick. Catch
+  // that tick without imposing a full poll interval between batches,
+  // then back off to the normal cadence for slow or disconnected pages.
+  let delayMs = deps.sendBatch ? Math.min(50, options.pollMs) : options.pollMs;
   for (;;) {
     const unread = states.filter((s) => !s.isLanded);
+    let hasReading = false;
     try {
-      const readings = await deps.census(
-        unread.map((s) => ({
-          min: s.box.min,
-          max: s.box.max,
-          block: s.box.block,
-        })),
-      );
+      const readings = await deps.census(unread.map((s) => s.box));
       unread.forEach((s, i) => s.absorb(readings[i], deps.now()));
+      hasReading = true;
     } catch (error) {
       if (!(error instanceof FillPageUnavailableError)) throw error;
       failedReadings++;
@@ -529,37 +575,42 @@ export async function landFill(
     for (const state of states) {
       state.noteArrival(connection, nowMs, liveSinceMs, options);
     }
-    if (states.every((s) => s.isLanded)) break;
-    if (
-      states.every(
-        (s) => s.isLanded || (s.isLandedWherever && s.arrival !== null),
-      )
-    ) {
-      break;
-    }
     if (nowMs - startedAtMs >= options.timeoutMs) break;
 
-    for (let i = 0; i < states.length; i++) {
-      const state = states[i];
-      if (state.isLanded || state.takenSends >= options.maxSends) continue;
-      const reason = state.resendReason(
-        connection,
-        nowMs,
-        liveSinceMs,
-        options,
-      );
+    const liveReading = hasReading && isLiveNow ? connection : null;
+    let keepWaiting = false;
+    for (const [i, state] of states.entries()) {
+      if (
+        state.isLanded ||
+        (state.isLandedWherever && state.arrival !== null)
+      ) {
+        continue;
+      }
+      const stalled =
+        options.confirmedStallMs !== undefined &&
+        state.confirmedStalled(liveReading, nowMs, options.confirmedStallMs);
+      if (state.takenSends >= options.maxSends) {
+        if (!stalled) keepWaiting = true;
+        continue;
+      }
+      keepWaiting = true;
+      const reason = stalled
+        ? "no-progress"
+        : state.resendReason(connection, nowMs, liveSinceMs, options);
       if (reason === null) continue;
-      await send(state, reason);
+      await send([state], reason);
       for (const later of states.slice(i + 1)) {
         if (
           !sameBlock(later.box, state.box) &&
           overlaps(later.box, state.box)
         ) {
-          await send(later, reason);
+          await send([later], reason);
         }
       }
     }
-    await deps.sleep(options.pollMs);
+    if (!keepWaiting) break;
+    await deps.sleep(delayMs);
+    delayMs = Math.min(delayMs * 2, options.pollMs);
   }
 
   const elapsedMs = deps.now() - startedAtMs;

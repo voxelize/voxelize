@@ -154,6 +154,8 @@ function harness(fates: Fate[] = []) {
 }
 
 const BOX: FillBox = { min: [0, 1, 0], max: [3, 2, 3], block: "Granite" };
+const PATCH: FillBox = { min: [1, 1, 1], max: [1, 1, 1], block: "Basalt" };
+const STALL_OPTIONS = { ...OPTIONS, confirmedStallMs: 2_000 };
 
 describe("fillLandingTimeoutMs", () => {
   it("grows with the box in whole milliseconds, to a ceiling", () => {
@@ -176,6 +178,183 @@ describe("census bits", () => {
 });
 
 describe("landFill", () => {
+  it("sends an ordered batch once and waits for both writes to read back", async () => {
+    const world = harness();
+    const batches: FillBox[][] = [];
+    const report = await landFill(
+      [BOX, PATCH],
+      {
+        ...world.deps,
+        async sendBatch(boxes) {
+          batches.push(boxes);
+          return ran;
+        },
+        async sleep(ms) {
+          await world.deps.sleep(ms);
+          batches[0].forEach(world.write);
+        },
+      },
+      STALL_OPTIONS,
+    );
+    expect(batches).toEqual([[BOX, PATCH]]);
+    expect(world.sent).toEqual([]);
+    expect(report.status).toBe("landed");
+    expect(report.elapsedMs).toBe(50);
+    expect(report.message).toContain("1 send(s)");
+    expect(report.boxes.map((s) => s.landed)).toEqual([31, 1]);
+    expect(world.voxels.get("1,1,1")).toBe("basalt");
+  });
+
+  it("repairs only missing boxes after a lost batch on the ordinary deadline", async () => {
+    const world = harness();
+    const other: FillBox = { min: [6, 1, 1], max: [6, 1, 1], block: "Basalt" };
+    world.write(other);
+    const report = await landFill(
+      [BOX, other],
+      { ...world.deps, sendBatch: async () => unanswered },
+      STALL_OPTIONS,
+    );
+    expect(report.status).toBe("landed");
+    expect(world.sent).toEqual([BOX]);
+    expect(report.boxes[0].sends[1].atMs).toBeGreaterThanOrEqual(
+      OPTIONS.resendAfterMs,
+    );
+    expect(report.message).toContain("2 send(s)");
+  });
+
+  it("replays the later patch when an earlier confirmed box stalls", async () => {
+    const world = harness();
+    const report = await landFill(
+      [BOX, PATCH],
+      {
+        ...world.deps,
+        async sendBatch() {
+          world.write(PATCH);
+          return ran;
+        },
+      },
+      STALL_OPTIONS,
+    );
+    expect(report.status).toBe("landed");
+    expect(report.elapsedMs).toBeLessThan(OPTIONS.resendAfterMs);
+    expect(world.sent).toEqual([BOX, PATCH]);
+    expect(world.voxels.get("1,1,1")).toBe("basalt");
+  });
+
+  it("propagates a batch refusal without retrying boxes individually", async () => {
+    const world = harness();
+    await expect(
+      landFill(
+        [BOX, PATCH],
+        {
+          ...world.deps,
+          async sendBatch() {
+            throw new Error("batch refused");
+          },
+        },
+        STALL_OPTIONS,
+      ),
+    ).rejects.toThrow("batch refused");
+    expect(world.sent).toEqual([]);
+  });
+
+  it("bounds a persistent mismatch in a confirmed batch and identifies the voxel", async () => {
+    const world = harness();
+    const boxes = Array.from(
+      { length: 96 },
+      (_, x): FillBox => ({
+        min: [x, 1, 0],
+        max: [x, 1, 0],
+        block: "Granite",
+      }),
+    );
+    const missing = boxes[47];
+    const report = await landFill(
+      boxes,
+      {
+        ...world.deps,
+        async sendBatch(batch) {
+          batch.forEach(world.write);
+          world.voxels.delete("47,1,0");
+          return ran;
+        },
+        async send(box) {
+          world.sent.push(box);
+          return ran;
+        },
+      },
+      STALL_OPTIONS,
+    );
+    expect(report.status).toBe("missing");
+    expect(world.sent).toEqual([missing, missing, missing]);
+    expect(report.message).toContain("(47,1,0) holds air");
+    expect(report.message).toContain("first ran, no-progress ran");
+    const budget = STALL_OPTIONS.confirmedStallMs * OPTIONS.maxSends;
+    expect(report.elapsedMs).toBeGreaterThanOrEqual(budget);
+    expect(report.elapsedMs).toBeLessThanOrEqual(budget + OPTIONS.pollMs);
+  });
+
+  it("resets the final stall window on each new matched voxel", async () => {
+    const world = harness();
+    const report = await landFill(
+      [BOX],
+      {
+        ...world.deps,
+        send: async () => ran,
+        async sleep(ms) {
+          await world.deps.sleep(ms);
+          const x = world.deps.now() / OPTIONS.pollMs - 1;
+          world.write({ ...BOX, min: [x, 1, 0], max: [x, 2, 3] });
+        },
+      },
+      { ...STALL_OPTIONS, maxSends: 1 },
+    );
+    expect(report.status).toBe("landed");
+    expect(report.elapsedMs).toBe(4_000);
+  });
+
+  it("does not use stale readings from before a page stall", async () => {
+    const world = harness();
+    const report = await landFill(
+      [BOX],
+      {
+        ...world.deps,
+        send: async () => ran,
+        async census(boxes) {
+          const now = world.deps.now();
+          if (now > 0 && now < 10_000)
+            throw new FillPageUnavailableError("stalled");
+          if (now >= 11_000) world.write(BOX);
+          return world.deps.census(boxes);
+        },
+      },
+      { ...STALL_OPTIONS, maxSends: 1 },
+    );
+    expect(report.status).toBe("landed");
+    expect(report.failedReadings).toBe(9);
+  });
+
+  it("keeps the long deadline after a rejoin or an unconfirmed repair", async () => {
+    for (const rejoin of [false, true]) {
+      const world = harness();
+      let attempts = 0;
+      const report = await landFill(
+        [BOX],
+        {
+          ...world.deps,
+          send: async () => (++attempts === 1 ? ran : unanswered),
+          async sleep(ms) {
+            await world.deps.sleep(ms);
+            if (rejoin && world.deps.now() === 1_000) world.rejoin();
+          },
+        },
+        { ...STALL_OPTIONS, maxSends: rejoin ? 1 : 2 },
+      );
+      expect(report.status).toBe("missing");
+      expect(report.elapsedMs).toBe(OPTIONS.timeoutMs);
+    }
+  });
+
   it("lands a fill the server ran on the first send", async () => {
     const world = harness();
     const report = await landFill([BOX], world.deps, OPTIONS);
@@ -408,6 +587,35 @@ describe("landFill", () => {
       "Basalt",
     ]);
   });
+
+  it.each([
+    [
+      { rotation: "py", yRotation: 8 },
+      { rotation: "py", yRotation: 0 },
+    ],
+    [{ stage: 15 }, { stage: 0 }],
+    [{ stateBits: 255 }, { stateBits: 0 }],
+  ])(
+    "reads back only the last state of overlapping fills %o -> %o",
+    async (before, after) => {
+      const world = harness();
+      const first = { ...BOX, ...before };
+      const last = { ...BOX, ...after };
+      const report = await landFill(
+        [first, last],
+        {
+          ...world.deps,
+          async census(boxes) {
+            expect(boxes).toEqual([last]);
+            return world.deps.census(boxes);
+          },
+        },
+        OPTIONS,
+      );
+      expect(report.status).toBe("landed");
+      expect(report.boxes[0].overwritten).toBe(boxVolume(BOX));
+    },
+  );
 
   it("throws a refusal as it is", async () => {
     const world = harness();

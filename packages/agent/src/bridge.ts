@@ -28,6 +28,8 @@ export type BlockInfo = {
   /** The voxel's stage bits (copper signal strength, door open state, crop
    * growth), the observable state of stage-driven blocks. */
   stage: number;
+  /** Attachment axis (0..5) when the host reports it. */
+  rotation?: number;
   /** Y-rotation segment (0-15) for y-rotatable blocks (gates, stairs). */
   yRotation: number;
   sunlight: number;
@@ -44,6 +46,13 @@ export type VoxelCensusBox = {
   max: [number, number, number];
   /** A block name, any casing, or "air". */
   block: string;
+  /** When specified, verify the axis and yaw, including an explicit zero. */
+  rotation?: number | string;
+  yRotation?: number;
+  /** When specified, verify the four-bit stage, including zero. */
+  stage?: number;
+  /** Opaque rotation byte for blocks that reserve it for state. */
+  stateBits?: number;
 };
 
 /**
@@ -86,8 +95,14 @@ export type VoxelContents = {
   volume: number;
   /** Voxels in chunks the page has not loaded: unknown here. */
   unloaded: number;
-  /** The names of the blocks in the box, in order of first appearance. */
+  /** Names in order of appearance. Different orientations or state get distinct entries. */
   palette: string[];
+  /** Per palette entry. Null for a block without orientation, omitted on older hosts. */
+  rotations?: ({ rotation: number; yRotation: number } | null)[];
+  /** Stage per palette entry. Omitted by older hosts and for plain boxes. */
+  stages?: number[];
+  /** State byte per entry, or null for blocks that do not reserve it. */
+  stateBits?: (number | null)[];
   /**
    * `[paletteIndex, count]` pairs covering the whole box, walked x
    * outermost, then y, then z (z fastest) from its low corner: the census
