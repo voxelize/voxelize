@@ -400,6 +400,18 @@ describe("mergeSectionGeometries", () => {
         expect(positions.updateRanges).toEqual([
           { start: start - POSITION_STRIDE, count: count + POSITION_STRIDE },
         ]);
+
+        // Two changes in a single remesh bracket an untouched material.
+        // A single queue write must span both, including the gap.
+        positions.clearUpdateRanges();
+        const firstPart = part(5, 7, 1);
+        firstPart.positions[27 * 3] += UNITS;
+        tail.positions[43 * 3 + 2] += 2 * UNITS;
+        put("b", [firstPart, relit, tail]);
+        const offset = (vertexStart + 27) * POSITION_STRIDE;
+        expect(positions.updateRanges).toEqual([
+          { start: offset, count: start + count - offset },
+        ]);
       }
       for (const bucket of [plain, packed]) {
         bucket.setSectionReveal("b", 0.25);
