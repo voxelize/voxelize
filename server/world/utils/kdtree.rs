@@ -127,13 +127,19 @@ enum EntityKind {
     Entity,
 }
 
+#[derive(Debug, Copy, Clone)]
+struct Occupant {
+    handle: Entity,
+    kind: EntityKind,
+}
+
 #[derive(Debug)]
 pub struct KdTree {
+    pub(crate) incremental: bool,
     all: EntityTree,
     players: EntityTree,
     entities: EntityTree,
-    entity_map: HashMap<EntityId, Entity>,
-    kind_map: HashMap<EntityId, EntityKind>,
+    entity_map: HashMap<EntityId, Occupant>,
 }
 
 impl Default for KdTree {
@@ -143,13 +149,20 @@ impl Default for KdTree {
 }
 
 impl KdTree {
+    pub(crate) fn from_config(config: &crate::WorldConfig) -> Self {
+        Self {
+            incremental: config.incremental_entity_index,
+            ..Self::new()
+        }
+    }
+
     pub fn new() -> Self {
         Self {
+            incremental: false,
             all: EntityTree::new(),
             players: EntityTree::new(),
             entities: EntityTree::new(),
             entity_map: HashMap::new(),
-            kind_map: HashMap::new(),
         }
     }
 
@@ -158,28 +171,38 @@ impl KdTree {
         self.players.clear();
         self.entities.clear();
         self.entity_map.clear();
-        self.kind_map.clear();
     }
 
     pub fn add_player(&mut self, ent: Entity, point: Vec3<f32>) {
-        let ent_id = ent.id();
-        let pos = [point.0, point.1, point.2];
-        self.players.add(ent_id, pos);
-        self.all.add(ent_id, pos);
-        self.entity_map.insert(ent_id, ent);
-        self.kind_map.insert(ent_id, EntityKind::Player);
+        self.insert(ent, point, EntityKind::Player);
     }
 
     pub fn add_entity(&mut self, ent: Entity, point: Vec3<f32>) {
-        let ent_id = ent.id();
+        self.insert(ent, point, EntityKind::Entity);
+    }
+
+    fn insert(&mut self, ent: Entity, point: Vec3<f32>, kind: EntityKind) {
+        let id = ent.id();
         let pos = [point.0, point.1, point.2];
-        self.entities.add(ent_id, pos);
-        self.all.add(ent_id, pos);
-        self.entity_map.insert(ent_id, ent);
-        self.kind_map.insert(ent_id, EntityKind::Entity);
+        let old = self.entity_map.insert(id, Occupant { handle: ent, kind });
+        // A caller can publish the replacement before the next survey.
+        if self.incremental && old.is_some_and(|slot| slot.kind != kind) {
+            match kind {
+                EntityKind::Player => self.entities.remove(id),
+                EntityKind::Entity => self.players.remove(id),
+            }
+        }
+        match kind {
+            EntityKind::Player => self.players.add(id, pos),
+            EntityKind::Entity => self.entities.add(id, pos),
+        }
+        self.all.add(id, pos);
     }
 
     pub fn update_player(&mut self, ent: Entity, point: Vec3<f32>) {
+        if self.incremental && !self.contains_player(ent) {
+            return;
+        }
         let ent_id = ent.id();
         let pos = [point.0, point.1, point.2];
         self.players.update(ent_id, pos);
@@ -187,6 +210,9 @@ impl KdTree {
     }
 
     pub fn update_entity(&mut self, ent: Entity, point: Vec3<f32>) {
+        if self.incremental && !self.contains_entity(ent) {
+            return;
+        }
         let ent_id = ent.id();
         let pos = [point.0, point.1, point.2];
         self.entities.update(ent_id, pos);
@@ -194,34 +220,49 @@ impl KdTree {
     }
 
     pub fn remove_player(&mut self, ent: Entity) {
+        if self.incremental && !self.contains_player(ent) {
+            return;
+        }
         let ent_id = ent.id();
         self.players.remove(ent_id);
         self.all.remove(ent_id);
         self.entity_map.remove(&ent_id);
-        self.kind_map.remove(&ent_id);
     }
 
     pub fn remove_entity(&mut self, ent: Entity) {
+        if self.incremental && !self.contains_entity(ent) {
+            return;
+        }
         let ent_id = ent.id();
         self.entities.remove(ent_id);
         self.all.remove(ent_id);
         self.entity_map.remove(&ent_id);
-        self.kind_map.remove(&ent_id);
+    }
+
+    fn occupant(&self, ent: Entity) -> Option<&Occupant> {
+        self.entity_map
+            .get(&ent.id())
+            .filter(|o| !self.incremental || o.handle == ent)
     }
 
     pub fn contains(&self, ent: Entity) -> bool {
-        self.entity_map.contains_key(&ent.id())
+        self.occupant(ent).is_some()
     }
 
     pub fn contains_player(&self, ent: Entity) -> bool {
-        self.kind_map.get(&ent.id()) == Some(&EntityKind::Player)
+        self.occupant(ent)
+            .is_some_and(|o| o.kind == EntityKind::Player)
     }
 
     pub fn contains_entity(&self, ent: Entity) -> bool {
-        self.kind_map.get(&ent.id()) == Some(&EntityKind::Entity)
+        self.occupant(ent)
+            .is_some_and(|o| o.kind == EntityKind::Entity)
     }
 
     pub fn get_position(&self, ent: Entity) -> Option<[f32; 3]> {
+        if self.incremental && !self.contains(ent) {
+            return None;
+        }
         self.all.positions.get(&ent.id()).copied()
     }
 
@@ -229,26 +270,27 @@ impl KdTree {
     where
         F: Fn(EntityId) -> bool,
     {
-        let to_remove: Vec<(EntityId, EntityKind)> = self
-            .kind_map
-            .iter()
-            .filter(|(&id, _)| !f(id))
-            .map(|(&id, &kind)| (id, kind))
-            .collect();
+        self.retain_handles(|ent, _| f(ent.id()));
+    }
 
-        for (ent_id, kind) in to_remove {
-            match kind {
-                EntityKind::Player => {
-                    self.players.remove(ent_id);
-                }
-                EntityKind::Entity => {
-                    self.entities.remove(ent_id);
-                }
+    /// Filter old occupants before a new point overwrites the slot.
+    /// No scratch array or per-handle lookup in a second map.
+    pub(crate) fn retain_handles(&mut self, live: impl Fn(Entity, bool) -> bool) {
+        self.entity_map.retain(|&id, slot| {
+            if live(slot.handle, slot.kind == EntityKind::Player) {
+                return true;
             }
-            self.all.remove(ent_id);
-            self.entity_map.remove(&ent_id);
-            self.kind_map.remove(&ent_id);
-        }
+            match slot.kind {
+                EntityKind::Player => self.players.remove(id),
+                EntityKind::Entity => self.entities.remove(id),
+            }
+            self.all.remove(id);
+            false
+        });
+    }
+
+    fn resolve(&self, id: EntityId) -> Option<&Entity> {
+        self.entity_map.get(&id).map(|o| &o.handle)
     }
 
     pub fn search(&self, point: &Vec3<f32>, count: usize) -> Vec<(f32, &Entity)> {
@@ -256,7 +298,7 @@ impl KdTree {
         results
             .into_iter()
             .skip(1)
-            .filter_map(|(dist, ent_id)| self.entity_map.get(&ent_id).map(|e| (dist, e)))
+            .filter_map(|(dist, ent_id)| self.resolve(ent_id).map(|e| (dist, e)))
             .collect()
     }
 
@@ -273,7 +315,7 @@ impl KdTree {
         results
             .into_iter()
             .skip(skip)
-            .filter_map(|(dist, ent_id)| self.entity_map.get(&ent_id).map(|e| (dist, e)))
+            .filter_map(|(dist, ent_id)| self.resolve(ent_id).map(|e| (dist, e)))
             .collect()
     }
 
@@ -290,7 +332,7 @@ impl KdTree {
         results
             .into_iter()
             .skip(skip)
-            .filter_map(|(dist, ent_id)| self.entity_map.get(&ent_id).map(|e| (dist, e)))
+            .filter_map(|(dist, ent_id)| self.resolve(ent_id).map(|e| (dist, e)))
             .collect()
     }
 
@@ -301,7 +343,7 @@ impl KdTree {
             .within(&[point.0, point.1, point.2], radius_squared);
         results
             .into_iter()
-            .filter_map(|(_, ent_id)| self.entity_map.get(&ent_id))
+            .filter_map(|(_, ent_id)| self.resolve(ent_id))
             .collect()
     }
 
@@ -312,7 +354,7 @@ impl KdTree {
             .within(&[point.0, point.1, point.2], radius_squared);
         results
             .into_iter()
-            .filter_map(|(dist_sq, ent_id)| self.entity_map.get(&ent_id).map(|e| (dist_sq, e)))
+            .filter_map(|(dist_sq, ent_id)| self.resolve(ent_id).map(|e| (dist_sq, e)))
             .collect()
     }
 
@@ -327,7 +369,7 @@ impl KdTree {
             .within(&[point.0, point.1, point.2], radius_squared);
         results
             .into_iter()
-            .filter_map(|(dist_sq, ent_id)| self.entity_map.get(&ent_id).map(|e| (dist_sq, e)))
+            .filter_map(|(dist_sq, ent_id)| self.resolve(ent_id).map(|e| (dist_sq, e)))
             .collect()
     }
 }

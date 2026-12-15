@@ -41,6 +41,7 @@ const REFILL_COST_WEIGHT = 0.25;
 
 export class StreamPacer {
   private frameMs = 0;
+  private wasLongFrame = false;
   /** Main-thread time past the per-frame caps since this frame began. */
   private extraSpentMs = 0;
   /** What a refill has taken lately (a running mean), to tell whether the next one fits. */
@@ -49,6 +50,7 @@ export class StreamPacer {
 
   /** A frame begins; `lastFrameMs` is how long the one before it took. */
   startFrame(lastFrameMs: number) {
+    this.wasLongFrame = this.isLongFrame;
     this.frameMs = Number.isFinite(lastFrameMs) ? Math.max(lastFrameMs, 0) : 0;
     this.extraSpentMs = 0;
   }
@@ -111,8 +113,15 @@ export class StreamPacer {
    * sections with nothing on screen wait to upload after a long frame, what
    * is left of the share on top (spend it with {@link spendPastCap}).
    */
-  applyBudgetMs(configuredMs: number, isFillingHoles: boolean): number {
+  applyBudgetMs(
+    configuredMs: number,
+    isFillingHoles: boolean,
+    catchUpMs = 0,
+  ): number {
     if (!isFillingHoles) return configuredMs;
+    // One unrelated hitch need not cause a second one. Never restrict a
+    // sustained low frame rate, when large batches keep the terrain ahead.
+    if (!this.wasLongFrame && this.frameMs < catchUpMs) return configuredMs;
     return configuredMs + Math.max(this.shareMs - this.extraSpentMs, 0);
   }
 }

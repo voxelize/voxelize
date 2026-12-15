@@ -1,9 +1,10 @@
 import { AABB } from "@voxelize/aabb";
 import { Engine } from "@voxelize/physics-engine";
-import { PerspectiveCamera } from "three/webgpu";
+import { Euler, PerspectiveCamera } from "three/webgpu";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { RigidControls, RigidControlsOptions } from "./controls";
+import { MobileRigidControls } from "./mobile-controls";
 import type { World } from "./world";
 
 const GRAVITY = [0, -24.8, 0];
@@ -118,16 +119,8 @@ function rig(
   options: Partial<RigidControlsOptions> = {},
   swimSpeedMultiplier = 1,
 ) {
-  const physics = sceneEngine(scene);
-  const isFluid = sceneFluid(scene);
-  const world = {
-    physics,
-    options: { gravity: GRAVITY, chunkSize: 16 },
-    add: () => undefined,
-    getBlockAt: (vx: number, vy: number, vz: number) =>
-      isFluid(vx, vy, vz) ? { isFluid: true, swimSpeedMultiplier } : null,
-    getBlockAABBsAt: () => [],
-  } as unknown as World;
+  const world = sceneWorld(scene, swimSpeedMultiplier);
+  const { physics } = world;
   const controls = new RigidControls(
     new PerspectiveCamera(),
     {} as HTMLElement,
@@ -163,6 +156,55 @@ function rig(
 
   return { controls, run, position, speed, place, feet };
 }
+
+function sceneWorld(scene: Scene, swimSpeedMultiplier = 1) {
+  const isFluid = sceneFluid(scene);
+  return {
+    physics: sceneEngine(scene),
+    options: { gravity: GRAVITY, chunkSize: 16 },
+    add: () => undefined,
+    getBlockAt: (vx: number, vy: number, vz: number) =>
+      isFluid(vx, vy, vz) ? { isFluid: true, swimSpeedMultiplier } : null,
+    getBlockAABBsAt: () => [],
+  } as unknown as World;
+}
+
+describe("MobileRigidControls after a scripted change of view", () => {
+  for (const follow of [false, true]) {
+    it(
+      follow
+        ? "continues from the new heading"
+        : "keeps the touch heading by default",
+      () => {
+        const controls = new MobileRigidControls(
+          new PerspectiveCamera(),
+          {} as HTMLElement,
+          sceneWorld("sky"),
+          {
+            rotationLerp: 1,
+            sensitivity: 100,
+            ...(follow ? { followViewChanges: true } : {}),
+          },
+        );
+        controls.setLookDirection(10, 0);
+        controls.update();
+        controls.setDirection(1, -0.25, 0);
+        // Two drags before a frame, then another between draws.
+        controls.setLookDirection(2, -1);
+        controls.setLookDirection(3, -2);
+        controls.update();
+        controls.setLookDirection(1, 0);
+        controls.update();
+        const look = new Euler().setFromQuaternion(
+          controls.object.quaternion,
+          "YXZ",
+        );
+        expect(look.y).toBeCloseTo((follow ? -Math.PI / 2 : -0.12) - 0.072, 6);
+        expect(look.x).toBeCloseTo((follow ? -Math.atan(0.25) : 0) + 0.036, 6);
+      },
+    );
+  }
+});
 
 /** `measure` run at every frame rate, keyed by frame rate. */
 function atEveryFrameRate<T>(measure: (fps: number) => T) {

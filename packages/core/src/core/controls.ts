@@ -657,10 +657,8 @@ export class RigidControls extends EventEmitter implements NetIntercept {
    */
   private euler = new Euler(0, 0, 0, "YXZ");
 
-  /**
-   * An internal quaternion for sharing position calculations.
-   */
-  private quaternion = new Quaternion();
+  /** Target orientation before the camera's rotation interpolation. */
+  protected readonly quaternion = new Quaternion();
 
   /**
    * An internal vector for sharing position calculations.

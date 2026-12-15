@@ -130,12 +130,42 @@ export interface LocalLightsOptions {
    * their upload size without changing light selection, grid resolution
    * or fade precision. Resolves each fading cell once per update, then
    * compares the final rows with a CPU copy to skip identical uploads.
+   * On a resident device, compact table writes also trim untouched
+   * columns from both ends of a row run. Record and flicker textures upload only
+   * their active rows, including fading lights and resets.
    * Set at construction on native WebGPU only.
    * Omit for the default 32-bit format, including WebGL fallbacks.
+   *
+   * Use "horizontal" when emitters move mostly along the ground. It
+   * groups rows at similar elevations into neighbouring texture rows so
+   * the queue can write many at once. Selection and fades are identical.
+   * If gridDims cannot form complete 32-cell rows per horizontal band,
+   * this is equivalent to true.
    * @example
-   * new World({ localLights: { compactGrid: true } });
+   * new World({ localLights: { compactGrid: "horizontal", gridDims: [16, 12, 16] } });
    */
-  compactGrid?: boolean;
+  compactGrid?: boolean | "horizontal";
+  /**
+   * Extra unchanged rows allowed between two dirty runs in a compact
+   * light table. Merges nearby writes without changing the slots or
+   * exceeding a half-table patch. The default of 0 only joins adjacent
+   * dirty rows. Ignored unless compactGrid is enabled.
+   * @example
+   * new World({ localLights: { compactGrid: true, compactGridGapRows: 2 } });
+   */
+  compactGridGapRows?: number;
+  /**
+   * Reuse the cells and attenuation of static point and spot lights in
+   * the compact grid. Useful when moving sources frequently trigger a
+   * repack among many fixed lights. Selection, energy, shadows and fades
+   * still update normally. Stores up to 255 lights of 64 cells each
+   * (192 KiB of cell data at most, plus keys and one byte per registered
+   * slot). Larger lights use the regular binning pass.
+   * Off by default. Set at construction with compactGrid enabled.
+   * @example
+   * new World({ localLights: { compactGrid: true, cacheStaticLightCells: true } });
+   */
+  cacheStaticLightCells?: boolean;
   /** Sections scanned for emitters per frame at most. */
   maxSectionScansPerFrame: number;
   /**

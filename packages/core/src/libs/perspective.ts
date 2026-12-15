@@ -311,6 +311,48 @@ export class Perspective {
   };
 
   /**
+   * Keep a late change to the subject or lens on this side of the first
+   * voxel. Call after moving the controls or offsetting the camera after
+   * {@link update}, before culling. Tests the actual eye-to-camera segment,
+   * including any lift, with this perspective's margin and ignore options.
+   * Returns true when shortened. Does not advance the zoom clock. First
+   * person skips the ray. Omit this call for the ordinary single update.
+   *
+   * @example
+   * ```ts
+   * perspective.update();
+   * controls.update();
+   * perspective.clampToSightline();
+   * ```
+   */
+  clampToSightline(): boolean {
+    if (this.state === "first") return false;
+    const { object, camera } = this.controls;
+    const eye = object.getWorldPosition(this._rayOrigin);
+    const ray = camera.getWorldPosition(this._rayDirection).sub(eye);
+    const length = ray.length();
+    if (!Number.isFinite(length) || length <= 1e-6) return false;
+    const { ignoreFluids, ignoreSeeThrough, blockMargin } = this.options;
+    const hit = this.world.raycastVoxels(
+      eye.toArray(),
+      ray.divideScalar(length).toArray(),
+      length + blockMargin,
+      { ignoreFluids, ignoreSeeThrough },
+    );
+    if (!hit) return false;
+    const distance = eye.distanceTo(this._hitPoint.fromArray(hit.point));
+    const clear = Math.max(0, distance - blockMargin);
+    if (!Number.isFinite(clear) || clear >= length - 1e-6) return false;
+
+    // RigidControls parents the lens to the eye. Preserve the offset's
+    // direction in every orientation, including a forward-facing orbit.
+    camera.position.multiplyScalar(clear / length);
+    camera.updateWorldMatrix(false, false);
+    this._clearFor = 0;
+    return true;
+  }
+
+  /**
    * The unobstructed distance the camera may sit from the eye along the
    * current view axis: the max distance, or up to the block margin short
    * of the first solid voxel the backward raycast hits.

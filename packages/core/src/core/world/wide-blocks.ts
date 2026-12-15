@@ -351,8 +351,16 @@ export class WideBlocks {
     return blocks;
   }
 
-  /** A chunk's voxels landed (again): what it held before is replaced. */
-  handleChunkLoaded(cx: number, cz: number, chunk: ScannedChunk): void {
+  /**
+   * A chunk's voxels landed (again). Replace the old colliders immediately,
+   * using the decoder's candidate offsets when it indexed the full column.
+   */
+  handleChunkLoaded(
+    cx: number,
+    cz: number,
+    chunk: ScannedChunk,
+    offsets?: Uint32Array,
+  ): void {
     this.handleChunkUnloaded(cx, cz);
     const wideIds = this.readRegistry();
     if (!wideIds) return;
@@ -366,7 +374,9 @@ export class WideBlocks {
         `[wide-blocks] unexpected voxel layout: offset ${offset}, stride ${stride.join(",")}`,
       );
     }
-    for (let i = 0; i < data.length; i++) {
+    const count = offsets?.length ?? data.length;
+    for (let n = 0; n < count; n++) {
+      const i = offsets ? offsets[n] : n;
       const raw = data[i];
       if (wideIds[raw & 0xffff] === 0) continue;
       const x = Math.floor(i / strideX);

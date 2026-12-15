@@ -25,6 +25,7 @@ import {
 } from "three/webgpu";
 
 import { WorkerPool } from "../../libs/worker-pool";
+import { ChunkUtils } from "../../utils/chunk-utils";
 
 import { type Block, facesAt } from "./block";
 import { FarBatch, type FarBatchSlot } from "./far-terrain-batch";
@@ -54,7 +55,6 @@ import {
 import { farSeamScale } from "./far-terrain-seam";
 import { FAR_SHADOW_NONE, type FarShadowInput } from "./far-terrain-shadow";
 import {
-  buildCoverageMask,
   decodeFarTerrainReply,
   FarFaceLook,
   FarFaceSide,
@@ -66,7 +66,8 @@ import {
   FarTileKey,
   farTileSpan,
   meanLinearRgb,
-  pendingChunksWithin,
+  coverageIndex,
+  visitPendingChunks,
 } from "./far-terrain-tiles";
 import { resolveFarStrata, type FarTerrainStrata } from "./shading/far-strata";
 import {
@@ -200,6 +201,13 @@ export type FarTerrainOptions = {
    */
   skyCanopy?: boolean;
   /**
+   * Store identical far face texels only once in the GPU texture array.
+   * Off by default. Tint, fluid flags and class indices remain independent.
+   * @example
+   * new FarTerrain(shared, { distance: 384, shareLayers: true });
+   */
+  shareLayers?: boolean;
+  /**
    * Apply the tile's per-sample material classes to floating land too.
    * Defaults to false, using the descriptor's single `skyMaterial`.
    * @example
@@ -258,6 +266,7 @@ export type FarTerrainOptions = {
    * fades settle, scan resident tiles again on a new detail plan or when
    * eviction is due. Chunk coverage still follows each frame's visibility.
    * A chunk inside a single aligned tile needs just one stand-in probe.
+   * Retain 16 KiB of mask scratch to skip uploading unchanged coverage.
    * Off by default. The world enables this with a streaming corridor.
    *
    * @example
@@ -314,6 +323,7 @@ const DEFAULT_OPTIONS: FarTerrainOptions = {
   skyTopColor: "#6f9d4e",
   skySideColor: "#6e665c",
   skyCanopy: false,
+  shareLayers: false,
   skyClasses: false,
   detailVoxels: false,
   strata: false,
@@ -473,6 +483,19 @@ export type FarTerrainStats = {
 
 /** Blocks under the far water plane the seabed behind it lies. */
 const FAR_SEABED_DROP = DEPTH_RANGE;
+
+// A streaming host may lend its resident address until the mask has
+// been filled. The far layer never retains the chunk or its coordinate pair.
+type ColumnAddress = { name: string; coords: [number, number] };
+type CoverageWorld = {
+  renderRadius: number;
+  chunkSize: number;
+  loadedGeneration: number;
+  forEachMeshedChunk: (
+    callback: (cx: number, cz: number, column?: ColumnAddress) => void,
+  ) => void;
+  isChunkPending: (cx: number, cz: number) => boolean;
+};
 
 type ResidentTile = {
   data: FarTileData;
@@ -684,6 +707,10 @@ export class FarTerrain extends Group {
   private coverage: Uint8Array;
 
   private coverageTexture: DataTexture;
+
+  private coverageScratch?: Uint8Array;
+  private coveredCount = 0;
+  private readonly settledNames: string[] = [];
 
   private coverageGeneration = -1;
 
@@ -925,6 +952,7 @@ export class FarTerrain extends Group {
       strata,
       wallSpan,
       options.wallMaps?.panels,
+      !!options.wallMaps?.tops && Object.keys(options.wallMaps.tops).length > 0,
     );
     this.batch = new FarBatch(this.landMaterial);
     this.add(this.batch.root);
@@ -1035,18 +1063,12 @@ export class FarTerrain extends Group {
    * Further out, a drawn tile over such a column keeps drawing until the
    * chunk lands instead of opening a hole of sky. A chunk that has landed
    * there is held for exactly as long as the world hides it, which it
-   * asks `hidesChunk` before this runs each frame.
+   * asks `hidesChunk` before this runs each frame. A caller can instead
+   * supply its visibility pass as `beforeCoverage`, run exactly once
+   * against the new tiles, even if no tiles are enabled. This keeps the
+   * native cull and coverage mask on the same set of opaque stand-ins.
    */
-  update(
-    position: Vector3,
-    world: {
-      renderRadius: number;
-      chunkSize: number;
-      loadedGeneration: number;
-      forEachMeshedChunk: (callback: (cx: number, cz: number) => void) => void;
-      isChunkPending: (cx: number, cz: number) => boolean;
-    },
-  ) {
+  update(position: Vector3, world: CoverageWorld, beforeCoverage?: () => void) {
     const started = performance.now();
     const elapsed = Number.isFinite(this.lastUpdateAt)
       ? Math.min(250, started - this.lastUpdateAt)
@@ -1062,6 +1084,7 @@ export class FarTerrain extends Group {
       this.stats.rings = 0;
       this.stats.distance = 0;
       this.shared.farSeam.value = 0;
+      beforeCoverage?.();
       return;
     }
     this.visible = true;
@@ -1070,7 +1093,7 @@ export class FarTerrain extends Group {
     this.ringCenter.value.set(position.x, position.z);
     this.shared.farSeam.value = farSeamScale(
       world.chunkSize,
-      this.options.seamBand,
+      this.shared.hardSeam ? 0 : this.options.seamBand,
     );
     this.uniforms.ringOuter.value = this.options.distance;
 
@@ -1102,6 +1125,12 @@ export class FarTerrain extends Group {
     this.stats.tilesWanted = plan.wanted.length;
     this.requestTiles(plan, started);
     this.applyDrawn(plan, started, elapsed);
+    let cullMs = 0;
+    if (beforeCoverage) {
+      const startCull = performance.now();
+      beforeCoverage();
+      cullMs = performance.now() - startCull;
+    }
     this.updateCoverage(position, world);
     this.updateDepth(position);
     this.updateShadow(started);
@@ -1115,7 +1144,7 @@ export class FarTerrain extends Group {
     if (this.resolveMaterials(started)) this.dispatchBuilds();
 
     this.stats.tilesResident = this.resident.size;
-    this.stats.lastUpdateMs = performance.now() - started;
+    this.stats.lastUpdateMs = performance.now() - started - cullMs;
     this.stats.totalUpdateMs += this.stats.lastUpdateMs;
     this.stats.updates += 1;
     this.stats.peakUpdateMs = Math.max(
@@ -1487,7 +1516,12 @@ export class FarTerrain extends Group {
     const materials = this.descriptor?.materials;
     const faceLook = this.options.faceLook;
     if (!materials?.length || !faceLook) {
-      const table = farPaletteTable(this.palette, this.skyTop, this.skySide);
+      const table = farPaletteTable(
+        this.palette,
+        this.skyTop,
+        this.skySide,
+        this.options.shareLayers,
+      );
       this.installMaterials(table, table.classes - 1);
       return true;
     }
@@ -1542,6 +1576,7 @@ export class FarTerrain extends Group {
         this.faceLooks.get(farFaceKey(block, side, stage)) ?? GREY_LOOK,
       trees,
       this.options.wallMaps,
+      this.options.shareLayers,
     );
     const seabed = this.descriptor?.seabedMaterial;
     if (seabed !== undefined && materials[seabed]) {
@@ -1788,16 +1823,7 @@ export class FarTerrain extends Group {
     return this.batch.add(data, originX, originZ, span, name);
   }
 
-  private updateCoverage(
-    position: Vector3,
-    world: {
-      renderRadius: number;
-      chunkSize: number;
-      loadedGeneration: number;
-      forEachMeshedChunk: (callback: (cx: number, cz: number) => void) => void;
-      isChunkPending: (cx: number, cz: number) => boolean;
-    },
-  ) {
+  private updateCoverage(position: Vector3, world: CoverageWorld) {
     const cx = Math.floor(position.x / world.chunkSize);
     const cz = Math.floor(position.z / world.chunkSize);
     const originCx = cx - COVERAGE_SIZE / 2;
@@ -1838,23 +1864,39 @@ export class FarTerrain extends Group {
     this.coverageGeneration = world.loadedGeneration;
     this.coverageRadius = world.renderRadius;
     this.coverageStandIns = this.standInGeneration;
-    const covered: [number, number][] = [];
-    let stoodIn = 0;
-    for (const column of pendingChunksWithin(
+    const reuse = this.options.deferIdleWork;
+    const mask = reuse
+      ? (this.coverageScratch ??= new Uint8Array(this.coverage.length))
+      : this.coverage;
+    mask.fill(0);
+    let changed = !reuse;
+    let count = 0;
+    // Pending and meshed columns can overlap. Count distinct texels. The
+    // image is identical if every new texel was set and the count matches,
+    // even if the origin moved or the reason for covering a cell changed.
+    const cover = (x: number, z: number) => {
+      const index = coverageIndex(x, z, originCx, originCz, COVERAGE_SIZE);
+      if (index < 0 || mask[index]) return;
+      if (!this.coverage[index]) changed = true;
+      mask[index] = 255;
+      count++;
+    };
+    this.stats.pendingCovered = 0;
+    this.stats.pendingStoodIn = 0;
+    visitPendingChunks(
       cx,
       cz,
       world.renderRadius,
       world.isChunkPending,
-    )) {
-      if (
-        !this.isGuarded(column[0], column[1]) &&
-        this.isStoodIn(column[0], column[1], world.chunkSize)
-      )
-        stoodIn += 1;
-      else covered.push(column);
-    }
-    this.stats.pendingCovered = covered.length;
-    this.stats.pendingStoodIn = stoodIn;
+      (x, z) => {
+        if (!this.isGuarded(x, z) && this.isStoodIn(x, z, world.chunkSize)) {
+          this.stats.pendingStoodIn++;
+        } else {
+          this.stats.pendingCovered++;
+          cover(x, z);
+        }
+      },
+    );
     // A chunk landing where the far layer draws keeps the far layer until
     // every section of it has meshed: the world hides it meanwhile
     // (`hidesChunk`), and both change hands in one frame instead of the
@@ -1863,35 +1905,41 @@ export class FarTerrain extends Group {
     // neither. Only a first landing is held; a chunk that has settled once
     // keeps drawing through a remesh.
     const held = new Set<string>();
-    const settled = new Set<string>();
-    world.forEachMeshedChunk((x, z) => {
-      const key = `${x},${z}`;
+    const settled = this.settledNames;
+    let size = 0;
+    let joined = false;
+    world.forEachMeshedChunk((x, z, column) => {
+      const key = column?.name ?? ChunkUtils.getChunkName([x, z]);
       if (hidden?.has(key)) {
         held.add(key);
         return;
       }
-      if (this.settledColumns.has(key) || !world.isChunkPending(x, z)) {
-        settled.add(key);
+      const known = this.settledColumns.has(key);
+      if (known || !world.isChunkPending(x, z)) {
+        if (!known) joined = true;
+        settled[size++] = key;
       }
-      covered.push([x, z]);
+      cover(x, z);
     });
     this.heldColumns = held;
-    this.settledColumns = settled;
+    // A remesh often changes no membership. Retain the set if all
+    // addresses still match, including when their iteration order changed.
+    settled.length = size;
+    if (!reuse || joined || size !== this.settledColumns.size) {
+      this.settledColumns = new Set(settled);
+    }
     this.stats.chunksHeld = held.size;
-    buildCoverageMask(
-      covered,
-      originCx,
-      originCz,
-      COVERAGE_SIZE,
-      this.coverage,
-    );
+    if (changed || count !== this.coveredCount) {
+      if (reuse) this.coverage.set(mask);
+      this.coverageTexture.needsUpdate = true;
+    }
+    this.coveredCount = count;
     this.shared.farCover.value.set(
       originCx,
       originCz,
       world.chunkSize,
       COVERAGE_SIZE,
     );
-    this.coverageTexture.needsUpdate = true;
     this.stats.maskRebuilds += 1;
   }
 
@@ -1911,12 +1959,22 @@ export class FarTerrain extends Group {
       phase === "upcoming" && this.hiddenChunks
         ? this.hiddenChunks
         : this.heldColumns;
-    return this.visible && columns.has(`${cx},${cz}`);
+    return this.visible && columns.has(ChunkUtils.getChunkName([cx, cz]));
+  }
+
+  /**
+   * Has this resident column taken over from the distant layer? Takes
+   * a native chunk name (ChunkUtils.getChunkName). A settled column
+   * stays local during remesh and never contributes to the hold set.
+   * The next coverage rebuild drops any column that left the world.
+   */
+  isSettled(name: string) {
+    return this.visible && this.settledColumns.has(name);
   }
 
   /**
    * Whether the world hides a loaded chunk this frame, asked once per chunk
-   * ahead of `update`, which then holds exactly the chunks hidden here: a
+   * ahead of the coverage pass, which holds exactly the chunks hidden here: a
    * chunk still owing meshes (`isPending`, asked only when it matters)
    * that landed where the layer draws its column hides until it has
    * meshed whole. Deciding both in one place is what keeps a column from
@@ -1930,22 +1988,40 @@ export class FarTerrain extends Group {
   hidesChunk(
     cx: number,
     cz: number,
-    isPending: () => boolean,
+    isPending: (cx: number, cz: number) => boolean,
     viewer?: [number, number],
+    name?: string,
   ): boolean {
     if (!this.visible) return false;
     if (!this.hiddenChunks) {
       this.hiddenChunks = this.hiddenChunksScratch;
       this.hiddenChunks.clear();
     }
-    const key = `${cx},${cz}`;
+    const key = name ?? ChunkUtils.getChunkName([cx, cz]);
     const hides =
       !this.settledColumns.has(key) &&
       this.drawsColumn(cx, cz, viewer) &&
-      isPending();
+      isPending(cx, cz);
     if (hides) this.hiddenChunks.add(key);
     if (hides !== this.heldColumns.has(key)) this.isHoldChanged = true;
     return hides;
+  }
+
+  /**
+   * @internal A first local section can attach between camera passes.
+   * Keep it behind an already presented tile until the next paired vote.
+   * Do not reveal a masked tile or change the uploaded coverage here.
+   */
+  holdFirstMesh(cx: number, cz: number, name: string): boolean {
+    if (!this.visible || !this.coverageCenter || this.settledColumns.has(name))
+      return false;
+    const origin = this.shared.farCover.value;
+    const index = coverageIndex(cx, cz, origin.x, origin.y, COVERAGE_SIZE);
+    if (index < 0 || this.coverage[index] || !this.drawsColumn(cx, cz))
+      return false;
+    this.heldColumns.add(name);
+    this.stats.chunksHeld = this.heldColumns.size;
+    return true;
   }
 
   /**

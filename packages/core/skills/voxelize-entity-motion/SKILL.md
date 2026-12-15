@@ -4,6 +4,12 @@ description: Make Voxelize entities move like living things - legs paced to the 
 library: "@voxelize/core"
 library_version: "3.0.0"
 sources:
+  - packages/core/src/core/network/index.ts
+  - packages/core/src/core/network/workers/decode-utils.ts
+  - packages/core/src/libs/perspective.ts
+  - packages/core/src/core/mobile-controls.ts
+  - examples/client/src/touch-look.ts
+  - examples/client/src/main.ts
   - packages/core/src/libs/motion/stride-gait.ts
   - packages/core/src/libs/motion/damp-position.ts
   - packages/core/src/libs/motion/head-look.ts
@@ -18,6 +24,26 @@ sources:
 # Entity motion in Voxelize
 
 Presentation only: the server decides where an entity is, whether it attacked, whether it died. These helpers turn that stream into motion that reads as alive. All are exported from `@voxelize/core` and are frame-rate independent. Pure functions take state in and give state out; the classes hold one entity's clock.
+
+## Receiving crowded motion updates
+
+If a profile shows time cloning many poses from the decode workers, try
+`new Network({ transferMotionBatches: true })` as in
+`examples/client/src/main.ts`. An entity packet with eight or more compact
+poses hands them over in a single buffer. The main thread reads the numbers
+before handing each packet to interceptors. Compare total receive time and
+garbage collection with the default (`false`) on the same route. The wire
+format, metadata and interpolation stay the same.
+
+## When an entity carries the camera
+
+If the last interpolated pose moves the viewer after `perspective.update()`, call `perspective.clampToSightline()` after the pose and before culling. It tests one ray from the new eye to the actual lens in second and third person, including any vertical offset. A blocked view shortens immediately and eases back through the regular update. Skip this step when nothing moves after that update. See the update loop in `examples/client/src/main.ts`.
+
+To point a mobile viewer along a moving entity's heading once, construct
+`MobileRigidControls` with `{ followViewChanges: true }` and call
+`controls.setDirection(dx, dy, dz)` when boarding. The next touch drag
+continues from that heading. The default keeps the previous touch heading.
+See `examples/client/src/touch-look.ts` for a canvas binding.
 
 ## Walking: `StrideGait`
 

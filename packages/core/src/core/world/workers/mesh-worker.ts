@@ -4,7 +4,6 @@ import init, {
   set_registry,
 } from "@voxelize/wasm-mesher";
 
-import { Coords3 } from "../../../types";
 import { type BranchShape, type BranchSocket } from "../branch";
 import { type SerializedChunkPayload } from "../raw-chunk";
 import { Registry } from "../registry";
@@ -14,6 +13,7 @@ import {
   type SectionExtentOptions,
 } from "../vertex-quantization";
 
+import { meshTransferBuffers, type PackedGeometry } from "./mesh-transfer";
 import { WORKER_READY_MESSAGE_TYPE } from "./worker-ready";
 
 type ChunkData = {
@@ -217,24 +217,6 @@ type RawWasmBlock = {
   } | null;
 };
 
-/**
- * A geometry as the mesher hands it back (`mesh_chunk_packed`): already in
- * the typed arrays the main thread uploads, each on a buffer of its own.
- */
-type PackedGeometry = {
-  voxel: number;
-  at?: Coords3;
-  faceName?: string;
-  positions: Uint16Array | Float32Array;
-  uvs: Uint16Array | Float32Array;
-  normals: Int8Array | Float32Array;
-  indices: Uint16Array | Uint32Array;
-  lights: Int32Array;
-  lightTwist: Uint8Array;
-  bsCenter: [number, number, number];
-  bsRadius: number;
-};
-
 /** Where a mesh call's time went inside the mesher, in milliseconds. */
 type MeshTimings = { readMs: number; meshMs: number; packMs: number };
 
@@ -373,17 +355,10 @@ onmessage = async function (e) {
     return;
   }
 
-  const arrayBuffers: ArrayBuffer[] = [];
-  for (const geometry of result.geometries) {
-    arrayBuffers.push(
-      geometry.indices.buffer as ArrayBuffer,
-      geometry.lights.buffer as ArrayBuffer,
-      geometry.lightTwist.buffer as ArrayBuffer,
-      geometry.positions.buffer as ArrayBuffer,
-      geometry.uvs.buffer as ArrayBuffer,
-      geometry.normals.buffer as ArrayBuffer,
-    );
-  }
+  const arrayBuffers = meshTransferBuffers(
+    result.geometries,
+    e.data.compactMeshTransfers,
+  );
 
   const payload = {
     geometries: result.geometries,

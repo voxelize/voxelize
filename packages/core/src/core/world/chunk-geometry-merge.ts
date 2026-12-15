@@ -1,5 +1,5 @@
 import type { GeometryProtocol } from "@voxelize/protocol";
-import { BufferAttribute, BufferGeometry } from "three/webgpu";
+import { Box3, BufferAttribute, BufferGeometry, Vector3 } from "three/webgpu";
 
 import { writeBiomeTint } from "./biome-tint";
 import {
@@ -34,6 +34,53 @@ export type MergeStorage = <T extends TypedArray>(
 export const ownMergeStorage: MergeStorage = (_name, kind, length) =>
   new kind(length);
 
+/** A compact bucket consumes this geometry immediately. The next merge
+ * overwrites it, just like the scratch arrays backing its attributes. */
+export class CompactMergeGeometry extends BufferGeometry {
+  readonly packedBox = new Box3();
+  readonly halfSize = new Vector3();
+  // Only a synchronous arena write may borrow the protocol arrays.
+  // The slot can then add both vertex offsets in one pass.
+  pendingIndices?: {
+    parts: readonly GeometryProtocol[];
+    count: number;
+    directChannels: boolean;
+    /** Nonzero when positions and bounds will be written at the slot. */
+    deferredVertices: number;
+  };
+
+  constructor(readonly indexAtSlot = false) {
+    super();
+  }
+
+  takeIndex() {
+    const index = this.pendingIndices ?? this.getIndex();
+    this.pendingIndices = undefined;
+    return index;
+  }
+
+  // A new bucket reads the layouts before allocating its vertex arrays.
+  // Keep only empty descriptors here. The parts themselves can include
+  // an entire worker transfer and are released by takeIndex above.
+  describeChannels(
+    uv: TypedArrayConstructor<Float32Array | Uint16Array>,
+    light: TypedArrayConstructor<Uint32Array | Int32Array>,
+    quantized: boolean,
+  ) {
+    const layout = this.getAttribute("uv");
+    if (
+      layout?.count === 0 &&
+      layout.normalized === quantized &&
+      layout.array.constructor === uv &&
+      this.getAttribute("light").array.constructor === light
+    )
+      return;
+    this.setAttribute("uv", new BufferAttribute(new uv(0), 2, quantized));
+    this.setAttribute("light", new BufferAttribute(new light(0), 1));
+    this.setAttribute("lightTwist", new BufferAttribute(new Uint8Array(0), 4));
+  }
+}
+
 /**
  * Scratch arrays reused by every merge, for a geometry that is copied
  * somewhere else at once (a region arena slot) and never kept: each
@@ -48,6 +95,17 @@ export class ScratchMergeStorage {
    * other kind's length: a few thousand alternations held gigabytes.
    */
   private arrays = new Map<string, Map<unknown, TypedArray>>();
+  private geometry?: CompactMergeGeometry;
+  private direct?: CompactMergeGeometry;
+
+  get compact() {
+    return (this.geometry ??= new CompactMergeGeometry());
+  }
+
+  /** Consumable once, by a GPU bucket in the same call stack. */
+  get forGpuSlot() {
+    return (this.direct ??= new CompactMergeGeometry(true));
+  }
 
   readonly take: MergeStorage = (name, kind, length) => {
     let byKind = this.arrays.get(name);
@@ -81,6 +139,56 @@ export type ChunkMergeExtras = {
   isSwayAnchored?: (voxel: number) => boolean;
 };
 
+// The common quantized part has a constant fourth lane. Measure the
+// section while widening its positions, with no per-part subarray and
+// no later scan over the four-wide result. Anchored plants still use
+// the quad-aware packer and take their bounds from the finished mesh.
+export function packAndMeasure(
+  source: Uint16Array,
+  out: Uint16Array,
+  offset: number,
+  lane: number,
+  box: Box3,
+  changed = true,
+) {
+  let minX = box.min.x;
+  let minY = box.min.y;
+  let minZ = box.min.z;
+  let maxX = box.max.x;
+  let maxY = box.max.y;
+  let maxZ = box.max.z;
+  const stride = POSITION_STRIDE;
+  for (let i = 0; i < source.length; i += 3, offset += stride) {
+    const x = source[i];
+    const y = source[i + 1];
+    const z = source[i + 2];
+    // An in-place remesh can share all positions even as the lights
+    // change. Still measure the complete section for this frame's cull.
+    if (
+      changed ||
+      out[offset] !== x ||
+      out[offset + 1] !== y ||
+      out[offset + 2] !== z ||
+      out[offset + 3] !== lane
+    ) {
+      changed = true;
+      out[offset] = x;
+      out[offset + 1] = y;
+      out[offset + 2] = z;
+      out[offset + 3] = lane;
+    }
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+    if (z < minZ) minZ = z;
+    if (z > maxZ) maxZ = z;
+  }
+  box.min.set(minX, minY, minZ);
+  box.max.set(maxX, maxY, maxZ);
+  return changed;
+}
+
 /**
  * One section's geometries of one material bucket as a single indexed
  * geometry, the layout `makeChunkBufferGeometry` gives one of them:
@@ -97,6 +205,8 @@ export function mergeSectionGeometries(
   parts: readonly GeometryProtocol[],
   extras: ChunkMergeExtras,
   storage: MergeStorage,
+  compact?: CompactMergeGeometry,
+  packSectionIds = false,
 ): BufferGeometry | null {
   if (parts.length === 0) return null;
   const first = parts[0];
@@ -115,6 +225,7 @@ export function mergeSectionGeometries(
 
   let vertexCount = 0;
   let indexCount = 0;
+  let directChannels = compact?.indexAtSlot === true;
   for (const part of parts) {
     if (
       part.positions.constructor !== positionKind ||
@@ -123,54 +234,90 @@ export function mergeSectionGeometries(
     ) {
       return null;
     }
-    vertexCount += part.positions.length / 3;
+    const count = part.positions.length / 3;
+    // Only complete worker outputs can move unaltered to the slot.
+    // A missing twist, for example, needs the ordinary per-quad pass.
+    if (
+      directChannels &&
+      (part.uvs.length !== count * 2 ||
+        part.lights.length !== count ||
+        part.lightTwist?.length !== count * 4)
+    )
+      directChannels = false;
+    vertexCount += count;
     indexCount += part.indices.length;
   }
 
-  // Quantized positions four-wide with the sway profile (vertex-layout).
+  // A rigid bucket knows its id only after allocating the final slot.
+  // Leave its positions in the worker arrays until then, so one pass
+  // widens xyz, tags each vertex and measures the section.
+  const defer = packSectionIds && compact?.indexAtSlot && isQuantized;
   const positionStride = isQuantized ? POSITION_STRIDE : 3;
-  const positions = storage(
-    "position",
-    positionKind,
-    vertexCount * positionStride,
-  );
-  const uvs = storage("uv", uvKind, vertexCount * 2);
-  const lights = storage("light", lightKind, vertexCount);
-  const twists = storage("lightTwist", Uint8Array, vertexCount * 4);
+  const positions = defer
+    ? null
+    : storage("position", positionKind, vertexCount * positionStride);
+  const uvs = directChannels ? null : storage("uv", uvKind, vertexCount * 2);
+  const lights = directChannels
+    ? null
+    : storage("light", lightKind, vertexCount);
+  const twists = directChannels
+    ? null
+    : storage("lightTwist", Uint8Array, vertexCount * 4);
   // Quantized normals and tints are bytes, carried four-wide (vertex-layout).
   const normalStride = isQuantized ? BYTE_VECTOR_STRIDE : 3;
   const normals = storage("normal", normalKind, vertexCount * normalStride);
   const tints = extras.biomeCorners
     ? storage("biomeTint", Uint8Array, vertexCount * BYTE_VECTOR_STRIDE)
     : null;
-  const indices =
-    vertexCount > 65535
+  const indices = compact?.indexAtSlot
+    ? null
+    : vertexCount > 65535
       ? storage("index32", Uint32Array, indexCount)
       : storage("index16", Uint16Array, indexCount);
 
   let vertex = 0;
   let index = 0;
+  let box = isQuantized ? compact?.packedBox.makeEmpty() : undefined;
   for (const part of parts) {
     const count = part.positions.length / 3;
-    if (isQuantized) {
-      packQuantizedPositions(
-        part.positions,
-        extras.swayProfileOf?.(part.voxel) ?? 0,
-        (positions as Uint16Array).subarray(
-          vertex * POSITION_STRIDE,
-          (vertex + count) * POSITION_STRIDE,
-        ),
-        extras.isSwayAnchored?.(part.voxel) ? extras.positionUnits : 0,
-      );
-    } else {
+    if (positions && isQuantized) {
+      const profile = extras.swayProfileOf?.(part.voxel) ?? 0;
+      const anchor = extras.isSwayAnchored?.(part.voxel)
+        ? extras.positionUnits
+        : 0;
+      const start = vertex * POSITION_STRIDE;
+      if (box && !anchor) {
+        packAndMeasure(
+          part.positions as Uint16Array,
+          positions as Uint16Array,
+          start,
+          profile,
+          box,
+        );
+      } else {
+        // Even one anchored part invalidates the partial box.
+        box = undefined;
+        packQuantizedPositions(
+          part.positions,
+          profile,
+          (positions as Uint16Array).subarray(
+            start,
+            start + count * POSITION_STRIDE,
+          ),
+          anchor,
+        );
+      }
+    } else if (positions) {
       positions.set(part.positions, vertex * 3);
     }
-    uvs.set(part.uvs, vertex * 2);
-    lights.set(part.lights, vertex);
-    twists.set(
-      part.lightTwist ?? computeQuadLightTwist(part.lights, part.indices),
-      vertex * 4,
-    );
+    if (uvs && lights && twists) {
+      uvs.set(part.uvs, vertex * 2);
+      lights.set(part.lights, vertex);
+      twists.set(
+        part.lightTwist ?? computeQuadLightTwist(part.lights, part.indices),
+        vertex * 4,
+      );
+    }
     const source3 =
       part.normals && part.normals.length > 0
         ? part.normals
@@ -211,27 +358,46 @@ export function mergeSectionGeometries(
         extras.waterCorners,
       );
     }
-    const source = part.indices;
-    if (vertex === 0) {
-      // The first part's indices are already the merged ones.
-      indices.set(source, index);
-    } else {
-      for (let i = 0; i < source.length; i++) {
-        indices[index + i] = source[i] + vertex;
+    if (indices) {
+      const source = part.indices;
+      if (vertex === 0) {
+        // The first part's indices are already the merged ones.
+        indices.set(source, index);
+      } else {
+        for (let i = 0; i < source.length; i++) {
+          indices[index + i] = source[i] + vertex;
+        }
       }
+      index += source.length;
     }
-    index += source.length;
     vertex += count;
   }
 
-  const geometry = new BufferGeometry();
-  geometry.setAttribute(
-    "position",
-    new BufferAttribute(positions, positionStride),
-  );
-  geometry.setAttribute("uv", new BufferAttribute(uvs, 2, isQuantized));
-  geometry.setAttribute("light", new BufferAttribute(lights, 1));
-  geometry.setAttribute("lightTwist", new BufferAttribute(twists, 4));
+  const geometry = compact ?? new BufferGeometry();
+  if (compact) {
+    compact.boundingBox = box ?? null;
+    compact.boundingSphere = null;
+    if (!tints) compact.deleteAttribute("biomeTint");
+  }
+  if (positions) {
+    geometry.setAttribute(
+      "position",
+      new BufferAttribute(positions, positionStride),
+    );
+  } else if (geometry.getAttribute("position")?.count !== 0) {
+    // As for the direct UV channel, keep just the attribute descriptor.
+    geometry.setAttribute(
+      "position",
+      new BufferAttribute(new Uint16Array(0), POSITION_STRIDE),
+    );
+  }
+  if (uvs && lights && twists) {
+    geometry.setAttribute("uv", new BufferAttribute(uvs, 2, isQuantized));
+    geometry.setAttribute("light", new BufferAttribute(lights, 1));
+    geometry.setAttribute("lightTwist", new BufferAttribute(twists, 4));
+  } else {
+    compact?.describeChannels(uvKind, lightKind, isQuantized);
+  }
   geometry.setAttribute(
     "normal",
     new BufferAttribute(normals, normalStride, isQuantized),
@@ -242,6 +408,13 @@ export function mergeSectionGeometries(
       new BufferAttribute(tints, BYTE_VECTOR_STRIDE, true),
     );
   }
-  geometry.setIndex(new BufferAttribute(indices, 1));
+  if (indices) geometry.setIndex(new BufferAttribute(indices, 1));
+  else if (compact)
+    compact.pendingIndices = {
+      parts,
+      count: indexCount,
+      directChannels,
+      deferredVertices: defer ? vertexCount : 0,
+    };
   return geometry;
 }

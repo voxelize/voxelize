@@ -183,6 +183,7 @@ function harness(
   separatorDepth: DepthTexture | null = null,
   gpuSectionCullLimit?: number,
   singlePassGpuLayers?: boolean,
+  cullOpaqueGpuTerrain?: boolean,
 ) {
   const scene = new Scene();
   const opened: RenderTarget[] = [];
@@ -193,6 +194,7 @@ function harness(
       ...defaultOrderIndependentTransparencyOptions,
       gpuSectionCullLimit,
       singlePassGpuLayers,
+      cullOpaqueGpuTerrain,
     },
     {
       onOpen: (_renderer, target) => opened.push(target),
@@ -328,6 +330,35 @@ describe("OrderIndependentTransparency render", () => {
     expect([count(ground), count(cutout), count(glass), count(pane)]).toEqual([
       2, 1, 2, 4,
     ]);
+  });
+
+  it("opts solid buckets into the same live test only on a bounded view", () => {
+    for (const limit of [0, 3]) {
+      const { oit, scene, camera, fake, item } = harness(
+        null,
+        limit,
+        false,
+        true,
+      );
+      Object.assign(fake.renderer, { coordinateSystem: camera.coordinateSystem });
+      const target = sceneTarget();
+      const solid = item(new MeshBasicNodeMaterial());
+      const prop = item(new MeshBasicNodeMaterial());
+      const hasDrawnSection = vi.fn(() => false);
+      solid.userData.gpuTerrain = { hasDrawnSection };
+      const count = (mesh: Mesh) =>
+        fake.draws.filter((d) => d.object === mesh).length;
+      oit.render(fake.renderer, scene, camera, target);
+      expect(hasDrawnSection).toHaveBeenCalledTimes(limit ? 1 : 0);
+      expect(count(solid)).toBe(limit ? 0 : 1);
+      expect(count(prop)).toBe(1);
+      hasDrawnSection.mockReturnValue(true);
+      camera.position.z += 4;
+      camera.updateMatrixWorld();
+      oit.render(fake.renderer, scene, camera, target);
+      expect(count(solid)).toBe(limit ? 1 : 2);
+      expect(count(prop)).toBe(2);
+    }
   });
 
   it("retains terrain preparation on the canvas and sorted fallback paths", () => {

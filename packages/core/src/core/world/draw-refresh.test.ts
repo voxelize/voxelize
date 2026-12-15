@@ -1,10 +1,18 @@
-import { Matrix4, MeshBasicNodeMaterial, Object3D, Texture } from "three/webgpu";
+import {
+  DynamicDrawUsage,
+  StaticDrawUsage,
+  Matrix4,
+  MeshBasicNodeMaterial,
+  Object3D,
+  Texture,
+} from "three/webgpu";
 import { materialReference, modelWorldMatrixInverse } from "three/tsl";
 import { describe, expect, it } from "vitest";
 
 import {
   graphInputsOf,
   markMaterialPropertyRead,
+  markTerrainRecords,
   narrowRefresh,
 } from "./shading/draw-refresh";
 
@@ -202,5 +210,102 @@ describe("narrowRefresh", () => {
       bindings: [{ isNodeUniformBuffer: true, groupNode: { shared: false } }],
     });
     expect(graphInputsOf(array.renderObject as never)).toBeNull();
+  });
+});
+
+describe("GPU terrain records", () => {
+  function bucket() {
+    const records = { version: 0, usage: Number(StaticDrawUsage) };
+    const binding = {
+      isStorageBuffer: true,
+      attribute: records,
+      access: "readOnly",
+    };
+    const sampler = { isSampler: true, version: 0 };
+    const f = setup({ bindings: [binding, sampler] });
+    markTerrainRecords(f.object, f.material, records);
+    const geometry = Object.assign(f.renderObject.geometry, {
+      index: { version: 0 },
+      indirect: { version: 0 },
+    });
+    return { f, records, binding, sampler, geometry };
+  }
+
+  it("refreshes the first draw, a reveal, stream edits and a change of view buffers", () => {
+    const { f, records, geometry } = bucket();
+    expect(f.draw(true)).toBe(FULL);
+    expect(f.draw()).toBe(NONE);
+    expect(f.draw(true)).toBe(SHARED);
+    const edit = (change: () => void) => {
+      change();
+      expect(f.draw(true)).toBe(FULL);
+      expect(f.draw(true)).toBe(SHARED);
+    };
+    edit(() => records.version++);
+    edit(() => f.position.version++);
+    edit(() => (f.sampled.textureNode.value.needsUpdate = true));
+    edit(() => f.renderObject._geometries.attributes.disposeVersion++);
+    edit(() => Object.assign(geometry, { index: { version: 0 } }));
+    edit(() => Object.assign(geometry, { indirect: { version: 0 } }));
+    expect(f.baseCalls()).toBe(0);
+  });
+
+  it("revalidates a cached graph on each draw, including a return from fallback", () => {
+    const { f, records, binding, sampler } = bucket();
+    expect(settle(f)).toBe(NONE);
+    const other = new Object3D();
+    const ro = f.renderObject;
+    const fallback = (enter: () => void, leave: () => void) => {
+      enter();
+      expect(settle(f)).toBe(FULL);
+      leave();
+      expect(f.draw(true)).toBe(FULL);
+      expect(f.draw()).toBe(NONE);
+    };
+    fallback(
+      () => (ro.object = other),
+      () => (ro.object = f.object),
+    );
+    fallback(
+      () => (ro.material = new MeshBasicNodeMaterial() as typeof ro.material),
+      () => (ro.material = f.material),
+    );
+    fallback(
+      () => (binding.attribute = { ...records }),
+      () => (binding.attribute = records),
+    );
+    fallback(
+      () => (binding.access = "readWrite"),
+      () => (binding.access = "readOnly"),
+    );
+    fallback(
+      () => (records.usage = DynamicDrawUsage),
+      () => (records.usage = StaticDrawUsage),
+    );
+    fallback(
+      () => (sampler.version = -1),
+      () => (sampler.version = 0),
+    );
+  });
+
+  it("keeps arbitrary buffers, extra storage and unknown updates on the original observer", () => {
+    const records = { version: 0 };
+    const binding = {
+      isStorageBuffer: true,
+      attribute: records,
+      access: "readOnly",
+    };
+    const original = setup({ bindings: [binding] });
+    const extra = setup({ bindings: [binding, binding] });
+    const animated = setup({
+      bindings: [binding],
+      updateNodes: [{ updateType: "object" }],
+    });
+    for (const f of [extra, animated])
+      markTerrainRecords(f.object, f.material, records);
+    for (const f of [original, extra, animated]) {
+      expect(settle(f)).toBe(FULL);
+      expect(f.baseCalls()).toBe(2);
+    }
   });
 });

@@ -8,6 +8,29 @@ import {
 } from "./stream-pacing";
 
 describe("StreamPacer", () => {
+  it("can absorb one hitch without delaying sustained catch-up", () => {
+    const p = new StreamPacer();
+    p.startFrame(8);
+    p.startFrame(41);
+    const share = 41 * STREAM_LONG_FRAME_SHARE;
+    expect(p.applyBudgetMs(0.9, true)).toBe(0.9 + share);
+    expect(p.applyBudgetMs(0.9, true, 80)).toBe(0.9);
+    expect(p.canGoPastCap()).toBe(true);
+    expect(p.requestLimit(10)).toBeGreaterThan(10);
+    p.startFrame(41);
+    p.spendPastCap(1);
+    expect(p.applyBudgetMs(0.9, true, 80)).toBeCloseTo(0.9 + share - 1);
+    expect(p.applyBudgetMs(0.9, false, 80)).toBe(0.9);
+    p.startFrame(8);
+    p.startFrame(79);
+    expect(p.applyBudgetMs(0.9, true, 80)).toBe(0.9);
+    p.startFrame(8);
+    p.startFrame(80);
+    expect(p.applyBudgetMs(0.9, true, 80)).toBe(
+      0.9 + 80 * STREAM_LONG_FRAME_SHARE,
+    );
+  });
+
   it("keeps every per-frame cap after a short frame", () => {
     const pacer = new StreamPacer();
     for (const frameMs of [8, 16, STREAM_SHORT_FRAME_MS]) {

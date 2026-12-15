@@ -220,3 +220,22 @@ start();
 ```
 
 See `examples/client/src/main.ts` for a complete implementation with path visualization and multiple entity types.
+
+## Receiving many moving entities
+
+If worker message handling costs time in a crowded scene, try transferring
+the poses together.
+
+```ts
+const network = new VOXELIZE.Network({ transferMotionBatches: true });
+```
+
+By default a decode worker expands each pose into arrays and objects and the
+browser copies them to the page. This option transfers a single buffer for an
+`ENTITY` packet with at least eight compact poses. The main thread expands
+those bytes before packet delivery. Interceptors still see the same positions,
+metadata, tick and order. The server and network traffic stay unchanged.
+
+Compare frame times and allocations with the option off and on. Include the
+work of receiving and applying packets, since some decoding now runs on the
+main thread. Small packets and legacy snapshots keep their usual decode path.

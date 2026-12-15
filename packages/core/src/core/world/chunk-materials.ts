@@ -42,6 +42,11 @@ export const SHARED_CUTOUT_CUBE_MATERIAL_KEY = "shared-cutout-cube";
  * tufts of every species are one batch.
  */
 export const SHARED_TUFTS_MATERIAL_KEY = "shared-tufts";
+// A seeThrough material. Kept separate from foliage so these shapes
+// keep their response to light, skip shadows and ignore plant culling.
+export const SHARED_STANDALONE_MATERIAL_KEY = "shared-standalone";
+// Non-depth-writing atlas faces use float positions and UVs.
+export const SHARED_BLENDED_MATERIAL_KEY = "shared-blended";
 
 const UNIT_CUBE_FACE_DIRECTIONS = [
   "1,0,0",
@@ -59,6 +64,8 @@ const UNIT_CUBE_FACE_DIRECTIONS = [
  */
 export interface ChunkMaterialHost {
   chunkRenderer: ChunkRenderer;
+  readonly hasStandaloneCutouts?: boolean;
+  readonly hasBlendedBlocks?: boolean;
   shadingInputs: ChunkShadingInputs;
   hasCustomBlockMaterial(id: number): boolean;
   options: {
@@ -118,6 +125,8 @@ export const SHARED_CHUNK_MATERIAL_KEYS = [
   SHARED_CUTOUT_PLANT_MATERIAL_KEY,
   SHARED_CUTOUT_CUBE_MATERIAL_KEY,
   SHARED_TUFTS_MATERIAL_KEY,
+  SHARED_STANDALONE_MATERIAL_KEY,
+  SHARED_BLENDED_MATERIAL_KEY,
 ] as const;
 
 /**
@@ -244,6 +253,8 @@ export function makeChunkMaterialKey(
   world: {
     getBlockById(id: number): Block;
     hasCustomBlockMaterial(id: number): boolean;
+    sharesStandaloneCutout?(block: Block): boolean;
+    sharesBlendedBlock?(block: Block): boolean;
   },
   id: number,
   faceName?: string,
@@ -258,6 +269,9 @@ export function makeChunkMaterialKey(
     if (isSharedOpaqueMaterialBlock(block)) return SHARED_OPAQUE_MATERIAL_KEY;
     const sharedCutoutKey = sharedCutoutMaterialKeyFor(block);
     if (sharedCutoutKey) return sharedCutoutKey;
+    if (world.sharesStandaloneCutout?.(block))
+      return SHARED_STANDALONE_MATERIAL_KEY;
+    if (world.sharesBlendedBlock?.(block)) return SHARED_BLENDED_MATERIAL_KEY;
   }
   return `${id}`;
 }
@@ -522,6 +536,19 @@ export async function loadChunkMaterials(
     SHARED_TUFTS_MATERIAL_KEY,
     makeSharedCutout(true),
   );
+
+  if (world.hasStandaloneCutouts) {
+    world.chunkRenderer.materials.set(
+      SHARED_STANDALONE_MATERIAL_KEY,
+      make(true, atlas, false, 0, true, false),
+    );
+  }
+  if (world.hasBlendedBlocks) {
+    world.chunkRenderer.materials.set(
+      SHARED_BLENDED_MATERIAL_KEY,
+      make(true, atlas, false, 0, false, false),
+    );
+  }
 
   world.chunkRenderer.uniforms.atlasSize.value = countPerSide;
 

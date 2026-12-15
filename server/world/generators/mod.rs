@@ -4,7 +4,9 @@ mod lsystem;
 mod mesher;
 mod noise;
 mod pathfinding;
+pub mod paths;
 mod pipeline;
+mod road;
 mod spline;
 #[cfg(test)]
 mod tall_world_tests;
@@ -18,6 +20,7 @@ pub use lsystem::*;
 pub use mesher::Mesher;
 pub use pathfinding::*;
 pub use pipeline::*;
+pub use road::*;
 pub use spline::SplineMap;
 pub use terrain::*;
 pub use trees::*;

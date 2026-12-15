@@ -1,5 +1,5 @@
 /**
- * The far layer's materials as GPU data: one texture-array layer per block
+ * The far layer's materials as GPU data: by default one texture-array layer per block
  * face the materials name, and per class a row of layer indices and shares
  * the fragment shader reads to paint each face (far-terrain.ts). Pure: the
  * caller uploads the arrays.
@@ -42,7 +42,9 @@ export function farWallSpan(art?: FarWallMaps): number {
   }
   const panels = art.panels ?? 1;
   if (!Number.isInteger(panels) || panels < 1 || panels > 256) {
-    throw new RangeError("farTerrainWallMaps panels must be an integer from 1 to 256");
+    throw new RangeError(
+      "farTerrainWallMaps panels must be an integer from 1 to 256",
+    );
   }
   const side = art.texelsPerSide ?? FAR_LAYER_SIZE;
   if (side !== 16 && side !== 32) {
@@ -50,21 +52,24 @@ export function farWallSpan(art?: FarWallMaps): number {
       `farTerrainWallMaps texelsPerSide ${side} must be 16 or 32`,
     );
   }
-  const bytes = side ** 2 * 4 * panels;
-  const entries = Object.entries(art.maps);
-  for (const [cls, pixels] of entries) {
-    if (!/^(0|[1-9][0-9]*)$/.test(cls) || Number(cls) > 255) {
-      throw new RangeError(
-        `farTerrainWallMaps class ${cls} must be an integer from 0 to 255`,
-      );
-    }
-    if (pixels.length !== bytes) {
-      throw new RangeError(
-        `farTerrainWallMaps class ${cls} has ${pixels.length} bytes. Supply ${bytes} RGBA bytes, bottom row first`,
-      );
+  let hasMaps = false;
+  for (const kind of ["maps", "tops"] as const) {
+    const bytes = side ** 2 * 4 * (kind === "maps" ? panels : 1);
+    for (const [cls, pixels] of Object.entries(art[kind] ?? {})) {
+      if (!/^(0|[1-9][0-9]*)$/.test(cls) || Number(cls) > 255) {
+        throw new RangeError(
+          `farTerrainWallMaps.${kind} class ${cls} must be an integer from 0 to 255`,
+        );
+      }
+      if (pixels.length !== bytes) {
+        throw new RangeError(
+          `farTerrainWallMaps.${kind} class ${cls} has ${pixels.length} bytes. Supply ${bytes} RGBA bytes, bottom row first`,
+        );
+      }
+      hasMaps = true;
     }
   }
-  return entries.length ? span : 0;
+  return hasMaps ? span : 0;
 }
 
 /** Flat covers (dithered per block on a top) one class may carry. */
@@ -72,7 +77,9 @@ const FLAT_SLOTS = 3;
 
 /**
  * Per class `FAR_MATERIAL_TEXELS` RGBA texels, row-major by class:
- * 0. top layer, then up to three flat cover layers (-1 for none);
+ * 0. top layer, then up to three flat cover layers (-1 for none).
+ *    For a custom ground image the first cover is -2 minus its layer
+ *    and all shares are zero. Keep the original top for other face kinds.
  * 1. the flat covers' cumulative shares, then the side block's depth;
  * 2. the cap (the top block's side), side and deep layers, and the
  *    underside layer. A custom deep layer uses FAR_WALL_LAYER and
@@ -169,11 +176,32 @@ export function farLayerTexels(
   const n = FAR_LAYER_SIZE;
   const pixels = look.pixels;
   const size = look.size ?? 0;
-  const fill = look.color.map((c) => linearToByte(c * 0.55));
   if (!pixels || size <= 0) {
     const solid = look.color.map(linearToByte);
-    for (let p = 0; p < n * n; p++) {
-      out.set([solid[0], solid[1], solid[2], 255], offset + p * 4);
+    for (let to = offset; to < offset + n * n * 4; to += 4) {
+      out[to] = solid[0];
+      out[to + 1] = solid[1];
+      out[to + 2] = solid[2];
+      out[to + 3] = 255;
+    }
+    return;
+  }
+  const fill = look.color.map((c) => linearToByte(c * 0.55));
+  // A one-sample box needs no conversion to linear light and back.
+  // Keep the cutout threshold, colour behind holes and vertical flip
+  // identical to the larger-image path, including for odd source sizes.
+  if (size <= n) {
+    for (let y = 0; y < n; ++y) {
+      const row = Math.floor((y * size) / n) * size;
+      let to = offset + (n - 1 - y) * n * 4;
+      for (let x = 0; x < n; ++x, to += 4) {
+        const at = (row + Math.floor((x * size) / n)) * 4;
+        const visible = pixels[at + 3] >= 128;
+        out[to] = visible ? pixels[at] : fill[0];
+        out[to + 1] = visible ? pixels[at + 1] : fill[1];
+        out[to + 2] = visible ? pixels[at + 2] : fill[2];
+        out[to + 3] = visible ? 255 : 0;
+      }
     }
     return;
   }
@@ -233,6 +261,35 @@ function doubleFace(texels: Uint32Array, start: number) {
   }
 }
 
+// Compare after resizing, colour conversion, cutout fill, row flip and
+// any doubling to a 32² layer. A hash only narrows the search. Even a
+// collision must preserve every texel, including transparent ones
+// sampled in the lower mip levels.
+function reuseLayer(
+  pixels: Uint32Array,
+  next: number,
+  words: number,
+  seen: Map<number, number[]>,
+) {
+  const start = next * words;
+  let hash = 2166136261;
+  for (let i = 0; i < words; i++)
+    hash = Math.imul(hash ^ pixels[start + i], 16777619);
+  const matches = seen.get(hash);
+  if (!matches) {
+    seen.set(hash, [next]);
+    return next;
+  }
+  for (const layer of matches) {
+    const offset = layer * words;
+    let i = 0;
+    while (i < words && pixels[start + i] === pixels[offset + i]) i++;
+    if (i === words) return layer;
+  }
+  matches.push(next);
+  return next;
+}
+
 /**
  * The table and layers for `materials` and the tree species, with `look`
  * resolving each face farMaterialFaces names. A material's covers are flat
@@ -243,29 +300,62 @@ export function buildFarMaterialTable(
   look: (block: number, side: FarFaceSide, stage: number) => FarFaceLook,
   trees: readonly FarTerrainTree[] = [],
   art?: FarWallMaps,
+  shareLayers = false,
 ): FarMaterialTable {
   const faces = farMaterialFaces(materials, trees);
   const extra = art
     ? materials.reduce((n, _, cls) => n + Number(!!art.maps[cls]), 0)
     : 0;
   const panels = art?.panels ?? 1;
-  const layerCount = Math.max(1, faces.length + extra * panels);
-  if (extra && panels > 1 && layerCount > 256) {
+  // Distinct ground images in class order. They follow the faces and walls.
+  const topLayers = new Map<Uint8Array, number>();
+  if (art?.tops) {
+    materials.forEach((material, cls) => {
+      const image = art.tops?.[cls];
+      if (
+        image &&
+        !topLayers.has(image) &&
+        !look(material.top, "top", 0).isFluid
+      ) {
+        topLayers.set(image, topLayers.size);
+      }
+    });
+  }
+  const capacity = Math.max(
+    1,
+    faces.length + extra * panels + topLayers.size,
+  );
+  const layerOf = new Map<string, number>();
+  const layerSize =
+    (extra || topLayers.size) && art?.texelsPerSide === 32
+      ? 32
+      : FAR_LAYER_SIZE;
+  const area = layerSize ** 2;
+  const layers = new Uint8Array(capacity * area * 4);
+  const words = new Uint32Array(layers.buffer);
+  const seen = shareLayers ? new Map<number, number[]>() : null;
+  let next = 0;
+  for (const [block, side, stage] of faces) {
+    // Write into the next unused layer. A duplicate leaves that slot
+    // available for the next face. Semantic flags stay in the class row.
+    farLayerTexels(look(block, side, stage), layers, next * area * 4);
+    if (layerSize === 32) doubleFace(words, next * area);
+    const layer = seen ? reuseLayer(words, next, area, seen) : next;
+    if (layer === next) next++;
+    layerOf.set(farFaceKey(block, side, stage), layer);
+  }
+  // Wall panels follow the last kept face layer, then the ground images.
+  const firstTop = next + extra * panels;
+  for (const [image, slot] of topLayers) {
+    topLayers.set(image, firstTop + slot);
+    layers.set(image, (firstTop + slot) * area * 4);
+  }
+  const layerCount = Math.max(1, firstTop + topLayers.size);
+  if ((topLayers.size || (extra && panels > 1)) && layerCount > 256) {
     throw new RangeError(
       `farTerrainWallMaps needs ${layerCount} layers including block faces. Reduce panels or maps to fit 256.`,
     );
   }
-  let next = faces.length;
-  const layerOf = new Map<string, number>();
-  const layerSize = extra && art?.texelsPerSide === 32 ? 32 : FAR_LAYER_SIZE;
-  const area = layerSize ** 2;
-  const layers = new Uint8Array(layerCount * area * 4);
-  const texels = layerSize === 32 ? new Uint32Array(layers.buffer) : null;
-  faces.forEach(([block, side, stage], index) => {
-    layerOf.set(farFaceKey(block, side, stage), index);
-    farLayerTexels(look(block, side, stage), layers, index * area * 4);
-    if (texels) doubleFace(texels, index * area);
-  });
   const code = (block: number, side: FarFaceSide, stage = 0) => {
     const layer = layerOf.get(farFaceKey(block, side, stage)) ?? 0;
     return look(block, side, stage).isTinted ? layer + FAR_TINTED_LAYER : layer;
@@ -277,7 +367,14 @@ export function buildFarMaterialTable(
   const row = (cls: number) => cls * FAR_MATERIAL_TEXELS * 4;
   materials.forEach((material, cls) => {
     const at = row(cls);
-    const flat = (material.covers ?? []).slice(0, FLAT_SLOTS);
+    const pixels = art?.tops?.[cls];
+    const top =
+      pixels && !look(material.top, "top", 0).isFluid
+        ? topLayers.get(pixels)
+        : undefined;
+    const flat =
+      top === undefined ? (material.covers ?? []).slice(0, FLAT_SLOTS) : [];
+    if (top !== undefined) table[at + 1] = -2 - top;
     table[at] =
       code(material.top, "top") +
       (look(material.top, "top", 0).isFluid ? FAR_FLUID_LAYER : 0);
@@ -317,7 +414,8 @@ export function buildFarMaterialTable(
     classes,
     treeClass,
     table,
-    layers,
+    layers:
+      layerCount < capacity ? layers.slice(0, layerCount * area * 4) : layers,
     layerSize,
     layerCount,
   };
@@ -331,20 +429,31 @@ export function farPaletteTable(
   palette: ArrayLike<number>,
   skyTop: readonly [number, number, number] = [0.5, 0.5, 0.5],
   skySide: readonly [number, number, number] = [0.5, 0.5, 0.5],
+  shareLayers = false,
 ): FarMaterialTable {
   const classes = Math.max(1, Math.floor(palette.length / 3));
   const materials: FarTerrainMaterial[] = [];
   for (let c = 0; c < classes; c++) materials.push({ top: c, side: c });
   materials.push({ top: classes, side: classes + 1 });
-  return buildFarMaterialTable(materials, (block) => {
-    if (block === classes) return { color: skyTop, isTinted: false };
-    if (block === classes + 1) return { color: skySide, isTinted: false };
-    return {
-      color:
-        palette.length >= 3
-          ? [palette[block * 3], palette[block * 3 + 1], palette[block * 3 + 2]]
-          : [0.5, 0.5, 0.5],
-      isTinted: false,
-    };
-  });
+  return buildFarMaterialTable(
+    materials,
+    (block) => {
+      if (block === classes) return { color: skyTop, isTinted: false };
+      if (block === classes + 1) return { color: skySide, isTinted: false };
+      return {
+        color:
+          palette.length >= 3
+            ? [
+                palette[block * 3],
+                palette[block * 3 + 1],
+                palette[block * 3 + 2],
+              ]
+            : [0.5, 0.5, 0.5],
+        isTinted: false,
+      };
+    },
+    [],
+    undefined,
+    shareLayers,
+  );
 }

@@ -1,6 +1,7 @@
 import { DataTexture, Vector3 } from "three/webgpu";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { ChunkUtils } from "../../utils/chunk-utils";
 import { ChunkRenderer } from "./chunk-renderer";
 import { FAR_NO_SEA, type FarTerrainUniforms } from "./shading/far-terrain";
 import { FAR_SHADOW_NONE } from "./far-terrain-shadow";
@@ -123,6 +124,24 @@ describe("a far face's tint", () => {
 describe("FarTerrain materials", () => {
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it("keeps a compiled hard edge in step with the chunks when the band changes", () => {
+    for (const hardSeam of [undefined, false, true]) {
+      const inputs = { ...shared(), hardSeam };
+      const far = new FarTerrain(inputs, {
+        distance: 256,
+        buildMesh: syncBuild,
+      });
+      far.configure(descriptor);
+      const camera = new Vector3(2, 120, 2);
+      far.update(camera, world);
+      expect(inputs.farSeam.value).toBe(0);
+      far.options.seamBand = 2;
+      far.update(camera, world);
+      expect(inputs.farSeam.value).toBe(hardSeam ? 0 : 4);
+      far.dispose();
+    }
   });
 
   it("uploads one mipmapped array for three block faces and two dense panels", async () => {
@@ -525,6 +544,45 @@ describe("FarTerrain with deferred idle work", () => {
     expect(far.hidesChunk(1, 0, () => true)).toBe(true);
   });
 
+  it("borrows column addresses for one coverage update, including a pending landing", async () => {
+    const far = create();
+    const at = new Vector3(-8, 120, 8);
+    far.configure({ ...descriptor, tileSamples: 9 });
+    far.onMethodReply(FAR_TERRAIN_METHOD, tileReply(-1, 0, 9));
+    far.update(at, world);
+    await flush();
+    far.update(at, world);
+    const column = { name: "-1|0", coords: [-1, 0] as [number, number] };
+    let pending = true;
+    const chunks = {
+      ...world,
+      loadedGeneration: 1,
+      forEachMeshedChunk: (
+        add: (x: number, z: number, c?: typeof column) => void,
+      ) => add(column.coords[0], column.coords[1], column),
+      isChunkPending: (x: number, z: number) => pending && x === -1 && z === 0,
+    };
+    const canHide = () =>
+      far.hidesChunk(-1, 0, chunks.isChunkPending, undefined, column.name);
+    expect(canHide()).toBe(true);
+    far.update(at, chunks);
+    expect(far.isHeld(-1, 0)).toBe(true);
+    pending = false;
+    chunks.loadedGeneration++;
+    expect(canHide()).toBe(false);
+    far.update(at, chunks);
+    expect(far.isSettled("-1|0")).toBe(true);
+    const first = far["coverage"].slice();
+    column.coords[0] = 1;
+    column.name = "1|0";
+    expect(far["coverage"]).toEqual(first);
+    chunks.loadedGeneration++;
+    far.update(at, chunks);
+    expect(far.isSettled("-1|0")).toBe(false);
+    expect(far.isSettled("1|0")).toBe(true);
+    expect(far["coverage"]).not.toEqual(first);
+  });
+
   it("updates coverage between tile scans and rescans on reach changes and replies", async () => {
     vi.spyOn(performance, "now").mockReturnValue(1000);
     const far = create();
@@ -550,11 +608,16 @@ describe("FarTerrain with deferred idle work", () => {
     expect(far.hidesChunk(0, 0, () => pending)).toBe(true);
     far.update(home, chunks);
     expect(far.isHeld(0, 0)).toBe(true);
+    expect(far.isSettled("0|0")).toBe(false);
     pending = false;
     chunks.loadedGeneration++;
     expect(far.hidesChunk(0, 0, () => pending)).toBe(false);
     far.update(home, chunks);
     expect(far.isHeld(0, 0)).toBe(false);
+    expect(far.isSettled("0|0")).toBe(true);
+    expect(far.isSettled("0|-1")).toBe(false);
+    // A border rebuild stays local even if fresh work is pending.
+    expect(far.hidesChunk(0, 0, () => true)).toBe(false);
     const masks = far.stats.maskRebuilds;
     chunks.renderRadius++;
     far.update(home, chunks);
@@ -634,7 +697,7 @@ describe("FarTerrain with deferred idle work", () => {
 describe("FarTerrain coverage", () => {
   // Two levels of 9-sample tiles: a level-0 tile is one chunk column, and
   // the viewer stands in column (0, 0), the one still on its way.
-  const coverage = (options: Partial<FarTerrainOptions>) => {
+  const coverage = (options: Partial<FarTerrainOptions>, sync = false) => {
     const uniforms = shared();
     const far = new FarTerrain(uniforms, {
       distance: 1,
@@ -689,9 +752,7 @@ describe("FarTerrain coverage", () => {
         }),
       );
     };
-    // One frame as the world runs it: its visibility pass asks which
-    // chunks in the scene to hide, then the far layer updates.
-    const frame = (viewer?: [number, number]) => {
+    const cull = (viewer?: [number, number]) => {
       isShown = false;
       chunks.forEachMeshedChunk((cx, cz) => {
         isShown = !far.hidesChunk(
@@ -701,7 +762,13 @@ describe("FarTerrain coverage", () => {
           viewer,
         );
       });
-      far.update(at, chunks);
+    };
+    const frame = (viewer?: [number, number]) => {
+      if (sync) far.update(at, chunks, () => cull(viewer));
+      else {
+        cull(viewer);
+        far.update(at, chunks);
+      }
     };
     const run = async (done: () => boolean) => {
       for (let i = 0; i < 12 && !done(); i++) {
@@ -826,6 +893,101 @@ describe("FarTerrain coverage", () => {
     expect(far.drawsColumn(0, 0)).toBe(false);
   });
 
+  it("keeps the mask upload through a remesh but catches same-count swaps and eviction", () => {
+    const uniforms = shared();
+    const far = new FarTerrain(uniforms, {
+      distance: 1,
+      deferIdleWork: true,
+      buildMesh: syncBuild,
+    });
+    far.configure({ ...descriptor, tileSamples: 9 });
+    const texture = must(uniforms.farCoverMask.value) as DataTexture;
+    const at = new Vector3(8, 80, 8);
+    let generation = 0;
+    const frame = (xs: number[], pending: number | null = null) => {
+      far.update(at, {
+        ...world,
+        loadedGeneration: ++generation,
+        isChunkPending: (x, z) => z === 0 && x === pending,
+        forEachMeshedChunk: (visit) => xs.forEach((x) => visit(x, 0)),
+      });
+      return texture.version;
+    };
+    const cover = uniforms.farCover.value;
+    const pixel = (x: number) =>
+      (texture.image.data as Uint8Array)[-cover.y * cover.w + x - cover.x];
+    // A partial column is both pending and meshed. It stamps one texel.
+    const initial = frame([-1, 0], -1);
+    expect(pixel(-1)).toBe(255);
+    expect(frame([0, -1])).toBe(initial);
+    expect(frame([0, -1, 128])).toBe(initial);
+    expect(frame([0, 1])).toBe(initial + 1);
+    expect(pixel(-1)).toBe(0);
+    expect(pixel(1)).toBe(255);
+    expect(frame([1])).toBe(initial + 2);
+    expect(pixel(0)).toBe(0);
+    // Move the window and the sole column together. The origin changes,
+    // the image can stay and the retired column must lose settlement.
+    at.x += 16;
+    expect(frame([2])).toBe(initial + 2);
+    expect(pixel(2)).toBe(255);
+    expect(far.isSettled(ChunkUtils.getChunkName([1, 0]))).toBe(false);
+    expect(far.isSettled(ChunkUtils.getChunkName([2, 0]))).toBe(true);
+    expect(frame([])).toBe(initial + 3);
+    expect(pixel(2)).toBe(0);
+    far.dispose();
+  });
+
+  it("holds a first attachment only behind an unmasked tile", async () => {
+    const { far, reply, run, landPart, land, coveredAt } = coverage(
+      { pendingGuardRadius: 0, fadeMs: 0 },
+      true,
+    );
+    expect(far.holdFirstMesh(0, 0, "0|0")).toBe(false);
+    reply(0);
+    await run(() => far.drawsColumn(0, 0));
+    expect(coveredAt(0, 0)).toBe(0);
+    // Attach after the visibility vote. Neither shader nor camera
+    // receives another update until the next frame.
+    expect(far.holdFirstMesh(0, 0, "0|0")).toBe(true);
+    expect(far.isHeld(0, 0)).toBe(true);
+    expect(coveredAt(0, 0)).toBe(0);
+    landPart();
+    expect(far.isHeld(0, 0)).toBe(true);
+    land();
+    expect(far.isHeld(0, 0)).toBe(false);
+    expect(coveredAt(0, 0)).toBe(255);
+    expect(far.holdFirstMesh(0, 0, "0|0")).toBe(false);
+  });
+
+  it("can trade a partial chunk for a newly opaque tile in the same draw", async () => {
+    const { far, coveredAt, reply, run, land, landPart, isShown } = coverage(
+      { pendingGuardRadius: 0, fadeMs: 0 },
+      true,
+    );
+    landPart();
+    expect(isShown()).toBe(true);
+    // This time the native section arrives first. The instant a stand-in
+    // exists, the partial column must stop masking the rest of the tile.
+    reply(0);
+    await run(() => far.drawsColumn(0, 0));
+    expect(far.drawsColumn(0, 0)).toBe(true);
+    expect(isShown()).toBe(false);
+    expect(far.isHeld(0, 0)).toBe(true);
+    expect(coveredAt(0, 0)).toBe(0);
+    land();
+    expect(isShown()).toBe(true);
+    expect(far.isHeld(0, 0)).toBe(false);
+    expect(coveredAt(0, 0)).toBe(255);
+  });
+
+  it("always runs native culling when the far layer is disabled", () => {
+    const { far, isShown, landPart } = coverage({ distance: 0 }, true);
+    landPart();
+    expect(isShown()).toBe(true);
+    expect(far.isHeld(0, 0)).toBe(false);
+  });
+
   it("keeps drawing a chunk's column until every section of it has meshed", async () => {
     const { far, coveredAt, reply, run, land, landPart, isShown } = coverage({
       pendingGuardRadius: 0,
@@ -902,6 +1064,36 @@ describe("FarTerrain coverage", () => {
     expect(far.stats.levelCounts).toEqual([1, 0]);
     expect(far.drawsColumn(0, 0)).toBe(true);
     expect(far.stats.pendingCovered).toBe(0);
+  });
+
+  it("can switch detail twice in consecutive frames with no partial stand-in", async () => {
+    const { far, reply, run, frame, landPart, land, isShown } = coverage({
+      deferIdleWork: true,
+      pendingGuardRadius: 0,
+      fadeMs: 0,
+    });
+    reply(1);
+    await run(() => far.drawsColumn(0, 0));
+    landPart();
+    reply(0);
+    await run(() => far.stats.levelCounts[0] === 1);
+    const lod = far.options.lod;
+    for (const fine of [false, true, false]) {
+      far.options.lod = fine ? lod : { ...lod, splitFactor: 0 };
+      far.distance = fine ? 1 : 2;
+      frame();
+      expect(far.stats.levelCounts).toEqual(fine ? [1, 0] : [0, 1]);
+      expect(far.drawsColumn(0, 0)).toBe(true);
+      expect(far.isHeld(0, 0)).toBe(true);
+      expect(isShown()).toBe(false);
+      const drawn = far.tileSlots().filter((slot) => slot.visible);
+      expect(drawn).toHaveLength(1);
+      expect(drawn[0].opacity).toBe(1);
+    }
+    land();
+    expect(far.isHeld(0, 0)).toBe(false);
+    expect(isShown()).toBe(true);
+    far.dispose();
   });
 
   it("keeps sky over a chunk on its way right by the viewer", async () => {

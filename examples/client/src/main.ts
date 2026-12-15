@@ -82,15 +82,35 @@ for (let y = 0; y < 32; y++) {
   }
 }
 
+
+// Set true to fly through meshed billows at y=256. Nearby faces clear
+// the view while banks beyond 42 blocks keep their full silhouette.
+const flyThroughClouds = false;
+
 const world = new VOXELIZE.World({
   // setupWorld gives this light-emitting solid its own shader.
   gpuOpaqueBlocks: ["Andesite"],
+  // A registry with static standalone latticework can group its atlas shapes.
+  // gpuStandaloneCutouts: ["Lattice", "Grille"],
+  // Static translucent atlas finishes can share a draw without translucent shadows.
+  // gpuBlendedBlocks: ["Haze", "Mist"],
   // Pool walls share their own draw while transparency accumulates.
   gpuWindowedFluids: true,
   // Let a small camera sway reuse the main view's terrain draw list.
   gpuTerrainCullPadding: 0.125,
+  // Reject the narrow side of a rigid wall outside a camera plane.
+  tightGpuTerrainBounds: true,
+  // Locate lights and wide colliders while decoding new columns.
+  indexedBlockScans: true,
+  // Group small surfaces of each section in bounded worker transfers.
+  compactMeshTransfers: "paged",
   // Stream adjacent sections in a single upload per vertex channel.
   compactGpuTerrain: true,
+  reuseGpuTerrainVertices: true,
+  // Keep the section id beside XYZ in rigid quantized vertices.
+  packGpuSectionIds: true,
+  // Diffuse nights. The moon keeps its light but casts no sharp shadows.
+  moonShadows: false,
   // Share outer shadow draws on a long flight, leaving the nearest map alone.
   outerShadowRefresh: [
     { intervalMs: 32, maxTravel: 1.5 },
@@ -103,6 +123,11 @@ const world = new VOXELIZE.World({
   farTerrainSea: false,
   // Pack flat rows together when a tile carries floating land.
   farTerrainMergeSkyFaces: true,
+  // Switch distant tile detail in one frame during a flight.
+  farTerrainFadeMs: 0,
+  // Spread GPU writes across draws, scaling the allowance on slow arrivals.
+  meshApplyBudgetBytes: 512 * 1024,
+  meshApplyCatchUpMs: 80,
   // Keep the full forward reach and mesh the next steps underfoot first.
   // Also enables farTerrain.options.deferIdleWork and mergeUploadRanges
   // for streamed GPU terrain.
@@ -110,11 +135,12 @@ const world = new VOXELIZE.World({
     minSpeed: 18,
     halfWidth: 3,
     betweenFrames: true,
-    // Finish the columns touched by a four-block-wide moving camera.
+    // Finish columns as the edge of a four-block-wide camera reaches them.
     fullHeightRadius: 2,
     aimOnArrival: true,
     prefetchExactMoves: true,
     maxContinuousSpeed: 48,
+    smoothLongStrides: true,
     edgeWaitMs: 750,
   },
   farTerrainWallMaps: {
@@ -122,13 +148,25 @@ const world = new VOXELIZE.World({
     texelsPerSide: 32,
     panels: 2,
     maps: { 2: veinWall },
+    // The first vein continues over solid ground, repeating every 16 blocks.
+    tops: { 2: veinWall.subarray(0, 32 * 32 * 4) },
   },
   textureUnitDimension: 8,
+  cloudsOptions: flyThroughClouds
+    ? {
+        billows: true,
+        billowProfile: "cumulus",
+        height: 12,
+        dimensions: [6, 3, 6],
+        billowFadeIn: [6, 42],
+      }
+    : {},
   // For floating worlds, keep only islands and their trees. Use
   // farTerrainSkyCanopy instead to keep ground and sea beneath the islands.
   // Worlds without a tile sampler draw no far terrain.
   farTerrainDistance: 384,
   farTerrainFloatingOnly: true,
+  farTerrainShareLayers: true,
   // Use the sampler's material index at each floating column.
   farTerrainSkyClasses: true,
   // Preserve thin features if the sampler supplies full-size voxels.
@@ -145,6 +183,7 @@ const world = new VOXELIZE.World({
   localLights: {
     maxRegisteredLights: 12288,
     compactGrid: true,
+    cacheStaticLightCells: true,
     skipZeroShareBlocks: true,
   },
   // `?transparency=sorted` draws the sorted pipeline instead, for A/B.
@@ -1372,7 +1411,8 @@ inputs.bind("KeyJ", () => debug.toggle(), "*");
 /* -------------------------------------------------------------------------- */
 /*                               NETWORK MANAGER                              */
 /* -------------------------------------------------------------------------- */
-const network = new VOXELIZE.Network();
+// Transfer crowded pose updates in a single buffer per packet.
+const network = new VOXELIZE.Network({ transferMotionBatches: true });
 debug.registerDisplay("Packet queue length", network, "packetQueueLength"); //! usually under debug section
 
 // Diagnostic: count entity payloads reaching the client (bench hook below).
@@ -1911,6 +1951,8 @@ const update = () => {
   water.update();
 
   entities.update();
+  // Controls and entity poses can move the eye after perspective.update().
+  perspective.clampToSightline();
   roster.update(1 / 60, renderer);
 
   peers.update();

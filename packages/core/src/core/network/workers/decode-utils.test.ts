@@ -1,10 +1,12 @@
 import { protocol } from "@voxelize/protocol";
+import { zlibSync } from "fflate";
 import { describe, expect, it } from "vitest";
 
 import {
   coerceMotionBytes,
   decodeMessages,
   decodeMotion,
+  finishMotionBatch,
   normalizeEntityMotion,
 } from "./decode-utils";
 
@@ -219,6 +221,106 @@ describe("decodeMessages", () => {
     expect(errors).toEqual([
       expect.stringContaining("invalid wire type 4 at offset 10"),
     ]);
+  });
+});
+
+describe("transferMotionBatches", () => {
+  const { Entity, Message } = protocol;
+  const packet = (entities: protocol.IEntity[], tick: number) =>
+    Message.encode(
+      Message.create({ type: Message.Type.ENTITY, tick, entities }),
+    ).finish();
+  const walkers = (count: number) =>
+    Array.from({ length: count }, (_, i) => ({
+      operation: Entity.Operation.UPDATE,
+      id: String(i),
+      type: "walker",
+      motion: encodeMotion({ position: [-i, 4, i + 0.5] }),
+    }));
+
+  it("restores poses beside metadata, lifecycle and bad records", () => {
+    const full = encodeMotion({
+      position: [-10, 2, 0.5],
+      direction: [0.25, -0.125, 1],
+      rigidBody: { isInFluid: true, fluidRatio: 0.7 },
+      targetPosition: [11, 2, -30],
+    });
+    const future = full.slice();
+    future[0] = 42;
+    const longer = new Uint8Array(full.length + 1);
+    longer.set(full);
+    const sample = (motion: Uint8Array, id: string) => ({
+      operation: Entity.Operation.UPDATE,
+      id,
+      type: "walker",
+      motion,
+      metadata: '{"step":3}',
+    });
+    const mixed = packet(
+      [
+        sample(full, "full"),
+        { operation: Entity.Operation.DELETE, id: "departed" },
+        sample(full.subarray(0, 32), "truncated"),
+        sample(future, "future"),
+        sample(new Uint8Array(0), "empty"),
+        sample(longer, "longer"),
+        ...walkers(8),
+      ],
+      31,
+    );
+    const packets = [
+      zlibSync(mixed),
+      new Uint8Array([0xff]),
+      packet(walkers(8), 32),
+    ];
+    const reference = decodeMessages(packets, []);
+    const transfer: ArrayBuffer[] = [];
+    const decoded = decodeMessages(
+      packets,
+      transfer,
+      undefined,
+      undefined,
+      true,
+    );
+    expect(transfer).toHaveLength(2);
+    const staged = decoded[0]!.entities as Record<string, unknown>[];
+    expect(staged[0]).not.toHaveProperty("motion");
+    expect(staged[0].metadata).toEqual({ step: 3 });
+    expect(decoded[1]).toBeNull();
+    const received = structuredClone(decoded, { transfer });
+    expect(transfer[0].byteLength).toBe(0);
+    for (const slot of received) {
+      if (slot) finishMotionBatch(slot);
+    }
+    expect(received).toEqual(reference);
+    const entities = received[0]!.entities as Record<string, unknown>[];
+    expect(entities[0].motion).toEqual(decodeMotion(full));
+    for (const i of [1, 2, 3, 4]) {
+      expect(entities[i]).not.toHaveProperty("motion");
+    }
+    expect(entities[5].motion).toEqual(decodeMotion(full));
+  });
+
+  it("leaves small, metadata-only and default jobs alone", () => {
+    const snapshots = walkers(20).map(({ id, type }) => ({
+      operation: Entity.Operation.CREATE,
+      id,
+      type,
+      metadata: '{"position":[1,2,3]}',
+    }));
+    const packets = [packet(snapshots, 1), packet(walkers(7), 2)];
+    const transfer: ArrayBuffer[] = [];
+    const decoded = decodeMessages(
+      packets,
+      transfer,
+      undefined,
+      undefined,
+      true,
+    );
+    expect(decoded).toEqual(decodeMessages(packets, []));
+    const [plain] = decodeMessages([packet(walkers(12), 3)], transfer);
+    expect(plain).not.toHaveProperty("motionBatch");
+    expect(transfer).toHaveLength(0);
   });
 });
 

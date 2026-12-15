@@ -2,6 +2,10 @@ import { protocol } from "@voxelize/protocol";
 import * as fflate from "fflate";
 import * as lz4 from "lz4js";
 
+import type { VoxelScan, VoxelScanIndex } from "../intercept";
+
+import { scanVoxelOffsets } from "./voxel-scan";
+
 const { Message, Entity } = protocol;
 
 const LZ4_FRAME_MAGIC = [0x04, 0x22, 0x4d, 0x18];
@@ -187,34 +191,41 @@ export function normalizeEntityMotion(entity: Record<string, unknown>): void {
  * keep-alive instead of corrupting entity state.
  */
 export function decodeMotion(payload: Uint8Array): DecodedMotion | undefined {
-  if (payload.length < 14 || payload[0] !== MOTION_PROTOCOL_V1) {
-    return undefined;
-  }
+  if (payload.length < 14) return undefined;
   const view = new DataView(
     payload.buffer,
     payload.byteOffset,
     payload.byteLength,
   );
-  const flags = payload[1];
-  let offset = 2;
+  return readMotion(view, 0, view.byteLength);
+}
 
-  const readPosition = (): [number, number, number] | undefined => {
-    if (offset + 12 > payload.length) return undefined;
-    const result: [number, number, number] = [
-      view.getInt32(offset, true) / MOTION_POSITION_SCALE,
-      view.getInt32(offset + 4, true) / MOTION_POSITION_SCALE,
-      view.getInt32(offset + 8, true) / MOTION_POSITION_SCALE,
-    ];
-    offset += 12;
-    return result;
-  };
+function readPosition(
+  view: DataView,
+  offset: number,
+): [number, number, number] {
+  return [
+    view.getInt32(offset, true) / MOTION_POSITION_SCALE,
+    view.getInt32(offset + 4, true) / MOTION_POSITION_SCALE,
+    view.getInt32(offset + 8, true) / MOTION_POSITION_SCALE,
+  ];
+}
 
-  const position = readPosition();
-  if (!position) return undefined;
-  const motion: DecodedMotion = { position };
+/** Stop at this record's end, even when several poses share the view. */
+function readMotion(
+  view: DataView,
+  start: number,
+  end: number,
+): DecodedMotion | undefined {
+  if (end - start < 14 || view.getUint8(start) !== MOTION_PROTOCOL_V1) {
+    return undefined;
+  }
+  const flags = view.getUint8(start + 1);
+  const motion: DecodedMotion = { position: readPosition(view, start + 2) };
+  let offset = start + 14;
 
   if (flags & MOTION_FLAG_HAS_DIRECTION) {
-    if (offset + 6 > payload.length) return undefined;
+    if (offset + 6 > end) return undefined;
     motion.direction = [
       view.getInt16(offset, true) / MOTION_DIRECTION_SCALE,
       view.getInt16(offset + 2, true) / MOTION_DIRECTION_SCALE,
@@ -224,26 +235,64 @@ export function decodeMotion(payload: Uint8Array): DecodedMotion | undefined {
   }
 
   if (flags & MOTION_FLAG_HAS_RIGID_BODY) {
-    if (offset + 1 > payload.length) return undefined;
+    if (offset + 1 > end) return undefined;
     motion.rigidBody = {
       isInFluid: (flags & MOTION_FLAG_IN_FLUID) !== 0,
-      fluidRatio: payload[offset] / 255,
+      fluidRatio: view.getUint8(offset) / 255,
     };
     offset += 1;
   }
 
   if (flags & MOTION_FLAG_HAS_TARGET) {
-    const targetPosition = readPosition();
-    if (!targetPosition) return undefined;
-    motion.targetPosition = targetPosition;
+    if (offset + 12 > end) return undefined;
+    motion.targetPosition = readPosition(view, offset);
   }
 
   return motion;
 }
 
+// A v1 pose occupies at most 33 bytes. Retain its actual length so a
+// truncated record never reads padding as a valid position or direction.
+const MOTION_SLOT = 1 + 33;
+const MIN_BATCH_POSES = 8;
+
+function motionBuffer(entities: Record<string, unknown>[]) {
+  // Amortize the transfer across several poses. Legacy snapshots and
+  // keep-alives need no extra buffer, even in a large packet.
+  if (entities.length < MIN_BATCH_POSES) return null;
+  let count = 0;
+  for (let i = 0; i < entities.length; i++) {
+    const bytes = entities[i].motion;
+    if (!(bytes instanceof Uint8Array) || !bytes.length) continue;
+    if (bytes.length >= MOTION_SLOT) continue;
+    if (++count === MIN_BATCH_POSES) {
+      return new Uint8Array(entities.length * MOTION_SLOT);
+    }
+  }
+  return null;
+}
+
+/** Restore a worker's packed poses before any interceptor can see them. */
+export function finishMotionBatch(message: Record<string, unknown>): void {
+  const buffer = message.motionBatch as ArrayBuffer | undefined;
+  if (!buffer) return;
+  delete message.motionBatch;
+  const view = new DataView(buffer);
+  const entities = message.entities as Record<string, unknown>[];
+  for (let i = 0; i < entities.length; i++) {
+    const offset = i * MOTION_SLOT;
+    const length = view.getUint8(offset);
+    if (!length) continue;
+    const motion = readMotion(view, offset + 1, offset + 1 + length);
+    if (motion) entities[i].motion = motion;
+  }
+}
+
 export function decodeMessage(
   buffer: Uint8Array,
   transferables: ArrayBuffer[],
+  voxelScanIndex?: VoxelScanIndex,
+  transferMotionBatches = false,
 ): Record<string, unknown> {
   if (isLz4Frame(buffer)) {
     buffer = lz4.decompress(buffer);
@@ -268,6 +317,10 @@ export function decodeMessage(
     | Array<Record<string, unknown>>
     | undefined;
   if (entities && entities.length > 0) {
+    const batch =
+      transferMotionBatches && message.type === "ENTITY"
+        ? motionBuffer(entities)
+        : null;
     for (let i = 0; i < entities.length; i++) {
       const entity = entities[i];
       if (entity.metadata) {
@@ -280,8 +333,20 @@ export function decodeMessage(
           parsed.json = deepParseJSON(parsed.json);
         }
       }
-      normalizeEntityMotion(entity);
+      const bytes = entity.motion;
+      if (batch && bytes instanceof Uint8Array && bytes.length < MOTION_SLOT) {
+        const offset = i * MOTION_SLOT;
+        batch[offset] = bytes.length;
+        batch.set(bytes, offset + 1);
+        delete entity.motion;
+      } else {
+        normalizeEntityMotion(entity);
+      }
       entity.operation = Entity.Operation[entity.operation as number];
+    }
+    if (batch) {
+      message.motionBatch = batch.buffer;
+      transferables.push(batch.buffer);
     }
   }
 
@@ -317,10 +382,24 @@ export function decodeMessage(
         );
       }
       if (chunk.voxels) {
-        chunk.voxels = decompressToUint32Array(
+        const voxels = decompressToUint32Array(
           chunk.voxels as Uint8Array,
           transferables,
         );
+        chunk.voxels = voxels;
+        if (voxelScanIndex && message.type === "LOAD") {
+          const offsets = scanVoxelOffsets(voxels, voxelScanIndex);
+          if (offsets) {
+            // Structured clone preserves both references to this single
+            // voxel view. It lets a merged payload reject a stale hint.
+            chunk.voxelScan = {
+              revision: voxelScanIndex.revision,
+              offsets,
+              voxels,
+            } satisfies VoxelScan;
+            transferables.push(offsets.buffer as ArrayBuffer);
+          }
+        }
       }
 
       const meshes = chunk.meshes as Array<Record<string, unknown>> | undefined;
@@ -396,11 +475,18 @@ export function decodeMessages(
   buffers: Array<ArrayBuffer | Uint8Array>,
   transferables: ArrayBuffer[],
   onError?: (error: unknown, buffer: Uint8Array) => void,
+  voxelScanIndex?: VoxelScanIndex,
+  transferMotionBatches = false,
 ): Array<Record<string, unknown> | null> {
   return buffers.map((buffer) => {
     const view = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
     try {
-      return decodeMessage(view, transferables);
+      return decodeMessage(
+        view,
+        transferables,
+        voxelScanIndex,
+        transferMotionBatches,
+      );
     } catch (error) {
       onError?.(error, view);
       return null;

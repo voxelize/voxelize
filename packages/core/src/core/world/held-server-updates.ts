@@ -2,8 +2,9 @@ import type { UpdateProtocol } from "@voxelize/protocol";
 
 /**
  * Server voxel updates for chunks that are in this client's pipeline but have
- * no voxel data yet (requested, or received and waiting in the processing
- * queue). The server sends a chunk's LOAD and its later UPDATEs in order, so
+ * no current voxel data yet (requested, processing, or a replacement
+ * waiting behind the displayed chunk). The server sends a chunk's LOAD
+ * and its later UPDATEs in order, so
  * an update can land while the snapshot it follows is still unapplied here;
  * dropping it then would let the older snapshot win. Held per chunk, one
  * entry per voxel in arrival order (a voxel's latest update wins), and handed
@@ -22,6 +23,11 @@ export class HeldServerUpdates {
     // Re-inserted so a voxel's replay position follows its latest update.
     held.delete(voxelKey);
     held.set(voxelKey, update);
+  }
+
+  /** A newer voxel snapshot includes every earlier write to this chunk. */
+  supersede(chunkName: string): void {
+    this.byChunk.delete(chunkName);
   }
 
   /** Everything held for the chunk, in arrival order; the chunk is cleared. */

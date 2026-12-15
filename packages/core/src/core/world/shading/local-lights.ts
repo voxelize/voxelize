@@ -71,6 +71,8 @@ import type {
 
 export type LocalLightInputs = {
   grid: LightClusterGrid["uniforms"];
+  /** Fixed when the grid is built. No dynamic layout branch in the shader. */
+  bandHeight?: number;
   shadow: {
     atlas: TextureInput;
     /** [atlas px, cell px, linear depth bias (blocks), normal bias (texels)] */
@@ -323,7 +325,17 @@ export function localLightShading(
     const dims = ivec3(g.gridDims);
     // The storage offset is under one window, so this wraps each axis once.
     const cell = ivec3(rel).add(ivec3(g.gridStorageOffset)).mod(dims);
-    const index = cell.z.mul(dims.y).add(cell.y).mul(dims.x).add(cell.x);
+    // A complete Y band runs through all Z slices before the next
+    // starts. Use the same storage coordinates as LightClusterGrid.slotCell.
+    const band = u.bandHeight;
+    const row = band
+      ? int(cell.y.div(int(band)))
+          .mul(dims.z)
+          .add(cell.z)
+          .mul(int(band))
+          .add(cell.y.mod(int(band)))
+      : cell.z.mul(dims.y).add(cell.y);
+    const index = row.mul(dims.x).add(cell.x);
     const isOutside = any(lessThan(rel, vec3(0))).or(
       any(greaterThanEqual(rel, g.gridDims)),
     );

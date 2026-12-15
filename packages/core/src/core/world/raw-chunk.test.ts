@@ -129,6 +129,31 @@ describe("RawChunk.isAirRange", () => {
     expect(chunk.isAirRange(6, 8)).toBe(true);
   });
 
+  it("batches live words without crossing the ends of odd or sliced spans", () => {
+    const chunk = new RawChunk("odd", [0, 0], {
+      ...options,
+      size: 5,
+      maxHeight: 9,
+      subChunks: 3,
+    });
+    const count = 5 * 9 * 5;
+    const storage = new Uint32Array(new SharedArrayBuffer((count + 2) * 4));
+    storage[0] = storage[count + 1] = 1;
+    const view = storage.subarray(1, count + 1);
+    chunk.voxels.data = view;
+    for (let i = 0; i < count; i++) {
+      view[i] = [1, 0x10000000, 0x80000000][i % 3];
+      for (let y = 0; y < 9; y += 3) {
+        const empty = chunk.isAirRange(y, y + 3);
+        expect(chunk.isAirRange(y, y + 3, true)).toBe(empty);
+      }
+      view[i] = 0;
+    }
+    expect(chunk.isAirRange(0, 9, true)).toBe(true);
+    chunk.voxels.data = view.subarray(1);
+    expect(chunk.isAirRange(0, 9, true)).toBe(false);
+  });
+
   it("does not declare missing or malformed data empty", () => {
     const chunk = column();
     for (const bounds of [
@@ -140,6 +165,7 @@ describe("RawChunk.isAirRange", () => {
       [0, NaN],
     ]) {
       expect(chunk.isAirRange(bounds[0], bounds[1])).toBe(false);
+      expect(chunk.isAirRange(bounds[0], bounds[1], true)).toBe(false);
     }
     chunk.voxels.data = new Uint32Array(0);
     expect(chunk.isAirRange(0, 8)).toBe(false);

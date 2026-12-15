@@ -25,6 +25,23 @@ rigidControls.connect(inputs);
 
 `connect` registers default movement keys (WASD, Space, Shift).
 
+### Turning on a touch screen
+
+By default, mobile controls remember the last touch heading independently
+of scripted view changes. To let the player continue looking around from a
+new heading after a teleport, reset or boarding, opt into one shared target.
+
+```javascript
+const touch = new VOXELIZE.MobileRigidControls(camera, renderer.domElement, world, {
+  followViewChanges: true,
+});
+touch.setDirection(1, -0.25, 0); // Face east and slightly down.
+touch.setLookDirection(2, 0); // Drag two pixels from there.
+```
+
+Call `setDirection` once when the view changes. Deliver each drag delta in
+pixels, even if several arrive before the next `update()`.
+
 ## Update Loop
 
 ```javascript title="main.js"

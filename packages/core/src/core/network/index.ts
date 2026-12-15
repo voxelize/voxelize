@@ -16,7 +16,7 @@ import {
   setPerfWorld,
 } from "../perf";
 
-import { NetIntercept } from "./intercept";
+import { NetIntercept, VoxelScanIndex } from "./intercept";
 import {
   CachedRegistry,
   createRegistryBackend,
@@ -30,7 +30,11 @@ import {
   withDigestHint,
 } from "./registry-cache";
 import { WebRTCConnection } from "./webrtc";
-import { decodeMessage, finishRawJson } from "./workers/decode-utils";
+import {
+  decodeMessage,
+  finishMotionBatch,
+  finishRawJson,
+} from "./workers/decode-utils";
 import DecodeWorker from "./workers/decode-worker.ts?worker&inline";
 
 export * from "./intercept";
@@ -74,6 +78,19 @@ export type NetworkOptions = {
    * out waits in the packet queue as raw buffers, outside the V8 heap.
    */
   maxPacketsPerDecodeJob: number;
+
+  /**
+   * Pass large batches of compact entity poses from the decode worker in
+   * one transferable buffer. The receiver expands the poses before delivery,
+   * saving structured clones of nested arrays at the cost of reading the
+   * coordinates on the main thread. Defaults to false.
+   *
+   * @example
+   * ```ts
+   * const network = new Network({ transferMotionBatches: true });
+   * ```
+   */
+  transferMotionBatches?: boolean;
 
   /**
    * Milliseconds one decode job may take before its worker is presumed dead
@@ -147,6 +164,7 @@ const defaultOptions: NetworkOptions = {
   maxPendingCommandPackets: 256,
   maxDecodeWorkers: 4,
   maxPacketsPerDecodeJob: 64,
+  transferMotionBatches: false,
   decodeJobTimeoutMs: 10000,
   maxDecodeAttempts: 3,
   cacheRegistry: true,
@@ -1641,6 +1659,19 @@ export class Network {
     priorityWorker.postMessage([buffer]);
   };
 
+  /** Every intercept sees the same packets. If two worlds request an
+   * index we cannot tell which registry applies, so both scan locally. */
+  private voxelScanIndex(): VoxelScanIndex | undefined {
+    let index: VoxelScanIndex | undefined;
+    for (const intercept of this.intercepts) {
+      const candidate = intercept.getVoxelScanIndex?.();
+      if (!candidate) continue;
+      if (index) return undefined;
+      index = candidate;
+    }
+    return index;
+  }
+
   private decode = (
     packets: ArrayBuffer[],
     epoch: number,
@@ -1651,7 +1682,9 @@ export class Network {
     const arrivedAts = packets.map((buffer) =>
       this.packetArrivedAt.get(buffer),
     );
-    const { decodeJobTimeoutMs, maxDecodeAttempts } = this.options;
+    const { decodeJobTimeoutMs, maxDecodeAttempts, transferMotionBatches } =
+      this.options;
+    const voxelScanIndex = this.voxelScanIndex();
 
     return new Promise<MessageProtocol[]>((resolve) => {
       const attempt = (attemptNumber: number) => {
@@ -1665,7 +1698,12 @@ export class Network {
         // one of them decodes.
         const copies = packets.map((buffer) => buffer.slice(0));
         pool.addJob({
-          message: copies,
+          // Clone the compact ID list with the job. Only packet copies
+          // transfer ownership, so a replacement worker has the same index.
+          message:
+            voxelScanIndex || transferMotionBatches
+              ? { buffers: copies, voxelScanIndex, transferMotionBatches }
+              : copies,
           buffers: copies,
           // On timeout the pool replaces the worker and settles the job null.
           timeoutMs: decodeJobTimeoutMs,
@@ -1678,6 +1716,7 @@ export class Network {
               (slots as Array<MessageProtocol | null>).forEach(
                 (message, index) => {
                   if (!message) return;
+                  if (transferMotionBatches) finishMotionBatch(message);
                   const arrivedAt = arrivedAts[index];
                   if (arrivedAt !== undefined) {
                     message.perfArrivedAt = arrivedAt;

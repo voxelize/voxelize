@@ -1,5 +1,5 @@
 import { Vector3 } from "three/webgpu";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   AmbientBlockEmitter,
@@ -238,6 +238,156 @@ describe("ambient chunk sweeps", () => {
     expect(logA.length).toBeGreaterThan(0);
     expect(logA).toEqual(logB);
     expect(first.sites).toEqual(other.sites);
+  });
+
+  it("walks offset packed arrays at the same beat through edits, unloads and partial rows", () => {
+    const a = chunkWorld();
+    const b = chunkWorld();
+    const sites = populate(a);
+    populate(b);
+    const columns = new Map<string, Uint32Array>();
+    const packed = Object.assign(a, {
+      getChunkByCoords(cx: number, cz: number) {
+        if (a.unloaded) return undefined;
+        const key = cx + "," + cz;
+        // Padded, non-contiguous x runs. Only five y levels are
+        // backed by voxels. Both ends of the sweep extend past them.
+        if (!columns.has(key)) {
+          const voxels = new Uint32Array(7 + 16 * 85);
+          for (const [x, y, z] of sites) {
+            if (Math.floor(x / 16) !== cx || Math.floor(z / 16) !== cz)
+              continue;
+            const id = a.voxels.get(`${x},${y},${z}`) ?? 0;
+            voxels[7 + (x & 15) * 85 + (y - 60) * 17 + (z & 15)] =
+              0xfa100000 | id;
+          }
+          columns.set(key, voxels);
+        }
+        return {
+          min: [cx * 16, 60, cz * 16],
+          voxels: {
+            data: columns.get(key)!,
+            offset: 7,
+            stride: [85, 17, 1],
+            shape: [16, 5, 16],
+          },
+          getVoxel(): number {
+            throw new Error("expected packed read");
+          },
+        };
+      },
+    });
+    const logA: Emission[] = [],
+      logB: Emission[] = [];
+    const options = {
+      maxSweepPerFrame: 137,
+      prefillSeconds: 1,
+      emitChance: 1,
+      now: () => 0,
+    };
+    setAmbientSweepMode(packed, "packed");
+    const first = makeScheduler(packed, logA, options);
+    const other = makeScheduler(b, logB, options);
+    const center = new Vector3(0.5, 62, 0.5);
+    for (let i = 0; i < 360; i++) {
+      if (i === 95) {
+        a.set(...sites[0], 0);
+        b.set(...sites[0], 0);
+        columns.clear();
+      }
+      if (i === 135) center.x = -4.5;
+      a.unloaded = b.unloaded = i >= 165 && i < 261;
+      a.clockValue = b.clockValue = i / 60;
+      first.update(center, 1 / 60);
+      other.update(center, 1 / 60);
+      expect(first.stats).toEqual(other.stats);
+    }
+    expect(logA.length).toBeGreaterThan(0);
+    expect(logA).toEqual(logB);
+    expect(first.sites).toEqual(other.sites);
+  });
+
+  function shallowWorld(data = new Uint32Array(16 * 2 * 16)) {
+    const world = chunkWorld();
+    data[0] = EMITTER_ID;
+    world.set(0, 60, 0, EMITTER_ID);
+    const chunk = {
+      min: [0, 60, 0],
+      voxels: { data, offset: 0, stride: [32, 16, 1], shape: [16, 2, 16] },
+      getVoxel(x: number, y: number, z: number) {
+        return world.getVoxelAt(x, y | 0, z);
+      },
+    };
+    world.getChunkByCoords = () => (world.unloaded ? undefined : chunk);
+    return world;
+  }
+
+  it("filters single-id packed rows without probing the map and still retires replaced sites", () => {
+    const data = new Uint32Array(16 * 2 * 16).fill(0x71200000 | COVER_ID);
+    const world = shallowWorld(data);
+    setAmbientSweepMode(world, "packed");
+    const scheduler = makeScheduler(world, [], { radiusXZ: 1, radiusY: 0 });
+    const probes = vi.spyOn(scheduler["sources"], "has");
+    const center = new Vector3(1.5, 60, 1.5);
+    scheduler.update(center, 1);
+    expect(scheduler.siteAt(0, 60, 0)).toBeDefined();
+    // Replace the row without a block event. The next source has state
+    // bits set and falls on a previously untracked row.
+    data[0] = COVER_ID;
+    data[32 + 2] = 0xf0010000 | EMITTER_ID;
+    scheduler.update(center, 1);
+    expect(scheduler.siteAt(0, 60, 0)).toBeUndefined();
+    expect(scheduler.siteAt(1, 60, 2)).toBeDefined();
+    expect(scheduler.sites).toHaveLength(1);
+    expect(probes).not.toHaveBeenCalled();
+  });
+
+  it("keeps all matching ids when several sources share a packed row", () => {
+    const data = new Uint32Array(16 * 2 * 16);
+    const world = shallowWorld(data);
+    data[32] = 0x18000000 | COVER_ID;
+    setAmbientSweepMode(world, "packed");
+    const scheduler = makeScheduler(world, [], {
+      radiusXZ: 1,
+      radiusY: 0,
+      resolveSource: (b) => b.name,
+    });
+    scheduler.update(new Vector3(1.5, 60, 1.5), 1);
+    expect(scheduler.siteAt(0, 60, 0)?.source).toBe("Emitter");
+    expect(scheduler.siteAt(1, 60, 0)?.source).toBe("Cover");
+    expect(scheduler.sites).toHaveLength(2);
+  });
+
+  it.each([true, false])(
+    "retires only tracked rows outside packed storage (unloaded: %s)",
+    (unloaded) => {
+      const world = shallowWorld();
+      setAmbientSweepMode(world, "packed");
+      const scheduler = makeScheduler(world, [], { radiusXZ: 1, radiusY: 1 });
+      // A former site disappeared on a silent chunk replacement or unload.
+      world.set(2, 66, 1, EMITTER_ID);
+      expect(scheduler.sites).toHaveLength(1);
+      world.voxels.delete("2,66,1");
+      world.unloaded = unloaded;
+      const reads = vi.spyOn(scheduler["byKey"], "get");
+      scheduler.update(new Vector3(1.5, 65, 1.5), 1);
+      expect(scheduler.stats.swept).toBe(27);
+      expect(reads).toHaveBeenCalledTimes(3);
+      expect(scheduler.sites).toHaveLength(0);
+    },
+  );
+
+  it("matches chunk coordinate conversion at fractional heights", () => {
+    const sites = (mode: "chunks" | "packed") => {
+      const world = shallowWorld();
+      setAmbientSweepMode(world, mode);
+      const scheduler = makeScheduler(world, [], { radiusXZ: 0, radiusY: 0.5 });
+      scheduler.update(new Vector3(0.5, 61, 0.5), 1);
+      return scheduler.sites;
+    };
+    const expected = sites("chunks");
+    expect(expected).toHaveLength(1);
+    expect(sites("packed")).toEqual(expected);
   });
 
   it("sees adjacent edits immediately and drops unloaded or silently replaced sites", () => {

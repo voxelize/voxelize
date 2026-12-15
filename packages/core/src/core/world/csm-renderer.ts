@@ -33,6 +33,8 @@ export interface CSMConfig {
   cascades: number;
   /** Coalesce redraws after the first cascade. Off by default. */
   outerShadowRefresh?: readonly ShadowRefresh[];
+  /** Update camera children during the view test. Defaults to true. */
+  updateCameraChildrenOnCull?: boolean;
   shadowMapSize: number;
   /**
    * Map size for cascades past the first. The far cascades cover tens of
@@ -449,7 +451,12 @@ export class CSMRenderer {
 
   private isRenderForced = false;
 
-  private get isShadowSkipped() {
+  /**
+   * Whether the pending directional pass will skip drawing at its
+   * current strength. Reflects forceRender until render consumes it.
+   * Hosts must still run render to advance the shadow state.
+   */
+  get isShadowSkipped() {
     return (
       !this.isRenderForced &&
       this.currentShadowStrength <= this.config.shadowStrengthRenderFloor
@@ -567,7 +574,9 @@ export class CSMRenderer {
 
     this.lastCameraPosition.copy(effectivePosition);
 
-    mainCamera.updateMatrixWorld();
+    if (this.config.updateCameraChildrenOnCull === false)
+      mainCamera.updateWorldMatrix(true, false);
+    else mainCamera.updateMatrixWorld();
     this.tempMatrix
       .copy(mainCamera.projectionMatrix)
       .multiply(mainCamera.matrixWorldInverse);

@@ -180,6 +180,43 @@ describe("farLayerTexels", () => {
     expect(gap[0]).toBe(gap[1]);
   });
 
+  it("copies single samples exactly like filtering a repeated image", () => {
+    const n = FAR_LAYER_SIZE;
+    const bytes = n * n * 4;
+    const color = [0.11, 0.76, 0.4] as const;
+    // Expand the nearest texel to a 2 by 2 square. The slow linear
+    // box filter must give the same answer even at the alpha cutoff.
+    for (const size of [1, 3, 7, n - 1, n]) {
+      for (const holes of [false, true]) {
+        const pixels = new Uint8Array(size * size * 4);
+        for (let i = 0; i < size * size; i++) {
+          pixels.set(
+            [i, 255 - i, (i * 71) % 256, holes ? 127 + (i % 2) : 255],
+            i * 4,
+          );
+        }
+        const large = new Uint8Array(bytes * 4);
+        for (let i = 0; i < large.length / 4; i++) {
+          const x = Math.floor((i % (2 * n)) / 2);
+          const y = Math.floor(i / (4 * n));
+          const at =
+            (Math.floor((x * size) / n) + size * Math.floor((y * size) / n)) *
+            4;
+          large.set(pixels.subarray(at, at + 4), i * 4);
+        }
+        const expected = new Uint8Array(bytes * 3).fill(24);
+        const actual = expected.slice();
+        farLayerTexels(
+          { color, isTinted: false, pixels: large, size: n * 2 },
+          expected,
+          bytes,
+        );
+        farLayerTexels({ color, isTinted: false, pixels, size }, actual, bytes);
+        expect(actual).toEqual(expected);
+      }
+    }
+  });
+
   it("box-filters a larger face down in linear light", () => {
     const size = FAR_LAYER_SIZE * 2;
     const pixels: number[] = [];
@@ -220,6 +257,64 @@ describe("farPaletteTable", () => {
 });
 
 describe("world-scale wall maps", () => {
+  it("reuses one top layer across classes independently of wall panels", () => {
+    const top = Uint8Array.from({ length: 4096 }, (_, i) => (i >> 4) ^ i);
+    const wall = new Uint8Array(8192).fill(130);
+    const art = {
+      texelsPerSide: 32,
+      panels: 2,
+      maps: { 1: wall },
+      tops: { 0: top, 1: top, 9: new Uint8Array(4096) },
+    } as const;
+    expect(farWallSpan(art)).toBe(16);
+    const materials = [meadow, meadow, meadow];
+    const base = buildFarMaterialTable(materials, faceLook, trees, {
+      ...art,
+      tops: undefined,
+    });
+    const result = buildFarMaterialTable(materials, faceLook, trees, art);
+    expect(result.layerCount).toBe(base.layerCount + 1);
+    expect(result.layers.slice(base.layers.length)).toEqual(top);
+    const table = base.table.slice();
+    for (const at of [0, FAR_MATERIAL_TEXELS * 4]) {
+      table[at + 1] = -2 - base.layerCount;
+      table.fill(0, at + 4, at + 7);
+    }
+    expect(result.table).toEqual(table);
+  });
+  it("supports ground art alone and keeps fluid tops and flat covers intact", () => {
+    const pixels = new Uint8Array(1024).fill(90);
+    const art = { span: 8, maps: {}, tops: { 0: pixels, 1: pixels } };
+    const materials = [meadow, { ...meadow, top: 9 }];
+    const look = (block: number) => ({
+      ...faceLook(block),
+      isFluid: block === 9,
+    });
+    expect(farWallSpan(art)).toBe(8);
+    const base = buildFarMaterialTable(materials, look);
+    const result = buildFarMaterialTable(materials, look, [], art);
+    expect(result.layerCount).toBe(base.layerCount + 1);
+    expect(result.table.slice(12)).toEqual(base.table.slice(12));
+    expect(
+      buildFarMaterialTable(materials, look, [], {
+        ...art,
+        tops: { 1: pixels },
+      }),
+    ).toEqual(base);
+    expect(() => farWallSpan({ ...art, tops: { 0: pixels.slice(1) } })).toThrow(
+      /1024 RGBA/,
+    );
+    expect(() => farWallSpan({ ...art, tops: { [-1]: pixels } })).toThrow(
+      /0 to 255/,
+    );
+    expect(() =>
+      buildFarMaterialTable([meadow], look, [], {
+        ...art,
+        panels: 252,
+        maps: { 0: new Uint8Array(1024 * 252) },
+      }),
+    ).toThrow(/256/);
+  });
   it("keeps the original graph and class table without artwork", () => {
     expect(farWallSpan()).toBe(0);
     expect(farWallSpan({ maps: {} })).toBe(0);
@@ -344,5 +439,152 @@ describe("world-scale wall maps", () => {
     const table = base.table.slice();
     table[FAR_MATERIAL_TEXELS * 4 + 10] = FAR_WALL_LAYER + base.layerCount;
     expect(painted.table).toEqual(table);
+  });
+});
+
+describe("optional layer sharing", () => {
+  const layerBytes = FAR_LAYER_SIZE * FAR_LAYER_SIZE * 4;
+
+  it("fits more than 256 faces in two layers without dropping a class", () => {
+    const materials = Array.from({ length: 160 }, (_, top) => ({
+      top,
+      side: top,
+    }));
+    const look = (_: number, side: "top" | "side"): FarFaceLook => ({
+      color: side === "top" ? [0, 1, 0] : [1, 0, 0],
+      isTinted: false,
+    });
+    const separate = buildFarMaterialTable(materials, look);
+    expect(separate.layerCount).toBe(320);
+    expect(texel(separate.table, 159, 2)).toEqual([319, 319, 319, 319]);
+
+    const shared = buildFarMaterialTable(materials, look, [], undefined, true);
+    expect(shared.classes).toBe(materials.length);
+    expect(shared.layerCount).toBe(2);
+    expect(shared.layers).toHaveLength(2 * layerBytes);
+    expect(shared.layers).toEqual(separate.layers.slice(0, 2 * layerBytes));
+    for (const cls of materials.keys()) {
+      expect(texel(shared.table, cls, 0)).toEqual([0, -1, -1, -1]);
+      expect(texel(shared.table, cls, 2)).toEqual([1, 1, 1, 1]);
+    }
+  });
+
+  it("compares the final RGBA bytes, including the last texel's alpha", () => {
+    const opaque = new Uint8Array(layerBytes);
+    for (let i = 3; i < layerBytes; i += 4) opaque[i] = 255;
+    const gap = opaque.slice();
+    // Image rows are flipped. With a black fill only the last byte changes.
+    gap[FAR_LAYER_SIZE * 4 - 1] = 0;
+    const mark = opaque.slice();
+    mark[FAR_LAYER_SIZE * 4 - 2] = 1;
+    const images = [opaque, gap, mark];
+    const shared = buildFarMaterialTable(
+      images.map((_, top) => ({ top, side: top })),
+      (block, side) => ({
+        color: [0, 0, 0],
+        isTinted: false,
+        size: FAR_LAYER_SIZE,
+        pixels: side === "side" ? undefined : images[block],
+      }),
+      [],
+      undefined,
+      true,
+    );
+    expect(shared.layerCount).toBe(3);
+    expect(shared.layers.slice(0, layerBytes)).toEqual(opaque);
+    const expected = opaque.slice();
+    expected[layerBytes - 1] = 0;
+    expect(shared.layers.slice(layerBytes, 2 * layerBytes)).toEqual(expected);
+    expect(shared.layers.slice(-4)).toEqual(new Uint8Array([0, 0, 1, 255]));
+    expect(texel(shared.table, 1, 0)[0]).toBe(1);
+    expect(texel(shared.table, 2, 0)[0]).toBe(2);
+    expect(texel(shared.table, 1, 2)).toEqual([0, 0, 0, 0]);
+  });
+
+  it("keeps tint, fluid, cover shares and staged tree faces independent", () => {
+    const shared = buildFarMaterialTable(
+      [{ top: 1, side: 2, sideDepth: 5, covers: [{ block: 3, share: 0.25 }] }],
+      (block, side, stage) => ({
+        color: stage ? [0, 1, 0] : [0, 0, 1],
+        isTinted: block === 2 || (block === 3 && !stage),
+        isFluid: block === 1 && side === "top",
+      }),
+      [
+        { leaves: 3, log: 1 },
+        { leaves: 3, log: 1, leavesStage: 1 },
+      ],
+      undefined,
+      true,
+    );
+    expect(shared.layerCount).toBe(2);
+    expect(shared.classes).toBe(3);
+    expect(shared.treeClass).toBe(1);
+    const tint = FAR_TINTED_LAYER;
+    expect(texel(shared.table, 0, 0)).toEqual([FAR_FLUID_LAYER, tint, -1, -1]);
+    expect(texel(shared.table, 0, 1)).toEqual([0.25, 0.25, 0.25, 5]);
+    expect(texel(shared.table, 0, 2)).toEqual([0, tint, tint, tint]);
+    for (const [cls, leaves] of [
+      [1, tint],
+      [2, 1],
+    ]) {
+      expect(texel(shared.table, cls, 0)).toEqual([leaves, -1, -1, -1]);
+      expect(texel(shared.table, cls, 2)).toEqual([0, 0, 0, leaves]);
+    }
+  });
+
+  it("shares repeated palette colours with both floating land faces on request", () => {
+    const palette = [1, 0, 0, 0, 1, 0, 1, 0, 0];
+    const top = [0, 1, 0] as const;
+    const side = [1, 0, 0] as const;
+    expect(farPaletteTable(palette, top, side).layerCount).toBe(9);
+    const shared = farPaletteTable(palette, top, side, true);
+    expect(shared.classes).toBe(4);
+    expect(shared.layerCount).toBe(2);
+    expect(texel(shared.table, 2, 0)[0]).toBe(0);
+    expect(texel(shared.table, 3, 0)[0]).toBe(1);
+    expect(texel(shared.table, 3, 2)).toEqual([1, 0, 0, 0]);
+  });
+
+  it("appends wall panels after the shared face layers", () => {
+    const look = (): FarFaceLook => ({ color: [0, 1, 0], isTinted: false });
+    const area = 32 * 32 * 4;
+    const art = Uint8Array.from({ length: 2 * area }, (_, i) => i % 251);
+    const shared = buildFarMaterialTable(
+      [
+        { top: 0, side: 1 },
+        { top: 2, side: 3 },
+      ],
+      look,
+      [],
+      { texelsPerSide: 32, panels: 2, maps: { 1: art } },
+      true,
+    );
+    expect(shared.layerSize).toBe(32);
+    expect(shared.layerCount).toBe(3);
+    expect(shared.layers).toHaveLength(3 * area);
+    expect(shared.layers.slice(area)).toEqual(art);
+    expect(texel(shared.table, 0, 2)).toEqual([0, 0, 0, 0]);
+    expect(texel(shared.table, 1, 2)).toEqual([0, 0, FAR_WALL_LAYER + 1, 0]);
+  });
+
+  it("places ground images after the shared face layers", () => {
+    const look = (): FarFaceLook => ({ color: [0, 0, 1], isTinted: false });
+    const image = Uint8Array.from({ length: FAR_LAYER_SIZE ** 2 * 4 }, (_, i) =>
+      i % 7,
+    );
+    const shared = buildFarMaterialTable(
+      [
+        { top: 0, side: 1 },
+        { top: 2, side: 3 },
+      ],
+      look,
+      [],
+      { maps: {}, tops: { 0: image } },
+      true,
+    );
+    expect(shared.layerCount).toBe(2);
+    expect(shared.layers.slice(FAR_LAYER_SIZE ** 2 * 4)).toEqual(image);
+    expect(texel(shared.table, 0, 0)).toEqual([0, -3, -1, -1]);
+    expect(texel(shared.table, 1, 0)).toEqual([0, -1, -1, -1]);
   });
 });

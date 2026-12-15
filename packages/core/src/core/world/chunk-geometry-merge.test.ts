@@ -1,5 +1,9 @@
 import type { GeometryProtocol } from "@voxelize/protocol";
-import { BufferAttribute, BufferGeometry } from "three/webgpu";
+import {
+  BufferAttribute,
+  BufferGeometry,
+  MeshBasicNodeMaterial,
+} from "three/webgpu";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { describe, expect, it } from "vitest";
 
@@ -11,10 +15,12 @@ import {
   padByteVectors,
 } from "./vertex-layout";
 import {
+  type ChunkMergeExtras,
   mergeSectionGeometries,
   ownMergeStorage,
   ScratchMergeStorage,
 } from "./chunk-geometry-merge";
+import { GpuTerrainBucket } from "./gpu-terrain-bucket";
 import { computeQuadLightTwist } from "./quad-light";
 
 /** The value, or the test fails here naming what was missing. */
@@ -197,6 +203,366 @@ describe("mergeSectionGeometries", () => {
     expect(
       arrays(must(mergeSectionGeometries(parts, extras, scratch.take))),
     ).toEqual(bigArrays);
+  });
+
+  it("measures quantized parts and clears old bounds on layout changes", () => {
+    const scratch = new ScratchMergeStorage();
+    const compare = (input: GeometryProtocol[], options: ChunkMergeExtras) => {
+      const expected = must(
+        mergeSectionGeometries(input, options, ownMergeStorage),
+      );
+      const actual = must(
+        mergeSectionGeometries(input, options, scratch.take, scratch.compact),
+      );
+      expect(actual).toBe(scratch.compact);
+      expect(arrays(actual)).toEqual(arrays(expected));
+      if (actual.boundingBox) {
+        expected.computeBoundingBox();
+        expect(actual.boundingBox).toEqual(expected.boundingBox);
+      }
+      return actual.boundingBox;
+    };
+    const large = part(8, 5, 2);
+    large.positions.set([0, 65535, 31, 65535, 0, 65535]);
+    expect(compare([...parts, large], extras)).toBe(scratch.compact.packedBox);
+    expect(compare([parts[0]], { ...extras, biomeCorners: undefined })).toBe(
+      scratch.compact.packedBox,
+    );
+    expect(
+      compare(parts, { ...extras, isSwayAnchored: (id) => id === 9 }),
+    ).toBeNull();
+    const plain = {
+      ...large,
+      positions: new Float32Array(large.positions),
+      uvs: new Float32Array(large.uvs),
+    };
+    expect(compare([plain], extras)).toBeNull();
+    expect(compare(parts, extras)).toBe(scratch.compact.packedBox);
+  });
+
+  it("matches GPU records through reuse, growth and mixed sway", () => {
+    const state = (source: GpuTerrainBucket) =>
+      [
+        source["records"],
+        source["flags"],
+        source["sourceIndex"],
+        must(source["sectionIds"]),
+        ...source["attributes"].values(),
+      ].map(({ array, updateRanges }) => ({ array, updateRanges }));
+    for (const tightBounds of [false, true]) {
+      const make = () =>
+        new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
+          compact: true,
+          tightBounds,
+          vertexCapacity: 32,
+          sectionCapacity: 16,
+          positionUnits: UNITS,
+        });
+      const reference = make();
+      const bucket = make();
+      const scratch = new ScratchMergeStorage();
+      const put = (
+        key: string,
+        input: GeometryProtocol[],
+        opts: ChunkMergeExtras = extras,
+      ) => {
+        const ordinary = must(
+          mergeSectionGeometries(input, opts, ownMergeStorage),
+        );
+        const merged = must(
+          mergeSectionGeometries(input, opts, scratch.take, scratch.forGpuSlot),
+        );
+        const box = merged.boundingBox;
+        reference.setSectionGeometry(key, ordinary, -32512, 32, 89300);
+        const expectedBox = must(ordinary.boundingBox).clone();
+        expect(merged.getIndex()).toBeNull();
+        expect(scratch.forGpuSlot.pendingIndices?.parts).toBe(input);
+        bucket.setSectionGeometry(key, merged, -32512, 32, 89300);
+        expect(scratch.forGpuSlot.pendingIndices).toBeUndefined();
+        // The ordinary scan overwrites the geometry's box with its scratch.
+        if (box) expect(merged.boundingBox).toBe(box);
+        expect(merged.boundingBox).toEqual(expectedBox);
+        expect(state(bucket)).toEqual(state(reference));
+      };
+      put("a", [parts[1]]);
+      put("b", parts);
+      put("a", parts, { ...extras, isSwayAnchored: (id) => id === 9 });
+      put("b", [parts[0]]);
+      put("c", [parts[1], { ...parts[0], lightTwist: undefined }]);
+      put("c", [parts[0], parts[1]]);
+      reference.dispose();
+      bucket.dispose();
+    }
+  });
+
+  it("writes xyz and ids directly at the final slot through growth and reuse", () => {
+    const rigid = { ...extras, swayProfileOf: undefined };
+    for (const compact of [false, true]) {
+      const make = (packSectionIds: boolean) =>
+        new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
+          vertexCapacity: 32,
+          sectionCapacity: 16,
+          positionUnits: UNITS,
+          tightBounds: compact,
+          compact,
+          packSectionIds,
+          reuseVertices: packSectionIds,
+        });
+      const plain = make(false);
+      const packed = make(true);
+      const scratch = new ScratchMergeStorage();
+      const active = new Map<string, number>();
+      const put = (key: string, input: GeometryProtocol[]) => {
+        const source = must(
+          mergeSectionGeometries(input, rigid, ownMergeStorage),
+        );
+        plain.setSectionGeometry(key, source, -32512, 32, 89300);
+        const mesh = must(
+          mergeSectionGeometries(
+            input,
+            rigid,
+            (name, kind, size) => {
+              if (name === "position") throw new Error("staged positions");
+              return scratch.take(name, kind, size);
+            },
+            scratch.forGpuSlot,
+            packed.packsSectionIds,
+          ),
+        );
+        packed.setSectionGeometry(key, mesh, -32512, 32, 89300);
+        expect(mesh.boundingBox).toEqual(source.boundingBox);
+        expect(scratch.forGpuSlot.pendingIndices).toBeUndefined();
+        expect(packed.stats).toEqual(plain.stats);
+        expect(packed.mesh.geometry.hasAttribute("sectionId")).toBe(false);
+        for (const field of ["flags", "records", "sourceIndex"] as const)
+          expect(packed[field].array).toEqual(plain[field].array);
+        for (const [name, attribute] of packed["attributes"]) {
+          if (name !== "position")
+            expect(attribute.array).toEqual(
+              plain.mesh.geometry.getAttribute(name).array,
+            );
+        }
+        active.set(key, source.getAttribute("position").count);
+        const expected = plain.mesh.geometry.getAttribute("position");
+        const actual = packed.mesh.geometry.getAttribute("position");
+        for (const [name, count] of active) {
+          const { vertexStart } = must(plain["slots"].get(name));
+          for (let i = vertexStart; i < vertexStart + count; i++) {
+            const tag = plain.mesh.geometry.getAttribute("sectionId").getX(i);
+            expect([
+              actual.getX(i),
+              actual.getY(i),
+              actual.getZ(i),
+              actual.getW(i),
+            ]).toEqual([
+              expected.getX(i),
+              expected.getY(i),
+              expected.getZ(i),
+              tag,
+            ]);
+          }
+        }
+      };
+      put("a", [parts[1]]);
+      put("b", parts);
+      if (compact) {
+        for (const a of packed["attributes"].values()) a.clearUpdateRanges();
+        put("b", parts);
+        for (const a of packed["attributes"].values())
+          expect(a.updateRanges).toHaveLength(0);
+        // The second material starts after a nonzero slot and a whole
+        // first material. Mutate a single word in its light channel.
+        const relit = part(9, 3, 4);
+        relit.lights[3] ^= 1;
+        put("b", [parts[0], relit, parts[2]]);
+        expect(packed["attributes"].get("light")!.updateRanges).toEqual([
+          { start: (3 + 7) * 4 + 3, count: 1 },
+        ]);
+        expect(packed["attributes"].get("position")!.updateRanges).toEqual([]);
+        put("b", [parts[0], relit, part(5, 11, 10)]);
+        expect(packed["attributes"].get("position")!.updateRanges).toHaveLength(
+          1,
+        );
+      }
+      for (const bucket of [plain, packed]) {
+        bucket.setSectionReveal("b", 0.25);
+        bucket.setSectionVisible("b", false);
+        bucket.clearSection("a");
+      }
+      active.delete("a");
+      put("c", [{ ...parts[1], lightTwist: undefined }]);
+      put("b", [parts[0]]);
+      put("c", [part(5, 96, 7)]);
+      expect(packed.stats.vertexCapacity).toBeGreaterThan(32);
+      plain.dispose();
+      packed.dispose();
+    }
+  });
+
+  it("borrows complete worker channels only during a GPU slot write", () => {
+    const scratch = new ScratchMergeStorage();
+    const direct = scratch.forGpuSlot;
+    const staged: string[] = [];
+    const merge = (input: GeometryProtocol[]) => {
+      staged.length = 0;
+      return must(
+        mergeSectionGeometries(
+          input,
+          extras,
+          (name, kind, length) => {
+            staged.push(name);
+            return scratch.take(name, kind, length);
+          },
+          direct,
+        ),
+      );
+    };
+    const channels = ["uv", "light", "lightTwist"];
+    const draw = merge(parts);
+    const layout = draw.getAttribute("uv");
+    for (const name of channels) {
+      expect(staged).not.toContain(name);
+      expect(draw.getAttribute(name).count).toBe(0);
+    }
+    expect(direct.takeIndex()).toMatchObject({ directChannels: true });
+    expect(merge([parts[0]]).getAttribute("uv")).toBe(layout);
+    direct.takeIndex();
+
+    const source = parts[1];
+    const incomplete = { ...source, lightTwist: undefined };
+    merge([parts[0], incomplete]);
+    for (const name of channels) expect(staged).toContain(name);
+    expect(direct.takeIndex()).toMatchObject({ directChannels: false });
+
+    const floating = {
+      ...source,
+      uvs: new Float32Array(source.uvs),
+      positions: new Float32Array(source.positions),
+      lights: new Uint32Array(source.lights),
+    };
+    const float = merge([floating]);
+    expect(float.getAttribute("light").array).toBeInstanceOf(Uint32Array);
+    expect(float.getAttribute("uv").normalized).toBe(false);
+    expect(float.getAttribute("uv").array).toBeInstanceOf(Float32Array);
+    direct.takeIndex();
+    const quantized = merge(parts);
+    expect(quantized.getAttribute("light").array).toBeInstanceOf(Int32Array);
+    expect(quantized.getAttribute("uv").normalized).toBe(true);
+    expect(quantized.getAttribute("uv").array).toBeInstanceOf(Uint16Array);
+    direct.takeIndex();
+  });
+
+  it("patches one rebased span across changed parts while dropping the tail", () => {
+    const bucket = new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
+      compact: true,
+      reuseVertices: true,
+      packSectionIds: true,
+      vertexCapacity: 128,
+      sectionCapacity: 16,
+      positionUnits: UNITS,
+    });
+    const scratch = new ScratchMergeStorage();
+    const put = (key: string, input: GeometryProtocol[]) => {
+      const mesh = must(
+        mergeSectionGeometries(
+          input,
+          { ...extras, swayProfileOf: undefined },
+          scratch.take,
+          scratch.forGpuSlot,
+          true,
+        ),
+      );
+      bucket.setSectionGeometry(key, mesh, 0, 0, 0);
+    };
+    put("a", [part(1, 2, 0)]);
+    const input = [1, 2, 3, 4, 5].map((id) => part(id, 1, id));
+    put("b", input);
+    const { vertexStart, indexStart } = must(bucket["slots"].get("b"));
+    const indices = bucket["sourceIndex"];
+    indices.clearUpdateRanges();
+    for (const attr of bucket["attributes"].values()) attr.clearUpdateRanges();
+
+    input.pop();
+    for (const p of [input[1], input[2]]) {
+      p.indices.set([0, 1, 2, 2, 1, 3]);
+      p.lightTwist = computeQuadLightTwist(p.lights, p.indices);
+    }
+    put("b", input);
+    expect(indices.updateRanges).toEqual([
+      { start: indexStart + 8, count: 10 },
+    ]);
+    for (const name of ["position", "normal", "uv", "light"])
+      expect(must(bucket["attributes"].get(name)).updateRanges).toEqual([]);
+    for (let i = 0; i < input.length; i++) {
+      for (let k = 0; k < 6; k++) {
+        expect(indices.array[indexStart + i * 6 + k]).toBe(
+          vertexStart + i * 4 + input[i].indices[k],
+        );
+      }
+    }
+    bucket.dispose();
+  });
+
+  it("writes wide and float section indices at a nonzero GPU base", () => {
+    for (const floating of [false, true]) {
+      const bucket = new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
+        compact: true,
+        tightBounds: true,
+        vertexCapacity: 102400,
+        sectionCapacity: 16,
+        positionUnits: UNITS,
+      });
+      const scratch = new ScratchMergeStorage();
+      const fragment = (n: number) => {
+        const data = part(9, n, 7);
+        if (floating) {
+          data.positions = new Float32Array(data.positions);
+          data.uvs = new Float32Array(data.uvs);
+          data.normals = new Float32Array(must(data.normals));
+        }
+        return data;
+      };
+      const put = (key: string, input: GeometryProtocol[]) => {
+        const mesh = must(
+          mergeSectionGeometries(
+            input,
+            extras,
+            scratch.take,
+            scratch.forGpuSlot,
+          ),
+        );
+        bucket.setSectionGeometry(key, mesh, 0, 0, 0);
+        const slot = must(bucket["slots"].get(key));
+        const source = must(
+          mergeSectionGeometries(input, extras, ownMergeStorage),
+        );
+        const index = must(source.getIndex());
+        expect(slot.indexCount).toBe(index.count);
+        for (const channel of ["uv", "light", "lightTwist"]) {
+          const expected = source.getAttribute(channel);
+          const attr = must(bucket["attributes"].get(channel));
+          const offset = slot.vertexStart * attr.itemSize;
+          expect(attr.normalized).toBe(expected.normalized);
+          expect(attr.array.constructor).toBe(expected.array.constructor);
+          expect(
+            expected.array.every((v, i) => attr.array[offset + i] === v),
+          ).toBe(true);
+        }
+        const actual = bucket["sourceIndex"].array;
+        expect(
+          index.array.every(
+            (v, i) => actual[slot.indexStart + i] === v + slot.vertexStart,
+          ),
+        ).toBe(true);
+        return slot.vertexStart;
+      };
+      put("first", [fragment(7)]);
+      expect(
+        put("second", [fragment(1), fragment(16384), fragment(3)]),
+      ).toBeGreaterThan(0);
+      expect(put("second", [fragment(2), fragment(1)])).toBeGreaterThan(0);
+      bucket.dispose();
+    }
   });
 
   it("keeps one scratch array per kind, so alternating kinds cannot grow it", () => {

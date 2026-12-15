@@ -1029,6 +1029,8 @@ Parameters used to create a new [Clouds](classes/Clouds.md) instance.
 | Name | Type | Description |
 | :------ | :------ | :------ |
 | `alpha` | `number` | The opacity of the clouds. Defaults to `0.8`. |
+| `billowFadeIn?` | `readonly [start: number, end: number]` | Distances from the camera in blocks over which meshed billows fade from invisible to normal opacity. Defaults to `[0, 8]`. Use finite distances with `0 <= start < end`. |
+| `billows?` | `boolean` | Grow rounded banks with translucent edges in the meshed deck. Off by default. |
 | `bottomShade` | `number` | Brightness of the underside of a cloud block relative to its top, `0..1`. Defaults to `0.7`. |
 | `cloudHeight` | `number` | The y-height at which the clouds are generated. Defaults to `256`. |
 | `color` | `string` | The color of the clouds. Defaults to `#fff`. |
@@ -3701,7 +3703,9 @@ The client-side options to create a world. These are client-side only and can be
 | `maxVoxelHistoryVoxels` | `number` | Distinct voxels tracked by [World.getPreviousValueAt](classes/World.md#getpreviousvalueat). The history is a debugging convenience, not gameplay state, so it evicts oldest-first instead of growing with every voxel a session ever edits. Defaults to `4096`. |
 | `memoryPressure` | `Partial`<[`MemoryPressureOptions`](#memorypressureoptions)\> | Renderer heap watchdog thresholds. See [MemoryPressureOptions](#memorypressureoptions). |
 | `mergeChunkGeometries` | `boolean` | Whether to merge chunk geometries to reduce draw calls. Useful for mobile. Defaults to false. |
+| `meshApplyBudgetBytes?` | `number` | Stop applying ordinary mesh results after reaching this many decoded geometry bytes in one frame. The section crossing the threshold still finishes. Initial joins, urgent edits and immediate arrivals bypass this limit. Slow frames borrowing time for fresh terrain scale the byte allowance at the same 60 Hz reference rate as requests. Defaults to 0 (disabled). |
 | `meshApplyBudgetMs` | `number` | Per-frame time budget for applying completed regular mesh results on the main thread, in milliseconds. At least one result always applies per frame; the budget is checked after each apply. Urgent (player-edit) results and the initial join flow bypass the budget entirely. Defaults to `3`. |
+| `meshApplyCatchUpMs?` | `number` | Wait for a frame at least this long, or consecutive long frames, before borrowing more time for queued fresh terrain. Defaults to 0. |
 | `meshJobTimeoutMs` | `number` | Milliseconds a mesh worker job may run before its worker is presumed dead and replaced. Defaults to `30000`. |
 | `minLightLevel` | `number` | The minimum light level even when sunlight and torch light levels are at zero. Defaults to `0.04`. |
 | `nearDetailRadius` | `number` | Chunk radius within which every sub-chunk level is meshed regardless of [distantDetailCullBelowY](#distantdetailcullbelowy). Defaults to `10` chunks. |

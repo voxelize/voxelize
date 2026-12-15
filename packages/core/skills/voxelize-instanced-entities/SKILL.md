@@ -11,6 +11,8 @@ sources:
   - packages/core/src/libs/instancing/instanced-entity-roster.ts
   - examples/client/src/critters.ts
   - examples/server/worlds/shared/methods.rs
+  - examples/server/worlds/flat/mod.rs
+  - server/world/systems/path/entity_tree.rs
   - packages/core/src/libs/motion/stride-gait.ts
   - packages/core/src/core/entities.ts
   - packages/core/src/libs/instancing/mesh-reach.ts
@@ -77,6 +79,12 @@ world.renderShadowMaps(renderer, [...otherCasters, ...roster.listShadowCasterPoo
 `lightAt` is what lights each instance like the block it stands on (`LightShined.lightAt`). Leave it out and instances render at full white. A pool holds 128 instances per variant by default (`maxPerVariant`); past that `allocate` returns -1 and warns once.
 
 ## 3. Spawn it (server, Rust)
+
+If entities often despawn and respawn between server ticks, enable
+`WorldConfig::new().incremental_entity_index(true).build()` as in the flat
+example. The spatial index checks the generation of each live handle
+before testing for movement. Reusing the same position is safe. Keep
+the spatial index the server installed when using a custom dispatcher.
 
 The client only renders what the server streams. Create entities of the same type and put what the client reads into metadata (`position` and `direction` are sent for you):
 

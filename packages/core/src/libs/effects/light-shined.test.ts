@@ -11,6 +11,7 @@ import {
 import { describe, expect, it, vi } from "vitest";
 
 import type { World } from "../../core";
+import { RawChunk } from "../../core/world/raw-chunk";
 import { isLightConesCovered, LightCones } from "../../core/world/light-cones";
 import { entityLightOriginalOf } from "../../core/world/shading/entity-light";
 import { ownUniform } from "../../core/world/shading/uniforms";
@@ -97,7 +98,9 @@ const isLit = (material: Material) =>
 
 /** A colour node a material is built with, to tell its own nodes apart. */
 const ownColorNode = () =>
-  ownUniform(new Color(0.3, 0.6, 0.9)) as unknown as MeshBasicNodeMaterial["colorNode"];
+  ownUniform(
+    new Color(0.3, 0.6, 0.9),
+  ) as unknown as MeshBasicNodeMaterial["colorNode"];
 
 const makeShinedObject = (shined: LightShined) => {
   const parent = new Object3D();
@@ -106,6 +109,63 @@ const makeShinedObject = (shined: LightShined) => {
   shined.add(obj);
   return obj;
 };
+
+describe("LightShined packed samples", () => {
+  it("uses one live word even across edits, negative seams and a column leaving", () => {
+    const chunk = new RawChunk("swatch", [-1, -1], {
+      size: 2,
+      maxHeight: 2,
+      maxLightLevel: 15,
+      subChunks: 1,
+    });
+    chunk.lights.data = new Uint32Array(8);
+    const { world } = makeWorld({
+      sunlightIntensity: 0.65,
+      localLight: { color: [0.8, 0.12, 0.3], claim: 0.72 },
+    });
+    let loaded = true;
+    const column = (x: number, _y: number, z: number) =>
+      loaded && x >= -2 && x < 0 && z >= -2 && z < 0 ? chunk : undefined;
+    Object.assign(world, { getChunkByPosition: column });
+    world.getLightValuesAt = vi.fn((x: number, y: number, z: number) =>
+      column(x, y, z)
+        ? {
+            sunlight: chunk.getSunlight(x, y, z),
+            red: chunk.getTorchLight(x, y, z, "RED"),
+            green: chunk.getTorchLight(x, y, z, "GREEN"),
+            blue: chunk.getTorchLight(x, y, z, "BLUE"),
+          }
+        : null,
+    );
+    const read = vi.spyOn(chunk, "getRawLight");
+    const reference = new LightShined(world, { maxBrightness: 4 });
+    const fast = new LightShined(world, {
+      packedSamples: true,
+      maxBrightness: 4,
+    });
+    const compare = (p: Vector3) => {
+      const expected = reference.lightAt(p).clone();
+      const n = read.mock.calls.length;
+      expect(fast.lightAt(p).toArray()).toEqual(expected.toArray());
+      expect(read.mock.calls).toHaveLength(
+        n + Number(!!column(Math.floor(p.x), 0, Math.floor(p.z))),
+      );
+    };
+    const here = new Vector3(-0.2, 1.9, -1.6);
+    for (const word of [0x0fa7, 0x710e, 0xffff, 0]) {
+      chunk.setRawLight(-1, 1, -2, word);
+      compare(here);
+    }
+    expect(read.mock.calls[0]).toEqual([-1, 1, -2]);
+    compare(new Vector3(-1, 2, -2));
+    compare(new Vector3(-1, -0.01, -2));
+    compare(new Vector3(-2.01, 1, -2));
+    loaded = false;
+    compare(new Vector3(-1, 2, -2));
+    compare(here);
+    expect(world.getLightValuesAt).toHaveBeenCalledTimes(9);
+  });
+});
 
 describe("LightShined sampling cadence", () => {
   it("samples a stationary object on its interval, not every frame", () => {

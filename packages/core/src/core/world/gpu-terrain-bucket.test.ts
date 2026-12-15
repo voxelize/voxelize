@@ -1,12 +1,18 @@
 import {
+  Box3,
   BufferAttribute,
   BufferGeometry,
+  Frustum,
   Matrix4,
   MeshBasicNodeMaterial,
   OrthographicCamera,
   PerspectiveCamera,
+  Vector3,
+  Vector4,
+  WebGPUCoordinateSystem,
+  WGSLNodeBuilder,
 } from "three/webgpu";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   GpuTerrainArenas,
@@ -56,15 +62,22 @@ const section = (vertices: number, offset = 0) => {
   return geometry;
 };
 
-const make = (cullPadding?: number) =>
+const make = (
+  cullPadding?: number,
+  tightBounds?: boolean,
+  reuseSmallTurns?: boolean,
+) =>
   new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
     vertexCapacity: 1 << 14,
     sectionCapacity: 64,
     positionUnits: UNITS,
     cullPadding,
+    tightBounds,
+    reuseSmallTurns,
   });
 
 type Internals = {
+  intersectingIndices(firstOnly: boolean, margin?: number): number;
   attributes: Map<string, BufferAttribute>;
   sectionIds: BufferAttribute;
   sourceIndex: BufferAttribute;
@@ -92,6 +105,51 @@ describe("a bucket's starting room", () => {
   it("never starts below a small bucket's room, nor above its own", () => {
     expect(startVertexCapacity(FULL, 0)).toBeGreaterThanOrEqual(1 << 17);
     expect(startVertexCapacity(1 << 14, 4)).toBe(1 << 14);
+  });
+});
+
+describe("packed section ids", () => {
+  const makeRigid = (sectionCapacity = 64) =>
+    new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
+      vertexCapacity: 512,
+      sectionCapacity,
+      positionUnits: UNITS,
+      packSectionIds: true,
+    });
+
+  it("accepts the last uint16 id and keeps the input geometry untouched", () => {
+    const bucket = makeRigid(65536);
+    bucket["nextId"] = 65535;
+    const input = section(8);
+    bucket.setSectionGeometry("end", input, 0, 0, 0);
+    const geometry = bucket.mesh.geometry;
+    expect(geometry.hasAttribute("sectionId")).toBe(false);
+    expect(bucket.packsSectionIds).toBe(true);
+    for (let v = 0; v < 8; v++) {
+      expect(geometry.getAttribute("position").getW(v)).toBe(65535);
+      expect(input.getAttribute("position").getW(v)).toBe(0);
+    }
+    bucket.dispose();
+  });
+
+  it("keeps separate ids for wide tables and incompatible vertex layouts", () => {
+    const wide = makeRigid(65537);
+    wide["nextId"] = 65536;
+    wide.setSectionGeometry("end", section(8), 0, 0, 0);
+    expect(wide.mesh.geometry.getAttribute("sectionId").getX(0)).toBe(65536);
+    expect(wide.packsSectionIds).toBe(false);
+    wide.dispose();
+    for (const position of [
+      new BufferAttribute(new Uint16Array(12), 3),
+      new BufferAttribute(new Uint16Array(16), 4, true),
+      new BufferAttribute(new Float32Array(16), 4),
+    ]) {
+      const bucket = makeRigid();
+      bucket.adoptLayout(section(4).setAttribute("position", position));
+      expect(bucket.packsSectionIds).toBe(false);
+      expect(bucket.mesh.geometry.hasAttribute("sectionId")).toBe(true);
+      bucket.dispose();
+    }
   });
 });
 
@@ -711,12 +769,19 @@ describe("GpuTerrainBucket", () => {
     it("reduces upload ranges for an identical sequence of arrivals, remeshes and fades", () => {
       // Three's WebGPU backend submits one write per aligned range. Count
       // those ranges and their bytes, independent of timing or a real GPU.
-      const measure = (mergeUploadRanges?: boolean, compact = false) => {
+      const measure = (
+        mergeUploadRanges?: boolean,
+        compact = false,
+        packSectionIds = false,
+        reuseVertices = false,
+      ) => {
         const bucket = new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
           vertexCapacity: 8192,
           sectionCapacity: 64,
           positionUnits: UNITS,
           compact,
+          packSectionIds,
+          reuseVertices,
           mergeUploadRanges,
         });
         const state = bucket as unknown as State;
@@ -768,9 +833,312 @@ describe("GpuTerrainBucket", () => {
       ]);
       expect(measure(false, true)).toEqual([
         { writes: 9, bytes: 35584 },
-        { writes: 8, bytes: 31488 },
+        { writes: 5, bytes: 24576 },
         { writes: 2, bytes: 728 },
       ]);
+      expect(measure(false, true, true)).toEqual([
+        { writes: 8, bytes: 31488 },
+        { writes: 5, bytes: 24576 },
+        { writes: 2, bytes: 728 },
+      ]);
+      expect(measure(false, true, true, true)).toEqual([
+        { writes: 8, bytes: 31488 },
+        { writes: 0, bytes: 0 },
+        { writes: 2, bytes: 728 },
+      ]);
+    });
+
+    it("patches only changed words and preserves earlier pending writes", () => {
+      for (const packSectionIds of [false, true]) {
+        const bucket = new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
+          compact: true,
+          reuseVertices: true,
+          packSectionIds,
+          vertexCapacity: 1024,
+          sectionCapacity: 64,
+          positionUnits: UNITS,
+        });
+        const mesh = section(16);
+        const put = () => bucket.setSectionGeometry("b", mesh, 16, 0, 0);
+        bucket.setSectionGeometry("a", section(8), 0, 0, 0);
+        put();
+        const { attributes } = bucket as unknown as State;
+        const ranges = (key: string) => attributes.get(key)!.updateRanges;
+        for (const attr of attributes.values()) attr.clearUpdateRanges();
+        mesh.getAttribute("light").array[2] = 42;
+        mesh.getAttribute("lightTwist").array[13] = 11;
+        put();
+        put();
+        expect(ranges("light")).toEqual([{ start: 10, count: 1 }]);
+        expect(ranges("lightTwist")).toEqual([{ start: 44, count: 4 }]);
+        expect(ranges("normal")).toEqual([]);
+        expect(ranges("position")).toEqual([]);
+        mesh.getAttribute("uv").array[1] = 1;
+        mesh.getAttribute("uv").array[8] = 1;
+        put();
+        expect(ranges("uv")).toEqual([{ start: 16, count: 10 }]);
+        expect(ranges("light")).toHaveLength(1);
+        mesh.getAttribute("position").array[6]++;
+        put();
+        expect(ranges("position")).toHaveLength(1);
+        expect(attributes.get("position")!.array[38]).toBe(1);
+        bucket.clearSection("b");
+        for (const attr of attributes.values()) attr.clearUpdateRanges();
+        put();
+        expect(ranges("normal")).toHaveLength(1);
+        expect(ranges("light")).toHaveLength(1);
+        bucket.dispose();
+      }
+    });
+
+    it("shortens a visible list without rewriting its prefix and initializes a regrown tail", () => {
+      for (const packSectionIds of [false, true]) {
+        const bucket = new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
+          compact: true,
+          reuseVertices: true,
+          packSectionIds,
+          vertexCapacity: 1024,
+          sectionCapacity: 64,
+          positionUnits: UNITS,
+        });
+        const { renderer } = gpu();
+        const camera = new PerspectiveCamera();
+        const matrix = new Matrix4();
+        const cull = () => bucket.prepareCull(renderer, camera, matrix);
+        const state = bucket as unknown as State;
+        const put = (n: number) =>
+          bucket.setSectionGeometry("b", section(n), 16, 0, 0);
+        bucket.setSectionGeometry("a", section(8), 0, 0, 0);
+        put(512);
+        expect(cull()).not.toBeNull();
+        const { vertexStart, indexStart, id } = state.slots.get("b")!;
+        const { sourceIndex, attributes, flags } = state;
+        for (const a of [sourceIndex, flags, ...attributes.values()])
+          a.clearUpdateRanges();
+
+        // Return the second half of the slot to the allocator. The new
+        // end must retire the missing triangles in every packed view.
+        put(80);
+        expect(bucket.stats.vertices).toBe(vertexStart + 256);
+        expect(flags.array[id * 4 + 1]).toBe(120);
+        expect(flags.array[id * 4 + 3]).toBe(2);
+        expect(flags.updateRanges).toHaveLength(1);
+        expect(cull()).not.toBeNull();
+        put(80);
+        expect(cull()).toBeNull();
+        for (const a of [sourceIndex, ...attributes.values()])
+          expect(a.updateRanges).toEqual([]);
+
+        // Old bytes still match by coincidence beyond the live prefix.
+        // A longer list must initialize those words again.
+        put(128);
+        expect(sourceIndex.updateRanges).toEqual([
+          { start: indexStart, count: 192 },
+        ]);
+        expect(attributes.get("light")!.updateRanges).toEqual([
+          { start: vertexStart, count: 128 },
+        ]);
+        expect(flags.array[id * 4 + 1]).toBe(192);
+        expect(flags.array[id * 4 + 3]).toBe(3);
+        bucket.dispose();
+      }
+    });
+
+    it("keeps pending winding edits through a shorter replacement", () => {
+      const bucket = new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
+        compact: true,
+        reuseVertices: true,
+        vertexCapacity: 1024,
+        sectionCapacity: 64,
+        positionUnits: UNITS,
+      });
+      const state = bucket as unknown as State;
+      const put = (mesh: BufferGeometry) =>
+        bucket.setSectionGeometry("b", mesh, 16, 0, 0);
+      bucket.setSectionGeometry("a", section(8), 0, 0, 0);
+      put(section(16));
+      const { vertexStart, indexStart, id } = state.slots.get("b")!;
+      const { sourceIndex, flags } = state;
+      sourceIndex.clearUpdateRanges();
+      const first = section(16);
+      first.getIndex()!.array.set([1, 0], 0);
+      put(first);
+      const smaller = section(8);
+      smaller.getIndex()!.array.set([1, 0], 0);
+      smaller.getIndex()!.array.set([7, 5], 10);
+      put(smaller);
+      put(smaller);
+      bucket.prepareCull(
+        gpu().renderer,
+        new PerspectiveCamera(),
+        new Matrix4(),
+      );
+      expect(sourceIndex.updateRanges).toEqual([
+        { start: indexStart, count: 2 },
+        { start: indexStart + 10, count: 2 },
+      ]);
+      for (let i = 0; i < 12; i++) {
+        expect(sourceIndex.array[indexStart + i]).toBe(
+          vertexStart + smaller.getIndex()!.array[i],
+        );
+      }
+      expect(flags.array[id * 4 + 3]).toBe(3);
+      bucket.dispose();
+    });
+
+    it("compares float words including signed zero and NaN payloads", () => {
+      const bucket = new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
+        compact: true,
+        reuseVertices: true,
+        vertexCapacity: 1024,
+        sectionCapacity: 64,
+        positionUnits: UNITS,
+      });
+      const mesh = section(8);
+      const values = new Float32Array(16);
+      const words = new Uint32Array(values.buffer);
+      words[8] = 0x7fc00007;
+      mesh.setAttribute("uv", new BufferAttribute(values, 2));
+      const put = () => bucket.setSectionGeometry("a", mesh, 0, 0, 0);
+      put();
+      const uv = (bucket as unknown as State).attributes.get("uv")!;
+      uv.clearUpdateRanges();
+      put();
+      expect(uv.updateRanges).toEqual([]);
+      values[4] = -0;
+      words[8]++;
+      put();
+      expect(uv.updateRanges).toEqual([{ start: 4, count: 5 }]);
+      expect(new Uint32Array(uv.array.buffer, uv.array.byteOffset, 16)).toEqual(
+        words,
+      );
+      bucket.dispose();
+    });
+
+    it("keeps a compact list through relighting, retests moved bounds and replaces changed winding", () => {
+      for (const tightBounds of [false, true]) {
+        const bucket = new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
+          compact: true,
+          tightBounds,
+          vertexCapacity: 1024,
+          sectionCapacity: 64,
+          positionUnits: UNITS,
+        });
+        const state = bucket as unknown as State;
+        const { renderer } = gpu();
+        const camera = new PerspectiveCamera();
+        const matrix = new Matrix4();
+        const cull = () => bucket.prepareCull(renderer, camera, matrix);
+        const dispatches = tightBounds ? 3 : 4;
+        const put = (mesh: BufferGeometry) =>
+          bucket.setSectionGeometry("b", mesh, 1234.1, 2.2, -3.3);
+        bucket.setSectionGeometry("a", section(8), 0, 0, 0);
+        put(section(8));
+        bucket.setSectionReveal("b", 0.25);
+        bucket.setSectionVisible("b", false);
+        expect(cull()).toHaveLength(dispatches);
+        const { vertexStart, indexStart, id } = state.slots.get("b")!;
+        const stamp = () => state.flags.array[id * 4 + 3];
+        const indices = state.sourceIndex;
+        const light = state.attributes.get("light")!;
+        for (const attr of [indices, state.records, state.flags, light])
+          attr.clearUpdateRanges();
+
+        const relit = section(8);
+        relit.getAttribute("light").array.fill(9);
+        put(relit);
+        expect(cull()).toBeNull();
+        expect(light.array[vertexStart]).toBe(9);
+        expect(light.updateRanges).toHaveLength(1);
+        expect(indices.updateRanges).toHaveLength(0);
+        expect(state.records.updateRanges).toHaveLength(0);
+        expect(state.flags.updateRanges).toHaveLength(0);
+        expect(state.records.array[id * 8 + 3]).toBe(0.25);
+        expect(state.flags.array[id * 4 + 2]).toBe(2);
+
+        bucket.setSectionVisible("b", true);
+        expect(cull()).toHaveLength(dispatches);
+        state.flags.clearUpdateRanges();
+        put(relit);
+        expect(cull()).toBeNull();
+        const moved = section(8, 1);
+        put(moved);
+        expect(cull()).toHaveLength(dispatches);
+        expect(state.records.updateRanges).toHaveLength(1);
+        expect(indices.updateRanges).toHaveLength(0);
+        expect(state.flags.updateRanges).toHaveLength(0);
+        expect(stamp()).toBe(1);
+
+        state.records.clearUpdateRanges();
+        moved.getIndex()!.array.set([7, 5], 10);
+        put(moved);
+        expect(cull()).toHaveLength(dispatches);
+        expect(state.records.updateRanges).toHaveLength(0);
+        expect(state.flags.updateRanges).toHaveLength(1);
+        expect(indices.updateRanges).toEqual([{ start: indexStart, count: 12 }]);
+        expect(indices.array[indexStart + 10]).toBe(vertexStart + 7);
+        expect(indices.array[indexStart + 11]).toBe(vertexStart + 5);
+        expect(stamp()).toBe(2);
+      }
+    });
+
+    it("never compares a compact replacement to zeroes left by a GPU-only grow", async () => {
+      const bucket = new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
+        compact: true,
+        vertexCapacity: 1024,
+        sectionCapacity: 64,
+        positionUnits: UNITS,
+      });
+      const { renderer, update } = gpu();
+      await bucket.compileCulls(renderer);
+      const state = bucket as unknown as State;
+      const first = section(512);
+      bucket.setSectionGeometry("a", first, 0, 0, 0);
+      draw(bucket, update);
+      bucket.setSectionGeometry("b", section(768), 16, 0, 0);
+      draw(bucket, update);
+      const indices = state.sourceIndex;
+      expect(indices.array[1]).toBe(0);
+      indices.clearUpdateRanges();
+      // The old GPU list still contains nonzero triangles. The new
+      // degenerate list agrees with the CPU array by coincidence.
+      first.getIndex()!.array.fill(0);
+      bucket.setSectionGeometry("a", first, 0, 0, 0);
+      expect(indices.updateRanges).toEqual([{ start: 0, count: 768 }]);
+      expect(state.flags.array[3]).toBe(2);
+      indices.clearUpdateRanges();
+      bucket.setSectionGeometry("a", first, 0, 0, 0);
+      expect(indices.updateRanges).toHaveLength(0);
+      expect(state.flags.array[3]).toBe(2);
+    });
+
+    it("initializes a shorter prefix after a GPU-only grow", async () => {
+      const bucket = new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
+        compact: true,
+        reuseVertices: true,
+        vertexCapacity: 1024,
+        sectionCapacity: 64,
+        positionUnits: UNITS,
+      });
+      const { renderer, update } = gpu();
+      await bucket.compileCulls(renderer);
+      bucket.setSectionGeometry("a", section(512), 0, 0, 0);
+      draw(bucket, update);
+      bucket.setSectionGeometry("b", section(768), 16, 0, 0);
+      draw(bucket, update);
+      const { sourceIndex, attributes } = bucket as unknown as State;
+      const light = attributes.get("light")!;
+      expect(sourceIndex.array[1]).toBe(0);
+      expect(light.array[0]).toBe(0);
+      sourceIndex.clearUpdateRanges();
+      light.clearUpdateRanges();
+      const smaller = section(128);
+      smaller.getIndex()!.array.fill(0);
+      smaller.getAttribute("light").array.fill(0);
+      bucket.setSectionGeometry("a", smaller, 0, 0, 0);
+      expect(sourceIndex.updateRanges).toEqual([{ start: 0, count: 192 }]);
+      expect(light.updateRanges).toEqual([{ start: 0, count: 128 }]);
+      bucket.dispose();
     });
 
     it("merges nearby reveal edits on a reused cull and leaves distant ranges apart", () => {
@@ -852,6 +1220,45 @@ describe("GpuTerrainBucket", () => {
         { start: 384, count: 192 },
         { start: 1536, count: 192 },
       ]);
+    });
+
+    it("carries packed ids with positions across GPU growth and retags edits", async () => {
+      const bucket = new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
+        vertexCapacity: 1024,
+        sectionCapacity: 64,
+        positionUnits: UNITS,
+        packSectionIds: true,
+        compact: true,
+      });
+      const { renderer, events, backend, update } = gpu();
+      await bucket.compileCulls(renderer);
+      const put = (i: number) =>
+        bucket.setSectionGeometry(String(i), section(256), i * 16, 0, 0);
+      for (let i = 0; i < 4; i++) put(i);
+      draw(bucket, update);
+      const old = bucket.mesh.geometry.getAttribute("position");
+      expect(old.getW(512)).toBe(2);
+      events.length = 0;
+      put(4);
+      const grown = bucket.mesh.geometry.getAttribute("position");
+      expect(bucket.mesh.geometry.hasAttribute("sectionId")).toBe(false);
+      const copies = events.filter((event) => event.kind === "copy");
+      expect(copies).toHaveLength(6);
+      expect(copies.some((e) => e.target === backend.get(grown).buffer)).toBe(
+        true,
+      );
+      // The device owns the previous positions. Do not cover that interval
+      // when updating the new end and the second section.
+      expect(grown.getW(512)).toBe(0);
+      put(1);
+      bucket.prepareCull(renderer, new PerspectiveCamera(), new Matrix4());
+      expect(grown.getW(256)).toBe(1);
+      expect(grown.getW(1024)).toBe(4);
+      expect((grown as BufferAttribute).updateRanges).toEqual([
+        { start: 1024, count: 1024 },
+        { start: 4096, count: 1024 },
+      ]);
+      bucket.dispose();
     });
 
     it("makes a list only the GPU fills as an empty buffer, copying nothing in", async () => {
@@ -985,6 +1392,199 @@ describe("GpuTerrainBucket", () => {
         camera.projectionMatrix,
         camera.matrixWorldInverse,
       );
+
+    it("keeps only the central wall in a narrow shadow view", () => {
+      const camera = markShadowView(
+        new OrthographicCamera(-1, 1, 1, -1, 0.1, 100),
+      );
+      const bias = POSITION_BLOCK_BIAS;
+      // A 32-block height dominates a sphere. Every wall's radius
+      // reaches this view, although only one touches its frustum.
+      for (const tight of [false, true]) {
+        const bucket = make(2, tight);
+        const wall = section(4);
+        const position = wall.getAttribute("position");
+        position.setXYZ(0, 0, 0, 0);
+        position.setXYZ(1, 0, 0, 8 * UNITS);
+        position.setXYZ(2, 0, 32 * UNITS, 0);
+        position.setXYZ(3, 0, 32 * UNITS, 8 * UNITS);
+        for (let x = -16; x <= 16; x += 2)
+          bucket.setSectionGeometry(String(x), wall, bias + x, bias - 16, bias - 16);
+        expect(bucket.countDrawnTriangles(camera, viewOf(camera))).toBe(
+          tight ? 2 : 34,
+        );
+        bucket.setSectionVisible("0", false);
+        expect(bucket.hasDrawnSection(camera, viewOf(camera))).toBe(!tight);
+        bucket.dispose();
+      }
+    });
+
+    it("retains a box through camera drift and a sphere through an oversized remesh", () => {
+      const bucket = make(0.5, true);
+      const bias = POSITION_BLOCK_BIAS;
+      const camera = new OrthographicCamera(-1, 1, 1, -1, 0.1, 10);
+      const { renderer, submissions } = recorder();
+      bucket.setSectionGeometry("pane", section(4), bias + 1.5, bias, bias - 4);
+      bucket.cullFor(renderer, camera);
+      camera.position.x = 0.5;
+      camera.updateMatrixWorld();
+      bucket.cullFor(renderer, camera);
+      expect(submissions).toHaveLength(1);
+      expect(bucket.countDrawnTriangles(camera, viewOf(camera))).toBe(2);
+      // At 160 blocks wide the centre is 80 blocks from the edge.
+      // Saturating a byte would remove this face from the cull.
+      const long = section(4);
+      long.getAttribute("position").setX(3, 160 * UNITS);
+      bucket.setSectionGeometry("pane", long, bias, bias, bias - 4);
+      const { records } = bucket as unknown as Internals;
+      expect(records.array[7]).toBeLessThan(-80);
+      expect(bucket.countDrawnTriangles(camera, viewOf(camera))).toBe(2);
+      bucket.setSectionGeometry("pane", section(4), bias + 3, bias, bias - 4);
+      expect(records.array[7]).toBeGreaterThan(0);
+      expect(bucket.hasDrawnSection(camera, viewOf(camera))).toBe(false);
+    });
+
+    it("covers every exact box through oblique turns on distant grid seams", () => {
+      const camera = new PerspectiveCamera(56, 1.6, 0.05, 100);
+      const bias = POSITION_BLOCK_BIAS;
+      const bucket = make(0, true);
+      const shape = section(4);
+      const corners = shape.getAttribute("position");
+      const frustum = new Frustum();
+      const box = new Box3();
+      let kept = 0;
+      let removed = 0;
+      for (let i = 0; i < 512; i++) {
+        camera.position.set(i % 2 ? 434511.4 : -375349.8, 64, -487120.25);
+        camera.rotation.set(Math.sin(i) * 0.45, i * 0.37, 0.21);
+        camera.updateMatrixWorld();
+        const projection = viewOf(camera);
+        frustum.setFromProjectionMatrix(projection, camera.coordinateSystem);
+        box.min.copy(camera.position).add(
+          new Vector3(55 * Math.cos(i), (i % 57) - 29, 40 * Math.sin(i)),
+        ).floor();
+        const size = new Vector3((i % 128) / UNITS, 32, (i % 33) / UNITS);
+        box.max.addVectors(box.min, size);
+        corners.setXYZ(0, 0, 0, 0);
+        corners.setXYZ(1, size.x * UNITS, 0, 0);
+        corners.setXYZ(2, 0, size.y * UNITS, size.z * UNITS);
+        corners.setXYZ(3, size.x * UNITS, size.y * UNITS, size.z * UNITS);
+        bucket.setSectionGeometry(
+          "wall",
+          shape,
+          box.min.x + bias,
+          box.min.y + bias,
+          box.min.z + bias,
+        );
+        const shown = bucket.countDrawnTriangles(camera, projection);
+        if (frustum.intersectsBox(box)) {
+          expect(shown).toBe(2);
+          kept++;
+        } else if (!shown) removed++;
+      }
+      expect(kept).toBeGreaterThan(32);
+      expect(removed).toBeGreaterThan(32);
+    });
+
+    // A recorder alone doesn't evaluate the TSL expressions inside Fn.
+    const emitKernel = (kernel: unknown) => {
+      const Builder = WGSLNodeBuilder as unknown as new (
+        object: null,
+        renderer: object,
+      ) => { compute: unknown; build(): { computeShader: string } };
+      const builder = new Builder(null, {
+        contextNode: { isContextNode: true, getFlowContextData: () => ({}) },
+        debug: { diagnostics: { keywords: false } },
+        backend: { capabilities: { getUniformBufferLimit: () => 65536 } },
+        hasFeature: () => false,
+      });
+      builder.compute = kernel;
+      return builder.build().computeShader;
+    };
+
+    it("decodes the extent bytes in the generated compute shader only when enabled", () => {
+      const emit = (tight: boolean) => {
+        const bucket = make(0, tight);
+        const camera = new PerspectiveCamera();
+        bucket.setSectionGeometry("face", section(4), 0, 0, 0);
+        const { renderer } = recorder();
+        return emitKernel(bucket.prepareCull(renderer, camera, viewOf(camera))![0]);
+      };
+      expect(emit(false)).not.toContain(">>");
+      const code = emit(true);
+      expect(code).toContain(">>");
+      expect(code).toContain("255");
+      expect(code).toContain("0.25");
+      expect(code.match(/\bdot\(/g)).toHaveLength(12);
+    });
+
+    it("resets counters after deciding the reserved pack without touching them in its workgroups", () => {
+      const bucket = new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
+        vertexCapacity: 256,
+        sectionCapacity: 64,
+        positionUnits: UNITS,
+        compact: true,
+        cullPadding: 1,
+      });
+      bucket.setSectionGeometry("a", section(16), 0, 0, 0);
+      const { renderer } = recorder();
+      const camera = new PerspectiveCamera();
+      const shaders = bucket
+        .prepareCull(renderer, camera, viewOf(camera))!
+        .map(emitKernel);
+      expect(shaders).toHaveLength(3);
+      const [cull, decide, pack] = shaders;
+      // STATE[4..6] are work, shown and append. Only the cull and the
+      // one-thread decision may access these atomic counters.
+      for (const index of [4, 5, 6]) {
+        const counter = String.raw`\([^;\n]*\[\s*${index}u?\s*\]`;
+        expect(cull).toMatch(new RegExp("atomicAdd" + counter));
+        expect(decide).toMatch(new RegExp("atomicLoad" + counter));
+        const reset = decide.search(new RegExp("atomicStore" + counter));
+        expect(reset).toBeGreaterThan(decide.lastIndexOf("atomicLoad("));
+        expect(pack).not.toMatch(new RegExp("atomic\\w+" + counter));
+      }
+    });
+
+    it("only drops the last dispatch for compact views with reserved appends, including after growth", async () => {
+      for (const [compact, tightBounds, cullPadding, main, shadow] of [
+        [false, true, 1, 4, 4],
+        [true, false, 0, 4, 4],
+        [true, false, 1, 3, 4],
+        [true, true, 0, 3, 3],
+      ] as const) {
+        const bucket = new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
+          vertexCapacity: 1024,
+          sectionCapacity: 64,
+          positionUnits: UNITS,
+          compact,
+          tightBounds,
+          cullPadding,
+        });
+        const compiled: unknown[][] = [];
+        const renderer = {
+          compileComputeAsync: async (kernels: unknown[]) => {
+            compiled.push(kernels);
+          },
+          _attributes: { update: () => {} },
+        } as never;
+        await bucket.compileCulls(renderer);
+        const eye = new PerspectiveCamera();
+        const sun = markShadowView(new OrthographicCamera());
+        for (const key of ["a", "b"]) {
+          bucket.setSectionGeometry(key, section(768), 0, 0, 0);
+          await Promise.resolve();
+          expect(bucket.prepareCull(renderer, eye, viewOf(eye))).toHaveLength(main);
+          expect(bucket.prepareCull(renderer, sun, viewOf(sun))).toHaveLength(shadow);
+        }
+        expect(bucket.stats.vertexCapacity).toBeGreaterThan(1024);
+        expect(compiled.length).toBeGreaterThan(1);
+        for (const kernels of compiled) {
+          expect(kernels).toHaveLength(main + shadow);
+          expect(kernels).not.toContain(undefined);
+        }
+      }
+    });
 
     it("stays out of the passes until its kernels compile ahead", async () => {
       const bucket = make();
@@ -1209,6 +1809,257 @@ describe("GpuTerrainBucket", () => {
         camera.updateMatrixWorld();
         bucket.cullFor(renderer, camera);
         expect(submissions).toHaveLength(2);
+      }
+    });
+
+    it("only borrows a margin for turns in an opted-in, padded main view", () => {
+      for (const [padding, reuse, expected] of [
+        [1.5, undefined, 2],
+        [1.5, false, 2],
+        [0, true, 2],
+        [1.5, true, 1],
+      ] as const) {
+        const bucket = make(padding, true, reuse);
+        const { renderer, submissions } = recorder();
+        const camera = new PerspectiveCamera(70, 1.5, 0.1, 100);
+        const sun = markShadowView(new OrthographicCamera());
+        bucket.setSectionGeometry("a", section(4), 0, 0, -16);
+        bucket.cullFor(renderer, camera);
+        camera.rotation.y = 0.001;
+        camera.updateMatrixWorld();
+        bucket.cullFor(renderer, camera);
+        expect(submissions).toHaveLength(expected);
+        bucket.cullFor(renderer, sun);
+        sun.rotation.y = 0.001;
+        sun.updateMatrixWorld();
+        bucket.cullFor(renderer, sun);
+        bucket.cullFor(renderer, camera.clone());
+        expect(submissions).toHaveLength(expected + 3);
+        bucket.dispose();
+      }
+    });
+
+    it("tests the packed normals for a depth draw throughout a turn", () => {
+      for (const tight of [false, true]) {
+        const bucket = make(0.5, tight, true);
+        const bias = POSITION_BLOCK_BIAS;
+        // Just inside x = 2.5 at the original orientation. A fresh
+        // padded test with the rotated normals would remove this section.
+        bucket.setSectionGeometry(
+          "a",
+          section(4),
+          bias + 2.42,
+          bias,
+          bias - 100,
+        );
+        const { renderer, submissions } = recorder();
+        const camera = new OrthographicCamera(-2, 2, 2, -2, 0.1, 128);
+        const turn = (yaw: number, drawn: boolean, count: number) => {
+          camera.rotation.y = yaw;
+          camera.updateMatrixWorld();
+          const view = viewOf(camera);
+          expect(bucket.hasDrawnSection(camera, view)).toBe(drawn);
+          bucket.cullFor(renderer, camera);
+          expect(submissions).toHaveLength(count);
+          expect(bucket.hasDrawnSection(camera, view)).toBe(drawn);
+          expect(bucket.countDrawnTriangles(camera, view)).toBe(drawn ? 2 : 0);
+        };
+        turn(0, true, 1);
+        turn(0.002, true, 1);
+        turn(0.004, true, 1);
+        // The margin stays at the original orientation until exhausted.
+        turn(0.006, false, 2);
+        turn(0.002, false, 2);
+        turn(0, true, 3);
+        bucket.dispose();
+      }
+    });
+
+    it("revisits deferred passes and discards hits after a clip or visibility change", () => {
+      const culls = new GpuTerrainCulls({ reuseSweep: true });
+      const { renderer, submissions } = recorder();
+      const bucket = new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
+        positionUnits: UNITS,
+        vertexCapacity: 256,
+        sectionCapacity: 16,
+        tightBounds: true,
+        cullPadding: 0.25,
+        reuseSmallTurns: true,
+        culls,
+      });
+      const bias = POSITION_BLOCK_BIAS;
+      bucket.setSectionGeometry("a", section(4), bias - 4.7, bias, bias - 120);
+      // Depth 120 stays past z=0 when the clip convention changes.
+      const camera = new OrthographicCamera(-1, 1, 1, -1, 0.1, 200);
+      const frame = (yaw: number, shown: boolean, count: number) => {
+        camera.rotation.y = yaw;
+        camera.updateMatrixWorld();
+        culls.cullFor(renderer, camera, undefined, 16, true);
+        expect(bucket.hasDrawnSection(camera, viewOf(camera), 16)).toBe(shown);
+        if (shown) bucket.cullFor(renderer, camera);
+        expect(submissions).toHaveLength(count);
+      };
+      frame(0, false, 0);
+      frame(0.004, true, 1);
+      frame(0.003, true, 1);
+      frame(0, false, 1);
+      frame(0.003, true, 1);
+      // Same matrix, different near-plane interpretation.
+      camera.coordinateSystem = WebGPUCoordinateSystem;
+      frame(0.003, true, 2);
+      bucket.setSectionVisible("a", false);
+      frame(0.003, false, 2);
+      bucket.setSectionVisible("a", true);
+      frame(0.003, true, 3);
+      bucket.dispose();
+    });
+
+    it("sees a replaced section beyond the old bounds after growth and id reuse", () => {
+      const bucket = new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
+        positionUnits: UNITS,
+        vertexCapacity: 32,
+        sectionCapacity: 16,
+        tightBounds: true,
+        compact: true,
+        cullPadding: 1,
+        reuseSmallTurns: true,
+      });
+      const bias = POSITION_BLOCK_BIAS;
+      const near = section(4);
+      const fill = (id: number, z: number) =>
+        bucket.setSectionGeometry(String(id), near, bias - 1.5, bias, bias + z);
+      for (let i = 0; i < 12; i++) fill(i, -8);
+      expect(bucket.stats.vertexCapacity).toBeGreaterThan(32);
+      const { renderer, submissions } = recorder();
+      const camera = new OrthographicCamera(-1, 1, 1, -1, 0.1, 512);
+      const draw = (yaw: number) => {
+        camera.rotation.y = yaw;
+        camera.updateMatrixWorld();
+        bucket.cullFor(renderer, camera);
+        return bucket.countDrawnTriangles(camera, viewOf(camera));
+      };
+      expect(draw(0)).toBe(24);
+      expect(draw(0.01)).toBe(24);
+      expect(submissions).toHaveLength(1);
+      bucket.clearSection("0");
+      fill(6, -7);
+      // A reused low id may already have passed the renewal cursor.
+      // This 160-block section uses the sphere fallback. Only its right
+      // edge enters the new view after a small turn.
+      const long = section(4);
+      long.getAttribute("position").setX(3, 160 * UNITS);
+      bucket.setSectionGeometry("edge", long, bias - 164, bias, bias - 320);
+      for (let i = 1; i < 12; i++) fill(i, -9);
+      expect(draw(0)).toBe(22);
+      expect(draw(0.01)).toBe(24);
+      expect(submissions).toHaveLength(3);
+      bucket.setSectionVisible("edge", false);
+      expect(draw(0.01)).toBe(22);
+      bucket.setSectionVisible("edge", true);
+      expect(draw(0.01)).toBe(24);
+      expect(submissions).toHaveLength(5);
+      bucket.clearSection("edge");
+      // Renew the envelope without a scan on the next draw.
+      for (let i = 1; i < 12; i++) fill(i, -10);
+      expect(draw(0)).toBe(22);
+      expect(draw(0.01)).toBe(22);
+      expect(submissions).toHaveLength(6);
+      bucket.dispose();
+    });
+
+    it("keeps every f32 plane hit through combined translation, yaw, tilt and zoom", () => {
+      // Independent reference for the shader, rounding each operation.
+      // Compare the recorded dispatch planes with a fresh unpadded cull.
+      const f = Math.fround;
+      const dot = (a: number, b: number, c: number) => f(f(f(a) + f(b)) + f(c));
+      const hits = (
+        planes: Vector4[],
+        records: Float32Array,
+        id: number,
+        tight: boolean,
+      ) => {
+        const at = id * 8 + 4;
+        const word = records[at + 3];
+        for (const plane of planes) {
+          const x = f(plane.x);
+          const y = f(plane.y);
+          const z = f(plane.z);
+          const d = dot(
+            records[at] * x,
+            records[at + 1] * y,
+            records[at + 2] * z,
+          );
+          const radius =
+            tight && word >= 0
+              ? dot(
+                  (Math.abs(x) * (word & 255)) / 4,
+                  (Math.abs(y) * ((word >>> 8) & 255)) / 4,
+                  (Math.abs(z) * (word >>> 16)) / 4,
+                )
+              : Math.abs(word);
+          if (f(d + f(plane.w)) < -radius) return false;
+        }
+        return true;
+      };
+
+      for (const tight of [false, true]) {
+        for (const origin of [0, -49000, 2 ** 21]) {
+          const camera = new PerspectiveCamera(60, 1.5, 0.1, 250);
+          camera.coordinateSystem = WebGPUCoordinateSystem;
+          const { renderer, submissions } = recorder();
+          const bucket = make(1.5, tight, true);
+          const state = bucket as unknown as Internals & {
+            views: { main: { planes: { array: Vector4[] } } };
+          };
+          const records = state.records.array as Float32Array;
+          const packed = state.views.main.planes.array;
+          const bias = POSITION_BLOCK_BIAS;
+          // Place 64 sections along both edges of the camera's view.
+          const wall = section(16);
+          for (let i = 0; i < 64; i++) {
+            const distance = 12 + i * 3;
+            const x =
+              (i % 2 ? -1 : 1) * distance * 0.866 + ((i % 17) - 8) * 3;
+            bucket.setSectionGeometry(
+              String(i),
+              wall,
+              origin + bias + x,
+              64 + bias,
+              -origin + bias - distance,
+            );
+          }
+          const requested = new Frustum();
+          const fresh = requested.planes.map(() => new Vector4());
+          let kept = 0;
+          const missing: number[][] = [];
+          for (let i = 0; i < 64; i++) {
+            camera.position.set(origin + i * 0.04, 64, -origin + i * 0.1);
+            camera.rotation.set(0.0002 * i, i * 0.001 - 0.032, 0.02);
+            camera.fov = 60 + i * 0.01;
+            camera.updateProjectionMatrix();
+            camera.updateMatrixWorld();
+            bucket.cullFor(renderer, camera);
+            requested.setFromProjectionMatrix(
+              viewOf(camera),
+              camera.coordinateSystem,
+            );
+            requested.planes.forEach(({ normal, constant }, p) => {
+              fresh[p].set(normal.x, normal.y, normal.z, constant);
+            });
+            for (let id = 0; id < 64; id++) {
+              if (!hits(fresh, records, id, tight)) continue;
+              kept++;
+              if (!hits(packed, records, id, tight)) missing.push([i, id]);
+            }
+          }
+          expect(missing).toEqual([]);
+          expect(kept).toBeGreaterThan(512);
+          expect(kept).toBeLessThan(4096);
+          // At 2^21 the worst-case roundoff consumes the whole margin.
+          if (origin === 2 ** 21) expect(submissions).toHaveLength(64);
+          else expect(submissions.length).toBeLessThan(32);
+          bucket.dispose();
+        }
       }
     });
 
@@ -1498,6 +2349,205 @@ describe("GpuTerrainBucket", () => {
         culls.cullFor(renderer, shadow, undefined, 1);
         expect(submissions[4]).toHaveLength(16);
       }
+    });
+
+    it("defers an opted-in solid bucket until a visible view or live edit", () => {
+      const culls = new GpuTerrainCulls({ reuseSweep: true });
+      const { renderer, submissions } = recorder();
+      const bucket = new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
+        vertexCapacity: 1024,
+        sectionCapacity: 4,
+        positionUnits: UNITS,
+        cullPadding: 0.25,
+        culls,
+      });
+      const bias = POSITION_BLOCK_BIAS;
+      bucket.setSectionGeometry("a", section(4), bias + 4, bias, bias - 4);
+      const camera = new OrthographicCamera(-1, 1, 1, -1, 0.1, 10);
+      const prepare = () => culls.cullFor(renderer, camera, undefined, 1, true);
+      prepare();
+      expect(submissions).toHaveLength(0);
+      expect(bucket.hasDrawnSection(camera, viewOf(camera))).toBe(false);
+      // Shadow views still prepare the solid bucket, as does a stand-in.
+      const shadow = markShadowView(new OrthographicCamera());
+      culls.cullFor(renderer, shadow, undefined, 1, true);
+      expect(submissions).toHaveLength(1);
+      bucket.cullFor(renderer, camera);
+      expect(submissions).toHaveLength(2);
+      // Moving the camera before the draw must not reuse the negative.
+      camera.position.x = 4;
+      camera.updateMatrixWorld();
+      expect(bucket.hasDrawnSection(camera, viewOf(camera))).toBe(true);
+      prepare();
+      expect(submissions).toHaveLength(3);
+      camera.position.x = 0;
+      camera.updateMatrixWorld();
+      prepare();
+      expect(submissions).toHaveLength(3);
+      bucket.setSectionGeometry("a", section(4), bias, bias, bias - 4);
+      expect(bucket.hasDrawnSection(camera, viewOf(camera))).toBe(true);
+      prepare();
+      expect(submissions).toHaveLength(4);
+    });
+
+    it("reuses a positive bounded scan across a packed margin only by opt-in", () => {
+      const scans = (reuseSweep?: boolean) => {
+        const culls = new GpuTerrainCulls({ reuseSweep });
+        const { renderer, submissions } = recorder();
+        const bucket = new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
+          vertexCapacity: 128 * 256,
+          sectionCapacity: 128,
+          positionUnits: UNITS,
+          cullPadding: 1.5,
+          tightBounds: true,
+          culls,
+        });
+        // The last section alone intersects. Each scan visits all 128.
+        const bias = POSITION_BLOCK_BIAS;
+        const quad = section(4);
+        for (let i = 0; i < 128; i++) {
+          const x = i === 127 ? 0 : 8;
+          bucket.setSectionGeometry(String(i), quad, bias + x, bias, bias - 4);
+        }
+        const scan = vi.spyOn(
+          bucket as unknown as Internals,
+          "intersectingIndices",
+        );
+        const camera = new OrthographicCamera(-1, 1, 1, -1, 0.1, 10);
+        for (let i = 0; i < 9; i++) {
+          camera.position.x = i / 8;
+          camera.updateMatrixWorld();
+          culls.cullFor(renderer, camera, undefined, 128, true);
+          expect(bucket.hasDrawnSection(camera, viewOf(camera), 128)).toBe(true);
+          bucket.cullFor(renderer, camera);
+        }
+        expect(submissions).toHaveLength(1);
+        return scan.mock.calls.length;
+      };
+      expect(scans()).toBe(10);
+      expect(scans(true)).toBe(1);
+    });
+
+    it("retires a positive scan on a changed view, section or unbounded dispatch", () => {
+      const culls = new GpuTerrainCulls({ reuseSweep: true });
+      const { renderer } = recorder();
+      const material = new MeshBasicNodeMaterial();
+      material.transparent = true;
+      const options = {
+        vertexCapacity: 512,
+        sectionCapacity: 4,
+        positionUnits: UNITS,
+        cullPadding: 0.25,
+        culls,
+      };
+      const bucket = new GpuTerrainBucket(material, options);
+      const bias = POSITION_BLOCK_BIAS;
+      bucket.setSectionGeometry("a", section(4), bias, bias, bias - 4);
+      const scan = vi.spyOn(
+        bucket as unknown as Internals,
+        "intersectingIndices",
+      );
+      const camera = new OrthographicCamera(-1, 1, 1, -1, 0.1, 10);
+      const view = viewOf(camera);
+      culls.cullFor(renderer, camera, undefined, 1);
+      expect(bucket.hasDrawnSection(camera, view)).toBe(true);
+      expect(scan).toHaveBeenCalledTimes(1);
+
+      // The matrix alone does not identify the view.
+      expect(bucket.hasDrawnSection(camera.clone(), view)).toBe(true);
+      options.cullPadding = 0.5;
+      expect(bucket.hasDrawnSection(camera, view)).toBe(true);
+      options.cullPadding = 0.25;
+      const system = camera.coordinateSystem;
+      camera.coordinateSystem = WebGPUCoordinateSystem;
+      bucket.hasDrawnSection(camera, view);
+      camera.coordinateSystem = system;
+      expect(scan).toHaveBeenCalledTimes(4);
+
+      camera.position.x = -8;
+      camera.updateMatrixWorld();
+      expect(bucket.hasDrawnSection(camera, viewOf(camera))).toBe(false);
+      culls.cullFor(renderer, camera);
+      expect(bucket.hasDrawnSection(camera, viewOf(camera))).toBe(false);
+      camera.position.x = 0;
+      camera.updateMatrixWorld();
+      culls.cullFor(renderer, camera, undefined, 1);
+      bucket.setSectionVisible("a", false);
+      expect(bucket.hasDrawnSection(camera, view)).toBe(false);
+    });
+
+    it("shares a negative scan only with the matching transparent view", () => {
+      const bias = POSITION_BLOCK_BIAS;
+      const material = new MeshBasicNodeMaterial();
+      material.transparent = true;
+      const options = {
+        vertexCapacity: 1024,
+        sectionCapacity: 4,
+        positionUnits: UNITS,
+        cullPadding: 0.25,
+      };
+      const bucket = new GpuTerrainBucket(material, options);
+      const scan = vi.spyOn(
+        bucket as unknown as Internals,
+        "intersectingIndices",
+      );
+      const { renderer, submissions } = recorder();
+      const camera = new OrthographicCamera(-1, 1, 1, -1, 0.1, 10);
+      const view = viewOf(camera);
+      const defer = () => {
+        expect(bucket.prepareCull(renderer, camera, view, 1)).toBeNull();
+      };
+      const place = (x: number) =>
+        bucket.setSectionGeometry("a", section(4), bias + x, bias, bias - 4);
+      place(1.4);
+      defer();
+      expect(bucket.hasDrawnSection(camera, view.clone(), 1)).toBe(false);
+      expect(bucket.hasDrawnSection(camera, view, 0)).toBe(true);
+      expect(scan).toHaveBeenCalledTimes(1);
+      expect(bucket.countDrawnTriangles(camera, view)).toBe(0);
+      expect(bucket.hasDrawnSection(camera.clone(), view)).toBe(false);
+      options.cullPadding = 0.5;
+      expect(bucket.hasDrawnSection(camera, view)).toBe(true);
+      options.cullPadding = 0.25;
+      expect(scan).toHaveBeenCalledTimes(4);
+
+      // A caller reuses its scratch matrix, then a stand-in packs a
+      // shifted list whose margin still covers the original view.
+      camera.position.x = 0.2;
+      camera.updateMatrixWorld();
+      view.copy(viewOf(camera));
+      expect(bucket.hasDrawnSection(camera, view)).toBe(true);
+      bucket.cullFor(renderer, camera);
+      expect(submissions[0]).toHaveLength(4);
+      camera.position.x = 0;
+      camera.updateMatrixWorld();
+      view.copy(viewOf(camera));
+      expect(bucket.hasDrawnSection(camera, view)).toBe(true);
+
+      place(4);
+      defer();
+      place(0);
+      expect(bucket.hasDrawnSection(camera, view)).toBe(true);
+      bucket.setSectionVisible("a", false);
+      defer();
+      bucket.setSectionVisible("a", true);
+      expect(bucket.hasDrawnSection(camera, view)).toBe(true);
+
+      place(4);
+      defer();
+      scan.mockClear();
+      const system = camera.coordinateSystem;
+      camera.coordinateSystem = WebGPUCoordinateSystem;
+      expect(bucket.hasDrawnSection(camera, view)).toBe(false);
+      camera.coordinateSystem = system;
+      Object.defineProperty(camera, "reversedDepth", {
+        value: true,
+        configurable: true,
+      });
+      expect(bucket.hasDrawnSection(camera, view)).toBe(false);
+      Reflect.deleteProperty(camera, "reversedDepth");
+      expect(bucket.hasDrawnSection(markShadowView(camera), view)).toBe(false);
+      expect(scan).toHaveBeenCalledTimes(3);
     });
 
     it("refreshes siblings on edits, view changes and an explicit frame", () => {
