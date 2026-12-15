@@ -14,7 +14,8 @@ pub struct Piers {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Profile {
     pub trim: bool,
-    /// Height above trim. Non-zero inserts trim, including return edges.
+    /// Height above the highest adjoining tread. Non-zero inserts trim,
+    /// including the return edges around corners on a slope.
     pub rail_height: u8,
     pub piers: Option<Piers>,
 }
@@ -122,10 +123,12 @@ impl Route {
                 if (current.low..=current.high).contains(&v) {
                     emit(0, Part::Deck);
                     if let Some(piers) = profile.piers {
-                        if piers.every > 0
-                            && distance % i32::from(piers.every) == 0
-                            && (v == current.low || v == current.high)
-                        {
+                        let pier_lane = if self.width == 1 {
+                            v == current.centre
+                        } else {
+                            v == current.low || v == current.high
+                        };
+                        if piers.every > 0 && distance % i32::from(piers.every) == 0 && pier_lane {
                             for i in 1..=i32::from(piers.depth) {
                                 if !emit(-i, Part::Support) {
                                     break;
@@ -135,7 +138,15 @@ impl Route {
                     }
                 } else {
                     emit(0, Part::Trim);
-                    for i in 1..=i32::from(profile.rail_height) {
+                    if profile.rail_height == 0 {
+                        continue;
+                    }
+                    // A return borders a deck in the next or previous
+                    // station. Their heights differ by at most one.
+                    let step = [previous, next]
+                        .iter()
+                        .any(|s| s.height > current.height && (s.low..=s.high).contains(&v));
+                    for i in 1..=i32::from(profile.rail_height) + i32::from(step) {
                         emit(i, Part::Rail);
                     }
                 }

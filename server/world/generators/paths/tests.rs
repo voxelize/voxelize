@@ -59,6 +59,34 @@ fn all_widths_share_a_tread_on_each_step_and_reverse_exactly() {
 }
 
 #[test]
+fn sloped_returns_guard_the_high_tread_without_doubling_single_piers() {
+    for (base, end, guard) in [(8, 10, [0, 10, 1]), (10, 8, [2, 10, 0])] {
+        let route = Route::new([0, base, 0], [2, end, 2]).unwrap();
+        let mut posts = Vec::new();
+        let mut rails = Vec::new();
+        let profile = Profile {
+            rail_height: 1,
+            piers: Some(Piers { every: 1, depth: 1 }),
+            ..Profile::default()
+        };
+        // Clip to one station at a time to force the guard decision
+        // to see across the seam in both directions.
+        for x in 0..=2 {
+            route.visit([x, -1], [x, 3], profile, |tile| {
+                match tile.part {
+                    Part::Support => posts.push(tile.at),
+                    Part::Rail => rails.push(tile.at),
+                    _ => {}
+                }
+                true
+            });
+        }
+        assert_eq!(posts, [[0, base - 1, 0], [1, 8, 1], [2, end - 1, 2]]);
+        assert!(rails.contains(&guard));
+    }
+}
+
+#[test]
 fn two_lanes_at_the_elbow_with_an_unbroken_outer_guard() {
     let r = Route::between(
         [8, 4, -6],
