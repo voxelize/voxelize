@@ -1,5 +1,10 @@
 # AGENTS.md
 
+Codex should follow the rule index at the end of this file. The Markdown links in
+`.codex/rules/` and `.claude/rules/` share the sources in `.cursor/rules/`. Codex and
+Claude Code discover the engine skills through links from `.agents/skills/` and
+`.claude/skills/` to `.cursor/skills/`.
+
 ## Cursor Cloud specific instructions
 
 Voxelize is a multiplayer voxel engine: a Rust authoritative server (`voxelize`), a WASM mesher,
@@ -44,10 +49,7 @@ Voxelize is the engine; games built on it are consumers. `.cursor/rules/engine-b
 (always on) keeps it that way, and `node scripts/engine-boundary/check.mjs` enforces it in CI.
 The rest of the shared "how to use Voxelize" guidance lives next to the code it governs:
 
-- Rules (`.cursor/rules/`): `engine-boundary`, `no-banned-game-name`, `honest-failures` (always on);
-  `mesher-parity`, `frame-budget`, `uniform-texel-density`, `canvas-box`, `block-textures`,
-  `server-authority`, `chunk-pipeline`, `ecs-component-storage`, `entity-lighting`,
-  `physics-grounded-bodies`, `agent-harness`, `transparent-passes`, `agent-facing-api` (attached by path).
+- Rules live in `.cursor/rules/`. The index below lists their scopes.
 - Skills (`.cursor/skills/`): `voxelize-engine-boundary` (the gate, excuses, extension points, the
   periodic pass), `voxelize-instanced-entities` (roster, warmup, bone textures, density painting),
   `voxelize-agent-harness` (daemon, bridge contract, scenario SDK, measurement honesty).
@@ -68,3 +70,30 @@ package, not only in this repo (`.cursor/rules/agent-facing-api.mdc` has the rul
 
 A public API change updates its skill, its example and its docs page in the same change.
 
+<!-- BEGIN:codex-rules -->
+
+## Codex rules
+
+Resolve rule files in `.codex/rules/` and match paths relative to this AGENTS.md.
+
+Read and follow these rules at the start of every task.
+
+`engine-boundary.md`, `honest-failures.md`, `no-banned-game-name.md`
+
+Before working on a matching path, also read and follow each applicable rule.
+
+- `agent-facing-api.md` — `packages/core/src/**/*.ts`, `packages/core/skills/**`, `examples/**`
+- `agent-harness.md` — `packages/agent/**`
+- `block-textures.md` — `server/world/voxels/**`, `examples/server/**`, `packages/core/src/core/world/**`
+- `canvas-box.md` — `packages/core/src/libs/**/*.ts`, `examples/client/src/**/*.ts`
+- `chunk-pipeline.md` — `server/world/**`, `crates/gen/**`, `examples/server/**`
+- `ecs-component-storage.md` — `server/**/*.rs`, `examples/server/**/*.rs`
+- `entity-lighting.md` — `packages/core/src/core/world/entity-light*.ts`, `packages/core/src/libs/**`, `packages/particles/**`
+- `frame-budget.md` — `packages/**/src/**/*.ts`
+- `mesher-parity.md` — `crates/mesher/**`, `crates/wasm-mesher/**`, `packages/core/src/core/world/workers/mesh-worker.ts`, `server/world/voxels/block/**`
+- `physics-grounded-bodies.md` — `server/world/physics/**`, `server/world/systems/**`, `server/world/components/**`, `examples/server/**`
+- `server-authority.md` — `server/**`, `packages/core/src/core/**`, `examples/**`
+- `transparent-passes.md` — `packages/core/src/common.ts`, `packages/core/src/core/transparent-sorter.ts`, `packages/core/src/core/world/index.ts`, `packages/core/src/core/world/chunk-materials.ts`, `packages/core/src/core/world/order-independent-transparency.ts`, `packages/core/src/core/world/see-through-texels.ts`, `packages/core/src/core/world/textures.ts`, `packages/core/src/core/world/water-depth.ts`, `packages/core/src/core/world/shaders.ts`, `packages/particles/src/**`
+- `uniform-texel-density.md` — `server/world/voxels/**`, `crates/core/**`, `crates/mesher/**`, `packages/core/src/libs/**`
+
+<!-- END:codex-rules -->
