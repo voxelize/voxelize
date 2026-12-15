@@ -458,63 +458,27 @@ impl BlockRotation {
     }
 
     pub fn rotate_aabb(&self, aabb: &AABB, y_rotate: bool, translate: bool) -> AABB {
-        let mut min = [aabb.min_x, aabb.min_y, aabb.min_z];
-        let mut max = [aabb.max_x, aabb.max_y, aabb.max_z];
-
-        let mut min_x = None;
-        let mut min_z = None;
-        let mut max_x = None;
-        let mut max_z = None;
-
-        if y_rotate
-            && (matches!(self, BlockRotation::PY(_)) || matches!(self, BlockRotation::NY(_)))
-        {
-            let min1 = [aabb.min_x, aabb.min_y, aabb.min_z];
-            let min2 = [aabb.min_x, aabb.min_y, aabb.max_z];
-            let min3 = [aabb.max_x, aabb.min_y, aabb.min_z];
-            let min4 = [aabb.max_x, aabb.min_y, aabb.max_z];
-
-            [min1, min2, min3, min4].into_iter().for_each(|mut node| {
-                self.rotate_node(&mut node, true, true);
-
-                if min_x.is_none() || node[0] < min_x.unwrap() {
-                    min_x = Some(node[0]);
-                }
-
-                if min_z.is_none() || node[2] < min_z.unwrap() {
-                    min_z = Some(node[2]);
-                }
-            });
-
-            let max1 = [aabb.min_x, aabb.max_y, aabb.min_z];
-            let max2 = [aabb.min_x, aabb.max_y, aabb.max_z];
-            let max3 = [aabb.max_x, aabb.max_y, aabb.min_z];
-            let max4 = [aabb.max_x, aabb.max_y, aabb.max_z];
-
-            [max1, max2, max3, max4].into_iter().for_each(|mut node| {
-                self.rotate_node(&mut node, true, true);
-
-                if max_x.is_none() || node[0] > max_x.unwrap() {
-                    max_x = Some(node[0]);
-                }
-
-                if max_z.is_none() || node[2] > max_z.unwrap() {
-                    max_z = Some(node[2]);
-                }
-            });
+        if matches!(self, Self::PY(angle) if !y_rotate || *angle == 0.) {
+            return aabb.clone();
         }
-
-        self.rotate_node(&mut min, false, translate);
-        self.rotate_node(&mut max, false, translate);
-
-        AABB {
-            min_x: min_x.unwrap_or(min[0].min(max[0])),
-            min_y: min[1].min(max[1]),
-            min_z: min_z.unwrap_or(min[2].min(max[2])),
-            max_x: max_x.unwrap_or(min[0].max(max[0])),
-            max_y: max[1].max(min[1]),
-            max_z: max_z.unwrap_or(min[2].max(max[2])),
+        // A side mount maps either local X or Z onto world Y. A yaw
+        // before that mount can make any corner an extremum on any axis.
+        // Match BlockRotation.rotateAABB on the client.
+        let mut min = [f32::INFINITY; 3];
+        let mut max = [f32::NEG_INFINITY; 3];
+        for x in [aabb.min_x, aabb.max_x] {
+            for y in [aabb.min_y, aabb.max_y] {
+                for z in [aabb.min_z, aabb.max_z] {
+                    let mut corner = [x, y, z];
+                    self.rotate_node(&mut corner, y_rotate, translate);
+                    for axis in 0..3 {
+                        min[axis] = min[axis].min(corner[axis]);
+                        max[axis] = max[axis].max(corner[axis]);
+                    }
+                }
+            }
         }
+        AABB::create(min[0], min[1], min[2], max[0], max[1], max[2])
     }
 
     pub fn rotate_transparency(&self, [px, py, pz, nx, ny, nz]: [bool; 6]) -> [bool; 6] {
@@ -652,6 +616,39 @@ pub struct BlockDynamicPattern {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn turned_bounds_enclose_all_corners_even_when_mounted_sideways() {
+        let b = AABB::create(-0.2, 0.1, 0.4, 0.75, 0.5, 0.6);
+        for axis in 0..6 {
+            for yaw in 0..Y_ROT_SEGMENTS {
+                let rotation = BlockRotation::encode(axis, yaw);
+                for translate in [true, false] {
+                    let turned = rotation.rotate_aabb(&b, true, translate);
+                    let mut lo = [f32::INFINITY; 3];
+                    let mut hi = [f32::NEG_INFINITY; 3];
+                    for x in [b.min_x, b.max_x] {
+                        for y in [b.min_y, b.max_y] {
+                            for z in [b.min_z, b.max_z] {
+                                let mut p = [x, y, z];
+                                rotation.rotate_node(&mut p, true, translate);
+                                for i in 0..3 {
+                                    lo[i] = lo[i].min(p[i]);
+                                    hi[i] = hi[i].max(p[i]);
+                                }
+                            }
+                        }
+                    }
+                    let min = [turned.min_x, turned.min_y, turned.min_z];
+                    let max = [turned.max_x, turned.max_y, turned.max_z];
+                    for i in 0..3 {
+                        assert!((min[i] - lo[i]).abs() < 1e-5, "{rotation:?}, min {i}");
+                        assert!((max[i] - hi[i]).abs() < 1e-5, "{rotation:?}, max {i}");
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn rotated_directions_match_vertex_differences_without_pivot_translation() {

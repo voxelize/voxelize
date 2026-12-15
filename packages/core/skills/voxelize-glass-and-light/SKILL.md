@@ -32,6 +32,9 @@ sources:
   - packages/postprocessing/src/effects/tone-map.ts
   - packages/postprocessing/src/effects/bloom.ts
   - packages/postprocessing/src/quality.ts
+  - examples/server/registry.rs
+  - server/world/voxels/block/rules.rs
+  - docs/docs/wiki/blocks/block-registry.md
   - examples/client/src/main.ts
   - examples/client/src/world.ts
   - docs/docs/wiki/rendering/glass-and-light.md
@@ -259,6 +262,12 @@ Pitfalls:
 - A block that is not drawn see-through is left as it is, with a console warning naming it.
 - A connected block (`connected_frame` with `clear_interior` on the server) has no face inside its frame where blocks join: there is nothing there to refract or mirror. Give a window that should read as glass a full face.
 - WebGPU allows 16 sampled textures per fragment stage. See-through chunk programs sit at 13 and glass ones at 16 (measured: one more made them 17, "exceeds the maximum per-stage limit", and nothing glass drew); a texture added to the glass shading breaks them with only a console GPU validation error. Put new per-pixel data in a texture they read already (the volumes' thickness rides in the glass layer's alpha).
+
+## Angled panels
+
+See `angled_panel` in `examples/server/registry.rs` and the angled collision section of `docs/docs/wiki/blocks/block-registry.md`. Give the matching dynamic part a `collision_slab` with local XZ endpoints, perpendicular half-width and vertical bounds. Both movement engines slide the body along its face. Keep the part’s ordinary boxes for picking and side-mounted placements. Align endpoints across cells and make the face flush with any supports. Test with two rows so a walker cannot simply step over the panel.
+
+For a landing check, read `world.collisionBoxesForSweep(vx, vy, vz)` and test `box.intersectsFootprint(x, z, halfWidth, halfDepth)` before using `box.maxY`. Include the adjacent cells for overhanging parts. The next query reuses the boxes. For server clearance use `Physics::visit_solid_tops(space, registry, &probe, |top| ...)`.
 
 ## Solid glass: ice (experimental)
 

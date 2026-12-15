@@ -110,6 +110,7 @@ import {
 } from "./biome-tint";
 import {
   Block,
+  type BlockConditionalPart,
   BlockDynamicPattern,
   BlockRotation,
   BlockUpdate,
@@ -120,6 +121,13 @@ import {
 } from "./block";
 import { BlockAnimations } from "./block-animations";
 import { BlockEntityLedger } from "./block-entity-ledger";
+import {
+  applyBlockOverrides,
+  BLOCK_OVERRIDES_INIT_KEY,
+  type BlockOverride,
+  blockOverridesKey,
+  readBlockOverrides,
+} from "./block-overrides";
 import { BorderSwapHold } from "./border-swap-hold";
 import { branchAABBsAt, branchHoldsWater } from "./branch";
 import { Chunk, releaseChunkMesh } from "./chunk";
@@ -129,21 +137,6 @@ import {
   ScratchMergeStorage,
 } from "./chunk-geometry-merge";
 import { ChunkIdReplacementReport } from "./chunk-id-replacements";
-import {
-  applyBlockOverrides,
-  BLOCK_OVERRIDES_INIT_KEY,
-  type BlockOverride,
-  blockOverridesKey,
-  readBlockOverrides,
-} from "./block-overrides";
-import {
-  applyDisplayBlockOverrides,
-  dimsTorchlight,
-  type DisplayBlocks,
-  displayRelightUpdates,
-  displayRimRemovals,
-  findDisplayVoxels,
-} from "./display-blocks";
 import {
   ChunkMaterial,
   SEE_THROUGH_ALPHA_TEST,
@@ -172,9 +165,19 @@ import {
 } from "./chunk-requests";
 import { makeChunkStandInGeometry } from "./chunk-stand-in";
 import { Clouds } from "./clouds";
+import { slabSweepBox } from "./collision-slab";
 import { expandCoupledUpdates as expandCoupledBatch } from "./coupled-blocks";
 import { CSMRenderer, ENTITY_SHADOW_DISTANCE } from "./csm-renderer";
+import type { TranslucentCasterSource } from "./csm-renderer";
 import { worldDefinitionSignature } from "./definition-signature";
+import {
+  applyDisplayBlockOverrides,
+  dimsTorchlight,
+  type DisplayBlocks,
+  displayRelightUpdates,
+  displayRimRemovals,
+  findDisplayVoxels,
+} from "./display-blocks";
 import { displayCopyMaterialOptions } from "./display-copy-material";
 import { computePoolCasterBounds } from "./dynamic-caster-bounds";
 import {
@@ -226,30 +229,11 @@ import { LocalLights } from "./local-lights";
 import { installMaterialRenderHooks } from "./material-render-hooks";
 import { MemoryPressureMonitor, MemoryPressureStatus } from "./memory-pressure";
 import { applyMeshReveal } from "./mesh-reveal";
+import { SEPARATOR_BIAS_KEY } from "./oit-covering";
 import {
   defaultOrderIndependentTransparencyOptions,
   OrderIndependentTransparency,
 } from "./order-independent-transparency";
-import {
-  DEFAULT_GLASS_OPTICS,
-  GLASS,
-  type GlassOptics,
-  isVolumeGlass,
-  meanGlassTexel,
-  meanGlassTransmittance,
-} from "./shading/glass";
-import {
-  applyThicknessBlending,
-  applyTransmittanceBlending,
-} from "./shading/transmittance-blending";
-import {
-  applyFoliageVariant,
-  applySmoothWaterVariant,
-  DEFAULT_WORLD_RENDER_EFFECTS,
-  type WorldRenderEffects,
-} from "./render-effects";
-import type { TranslucentCasterSource } from "./csm-renderer";
-import { StreamPacer } from "./stream-pacing";
 import {
   ChunkPipeline,
   MeshPipeline,
@@ -259,6 +243,12 @@ import {
 } from "./pipelines";
 import { computeQuadLightTwist } from "./quad-light";
 import { Registry } from "./registry";
+import {
+  applyFoliageVariant,
+  applySmoothWaterVariant,
+  DEFAULT_WORLD_RENDER_EFFECTS,
+  type WorldRenderEffects,
+} from "./render-effects";
 import { SceneDepthCopy } from "./scene-depth-copy";
 import {
   CONNECTIVITY_FULL,
@@ -274,7 +264,6 @@ import {
   texelPlanOf,
   textureTexelClasses,
 } from "./see-through-texels";
-import { SEPARATOR_BIAS_KEY } from "./oit-covering";
 import { ShaderClock, windAt } from "./shader-clock";
 import { WATER_DEPTH_BIAS_BLOCKS } from "./shaders";
 import {
@@ -287,10 +276,24 @@ import {
   arrayUniform,
   type ChunkUniforms,
 } from "./shading/chunk-uniforms";
+import {
+  DEFAULT_GLASS_OPTICS,
+  GLASS,
+  type GlassOptics,
+  isVolumeGlass,
+  meanGlassTexel,
+  meanGlassTransmittance,
+} from "./shading/glass";
 import { type SkyFogInputs, worldFogNode } from "./shading/sky-fog";
+import {
+  applyThicknessBlending,
+  applyTransmittanceBlending,
+} from "./shading/transmittance-blending";
 import { slotStandIn } from "./shading/uniforms";
 import { singlePassWhenOneFacing } from "./single-pass-sides";
 import { getSunDiscDirection, getVisibleDiscDirection, Sky } from "./sky";
+import { StreamCorridor } from "./stream-corridor";
+import { StreamPacer } from "./stream-pacing";
 import { applySurfaceCoatFace } from "./surface-weather";
 import {
   emptyTally,
@@ -303,7 +306,6 @@ import {
   type UnpaintedSurface,
 } from "./texture-census";
 import { AtlasTexture } from "./textures";
-import { refuseBlockedWideUpdates, WideBlocks } from "./wide-blocks";
 import { UV } from "./uv";
 import {
   BYTE_VECTOR_STRIDE,
@@ -366,6 +368,7 @@ import {
   type WaterRippleInput,
   WaterRipples,
 } from "./water-waves";
+import { refuseBlockedWideUpdates, WideBlocks } from "./wide-blocks";
 import { lightJobOptions, meshJobOptions } from "./workers/job-options";
 import LightWorker from "./workers/light-worker.ts?worker";
 import MeshWorker from "./workers/mesh-worker.ts?worker";
@@ -377,7 +380,6 @@ import {
   isClockDriftBeyond,
 } from "./world-clock";
 import { WorldOptions, defaultWorldClientOptions } from "./world-options";
-import { StreamCorridor } from "./stream-corridor";
 export type { StreamCorridorOptions } from "./stream-corridor";
 
 export * from "./biome-tint";
@@ -2126,7 +2128,8 @@ export class World<T = any> extends Scene implements NetIntercept {
     const u = this.chunkRenderer.uniforms;
     const t = u.time.value;
     return (
-      getWaterWaveField().heightAt(x, z, t) + this.waterRipples.heightAt(x, z, t)
+      getWaterWaveField().heightAt(x, z, t) +
+      this.waterRipples.heightAt(x, z, t)
     );
   }
 
@@ -2809,7 +2812,9 @@ export class World<T = any> extends Scene implements NetIntercept {
     const padding = options.gpuTerrainCullPadding ?? 0;
     const bytes = options.blockAnimationCacheBytes ?? 0;
     if (!Number.isSafeInteger(bytes) || bytes < 0) {
-      throw new RangeError("blockAnimationCacheBytes must be a nonnegative integer.");
+      throw new RangeError(
+        "blockAnimationCacheBytes must be a nonnegative integer.",
+      );
     }
     if (!Number.isFinite(padding) || padding < 0) {
       throw new RangeError(
@@ -2900,7 +2905,8 @@ export class World<T = any> extends Scene implements NetIntercept {
         texture.flushAnimationPatches(callbackRenderer(renderer)),
       );
       const active = callbackRenderer(renderer);
-      if (this.options.localLights?.compactGrid) this.lightGridRenderer = active;
+      if (this.options.localLights?.compactGrid)
+        this.lightGridRenderer = active;
       active.getDrawingBufferSize(drawingBuffer);
       this.localLights.setRenderPixels(drawingBuffer.x * drawingBuffer.y);
     };
@@ -5638,6 +5644,7 @@ export class World<T = any> extends Scene implements NetIntercept {
             wy,
             wz,
             dynamicPatterns,
+            aabbs,
           );
           return aabbsWithFlags.map(({ aabb, worldSpace }) =>
             worldSpace
@@ -5675,6 +5682,7 @@ export class World<T = any> extends Scene implements NetIntercept {
         vy,
         vz,
         block.dynamicPatterns,
+        block.aabbs,
       ).map(({ aabb }) => aabb);
     }
 
@@ -5687,11 +5695,20 @@ export class World<T = any> extends Scene implements NetIntercept {
   };
 
   /**
-   * The boxes a rigid body collides with in the voxel at `vx, vy, vz`, in
-   * world space: exactly what the physics engine stands bodies on. Empty
-   * where no chunk is loaded, and for passable blocks and fluids.
+   * The voxel's declared collision boxes in world space. Movement sweeps
+   * refine angled parts with their slabs. Empty for unloaded chunks,
+   * passable blocks and fluids.
    */
   getCollisionAABBsAt = (vx: number, vy: number, vz: number): AABB[] => {
+    return this.resolveCollisionBoxes(vx, vy, vz, false);
+  };
+
+  private resolveCollisionBoxes(
+    vx: number,
+    vy: number,
+    vz: number,
+    sweep: boolean,
+  ): AABB[] {
     const chunk = this.getChunkByPosition(vx, vy, vz);
     if (!chunk) return [];
 
@@ -5719,11 +5736,13 @@ export class World<T = any> extends Scene implements NetIntercept {
       if (passable || isFluid) return [];
 
       const rotation = this.voxelRotationOf(block, chunk, vx, vy, vz);
-      const aabbsWithFlags = this.getBlockAABBsForDynamicPatterns(
+      const aabbsWithFlags = this.resolveDynamicBoxes(
         vx,
         vy,
         vz,
         dynamicPatterns,
+        aabbs,
+        sweep ? rotation : undefined,
       );
       return aabbsWithFlags.map(({ aabb, worldSpace }) =>
         worldSpace
@@ -5749,7 +5768,7 @@ export class World<T = any> extends Scene implements NetIntercept {
       );
     }
     return boxes;
-  };
+  }
 
   /**
    * Each block's own collision boxes as a rotation turns them, in the
@@ -5784,10 +5803,9 @@ export class World<T = any> extends Scene implements NetIntercept {
   private sweepList: AABB[] = [];
 
   /**
-   * {@link getCollisionAABBsAt} for the physics engine, which reads a
-   * voxel's boxes and is done with them before it asks about the next
-   * voxel: the list and the boxes in it are the caller's to read until the
-   * next call, which reuses them. Never keep or change what this returns.
+   * World-space movement bounds, including precise angled colliders on
+   * `box.slab`. The list and its boxes are borrowed only until the next
+   * call, which reuses them. Never keep or change what this returns.
    *
    * A body's sweep asks about every voxel around it, several times a frame,
    * most of them air: a new list for each, and new boxes for each solid
@@ -5795,11 +5813,7 @@ export class World<T = any> extends Scene implements NetIntercept {
    * still. The rare shapes (branches, blocks whose boxes depend on their
    * neighbours) are answered as before, with lists of their own.
    */
-  private collisionBoxesForSweep = (
-    vx: number,
-    vy: number,
-    vz: number,
-  ): AABB[] => {
+  collisionBoxesForSweep = (vx: number, vy: number, vz: number): AABB[] => {
     const chunk = this.getChunkByPosition(vx, vy, vz);
     if (!chunk) return NO_COLLISION_BOXES;
 
@@ -5813,7 +5827,7 @@ export class World<T = any> extends Scene implements NetIntercept {
       block.branchShell ||
       (dynamicPatterns && dynamicPatterns.length > 0)
     ) {
-      return this.getCollisionAABBsAt(vx, vy, vz);
+      return this.resolveCollisionBoxes(vx, vy, vz, true);
     }
     if (isPassable || isFluid || aabbs.length === 0) return NO_COLLISION_BOXES;
 
@@ -5918,7 +5932,45 @@ export class World<T = any> extends Scene implements NetIntercept {
     vy: number,
     vz: number,
     dynamicPatterns: BlockDynamicPattern[],
+    fallback: AABB[] = [],
   ): { aabb: AABB; worldSpace: boolean }[] => {
+    return this.resolveDynamicBoxes(vx, vy, vz, dynamicPatterns, fallback);
+  };
+
+  private matchesDynamicPart(
+    part: BlockConditionalPart,
+    vx: number,
+    vy: number,
+    vz: number,
+  ): boolean {
+    if (part.rule.type === "none") return true;
+    // Match the neighbour the mesher checks for a turned slab.
+    const yaw =
+      part.collisionSlab &&
+      !part.worldSpace &&
+      this.getBlockAt(vx, vy, vz)?.yRotatable
+        ? this.getVoxelRotationAt(vx, vy, vz).yRotation
+        : 0;
+    return BlockUtils.evaluateBlockRule(
+      part.rule,
+      [vx, vy, vz],
+      {
+        getVoxelAt: (x, y, z) => this.getVoxelAt(x, y, z),
+        getVoxelRotationAt: (x, y, z) => this.getVoxelRotationAt(x, y, z),
+        getVoxelStageAt: (x, y, z) => this.getVoxelStageAt(x, y, z),
+      },
+      yaw,
+    );
+  }
+
+  private resolveDynamicBoxes(
+    vx: number,
+    vy: number,
+    vz: number,
+    dynamicPatterns: BlockDynamicPattern[],
+    fallback: AABB[],
+    sweepRotation?: BlockRotation,
+  ): { aabb: AABB; worldSpace: boolean }[] {
     // A part guarded on a stage the voxel is not at cannot match, so it is
     // passed over without reading its rule (a wire carries one per stage).
     const stage = this.getVoxelStageAt(vx, vy, vz);
@@ -5926,26 +5978,27 @@ export class World<T = any> extends Scene implements NetIntercept {
       const aabbsWithFlags: { aabb: AABB; worldSpace: boolean }[] = [];
 
       for (const part of BlockUtils.partsAtStage(dynamicPattern, stage)) {
-        const patternsMatched = BlockUtils.evaluateBlockRule(
-          part.rule,
-          [vx, vy, vz],
-          {
-            getVoxelAt: (vx: number, vy: number, vz: number) =>
-              this.getVoxelAt(vx, vy, vz),
-            getVoxelRotationAt: (vx: number, vy: number, vz: number) =>
-              this.getVoxelRotationAt(vx, vy, vz),
-            getVoxelStageAt: (vx: number, vy: number, vz: number) =>
-              this.getVoxelStageAt(vx, vy, vz),
-          },
-        );
+        const patternsMatched = this.matchesDynamicPart(part, vx, vy, vz);
 
         if (patternsMatched) {
-          const worldSpace =
-            (part as { worldSpace?: boolean }).worldSpace ?? false;
+          const worldSpace = part.worldSpace ?? false;
+          if (sweepRotation && part.collisionSlab) {
+            const slab = slabSweepBox(
+              part.collisionSlab,
+              worldSpace ? undefined : sweepRotation,
+            );
+            if (slab) {
+              // Already turned. Only the final translation is left.
+              aabbsWithFlags.push({ aabb: slab, worldSpace: true });
+              continue;
+            }
+          }
           for (const aabb of part.aabbs) {
             const resolvedAabb =
               aabb instanceof AABB
-                ? aabb
+                ? worldSpace
+                  ? aabb.clone()
+                  : aabb
                 : new AABB(
                     (aabb as AABB).minX,
                     (aabb as AABB).minY,
@@ -5964,8 +6017,10 @@ export class World<T = any> extends Scene implements NetIntercept {
       }
     }
 
-    return [];
-  };
+    // Server Block::resolve_boxes uses the static geometry when no
+    // dynamic pattern supplies boxes for this voxel.
+    return fallback.map((aabb) => ({ aabb, worldSpace: false }));
+  }
 
   getBlockPassableForDynamicPatterns = (
     vx: number,
@@ -5978,18 +6033,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     for (const dynamicPattern of dynamicPatterns) {
       for (const part of BlockUtils.partsAtStage(dynamicPattern, stage)) {
         if (typeof part.isPassable !== "boolean") continue;
-        const patternsMatched = BlockUtils.evaluateBlockRule(
-          part.rule,
-          [vx, vy, vz],
-          {
-            getVoxelAt: (vx: number, vy: number, vz: number) =>
-              this.getVoxelAt(vx, vy, vz),
-            getVoxelRotationAt: (vx: number, vy: number, vz: number) =>
-              this.getVoxelRotationAt(vx, vy, vz),
-            getVoxelStageAt: (vx: number, vy: number, vz: number) =>
-              this.getVoxelStageAt(vx, vy, vz),
-          },
-        );
+        const patternsMatched = this.matchesDynamicPart(part, vx, vy, vz);
 
         if (patternsMatched && typeof part.isPassable === "boolean") {
           return part.isPassable;
@@ -9371,7 +9415,9 @@ export class World<T = any> extends Scene implements NetIntercept {
     this.sky.uWaterline.value.copy(uniforms.cameraWaterline.value);
     this.sky.uWaterlineState.value.copy(uniforms.waterlineState.value);
     this.sky.uWaterPixelAngle.value = uniforms.waterPixelAngle.value;
-    this.sky.uUnderwaterAbyssTint.value.copy(uniforms.underwaterAbyssTint.value);
+    this.sky.uUnderwaterAbyssTint.value.copy(
+      uniforms.underwaterAbyssTint.value,
+    );
     const lighting = this.chunkRenderer.shaderLightingUniforms;
     this.sky.uCelestialDirection.value.copy(lighting.celestialDirection.value);
     this.sky.uSunColor.value.copy(lighting.sunColor.value);

@@ -7,6 +7,8 @@ class RigidBody {
   public fluidDrag: number;
 
   public resting = [0, 0, 0];
+  /** @internal Outward XZ normal when both resting signs refer to one plane. */
+  public angledContact: [number, number] | null = null;
   public velocity = [0, 0, 0];
   public inFluid = false;
   public ratioInFluid = 0;

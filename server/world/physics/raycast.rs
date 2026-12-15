@@ -4,7 +4,7 @@
 
 use std::cell::Cell;
 
-use crate::{approx_equals, Registry, Vec3, VoxelAccess, AABB};
+use crate::{approx_equals, BlockUtils, Registry, Vec3, VoxelAccess, AABB};
 
 pub type GetVoxel<'a> = &'a dyn Fn(i32, i32, i32) -> bool;
 
@@ -162,7 +162,7 @@ pub fn trace(
 /// collides with, or `None` when `max_d` of open space lies ahead. The cell
 /// filter is [`sweep`](super::sweep::sweep)'s own — fluid, empty, and
 /// passable blocks never collide — and inside a surviving cell the ray is
-/// tested against the block's actual rotated AABBs. Cell flags alone cannot
+/// tested against the block's actual boxes and oriented slabs. Cell flags alone cannot
 /// answer this question: the water beside a waterlogged machine housing
 /// or between decorative pillar columns is open to a body while the furniture
 /// itself is not, and both truths live in one cell. Panics on a zero
@@ -190,22 +190,44 @@ pub fn trace_solids(
     let nearest_t = Cell::new(f32::MAX);
 
     let test_cell = |vx: i32, vy: i32, vz: i32| -> bool {
-        let block = registry.get_block_by_id(space.get_voxel(vx, vy, vz));
-        if block.is_fluid || block.is_empty || block.is_passable {
-            return false;
-        }
-
-        let aabbs = block.get_aabbs(&Vec3(vx, vy, vz), space, registry);
-        if aabbs.is_empty() {
-            return false;
-        }
-
-        let rotation = block.rotation_of(space.get_raw_voxel(vx, vy, vz));
+        let pos = Vec3(vx, vy, vz);
+        let raw = space.get_raw_voxel(vx, vy, vz);
+        let block = registry.get_block_by_id(BlockUtils::extract_id(raw));
+        let (boxes, slabs) = block.get_sweep_aabbs_for_raw(&pos, space, registry, raw);
         let mut cell_nearest = f32::MAX;
-        for aabb in &aabbs {
-            let mut solid = rotation.rotate_aabb(aabb, true, true);
+        for mut solid in boxes {
             solid.translate(vx as f32, vy as f32, vz as f32);
             if let Some(t) = ray_box_entry(origin, &unit, &solid, max_d) {
+                cell_nearest = cell_nearest.min(t);
+            }
+        }
+        for slab in slabs {
+            // Express the ray in the slab's own frame. Distances are
+            // unchanged and an origin inside still blocks immediately.
+            let [ax, az] = slab.start;
+            let dx = slab.end[0] - ax;
+            let dz = slab.end[1] - az;
+            let length = dx.hypot(dz);
+            if length <= f32::EPSILON {
+                continue;
+            }
+            let (tx, tz) = (dx / length, dz / length);
+            let local = |x, y, z| Vec3(tx * x + tz * z, y, tx * z - tz * x);
+            let start = local(
+                origin.0 - vx as f32 - ax,
+                origin.1 - vy as f32,
+                origin.2 - vz as f32 - az,
+            );
+            let dir = local(unit.0, unit.1, unit.2);
+            let bounds = AABB::create(
+                0.,
+                slab.min_y,
+                -slab.half_width,
+                length,
+                slab.max_y,
+                slab.half_width,
+            );
+            if let Some(t) = ray_box_entry(&start, &dir, &bounds, max_d) {
                 cell_nearest = cell_nearest.min(t);
             }
         }

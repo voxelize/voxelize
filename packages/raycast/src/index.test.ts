@@ -7,6 +7,21 @@ const unitBlockAt = (x: number, y: number, z: number) =>
   new AABB(x, y, z, x + 1, y + 1, z + 1);
 
 describe("raycastAABB", () => {
+  it("only supports a ledge probe directly above the slanted surface", () => {
+    const rail = unitBlockAt(0, 0, 0);
+    rail.slab = { start: [0, 0], end: [1, 1], halfWidth: 0.1 };
+    expect(raycastAABB([0.1, 1.2, 0.9], [0, -1, 0], rail)).toBeNull();
+    const down = raycastAABB([0.2, 1.2, 0.3], [0, -1, 0], rail);
+    expect(down?.axis).toBe(1);
+    expect(down?.distance).toBeCloseTo(0.2);
+    const across = raycastAABB([0, 0.5, 0.5], [1, 0, 0], rail);
+    expect(across?.axis).toBe(0);
+    expect(across?.distance).toBeCloseTo(0.5 - 0.1 * Math.SQRT2);
+    expect(raycastAABB([0, 0.5, 0.5], [1, 0, 0], rail, 0.3)).toBeNull();
+    const exit = raycastAABB([0.5, 0.5, 0.5], [0, 0, -1], rail);
+    expect(exit?.distance).toBeCloseTo(0.1 * Math.SQRT2);
+  });
+
   it("hits a block straight ahead at the near face", () => {
     const hit = raycastAABB([0.5, 0.5, 0.5], [1, 0, 0], unitBlockAt(3, 0, 0));
     expect(hit).toEqual({ axis: 0, distance: 2.5 });
@@ -39,6 +54,19 @@ describe("raycastAABB", () => {
 });
 
 describe("raycast", () => {
+  it("returns the closer of a post and angled span in either order", () => {
+    const post = new AABB(0.375, 0, 0.375, 0.625, 1, 0.625);
+    const span = unitBlockAt(0, 0, 0);
+    span.slab = { start: [0, 0], end: [0.5, 0.5], halfWidth: 0.1 };
+    for (const parts of [
+      [post, span],
+      [span, post],
+    ]) {
+      const hit = raycast(() => parts, [0, 0.5, 0.4], [1, 0, 0], 1);
+      expect(hit?.point[0]).toBeCloseTo(0.4 - 0.1 * Math.SQRT2);
+    }
+  });
+
   it("walks the grid to the first solid voxel and returns a finite hit point", () => {
     const solid = new Set(["12,0,40"]);
     const result = raycast(

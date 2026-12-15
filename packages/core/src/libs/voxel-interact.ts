@@ -386,6 +386,7 @@ export class VoxelInteract extends Group {
               voxel[1],
               voxel[2],
               dynamicPatterns,
+              lookingAt.aabbs,
             )
           : isDynamic
             ? dynamicFn(voxel as Coords3).aabbs.map((aabb: AABB) => ({

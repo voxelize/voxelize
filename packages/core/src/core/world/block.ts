@@ -1,4 +1,4 @@
-import { AABB } from "@voxelize/aabb";
+import { AABB, type CollisionSlab } from "@voxelize/aabb";
 
 import { Coords3 } from "../../types";
 
@@ -37,6 +37,10 @@ export interface BlockConditionalPart {
   rule: BlockRule;
   faces: Block["faces"];
   aabbs: Block["aabbs"];
+  /** A server-authored vertical prism that replaces this part's AABBs
+   * for upright movement sweeps. The boxes remain the pick shape. */
+  collisionSlab?: CollisionSlab & { minY: number; maxY: number };
+  worldSpace?: boolean;
   isTransparent: Block["isTransparent"];
   isPassable?: boolean;
   redLightLevel?: number;
@@ -581,7 +585,11 @@ export class BlockRotation {
    */
   static encode = (value: number, yRotation = 0) => {
     const yEncoded = (yRotation * Math.PI * 2.0) / Y_ROT_SEGMENTS;
-    return new BlockRotation(value, yEncoded);
+    // Reserved axis bits on older voxels decode as upright on the server.
+    return new BlockRotation(
+      value > NZ_ROTATION ? PY_ROTATION : value,
+      yEncoded,
+    );
   };
 
   /**
@@ -700,76 +708,25 @@ export class BlockRotation {
       return aabb.clone();
     }
 
-    const min = [aabb.minX, aabb.minY, aabb.minZ] as Coords3;
-    const max = [aabb.maxX, aabb.maxY, aabb.maxZ] as Coords3;
-
-    let minX = null;
-    let minZ = null;
-    let maxX = null;
-    let maxZ = null;
-
-    if (yRotate && this.yRotation !== 0) {
-      const min1 = [aabb.minX, aabb.minY, aabb.minZ];
-      const min2 = [aabb.minX, aabb.minY, aabb.maxZ];
-      const min3 = [aabb.maxX, aabb.minY, aabb.minZ];
-      const min4 = [aabb.maxX, aabb.minY, aabb.maxZ];
-
-      [min1, min2, min3, min4].forEach((min) => {
-        this.rotateNode(min as Coords3, true, true);
-        minX = minX === null ? min[0] : Math.min(minX, min[0]);
-        minZ = minZ === null ? min[2] : Math.min(minZ, min[2]);
-      });
-
-      const max1 = [aabb.minX, aabb.maxY, aabb.minZ];
-      const max2 = [aabb.minX, aabb.maxY, aabb.maxZ];
-      const max3 = [aabb.maxX, aabb.maxY, aabb.minZ];
-      const max4 = [aabb.maxX, aabb.maxY, aabb.maxZ];
-
-      [max1, max2, max3, max4].forEach((max) => {
-        this.rotateNode(max as Coords3, true, true);
-        maxX = maxX === null ? max[0] : Math.max(maxX, max[0]);
-        maxZ = maxZ === null ? max[2] : Math.max(maxZ, max[2]);
-      });
+    // Mirrors BlockRotation::rotate_aabb. When a voxel is mounted on
+    // its side, either X or Z can become Y after the yaw, so bounds on
+    // every axis need to consider all eight corners.
+    const min = [Infinity, Infinity, Infinity];
+    const max = [-Infinity, -Infinity, -Infinity];
+    const corner: Coords3 = [0, 0, 0];
+    for (let i = 0; i < 8; i++) {
+      corner[0] = i & 1 ? aabb.maxX : aabb.minX;
+      corner[1] = i & 2 ? aabb.maxY : aabb.minY;
+      corner[2] = i & 4 ? aabb.maxZ : aabb.minZ;
+      this.rotateNode(corner, yRotate, translate);
+      for (let axis = 0; axis < 3; axis++) {
+        // Snap rotation dust at zero without losing real negative bounds.
+        const value = Math.abs(corner[axis]) < 1e-12 ? 0 : corner[axis];
+        min[axis] = Math.min(min[axis], value);
+        max[axis] = Math.max(max[axis], value);
+      }
     }
-
-    this.rotateNode(min, yRotate, translate);
-    this.rotateNode(max, yRotate, translate);
-
-    // Rotation leaves float dust (1e-17) where a coordinate should be exactly
-    // zero; snap only that. A genuinely negative bound is real geometry: a
-    // wall panel's box runs from -1 to 2 so it can span three voxels, and
-    // clamping its negative side to 0 silently cut a third off every rotated
-    // panel's raycast target, highlight, and footprint.
-    const EPSILON = 0.0001;
-    const justify = (num: number) => (Math.abs(num) < EPSILON ? 0 : num);
-
-    min[0] = justify(min[0]);
-    min[1] = justify(min[1]);
-    min[2] = justify(min[2]);
-    max[0] = justify(max[0]);
-    max[1] = justify(max[1]);
-    max[2] = justify(max[2]);
-
-    const realMin = [
-      minX !== null ? justify(minX) : Math.min(min[0], max[0]),
-      Math.min(min[1], max[1]),
-      minZ !== null ? justify(minZ) : Math.min(min[2], max[2]),
-    ];
-
-    const realMax = [
-      maxX !== null ? justify(maxX) : Math.max(min[0], max[0]),
-      Math.max(min[1], max[1]),
-      maxZ !== null ? justify(maxZ) : Math.max(min[2], max[2]),
-    ];
-
-    return new AABB(
-      realMin[0],
-      realMin[1],
-      realMin[2],
-      realMax[0],
-      realMax[1],
-      realMax[2],
-    );
+    return new AABB(min[0], min[1], min[2], max[0], max[1], max[2]);
   };
 
   public rotateTransparency([px, py, pz, nx, ny, nz]: [

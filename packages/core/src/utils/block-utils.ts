@@ -324,6 +324,7 @@ export class BlockUtils {
       getVoxelRotationAt: (x: number, y: number, z: number) => BlockRotation;
       getVoxelStageAt: (x: number, y: number, z: number) => number;
     },
+    yaw = 0,
   ): boolean => {
     if (rule.type === "none") {
       return true;
@@ -332,11 +333,18 @@ export class BlockUtils {
     if (rule.type === "simple") {
       const { offset, id, rotation, stage } = rule;
       const [vx, vy, vz] = voxel;
-      const ox = offset[0] + vx;
+      let [x, , z] = offset;
+      if (yaw && (x || z)) {
+        // The mesher rounds the turned offset to the nearest cell.
+        const sin = Math.sin(yaw);
+        const cos = Math.cos(yaw);
+        [x, z] = [Math.round(x * cos - z * sin), Math.round(x * sin + z * cos)];
+      }
+      const ox = x + vx;
       const oy = offset[1] + vy;
-      const oz = offset[2] + vz;
+      const oz = z + vz;
 
-      if (id !== null) {
+      if (id !== null && id !== undefined) {
         const voxelId = functions.getVoxelAt(ox, oy, oz);
         if (voxelId !== id) return false;
       }
@@ -354,7 +362,7 @@ export class BlockUtils {
           return false;
       }
 
-      if (stage !== null) {
+      if (stage !== null && stage !== undefined) {
         const voxelStage = functions.getVoxelStageAt(ox, oy, oz);
         if (voxelStage !== stage) return false;
       }
@@ -369,15 +377,15 @@ export class BlockUtils {
       switch (logic) {
         case BlockRuleLogic.And:
           return rules.every((subRule) =>
-            BlockUtils.evaluateBlockRule(subRule, voxel, functions),
+            BlockUtils.evaluateBlockRule(subRule, voxel, functions, yaw),
           );
         case BlockRuleLogic.Or:
           return rules.some((subRule) =>
-            BlockUtils.evaluateBlockRule(subRule, voxel, functions),
+            BlockUtils.evaluateBlockRule(subRule, voxel, functions, yaw),
           );
         case BlockRuleLogic.Not:
           return !rules.some((subRule) =>
-            BlockUtils.evaluateBlockRule(subRule, voxel, functions),
+            BlockUtils.evaluateBlockRule(subRule, voxel, functions, yaw),
           );
         default:
           return false; // Unsupported logic

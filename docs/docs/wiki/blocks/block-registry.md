@@ -179,6 +179,41 @@ let table = Block::new("Table")
     .build();
 ```
 
+### Angled collision
+
+For a vertical panel set at an angle in the XZ plane, add a `collision_slab` to its `BlockConditionalPart`. The client and server sweep the moving body's axis-aligned box against the panel's sides, ends, top and bottom. On contact the body keeps its velocity along the surface.
+
+```rust title="A panel one unit long and one eighth thick"
+let slab = CollisionSlab {
+    start: [0.1, 0.2],
+    end: [0.9, 0.8],
+    half_width: 0.0625,
+    min_y: 0.,
+    max_y: 1.,
+};
+```
+
+The endpoints are the centers of the two ends in voxel-local coordinates. Width is measured perpendicular to the segment. Give the part ordinary `aabbs` as well. Those boxes handle picking and serve as the collision fallback when a side mount tips the panel out of the vertical plane. Upright and upside-down placements turn the slab with the block. Set `world_space` on a part whose orientation already follows its neighbors.
+
+Split a long run into segments with matching endpoints. Keep the outside face flush with every support along it. A protruding support will catch a moving body. The slab affects only the matched part, so an adjacent part can still use ordinary boxes. A server barrier raises the top of both shapes.
+
+See `angled_panel` in `examples/server/registry.rs` for the corresponding geometry, picking boxes and registration. Place two rows in the demo and walk into the face obliquely to test sliding without stepping over the top.
+
+Use the movement geometry when checking for ground. This example tests a footprint 0.6 units wide under the center of one cell. Check neighboring cells too for parts extending across a boundary. Read each result before the next call because the world reuses its boxes.
+
+```ts title="Check support in a cell"
+const supported = world.collisionBoxesForSweep(x, y, z).some(
+  box => box.maxY <= feetY && box.intersectsFootprint(x + 0.5, z + 0.5, 0.3, 0.3),
+);
+```
+
+On the server, `Physics::visit_solid_tops` reports the world height of each solid intersecting a probe. It accounts for neighboring shapes and raised barriers.
+
+```rust title="Find the highest overlapping surface"
+let mut top = f32::NEG_INFINITY;
+Physics::visit_solid_tops(space, registry, &probe, |y| top = top.max(y));
+```
+
 ### Barriers: taller to the server's bodies than to the player
 
 A pen has to stop whatever the server walks from hopping it, but a box taller than the wood leaves the player bumping an invisible wall and outlines a block that is not there. `barrier_height` gives the server's bodies a taller block without touching what the client sees:

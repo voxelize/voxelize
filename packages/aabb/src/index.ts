@@ -1,7 +1,19 @@
+/** Center line in the XZ plane and perpendicular half-width of a vertical
+ * collider. Its enclosing box supplies the lower and upper Y bounds. */
+export type CollisionSlab = {
+  start: [number, number];
+  end: [number, number];
+  halfWidth: number;
+};
+
 /**
  * Axis-aligned Bounding Box.
  */
 export class AABB {
+  /** Optional narrow phase for a static collider. Coordinates share the
+   * box's frame. Ordinary bounds tests still use the enclosing box. */
+  slab?: CollisionSlab;
+
   constructor(
     public minX: number,
     public minY: number,
@@ -125,6 +137,12 @@ export class AABB {
    * @param delta - By how much is the AABB moved
    */
   translate = ([dx, dy, dz]: number[]) => {
+    if (this.slab) {
+      this.slab.start[0] += dx;
+      this.slab.end[0] += dx;
+      this.slab.start[1] += dz;
+      this.slab.end[1] += dz;
+    }
     this.minX += dx;
     this.minY += dy;
     this.minZ += dz;
@@ -141,12 +159,20 @@ export class AABB {
    */
   translateAxis = (axis: number, delta: number) => {
     if (axis === 0) {
+      if (this.slab) {
+        this.slab.start[0] += delta;
+        this.slab.end[0] += delta;
+      }
       this.minX += delta;
       this.maxX += delta;
     } else if (axis === 1) {
       this.minY += delta;
       this.maxY += delta;
     } else if (axis === 2) {
+      if (this.slab) {
+        this.slab.start[1] += delta;
+        this.slab.end[1] += delta;
+      }
       this.minZ += delta;
       this.maxZ += delta;
     } else {
@@ -161,6 +187,9 @@ export class AABB {
    * @param point - Base of which the AABB should be moved to
    */
   setPosition = ([px, py, pz]: number[]) => {
+    if (this.slab) {
+      return this.translate([px - this.minX, py - this.minY, pz - this.minZ]);
+    }
     this.maxX = px + this.width;
     this.maxY = py + this.height;
     this.maxZ = pz + this.depth;
@@ -184,6 +213,41 @@ export class AABB {
     if (aabb.maxZ <= this.minZ) return false;
     return true;
   };
+
+  /**
+   * Would a vertical drop onto this collider land on its top? A footprint
+   * must overlap, so a body sliding flush with a wall can still fall.
+   */
+  intersectsFootprint(x: number, z: number, halfX: number, halfZ: number) {
+    if (!this.slab) {
+      return (
+        x + halfX > this.minX &&
+        x - halfX < this.maxX &&
+        z + halfZ > this.minZ &&
+        z - halfZ < this.maxZ
+      );
+    }
+
+    // Test the four separating axes against the actual slab. Its enclosing
+    // AABB may be loose, especially at the ends of a diagonal.
+    const { start, end, halfWidth } = this.slab;
+    const dx = end[0] - start[0];
+    const dz = end[1] - start[1];
+    const px = x - start[0] - dx / 2;
+    const pz = z - start[1] - dz / 2;
+    const lengthSq = dx * dx + dz * dz;
+    const length = Math.sqrt(lengthSq);
+    if (!(length > 0 && halfWidth > 0)) return false;
+    const scale = halfWidth / length;
+    const along = Math.abs(dx) * halfX + Math.abs(dz) * halfZ;
+    const across = Math.abs(dz) * halfX + Math.abs(dx) * halfZ;
+    return (
+      Math.abs(px) < Math.abs(dx) / 2 + Math.abs(dz) * scale + halfX &&
+      Math.abs(pz) < Math.abs(dz) / 2 + Math.abs(dx) * scale + halfZ &&
+      Math.abs(px * dx + pz * dz) < lengthSq / 2 + along &&
+      Math.abs(px * dz - pz * dx) < halfWidth * length + across
+    );
+  }
 
   /**
    * Check to see if AABB is touching another AABB.
@@ -333,7 +397,7 @@ export class AABB {
    * Create a clone of this AABB instance.
    */
   clone = () => {
-    return new AABB(
+    const box = new AABB(
       this.minX,
       this.minY,
       this.minZ,
@@ -341,6 +405,11 @@ export class AABB {
       this.maxY,
       this.maxZ,
     );
+    if (this.slab) {
+      const { start, end, halfWidth } = this.slab;
+      box.slab = { start: [...start], end: [...end], halfWidth };
+    }
+    return box;
   };
 
   static union = (all: AABB[]) => {

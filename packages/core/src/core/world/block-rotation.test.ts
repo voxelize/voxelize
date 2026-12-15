@@ -1,7 +1,12 @@
 import { AABB } from "@voxelize/aabb";
 import { describe, expect, it } from "vitest";
 
-import { BlockRotation, PY_ROTATION, PZ_ROTATION } from "./block";
+import {
+  BlockRotation,
+  PY_ROTATION,
+  PZ_ROTATION,
+  Y_ROT_SEGMENTS,
+} from "./block";
 
 /** The 3-wide, 2-tall wall panel box: x -1..2, y 0..2, z 0..0.22. */
 const panelBox = () => new AABB(-1, 0, 0, 2, 2, 0.22);
@@ -12,6 +17,34 @@ const near = (value: number, expected: number) =>
   expect(value).toBeCloseTo(expected, 6);
 
 describe("BlockRotation.rotateAABB", () => {
+  it("encloses all corners under every yaw and mount", () => {
+    const b = new AABB(-0.2, 0.1, 0.4, 0.75, 0.5, 0.6);
+    for (let axis = 0; axis < 6; axis++) {
+      for (let yaw = 0; yaw < Y_ROT_SEGMENTS; yaw++) {
+        const rotation = BlockRotation.encode(axis, yaw);
+        for (const translate of [true, false]) {
+          const turned = rotation.rotateAABB(b, true, translate);
+          const corners: number[][] = [];
+          for (const x of [b.minX, b.maxX]) {
+            for (const y of [b.minY, b.maxY]) {
+              for (const z of [b.minZ, b.maxZ]) {
+                const p: [number, number, number] = [x, y, z];
+                rotation.rotateNode(p, true, translate);
+                corners.push(p);
+              }
+            }
+          }
+          [turned.minX, turned.minY, turned.minZ].forEach((min, i) =>
+            near(min, Math.min(...corners.map((p) => p[i]))),
+          );
+          [turned.maxX, turned.maxY, turned.maxZ].forEach((max, i) =>
+            near(max, Math.max(...corners.map((p) => p[i]))),
+          );
+        }
+      }
+    }
+  });
+
   it("returns a copy for the identity rotation", () => {
     const rotated = new BlockRotation(PY_ROTATION, 0).rotateAABB(panelBox());
     near(rotated.minX, -1);

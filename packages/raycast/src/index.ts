@@ -33,14 +33,44 @@ export function raycastAABB(
 ): { axis: number; distance: number } | null {
   const [nx, ny, nz] = normal;
 
-  const [xNear, xFar] = slabInterval(aabb.minX, aabb.maxX, origin[0], nx);
+  let xInterval: [number, number];
+  let zInterval: [number, number];
+  let xAxis = 0;
+  let zAxis = 2;
+  if (aabb.slab) {
+    // A ledge probe over an empty corner of a panel's bounds must miss.
+    // Test the ray in the panel's frame. Keep reporting the world axis
+    // that contributes most to entering the face, as movement sweeps do.
+    const { start, end, halfWidth } = aabb.slab;
+    const dx = end[0] - start[0];
+    const dz = end[1] - start[1];
+    const length = Math.hypot(dx, dz);
+    if (!(length > 0 && halfWidth > 0)) return null;
+    const tx = dx / length;
+    const tz = dz / length;
+    const x = origin[0] - start[0];
+    const z = origin[2] - start[1];
+    xInterval = slabInterval(0, length, x * tx + z * tz, nx * tx + nz * tz);
+    zInterval = slabInterval(
+      -halfWidth,
+      halfWidth,
+      z * tx - x * tz,
+      nz * tx - nx * tz,
+    );
+    xAxis = Math.abs(nx * tx) >= Math.abs(nz * tz) ? 0 : 2;
+    zAxis = Math.abs(nx * tz) >= Math.abs(nz * tx) ? 0 : 2;
+  } else {
+    xInterval = slabInterval(aabb.minX, aabb.maxX, origin[0], nx);
+    zInterval = slabInterval(aabb.minZ, aabb.maxZ, origin[2], nz);
+  }
+  const [xNear, xFar] = xInterval;
   const [yNear, yFar] = slabInterval(aabb.minY, aabb.maxY, origin[1], ny);
-  const [zNear, zFar] = slabInterval(aabb.minZ, aabb.maxZ, origin[2], nz);
+  const [zNear, zFar] = zInterval;
 
   const tMin = Math.max(xNear, yNear, zNear);
-  const tMinAxis = tMin === xNear ? 0 : tMin === yNear ? 1 : 2;
+  const tMinAxis = tMin === xNear ? xAxis : tMin === yNear ? 1 : zAxis;
   const tMax = Math.min(xFar, yFar, zFar);
-  const tMaxAxis = tMax === xFar ? 0 : tMax === yFar ? 1 : 2;
+  const tMaxAxis = tMax === xFar ? xAxis : tMax === yFar ? 1 : zAxis;
 
   // if tMax < 0, ray (line) is intersecting AABB, but whole AABB is behind us
   if (tMax < 0) {
@@ -119,18 +149,11 @@ function raycast(
     // exit check
     const aabbs = getVoxel(ix, iy, iz) || [];
 
-    let hit: any;
-    aabbs.forEach((aabb) => {
-      const result = raycastAABB(
-        origin,
-        [dx, dy, dz],
-        aabb.clone(),
-        maxDistance,
-      );
-      if (result) {
-        hit = result;
-      }
-    });
+    let hit: ReturnType<typeof raycastAABB> = null;
+    for (const aabb of aabbs) {
+      const result = raycastAABB(origin, [dx, dy, dz], aabb, maxDistance);
+      if (result && (!hit || result.distance < hit.distance)) hit = result;
+    }
 
     if (hit) {
       return {

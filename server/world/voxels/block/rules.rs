@@ -105,6 +105,79 @@ pub enum BlockRuleLogic {
     // Extend with other logic types as needed
 }
 
+/// Upright rectangular prism for body sweeps. `start` and `end` are
+/// the centers of its two ends in local XZ coordinates. `half_width`
+/// is measured perpendicular to that line, in voxel units.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CollisionSlab {
+    pub start: [f32; 2],
+    pub end: [f32; 2],
+    pub half_width: f32,
+    pub min_y: f32,
+    pub max_y: f32,
+}
+
+impl CollisionSlab {
+    pub(crate) fn validate(&self, name: &str, fixed: bool) {
+        let length = (self.end[0] - self.start[0]).hypot(self.end[1] - self.start[1]);
+        assert!(
+            length.is_finite()
+                && length > f32::EPSILON
+                && self.half_width.is_finite()
+                && self.half_width > 0.
+                && self.min_y.is_finite()
+                && self.max_y.is_finite()
+                && self.min_y < self.max_y,
+            "block {name}: invalid collision slab {self:?}, use distinct finite XZ endpoints, positive half-width and increasing finite Y bounds"
+        );
+        // The sweep searches one cell beyond the body's path. Test the
+        // actual corners, so a slab reaching the last supported cell isn't
+        // refused for its width parallel to that cell's edge.
+        let reach = crate::SWEEP_REACH as f32;
+        let turns = if fixed { 1 } else { super::Y_ROT_SEGMENTS };
+        let in_range = (0..turns).all(|yaw| {
+            let slab = self.turned(&BlockRotation::encode(0, yaw)).unwrap();
+            let dx = slab.end[0] - slab.start[0];
+            let dz = slab.end[1] - slab.start[1];
+            let scale = slab.half_width / dx.hypot(dz);
+            let pad = [dz.abs() * scale, dx.abs() * scale];
+            [slab.start, slab.end]
+                .into_iter()
+                .all(|point| (0..2).all(|i| (point[i] - 0.5).abs() + pad[i] <= 0.5 + reach + 1e-6))
+        });
+        assert!(
+            in_range && self.min_y >= -reach && self.max_y <= 1. + reach,
+            "block {name}: collision slab {self:?} exceeds sweep reach, split it across cells"
+        );
+    }
+
+    /// Side-mounted geometry uses the part's ordinary fallback boxes.
+    pub(super) fn turned(self, rotation: &BlockRotation) -> Option<Self> {
+        if !matches!(rotation, BlockRotation::PY(_) | BlockRotation::NY(_)) {
+            return None;
+        }
+        // Use the same plane for both endpoints: the f32 sine of a half
+        // turn isn't zero. Height must never tip a horizontal segment.
+        let mut start = [self.start[0], 0., self.start[1]];
+        let mut end = [self.end[0], 0., self.end[1]];
+        rotation.rotate_node(&mut start, true, true);
+        rotation.rotate_node(&mut end, true, true);
+        let (min_y, max_y) = if matches!(rotation, BlockRotation::NY(_)) {
+            (1. - self.max_y, 1. - self.min_y)
+        } else {
+            (self.min_y, self.max_y)
+        };
+        Some(Self {
+            start: [start[0], start[2]],
+            end: [end[0], end[2]],
+            min_y,
+            max_y,
+            ..self
+        })
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct BlockConditionalPart {
@@ -114,6 +187,10 @@ pub struct BlockConditionalPart {
     pub faces: Vec<BlockFace>,
     #[serde(default)]
     pub aabbs: Vec<AABB>,
+    /// Replaces this part's boxes during upright movement sweeps only.
+    /// Keep boxes for picking, placement and side-mounted rotations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collision_slab: Option<CollisionSlab>,
     #[serde(default)]
     pub is_transparent: [bool; 6],
     #[serde(default)]
@@ -132,6 +209,174 @@ pub struct BlockConditionalPart {
 #[serde(rename_all = "camelCase")]
 pub struct BlockDynamicPattern {
     pub parts: Vec<BlockConditionalPart>,
+}
+
+#[cfg(test)]
+mod slab_tests {
+    use super::*;
+    use crate::Block;
+
+    struct Cell(BlockRotation);
+    impl VoxelAccess for Cell {
+        fn get_raw_voxel(&self, _: i32, _: i32, _: i32) -> u32 {
+            BlockUtils::insert_rotation(1, &self.0)
+        }
+    }
+
+    const SLAB: CollisionSlab = CollisionSlab {
+        start: [0., 0.],
+        end: [1., 1.],
+        half_width: 0.1,
+        min_y: 0.,
+        max_y: 1.,
+    };
+
+    #[test]
+    fn sweep_replaces_only_the_tagged_part_and_keeps_its_pick_boxes() {
+        let part = BlockConditionalPart {
+            aabbs: vec![AABB::new().build()],
+            ..Default::default()
+        };
+        let pattern = BlockDynamicPattern {
+            parts: vec![
+                part.clone(),
+                BlockConditionalPart {
+                    collision_slab: Some(SLAB),
+                    ..part
+                },
+            ],
+        };
+        let wire = serde_json::to_value(&pattern).unwrap();
+        assert!(wire["parts"][0].get("collisionSlab").is_none());
+        assert_eq!(wire["parts"][1]["collisionSlab"]["end"][0], 1.);
+        let block = Block::new("Divider")
+            .id(1)
+            .dynamic_patterns(&[pattern])
+            .barrier_height(1.5)
+            .build();
+        let mut registry = Registry::new();
+        registry.register_block(&block);
+        let p = Vec3(3, 2, 1);
+        let space = Cell(BlockRotation::encode(0, 4));
+        let (boxes, slabs) = block.get_sweep_aabbs(&p, &space, &registry);
+        assert_eq!((boxes.len(), slabs.len()), (1, 1));
+        assert_eq!(slabs[0].max_y, 1.5);
+        assert_eq!(boxes[0].max_y, 1.5);
+        assert!((slabs[0].start[0] + slabs[0].start[1] - 1.).abs() < 1e-5);
+        assert_eq!(block.get_declared_aabbs(&p, &space, &registry).len(), 2);
+        let side = Cell(BlockRotation::PX(0.));
+        let (boxes, slabs) = block.get_sweep_aabbs(&p, &side, &registry);
+        assert_eq!((boxes.len(), slabs.len()), (2, 0));
+    }
+
+    #[test]
+    fn world_parts_stay_fixed_beside_a_turned_slab() {
+        let local = AABB::create(0.1, 0., 0.6, 0.2, 0.75, 0.9);
+        let bounds = |b: &AABB| [b.min_x, b.min_y, b.min_z, b.max_x, b.max_y, b.max_z];
+        let fixed = BlockConditionalPart {
+            world_space: true,
+            aabbs: vec![local.clone()],
+            ..Default::default()
+        };
+        let slab = CollisionSlab {
+            min_y: 0.125,
+            max_y: 0.75,
+            ..SLAB
+        };
+        let block = Block::new("Divider")
+            .id(1)
+            .rotatable(true)
+            .y_rotatable(true)
+            .dynamic_patterns(&[BlockDynamicPattern {
+                parts: vec![
+                    fixed.clone(),
+                    BlockConditionalPart {
+                        collision_slab: Some(slab),
+                        ..fixed.clone()
+                    },
+                    BlockConditionalPart {
+                        collision_slab: Some(slab),
+                        world_space: false,
+                        ..fixed
+                    },
+                ],
+            }])
+            .build();
+        let registry = Registry::new();
+        let p = Vec3(3, 2, 1);
+        for axis in 0..6 {
+            for yaw in 0..crate::Y_ROT_SEGMENTS {
+                let space = Cell(BlockRotation::encode(axis, yaw));
+                let (boxes, slabs) = block.get_sweep_aabbs(&p, &space, &registry);
+                assert_eq!(bounds(&boxes[0]), bounds(&local));
+                assert_eq!(slabs[0], slab);
+                if axis <= 1 {
+                    assert_eq!((boxes.len(), slabs.len()), (1, 2));
+                    assert_eq!(slabs[1].min_y, if axis == 0 { 0.125 } else { 0.25 });
+                    assert_eq!(slabs[1].max_y, if axis == 0 { 0.75 } else { 0.875 });
+                } else {
+                    assert_eq!((boxes.len(), slabs.len()), (2, 1));
+                    assert_eq!(
+                        bounds(&boxes[1]),
+                        bounds(&space.0.rotate_aabb(&local, true, true))
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn reach_uses_real_corners_and_fixed_parts_do_not_turn() {
+        CollisionSlab {
+            start: [-1., 0.5],
+            end: [2., 0.5],
+            ..SLAB
+        }
+        .validate("Divider", false);
+        CollisionSlab {
+            start: [-0.9, -0.9],
+            end: [1.9, 1.9],
+            ..SLAB
+        }
+        .validate("Divider", true);
+    }
+
+    #[test]
+    #[should_panic(expected = "valid fallback boxes")]
+    fn a_slab_requires_a_pickable_fallback() {
+        Registry::new().register_block(
+            &Block::new("Divider")
+                .dynamic_patterns(&[BlockDynamicPattern {
+                    parts: vec![BlockConditionalPart {
+                        aabbs: vec![AABB::empty()],
+                        collision_slab: Some(SLAB),
+                        ..Default::default()
+                    }],
+                }])
+                .build(),
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "exceeds sweep reach")]
+    fn a_turn_must_not_take_a_slab_outside_the_sweep() {
+        CollisionSlab {
+            start: [-0.9, -0.9],
+            end: [1.9, 1.9],
+            ..SLAB
+        }
+        .validate("Divider", false);
+    }
+
+    #[test]
+    #[should_panic(expected = "distinct finite XZ endpoints")]
+    fn a_zero_length_slab_is_invalid() {
+        CollisionSlab {
+            end: SLAB.start,
+            ..SLAB
+        }
+        .validate("Divider", false);
+    }
 }
 
 impl BlockDynamicPattern {

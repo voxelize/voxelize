@@ -194,9 +194,14 @@ export async function setupWorld(world: VOXELIZE.World) {
     { idOrName: "Oak Slab Bottom", faceNames: all, source: OakPlanksImage },
     { idOrName: "ChoGe", faceNames: ["px", "nx"], source: ChoGeImage },
     { idOrName: "Glass", faceNames: all, source: GlassImage },
+    { idOrName: "Angled Panel", faceNames: all, source: GlassImage },
     // Pale blue ice at partial alpha: a pane lets through what its alpha
     // leaves; as a volume its path through the ice sets how much shows.
-    { idOrName: "Ice", faceNames: all, source: translucentFill("#BFE3FF", 0.6) },
+    {
+      idOrName: "Ice",
+      faceNames: all,
+      source: translucentFill("#BFE3FF", 0.6),
+    },
     {
       idOrName: "Mushroom",
       faceNames: all.map((name) => `bottom-${name}`),

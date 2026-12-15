@@ -40,6 +40,10 @@ pub struct RigidBody {
     /// A vector representing which axis is the body resting against something.
     pub resting: Vec3<i32>,
 
+    /// Outward XZ normal of the wall after an angled slide. The two
+    /// resting signs alone cannot describe its tangent.
+    pub resting_normal: Option<[f32; 2]>,
+
     /// Whether or not this body is in fluid.
     pub in_fluid: bool,
 
@@ -299,6 +303,7 @@ impl RigidBodyBuilder {
             fluid_drag: -1.0,
 
             resting: Vec3::default(),
+            resting_normal: None,
             velocity: Vec3::default(),
             in_fluid: false,
             ratio_in_fluid: 0.0,

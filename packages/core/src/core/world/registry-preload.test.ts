@@ -34,6 +34,7 @@ vi.mock("../../libs/workers/interval-worker?worker&inline", () => ({
   default: SilentWorker,
 }));
 
+import { BlockRotation, NY_ROTATION, PX_ROTATION } from "./block";
 import { isChunkMaterial, SHARED_OPAQUE_MATERIAL_KEY } from "./chunk-materials";
 import { positionUnitsPerBlock } from "./vertex-quantization";
 
@@ -123,6 +124,134 @@ afterEach(() => {
 });
 
 describe("World.preloadRegistry", () => {
+  it("uses an upright slab only for sweeps, and leaves the declared pick boxes intact", async () => {
+    const world = new World({});
+    const fallback = registry().Stone.aabbs[0];
+    const slab = {
+      start: [0, 0],
+      end: [1, 1],
+      halfWidth: 0.1,
+      minY: 0,
+      maxY: 1,
+    };
+    const part = {
+      rule: { type: "none" },
+      faces: [],
+      aabbs: [fallback, fallback],
+      collisionSlab: slab,
+    };
+    const blocks = {
+      ...registry(),
+      Divider: block(3, "Divider", {
+        isDynamic: true,
+        dynamicPatterns: [{ parts: [part] }],
+      }),
+    };
+    await world.preloadRegistry(blocks, DIGEST, TALL);
+    world.isInitialized = true;
+    let rotation = new BlockRotation();
+    vi.spyOn(world, "getChunkByPosition").mockReturnValue({
+      getVoxel: () => 3,
+      getRawValue: () => 3,
+      getVoxelStage: () => 0,
+      getVoxelRotation: () => rotation,
+    } as never);
+    const sweep = () => world.collisionBoxesForSweep(2, 4, -3);
+    expect(world.getCollisionAABBsAt(2, 4, -3)).toHaveLength(2);
+    const boxes = sweep();
+    expect(boxes).toHaveLength(1);
+    expect(boxes[0].slab).toEqual({
+      start: [2, -3],
+      end: [3, -2],
+      halfWidth: 0.1,
+    });
+    expect(boxes[0].minX).toBeCloseTo(2 - 0.1 / Math.SQRT2);
+    expect(boxes[0].maxY).toBe(5);
+    const copy = boxes[0].clone().translateAxis(0, 3);
+    expect(copy.slab?.start).toEqual([5, -3]);
+    expect(boxes[0].slab?.start).toEqual([2, -3]);
+    expect(slab.start).toEqual([0, 0]);
+    rotation = BlockRotation.encode(0, 4);
+    const rotated = sweep()[0].slab;
+    if (!rotated) throw new Error("Missing rotated slab");
+    expect(rotated.start[0] + rotated.start[1]).toBeCloseTo(0);
+    rotation = new BlockRotation(PX_ROTATION);
+    expect(sweep()).toHaveLength(2);
+    rotation = BlockRotation.encode(15, 4);
+    expect(sweep()[0].slab).toEqual(rotated);
+    rotation = new BlockRotation();
+    slab.end = [0, 0];
+    expect(sweep()).toHaveLength(2);
+    expect(sweep()[0].slab).toBeUndefined();
+  });
+
+  it("selects the turned neighbour, fixed parts and static fallback without caching a stale match", async () => {
+    const world = new World({});
+    const unit = registry().Stone.aabbs[0];
+    const part = {
+      rule: {
+        type: "combination",
+        logic: "and",
+        rules: [
+          { type: "simple", offset: [0, 0, 0], stage: 2 },
+          { type: "simple", offset: [1, 0, 0], id: 1 },
+        ],
+      },
+      faces: [],
+      aabbs: [{ ...unit, maxZ: 0.125 }],
+      collisionSlab: {
+        start: [0, 0.0625],
+        end: [1, 0.0625],
+        halfWidth: 0.0625,
+        minY: 0.125,
+        maxY: 0.75,
+      },
+    };
+    const divider = block(3, "Divider", {
+      isDynamic: true,
+      yRotatable: true,
+      aabbs: [{ ...unit, maxY: 0.25 }],
+      dynamicPatterns: [
+        { parts: [part] },
+        { parts: [{ ...part, worldSpace: true }] },
+      ],
+    });
+    await world.preloadRegistry(
+      { ...registry(), Divider: divider },
+      DIGEST,
+      TALL,
+    );
+    world.isInitialized = true;
+    let stage = 2;
+    let neighbour: [number, number] = [0, 1];
+    let rotation = BlockRotation.encode(0, 4);
+    vi.spyOn(world, "getChunkByPosition").mockReturnValue({
+      getVoxel: (x: number, _y: number, z: number) =>
+        x === 0 && z === 0
+          ? 3
+          : Number(x === neighbour[0] && z === neighbour[1]),
+      getRawValue: () => 3,
+      getVoxelStage: () => stage,
+      getVoxelRotation: () => rotation,
+    } as never);
+    const sweep = () => world.collisionBoxesForSweep(0, 0, 0)[0];
+    expect(sweep().slab?.start[0]).toBeCloseTo(0.0625);
+    expect(sweep().slab?.start[1]).toBeCloseTo(1);
+    expect(world.getCollisionAABBsAt(0, 0, 0)[0].maxX).toBeCloseTo(0.125);
+    rotation = BlockRotation.encode(NY_ROTATION, 4);
+    expect(sweep().minY).toBe(0.25);
+    expect(sweep().maxY).toBe(0.875);
+    neighbour = [1, 0];
+    expect(sweep().slab?.start).toEqual([0, 0.0625]);
+    expect(sweep().minY).toBe(0.125);
+    rotation = BlockRotation.encode(0, 4);
+    stage = 1;
+    expect(sweep().slab).toBeUndefined();
+    expect(sweep().maxY).toBe(0.25);
+    stage = 2;
+    expect(sweep().slab?.start).toEqual([0, 0.0625]);
+  });
+
   it("loads the registry before the INIT, and the INIT keeps all of it", async () => {
     const world = new World({});
     const blocks = registry();

@@ -1,10 +1,56 @@
 use voxelize::{
     AABBServerExt, Block, BlockConditionalPart, BlockDynamicPattern, BlockFaces, BlockRule,
-    BlockRuleLogic, BlockSimpleRule, Registry, Vec3, VoxelPacker, YRotatableSegments, AABB,
-    SIX_FACES_NX, SIX_FACES_PY, SIX_FACES_PZ,
+    BlockRuleLogic, BlockSimpleRule, CollisionSlab, Registry, Vec3, VoxelPacker,
+    YRotatableSegments, AABB, SIX_FACES_NX, SIX_FACES_PY, SIX_FACES_PZ,
 };
 
 const PLANT_SCALE: f32 = 0.6;
+
+// A one-unit panel along the (0.8, 0.6) tangent. The picking boxes
+// follow the visible strip while a single face guides moving bodies.
+fn angled_panel() -> Block {
+    let mut faces = BlockFaces::six_faces()
+        .scale_z(0.125)
+        .uv_scale_z(0.125)
+        .build();
+    for face in faces.iter_mut() {
+        for corner in &mut face.corners {
+            let [along, y, z] = corner.pos;
+            let across = z - 0.0625;
+            corner.pos = [
+                0.1 + 0.8 * along - 0.6 * across,
+                y,
+                0.2 + 0.6 * along + 0.8 * across,
+            ];
+        }
+    }
+    let part = BlockConditionalPart {
+        faces: faces.to_vec(),
+        aabbs: (0..8)
+            .map(|i| {
+                let t = (i as f32 + 0.5) / 8.;
+                let (x, z) = (0.1 + 0.8 * t, 0.2 + 0.6 * t);
+                AABB::create(x - 0.0875, 0., z - 0.0875, x + 0.0875, 1., z + 0.0875)
+            })
+            .collect(),
+        collision_slab: Some(CollisionSlab {
+            start: [0.1, 0.2],
+            end: [0.9, 0.8],
+            half_width: 0.0625,
+            min_y: 0.,
+            max_y: 1.,
+        }),
+        is_transparent: [true; 6],
+        ..Default::default()
+    };
+    Block::new("Angled Panel")
+        .id(162)
+        .faces(&faces)
+        .dynamic_patterns(&[BlockDynamicPattern { parts: vec![part] }])
+        .is_transparent(true)
+        .is_see_through(true)
+        .build()
+}
 
 pub fn setup_registry() -> Registry {
     let mut registry = Registry::new();
@@ -479,6 +525,7 @@ pub fn setup_registry() -> Registry {
                 },
             )
             .build(),
+        angled_panel(),
         Block::new("Glass")
             .id(160)
             .is_transparent(true)

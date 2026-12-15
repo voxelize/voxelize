@@ -28,6 +28,11 @@ pub use raycast::*;
 pub use rigidbody::*;
 pub use sweep::*;
 
+struct Slide {
+    velocity: Vec3<f32>,
+    normal: [f32; 2],
+}
+
 pub struct Physics {
     body_set: RapierBodySet,
     collider_set: ColliderSet,
@@ -183,6 +188,34 @@ impl Physics {
         body.reset_torques(false);
     }
 
+    /// Visit the world-space top of each solid volume overlapping a box,
+    /// using the same turned shapes, barriers and reach as a moving body.
+    pub fn visit_solid_tops(
+        space: &dyn VoxelAccess,
+        registry: &Registry,
+        bounds: &AABB,
+        mut visit: impl FnMut(f32),
+    ) {
+        visit_sweep_shapes(
+            space,
+            registry,
+            bounds,
+            &Vec3::default(),
+            |pos, boxes, slabs| {
+                for solid in boxes {
+                    if solid.intersects(bounds) {
+                        visit(solid.max_y);
+                    }
+                }
+                for slab in slabs {
+                    if slab.intersects_at(pos, bounds) {
+                        visit(pos.1 as f32 + slab.max_y);
+                    }
+                }
+            },
+        );
+    }
+
     /// Lift a body's box clear of any solid volumes it overlaps, once, on
     /// its first physics tick against ready terrain. Swept-AABB collision
     /// only stops a body entering a face from outside, so a body that starts
@@ -213,28 +246,9 @@ impl Physics {
         for _ in 0..max_passes {
             let mut highest_solid_top: Option<f32> = None;
 
-            for vx in (test.min_x.floor() as i32)..=(test.max_x.floor() as i32) {
-                for vz in (test.min_z.floor() as i32)..=(test.max_z.floor() as i32) {
-                    for vy in (test.min_y.floor() as i32)..=(test.max_y.floor() as i32) {
-                        let id = space.get_voxel(vx, vy, vz);
-                        let block = registry.get_block_by_id(id);
-                        if block.is_fluid || block.is_empty || block.is_passable {
-                            continue;
-                        }
-
-                        let rotation = block.rotation_of(space.get_raw_voxel(vx, vy, vz));
-                        for block_aabb in block.get_aabbs(&Vec3(vx, vy, vz), space, registry) {
-                            let mut solid = rotation.rotate_aabb(&block_aabb, true, true);
-                            solid.translate(vx as f32, vy as f32, vz as f32);
-                            if solid.intersects(&test)
-                                && highest_solid_top.map_or(true, |top| solid.max_y > top)
-                            {
-                                highest_solid_top = Some(solid.max_y);
-                            }
-                        }
-                    }
-                }
-            }
+            Self::visit_solid_tops(space, registry, &test, |top| {
+                highest_solid_top = Some(highest_solid_top.map_or(top, |high| high.max(top)));
+            });
 
             match highest_solid_top {
                 None => break,
@@ -417,7 +431,14 @@ impl Physics {
         };
 
         // sweeps aabb along dx and accounts for collisions
-        Physics::process_collisions(space, registry, &mut body.aabb, &dx, &mut body.resting);
+        let mut slide = Physics::process_collisions(
+            space,
+            registry,
+            &mut body.aabb,
+            &dx,
+            &mut body.resting,
+            &body.velocity,
+        );
 
         // if autostep, and on ground, run collisions again with stepped up aabb
         if body.auto_step {
@@ -435,20 +456,32 @@ impl Physics {
                 gravity_mag_sq,
                 drag / body.mass,
                 dt,
+                &mut slide,
             );
         }
 
         let mut impacts: Vec3<f32> = Vec3::default();
 
-        // collision impacts. body.resting shows which axes had collisions
+        // A tilted wall sets both horizontal signs but only cancels speed
+        // into the wall. The impulse (including bounce) follows that normal.
+        let old_normal = body.resting_normal;
+        body.resting_normal = slide.as_ref().map(|s| s.normal);
+        let changed_wall = match (old_normal, body.resting_normal) {
+            (None, None) => false,
+            (Some([x, z]), Some([nx, nz])) => x * nx + z * nz < 1. - 8. * f32::EPSILON,
+            // A slide can end against an ordinary axis-aligned face.
+            // Continuing into that same face is still one contact.
+            (Some([x, z]), None) | (None, Some([x, z])) => x != 0. && z != 0.,
+        };
         for i in 0..3 {
-            impacts[i] = 0.0;
             if body.resting[i] != 0 {
-                // count impact only if wasn't collided last frame
-                if old_resting[i] == 0 {
-                    impacts[i] = -body.velocity[i];
+                let after = slide.as_ref().map_or(0., |s| s.velocity[i]);
+                // A new face is a new impact even when an earlier slanted
+                // contact already set the same horizontal resting signs.
+                if old_resting[i] != body.resting[i] || (i != 1 && changed_wall) {
+                    impacts[i] = after - body.velocity[i];
                 }
-                body.velocity[i] = 0.0;
+                body.velocity[i] = after;
             }
         }
 
@@ -478,15 +511,11 @@ impl Physics {
                 body.apply_impulse(impacts.0, impacts.1, impacts.2);
             }
 
-            // Tangential damp: shed velocity parallel to the hit faces (the
-            // axes that did not collide), deadening skids and ricochets off
-            // the modified surface.
+            // Only the tangential velocity remains after projection.
             if let Some(response) = response {
                 let keep = (1.0 - response.tangential_damp).clamp(0.0, 1.0);
                 for i in 0..3 {
-                    if body.resting[i] == 0 {
-                        body.velocity[i] *= keep;
-                    }
+                    body.velocity[i] *= keep;
                 }
             }
         }
@@ -500,7 +529,7 @@ impl Physics {
 
     /// Instantaneously displace a rigid body by `delta`, stopping at the first
     /// voxel AABB collision (full body sweep via [`sweep`]). Updates
-    /// `body.resting` and zeroes velocity on collided axes.
+    /// `body.resting` and removes velocity into contacted surfaces.
     ///
     /// Use this for AI lunges / dashes / forced moves that must not teleport
     /// through walls. Prefer it over `RigidBody::set_position` for any gameplay
@@ -517,11 +546,19 @@ impl Physics {
     ) -> Vec3<f32> {
         let before = body.get_position();
         let mut resting = Vec3::default();
-        Physics::process_collisions(space, registry, &mut body.aabb, delta, &mut resting);
+        let slide = Physics::process_collisions(
+            space,
+            registry,
+            &mut body.aabb,
+            delta,
+            &mut resting,
+            &body.velocity,
+        );
         body.resting = resting;
+        body.resting_normal = slide.as_ref().map(|s| s.normal);
         for i in 0..3 {
             if body.resting[i] != 0 {
-                body.velocity[i] = 0.0;
+                body.velocity[i] = slide.as_ref().map_or(0., |s| s.velocity[i]);
             }
         }
         body.mark_active();
@@ -755,6 +792,22 @@ impl Physics {
     }
 
     fn apply_friction_by_axis(axis: usize, body: &mut RigidBody, dvel: &Vec3<f32>) {
+        let fluid_friction_mult = if body.in_fluid { 0.1 } else { 1.0 };
+        if axis != 1 {
+            if let Some([nx, nz]) = body.resting_normal {
+                // Apply wall friction once, only to horizontal tangent
+                // speed. The normal force cannot consume a jump.
+                let pressure = -(nx * dvel.0 + nz * dvel.2);
+                if axis == 0 && pressure > 0. {
+                    let max = (body.friction * fluid_friction_mult * pressure).abs();
+                    let tangent = nx * body.velocity.2 - nz * body.velocity.0;
+                    let drop = tangent.clamp(-max, max);
+                    body.velocity.0 += nz * drop;
+                    body.velocity.2 -= nx * drop;
+                }
+                return;
+            }
+        }
         // friction applies only if moving into a touched surface
         let rest_dir = body.resting[axis];
         let v_normal = dvel[axis];
@@ -780,7 +833,6 @@ impl Physics {
         //            = dt * (u * m * dvnormal / dt) / m
         //            = u * dvnormal
         // reduce friction when in fluid to allow water current to push
-        let fluid_friction_mult = if body.in_fluid { 0.1 } else { 1.0 };
         let dv_max = (body.friction * fluid_friction_mult * v_normal).abs();
 
         // decrease lateral vel by dv_max (or clamp to zero)
@@ -809,24 +861,65 @@ impl Physics {
         space: &dyn VoxelAccess,
         registry: &Registry,
         aabb: &mut AABB,
-        velocity: &Vec3<f32>,
+        delta: &Vec3<f32>,
         resting: &mut Vec3<i32>,
-    ) {
+        velocity: &Vec3<f32>,
+    ) -> Option<Slide> {
         resting.set(0, 0, 0);
-
-        sweep(
+        // The intended displacement may differ from velocity (e.g. a
+        // forced move). Project each through the same sequence of contacts.
+        let mut projected = Vec3(velocity.0, 0., velocity.2);
+        let mut angled = false;
+        let mut previous = [0., 0.];
+        let mut earlier = [0., 0.];
+        sweep_normals(
             space,
             registry,
             aabb,
-            velocity,
-            &mut |_, axis, dir, vec, _| -> bool {
-                resting[axis] = dir;
-                vec[axis] = 0.0;
+            delta,
+            &mut |_, axis, normal, vec, _| {
+                let [nx, _, nz] = normal;
+                // In an acute corner the two planes keep projecting motion
+                // back into each other. Only lock when we actually return
+                // to the first face: a finite piece may have ended already.
+                // Leave the vertical sweep free to fall, climb or jump.
+                if axis != 1 {
+                    if nx * earlier[0] + nz * earlier[1] > 1. - 8. * f32::EPSILON
+                        && nx * previous[0] + nz * previous[1] < 0.
+                    {
+                        vec[0] = 0.;
+                        vec[2] = 0.;
+                        projected.0 = 0.;
+                        projected.2 = 0.;
+                        return false;
+                    }
+                    earlier = previous;
+                    previous = [nx, nz];
+                }
+                if nx != 0. && nz != 0. {
+                    angled = true;
+                    resting[0] = -nx.signum() as i32;
+                    resting[2] = -nz.signum() as i32;
+                    let project = |x: f32, z: f32| {
+                        let into = (nx * x + nz * z).min(0.) / (nx * nx + nz * nz);
+                        (x - nx * into, z - nz * into)
+                    };
+                    (vec[0], vec[2]) = project(vec[0], vec[2]);
+                    (projected.0, projected.2) = project(projected.0, projected.2);
+                } else {
+                    resting[axis] = -normal[axis].signum() as i32;
+                    vec[axis] = 0.;
+                    projected[axis] = 0.;
+                }
                 false
             },
             true,
             10,
         );
+        angled.then_some(Slide {
+            velocity: projected,
+            normal: previous,
+        })
     }
 
     fn try_auto_stepping(
@@ -838,6 +931,7 @@ impl Physics {
         gravity_mag_sq: f32,
         drag_per_second: f32,
         dt: f32,
+        slide: &mut Option<Slide>,
     ) {
         // Grounded and swimming bodies step; an airborne one does not (see
         // below), so a climb is always an arc the body flies itself.
@@ -942,7 +1036,14 @@ impl Physics {
         );
         leftover[1] = 0.0;
         let mut tmp_resting = Vec3::default();
-        Physics::process_collisions(space, registry, old_aabb, &leftover, &mut tmp_resting);
+        let step_slide = Physics::process_collisions(
+            space,
+            registry,
+            old_aabb,
+            &leftover,
+            &mut tmp_resting,
+            &body.velocity,
+        );
 
         // bail unless the step made it past the obstruction on a blocked axis,
         // so a failed trial cannot lift the body straight up against a wall
@@ -984,6 +1085,7 @@ impl Physics {
         if hop_mode && !grounded && !body.in_fluid && step_height > 1e-4 && gravity_mag_sq > 1e-4 {
             return;
         }
+        *slide = step_slide;
         if (grounded || body.in_fluid) && step_height > 1e-4 && gravity_mag_sq > 1e-4 && hop_mode {
             const HOP_HEIGHT_MARGIN: f32 = 0.1;
             let gravity_mag = gravity_mag_sq.sqrt();

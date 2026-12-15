@@ -273,6 +273,70 @@ fn mesh(registry: &Registry, voxels: &Voxels, light: u32) -> Vec<Value> {
 }
 
 #[test]
+fn turned_panel_collides_exactly_when_the_mesher_draws_it() {
+    use crate::{BlockRotation, BlockUtils, CollisionSlab, VoxelAccess, AABB};
+
+    let faces = BlockFaces::six_faces().scale_z(0.125).build();
+    let panel = Block::new("Divider")
+        .id(PANE)
+        .y_rotatable(true)
+        .is_transparent(true)
+        .is_see_through(true)
+        .faces(&faces)
+        .aabbs(&[])
+        .dynamic_patterns(&[BlockDynamicPattern {
+            parts: vec![
+                BlockConditionalPart {
+                    rule: is(Vec3(1, 0, 0), STONE),
+                    faces: faces.to_vec(),
+                    aabbs: vec![AABB::new().scale_z(0.125).build()],
+                    collision_slab: Some(CollisionSlab {
+                        start: [0., 0.0625],
+                        end: [1., 0.0625],
+                        half_width: 0.0625,
+                        min_y: 0.,
+                        max_y: 1.,
+                    }),
+                    ..Default::default()
+                },
+                // Without its connection there is nothing to draw.
+                BlockConditionalPart::default(),
+            ],
+        }])
+        .build();
+    let mut registry = Registry::new();
+    registry.register_block(&Block::new("Stone").id(STONE).build());
+    registry.register_block(&panel);
+    registry.generate();
+
+    struct Cells(Voxels);
+    impl VoxelAccess for Cells {
+        fn get_raw_voxel(&self, x: i32, y: i32, z: i32) -> u32 {
+            self.0
+                .iter()
+                .find(|v| v[..3] == [x as u32, y as u32, z as u32])
+                .map_or(0, |v| v[3])
+        }
+    }
+    let raw = BlockUtils::insert_rotation(PANE, &BlockRotation::encode(0, 4));
+    for (x, z, expected) in [(6, 7, true), (7, 6, false)] {
+        let cells = Cells(vec![[6, 4, 6, raw], [x, 4, z, STONE]]);
+        let drawn = mesh(&registry, &cells.0, LightUtils::insert_sunlight(0, 15))
+            .iter()
+            .any(|g| g["voxel"] == PANE);
+        assert_eq!(drawn, expected);
+        let pos = Vec3(6, 4, 6);
+        let (boxes, slabs) = panel.get_sweep_aabbs(&pos, &cells, &registry);
+        assert!(boxes.is_empty());
+        assert_eq!(slabs.len(), usize::from(drawn));
+        assert_eq!(
+            panel.get_declared_aabbs(&pos, &cells, &registry).len(),
+            slabs.len()
+        );
+    }
+}
+
+#[test]
 fn connected_parity_fixture_is_what_the_server_meshes() {
     let registry = registry();
     let light = LightUtils::insert_sunlight(0, 15);

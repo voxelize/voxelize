@@ -322,6 +322,33 @@ impl Registry {
 
     /// Register a block into this world. The block ID is assigned to the length of the blocks registered.
     pub fn register_block(&mut self, block: &Block) {
+        for pattern in block.dynamic_patterns.iter().flatten() {
+            for part in &pattern.parts {
+                if let Some(slab) = part.collision_slab {
+                    slab.validate(
+                        &block.name,
+                        part.world_space || block.rotation_bits_are_state,
+                    );
+                    assert!(
+                        !part.aabbs.is_empty()
+                            && part.aabbs.iter().all(|b| {
+                                [(b.min_x, b.max_x), (b.min_y, b.max_y), (b.min_z, b.max_z)]
+                                    .into_iter()
+                                    .all(|(lo, hi)| lo.is_finite() && hi.is_finite() && lo < hi)
+                            }),
+                        "block {}: collision slab {slab:?} needs valid fallback boxes for picking and side rotations",
+                        block.name
+                    );
+                    assert!(
+                        !block
+                            .barrier_height
+                            .is_some_and(|h| h > 1. + crate::SWEEP_REACH as f32),
+                        "block {}: collision slab barrier exceeds sweep reach",
+                        block.name
+                    );
+                }
+            }
+        }
         let mut block = block.to_owned();
 
         if block.id == 0 {

@@ -1,13 +1,25 @@
 import { AABB } from "@voxelize/aabb";
-import raycast from "@voxelize/raycast";
+import { raycast } from "@voxelize/raycast";
 
 import { Collider } from "./collider";
 import { RigidBody } from "./rigid-body";
-import { sweep } from "./sweep";
+import { sweep, sweepAABB, sweepWithNormal } from "./sweep";
 
 function approxEquals(a: number, b: number) {
   return Math.abs(a - b) < 1e-5;
 }
+
+/** Remove only motion into the face. Keep vertical motion and the tangent. */
+function slideAlongFace(v: number[], nx: number, nz: number) {
+  const into = Math.min(0, nx * v[0] + nz * v[2]);
+  v[0] -= nx * into;
+  v[2] -= nz * into;
+}
+
+type Slide = {
+  velocity: number[];
+  normal: [number, number] | null;
+};
 
 /**
  * Numeric slop granted on top of `stepHeight` when deciding whether an
@@ -39,6 +51,20 @@ function colliderCell(v: number) {
  */
 function assertColliderBox(aabb: AABB) {
   const { minX, minY, minZ, maxX, maxY, maxZ } = aabb;
+  if (aabb.slab) {
+    const { start, end, halfWidth } = aabb.slab;
+    const length = Math.hypot(end[0] - start[0], end[1] - start[1]);
+    if (
+      !(
+        length > 0 &&
+        Number.isFinite(length) &&
+        halfWidth > 0 &&
+        Number.isFinite(halfWidth)
+      )
+    ) {
+      throw new Error("Invalid slab length or width.");
+    }
+  }
   const bounds = [minX, minY, minZ, maxX, maxY, maxZ];
   if (
     bounds.every(Number.isFinite) &&
@@ -416,24 +442,40 @@ export class Engine {
     const tmpBox: AABB = body.aabb.clone();
 
     // sweeps aabb along dx and accounts for collisions
-    this.processCollisions(body.aabb, dx, body.resting);
-
-    this.tryCliffHanging(body, tmpBox, dx);
+    let slide = this.resolveCollisions(
+      body.aabb,
+      dx,
+      body.resting,
+      [],
+      body.velocity,
+    );
 
     if (body.stepHeight > 0) {
-      this.tryAutoStepping(body, tmpBox.clone(), dx);
+      const step = this.tryAutoStepping(body, tmpBox.clone(), dx);
+      if (step !== undefined) slide = step;
     }
 
     // Collision impacts. b.resting shows which axes had collisions:
     const impacts = [0, 0, 0];
+    const previous = body.angledContact;
+    body.angledContact = slide?.normal ?? null;
+    const changedFace =
+      previous && body.angledContact
+        ? !approxEquals(previous[0], body.angledContact[0]) ||
+          !approxEquals(previous[1], body.angledContact[1])
+        : previous !== body.angledContact;
 
     for (let i = 0; i < 3; ++i) {
-      if (body.resting[i]) {
-        // count impact only if wasn't collided last frame
-        if (!oldResting[i]) impacts[i] = -body.velocity[i];
-        body.velocity[i] = 0;
+      if (body.resting[i] || (i !== 1 && slide)) {
+        const after = i !== 1 && slide ? slide.velocity[i] : 0;
+        // Both signs can stay set while the body hits a new wall.
+        if (!oldResting[i] || (i !== 1 && changedFace))
+          impacts[i] = after - body.velocity[i];
+        body.velocity[i] = after;
       }
     }
+
+    this.tryCliffHanging(body, tmpBox, dx);
 
     const mag = Math.sqrt(impacts[0] ** 2 + impacts[1] ** 2 + impacts[2] ** 2);
     if (mag > 0.001) {
@@ -462,169 +504,145 @@ export class Engine {
     if (vsq > 1e-5) body.markActive();
   };
 
-  tryCliffHanging = (body: RigidBody, oldBox: AABB, dx: number[]): boolean => {
-    if (!body.isCliffHanging || !body.resting[1]) return false;
+  tryCliffHanging: (body: RigidBody, oldBox: AABB, dx: number[]) => boolean = (
+    body,
+    oldBox,
+  ) => {
+    if (!body.isCliffHanging || body.resting[1] >= 0) return false;
+    // Landing and stepping have already chosen their new support level.
+    // The path in the air before landing did not need ground underneath.
+    if (!approxEquals(body.aabb.minY, oldBox.minY)) return false;
 
-    const walls: AABB[] = [];
-
-    const footY =
-      Math.abs(oldBox.minY - Math.floor(oldBox.minY)) <= Engine.EPSILON
-        ? Math.floor(oldBox.minY)
-        : oldBox.minY;
-    const pxpz = [oldBox.maxX, footY, oldBox.maxZ];
-    const pxnz = [oldBox.maxX, footY, oldBox.minZ];
-    const nxpz = [oldBox.minX, footY, oldBox.maxZ];
-    const nxnz = [oldBox.minX, footY, oldBox.minZ];
-
-    const stepHeight = body.stepHeight > 0 ? body.stepHeight : 0.5;
-    const isDangerousDropNxPz = this.isDangerousDrop(nxpz, stepHeight);
-    const isDangerousDropNxNz = this.isDangerousDrop(nxnz, stepHeight);
-    const isDangerousDropPxPz = this.isDangerousDrop(pxpz, stepHeight);
-    const isDangerousDropPxNz = this.isDangerousDrop(pxnz, stepHeight);
-
-    const bodyXWidth = oldBox.maxX - oldBox.minX;
-    const bodyZWidth = oldBox.maxZ - oldBox.minZ;
-    const clingingFactorInVoxel = 0.2; // 0.2 voxels of clinging
-
-    if (dx[0] > 0 && (isDangerousDropPxPz || isDangerousDropPxNz)) {
-      const foundX = this.findCliffX(oldBox, footY, true);
-      if (foundX !== null) {
-        const minClingFactor = Math.min(
-          clingingFactorInVoxel,
-          foundX - oldBox.minX,
-        );
-        walls.push(
-          new AABB(
-            foundX - minClingFactor + bodyXWidth,
-            footY,
-            oldBox.minZ,
-            foundX - minClingFactor + bodyXWidth + 0.1,
-            footY + 1,
-            oldBox.maxZ,
-          ),
-        );
+    // A wall can turn a pure X input into XZ travel. Use the actual path
+    // after collision and stepping, then trim only the unsupported part.
+    const box = body.aabb;
+    const dx = box.minX - oldBox.minX;
+    const dz = box.minZ - oldBox.minZ;
+    const distance = Math.max(Math.abs(dx), Math.abs(dz));
+    if (distance < Engine.EPSILON) return false;
+    const drop = (body.stepHeight || 0.5) + 0.1;
+    const inset = Math.min(0.2, oldBox.width * 0.4, oldBox.depth * 0.4);
+    const feet = new AABB(
+      oldBox.minX + inset,
+      box.minY - drop,
+      oldBox.minZ + inset,
+      oldBox.maxX - inset,
+      box.minY,
+      oldBox.maxZ - inset,
+    );
+    // Don't skip a gap on a long tick. At walking speed this is one test.
+    const steps = Math.ceil(distance / 0.2);
+    for (let i = 0; i < steps; ++i) {
+      feet.translate([dx / steps, 0, dz / steps]);
+      const edge = this.supportEdge(feet, dx / steps, dz / steps);
+      if (edge === "supported") continue;
+      if (!edge) {
+        // Already overhanging when crouch began. A full footprint still
+        // allows returning to solid ground without snapping the body.
+        if (feet.width < oldBox.width - Engine.EPSILON) {
+          feet.minX -= inset;
+          feet.maxX += inset;
+          feet.minZ -= inset;
+          feet.maxZ += inset;
+          if (this.supportEdge(feet, 0, 0) === "supported") continue;
+        }
+        box.translate([-dx, 0, -dz]);
+        body.velocity[0] = body.velocity[2] = 0;
+        return true;
       }
-    } else if (dx[0] < 0 && (isDangerousDropNxPz || isDangerousDropNxNz)) {
-      const foundX = this.findCliffX(oldBox, footY, false);
-      if (foundX !== null) {
-        const minClingFactor = Math.min(
-          clingingFactorInVoxel,
-          oldBox.maxX - foundX,
-        );
-        walls.push(
-          new AABB(
-            foundX + minClingFactor - bodyXWidth - 0.1,
-            footY,
-            oldBox.minZ,
-            foundX + minClingFactor - bodyXWidth,
-            footY + 1,
-            oldBox.maxZ,
-          ),
-        );
+      const { nx, nz, h } = edge;
+      const outward = dx * nx + dz * nz;
+      const fraction = Math.max(0, (i + 1 - h) / steps - 1e-5 / outward);
+      const excess = (1 - fraction) * outward;
+      const motion = [dx - excess * nx, 0, dz - excess * nz];
+      feet.translate([
+        motion[0] - (dx * (i + 1)) / steps,
+        0,
+        motion[2] - (dz * (i + 1)) / steps,
+      ]);
+      if (
+        this.supportEdge(feet, 0, 0) === "supported" &&
+        this.isSweepClear(oldBox, motion)
+      ) {
+        // The edge can itself run at an angle. Slide along it while the
+        // path remains clear and there's still something underfoot.
+        box.translate([-excess * nx, 0, -excess * nz]);
+        slideAlongFace(body.velocity, -nx, -nz);
+      } else {
+        // The tangent runs into a wall or beyond a finite end.
+        box.translate([dx * (fraction - 1), 0, dz * (fraction - 1)]);
+        body.velocity[0] = body.velocity[2] = 0;
       }
-    }
-
-    if (dx[2] > 0 && (isDangerousDropPxPz || isDangerousDropNxPz)) {
-      const foundZ = this.findCliffVz(oldBox, footY, true);
-      if (foundZ !== null) {
-        const minClingFactor = Math.min(
-          clingingFactorInVoxel,
-          foundZ - oldBox.minZ,
-        );
-        walls.push(
-          new AABB(
-            oldBox.minX,
-            footY,
-            foundZ - minClingFactor + bodyZWidth,
-            oldBox.maxX,
-            footY + 1,
-            foundZ - minClingFactor + bodyZWidth + 0.1,
-          ),
-        );
-      }
-    } else if (dx[2] < 0 && (isDangerousDropPxNz || isDangerousDropNxNz)) {
-      const foundZ = this.findCliffVz(oldBox, footY, false);
-      if (foundZ !== null) {
-        const minClingFactor = Math.min(
-          clingingFactorInVoxel,
-          oldBox.maxZ - foundZ,
-        );
-        walls.push(
-          new AABB(
-            oldBox.minX,
-            footY,
-            foundZ + minClingFactor - bodyZWidth - 0.1,
-            oldBox.maxX,
-            footY + 1,
-            foundZ + minClingFactor - bodyZWidth,
-          ),
-        );
-      }
-    }
-
-    // process walls as collision
-    if (walls.length > 0) {
-      const tmpResting = [0, 0, 0];
-      this.processCollisions(oldBox, [dx[0], 0, dx[2]], tmpResting, walls);
-      body.aabb = oldBox;
       return true;
     }
     return false;
   };
 
-  // Helper method to find ground in X direction
-  findCliffX = (box: AABB, footY: number, isPx: boolean): number | null => {
-    const startX = Math.floor(isPx ? box.minX : box.maxX);
-    const endX = Math.floor(isPx ? box.maxX : box.minX);
-    const startZ = Math.floor(box.maxZ);
-    const endZ = Math.floor(box.minZ);
-    const step = isPx ? 1 : -1;
-
-    let cliffX = null;
-    for (let x = startX; isPx ? x <= endX : x >= endX; x += step) {
-      for (let z = startZ; z >= endZ; z--) {
-        const voxel = [x, footY - Engine.EPSILON * 3, z];
-        if (this.isEmpty(voxel)) {
-          continue;
+  // If the inset feet have left their support, sweeping them back gives its
+  // edge and its outward normal, even on a thin, angled or split surface.
+  private supportEdge(feet: AABB, dx: number, dz: number) {
+    const hx = feet.width / 2;
+    const hz = feet.depth / 2;
+    const x = feet.minX + hx;
+    const z = feet.minZ + hz;
+    const reverse = [-dx, 0, -dz];
+    let edge: { h: number; nx: number; nz: number } | undefined;
+    for (
+      let vx = Math.floor(feet.minX) - 1;
+      vx <= Math.floor(feet.maxX) + 1;
+      ++vx
+    ) {
+      for (
+        let vz = Math.floor(feet.minZ) - 1;
+        vz <= Math.floor(feet.maxZ) + 1;
+        ++vz
+      ) {
+        for (
+          let vy = Math.floor(feet.minY) - 1;
+          vy <= Math.floor(feet.maxY);
+          ++vy
+        ) {
+          for (const floor of this.getVoxel(vx, vy, vz)) {
+            if (
+              floor.maxY < feet.minY ||
+              floor.maxY > feet.maxY + Engine.EPSILON
+            )
+              continue;
+            if (floor.intersectsFootprint(x, z, hx, hz))
+              return "supported" as const;
+            if (!floor.intersectsFootprint(x - dx, z - dz, hx, hz)) continue;
+            const hit = sweepAABB(feet, floor, reverse);
+            if (hit.h < (edge?.h ?? 1))
+              edge = { h: hit.h, nx: hit.nx, nz: hit.nz };
+          }
         }
-        const aabbs = this.getVoxel(voxel[0], voxel[1], voxel[2]);
-        if (aabbs.length === 0) {
-          continue;
-        }
-        const union = aabbs.reduce((acc, aabb) => acc.union(aabb), aabbs[0]);
-        if (union.maxY + Engine.EPSILON < footY) continue;
-        cliffX = isPx ? union.maxX : union.minX;
       }
     }
-    return cliffX;
-  };
+    return edge;
+  }
 
-  // Helper method to find ground in Z direction
-  findCliffVz = (box: AABB, footY: number, isPz: boolean): number | null => {
-    const startX = Math.floor(box.maxX);
-    const endX = Math.floor(box.minX);
-    const startZ = Math.floor(isPz ? box.minZ : box.maxZ);
-    const endZ = Math.floor(isPz ? box.maxZ : box.minZ);
-    const step = isPz ? 1 : -1;
+  private cliffAxis(box: AABB, y: number, axis: number, positive: boolean) {
+    const feet = box.clone();
+    feet.minY = y - 1e-4;
+    feet.maxY = y;
+    const step = positive ? 1 : -1;
+    feet.translateAxis(axis, step);
+    const edge = this.supportEdge(
+      feet,
+      axis === 0 ? step : 0,
+      axis === 2 ? step : 0,
+    );
+    if (!edge || edge === "supported") return null;
+    return (
+      (positive ? box.getMin(axis) : box.getMax(axis)) + step * (1 - edge.h)
+    );
+  }
 
-    let cliffZ = null;
-    for (let z = startZ; isPz ? z <= endZ : z >= endZ; z += step) {
-      for (let x = startX; x >= endX; x--) {
-        const voxel = [x, footY - Engine.EPSILON * 3, z];
-        if (this.isEmpty(voxel)) {
-          continue;
-        }
-        const aabbs = this.getVoxel(voxel[0], voxel[1], voxel[2]);
-        if (aabbs.length === 0) {
-          continue;
-        }
-        const union = aabbs.reduce((acc, aabb) => acc.union(aabb), aabbs[0]);
-        if (union.maxY + Engine.EPSILON < footY) continue;
-        cliffZ = isPz ? union.maxZ : union.minZ;
-      }
-    }
-    return cliffZ;
-  };
+  findCliffX = (box: AABB, footY: number, isPx: boolean) =>
+    this.cliffAxis(box, footY, 0, isPx);
+
+  findCliffVz = (box: AABB, footY: number, isPz: boolean) =>
+    this.cliffAxis(box, footY, 2, isPz);
 
   isRaycastEmpty = (voxel: number[], direction: number[]) => {
     const result = raycast(this.getVoxel, voxel, direction, Engine.EPSILON * 3);
@@ -816,6 +834,21 @@ export class Engine {
   };
 
   applyFrictionByAxis = (axis: number, body: RigidBody, dvel: number[]) => {
+    // One oblique contact reports both horizontal signs. Apply its friction
+    // once along the horizontal tangent, leaving jump speed unchanged.
+    if (axis !== 1 && body.angledContact) {
+      if (axis === 2) return;
+      const [nx, nz] = body.angledContact;
+      const inward = -(dvel[0] * nx + dvel[2] * nz);
+      if (inward <= 0) return;
+      const tangent = body.velocity[2] * nx - body.velocity[0] * nz;
+      const drag =
+        Math.sign(tangent) *
+        Math.min(Math.abs(tangent), inward * body.friction);
+      body.velocity[0] += nz * drag;
+      body.velocity[2] -= nx * drag;
+      return;
+    }
     // friction applies only if moving into a touched surface
     const restDir = body.resting[axis];
     const vNormal = dvel[axis];
@@ -921,7 +954,7 @@ export class Engine {
       const lifted = box
         .clone()
         .translate([0, next - box.minY + Engine.EPSILON, 0]);
-      if (this.isSweepClear(lifted, nudge)) return next;
+      if (this.isSweepClear(lifted, nudge)) return Math.max(next, barrier);
       tried = next;
     }
   };
@@ -981,23 +1014,96 @@ export class Engine {
     resting: number[],
     extras: AABB[] = [],
   ) => {
+    this.resolveCollisions(box, velocity, resting, extras);
+  };
+
+  private resolveCollisions = (
+    box: AABB,
+    velocity: number[],
+    resting: number[],
+    extras: AABB[],
+    bodyVelocity?: number[],
+  ): Slide | null => {
     resting[0] = 0;
     resting[1] = 0;
     resting[2] = 0;
 
-    sweep(
+    // The velocity at the end of the sweep must follow the same sequence
+    // of contact planes as the remaining displacement. The axis-only path
+    // already gets this from resting[] and needs no extra copy.
+    let slide: Slide | null = null;
+    let lastX = 0,
+      lastZ = 0,
+      priorX = 0,
+      priorZ = 0;
+    sweepWithNormal(
       this.getVoxel,
       box,
       velocity,
-      function (_: number, axis: number, dir: number, vec: number[]) {
-        resting[axis] = dir;
-        vec[axis] = 0;
+      function (_, axis, dir, vec, _voxel, _box, nx, nz, padding) {
+        if (axis === 1) {
+          resting[axis] = dir;
+          vec[axis] = 0;
+          return false;
+        }
+        // A -> B -> A confirms an inside corner. Two contacts alone
+        // could just be a second obstacle beyond the end of a short slab.
+        // Repeated projections would consume the iteration budget and
+        // also drop the rest of the body's vertical motion.
+        if (
+          nx * priorX + nz * priorZ > 1 - Engine.EPSILON &&
+          nx * lastX + nz * lastZ < 0
+        ) {
+          // Stay on the new plane. Its outward nudge would put the body
+          // just inside the previous wall at an acute angle.
+          box.translate([-nx * padding, 0, -nz * padding]);
+          resting[0] = -Math.sign(Math.abs(nx) > Math.abs(lastX) ? nx : lastX);
+          resting[2] = -Math.sign(Math.abs(nz) > Math.abs(lastZ) ? nz : lastZ);
+          vec[0] = vec[2] = 0;
+          if (slide) {
+            slide.velocity[0] = slide.velocity[2] = 0;
+            slide.normal = null;
+          }
+          return false;
+        }
+        priorX = lastX;
+        priorZ = lastZ;
+        lastX = nx;
+        lastZ = nz;
+        if (nx && nz) {
+          slideAlongFace(vec, nx, nz);
+          if (bodyVelocity) {
+            if (!slide) {
+              slide = {
+                velocity: [
+                  resting[0] ? 0 : bodyVelocity[0],
+                  0,
+                  resting[2] ? 0 : bodyVelocity[2],
+                ],
+                normal: null,
+              };
+            }
+            slideAlongFace(slide.velocity, nx, nz);
+            slide.normal = [nx, nz];
+          }
+          resting[0] = -Math.sign(nx);
+          resting[2] = -Math.sign(nz);
+        } else {
+          resting[axis] = dir;
+          vec[axis] = 0;
+          if (slide) {
+            slide.velocity[axis] = 0;
+            slide.normal = null;
+            resting[2 - axis] = 0;
+          }
+        }
         return false;
       },
       true,
       100,
       extras,
     );
+    return slide;
   };
 
   /**
@@ -1045,26 +1151,29 @@ export class Engine {
 
     // move towards the target until the first X/Z collision, keeping the
     // face that stopped the body
-    sweep(
+    sweepWithNormal(
       this.getVoxel,
       oldBox,
       dx,
-      function (
-        _: number,
-        axis: number,
-        dir: number,
-        vec: number[],
-        vox?: number[],
-      ) {
+      function (_, axis, dir, vec, vox, _box, nx, nz) {
         if (axis === 1) {
           vec[axis] = 0;
           return false;
-        } else {
-          voxel = vox || [];
-          hitAxis = axis;
-          hitDir = dir;
-          return true;
         }
+        // Both horizontal resting flags are set for one oblique face. Its
+        // grazing test is against the face's tangent, not a world axis.
+        if (
+          nx &&
+          nz &&
+          body.stepGrazeRatio > 0 &&
+          Math.abs(nx * dx[2] - nz * dx[0]) >
+            body.stepGrazeRatio * Math.abs(nx * dx[0] + nz * dx[2])
+        )
+          return true;
+        voxel = vox;
+        hitAxis = axis;
+        hitDir = dir;
+        return true;
       },
     );
 
@@ -1110,7 +1219,13 @@ export class Engine {
     ];
     leftover[1] = 0;
     const tmpResting = [0, 0, 0];
-    this.processCollisions(oldBox, leftover, tmpResting);
+    const slide = this.resolveCollisions(
+      oldBox,
+      leftover,
+      tmpResting,
+      [],
+      body.velocity,
+    );
 
     // bail unless the raised body actually got past the obstruction on a
     // blocked axis: a wall taller than the step must not report a step at
@@ -1119,27 +1234,25 @@ export class Engine {
     const zMoved = zBlocked && !approxEquals(oldBox.minZ, body.aabb.minZ);
     if (!xMoved && !zMoved) return;
 
-    // move down a bit to avoid stepping too high, bail on collision
-    const temp = oldBox.clone();
-    sweep(this.getVoxel, temp, [0, -yDist, 0], (dist) => {
-      if (dist > Engine.EPSILON)
-        oldBox.translate([0, -dist + Engine.EPSILON, 0]);
-      return true;
-    });
+    // A fast body can clear the entire ledge. Apply the full drop when
+    // there is no surface, too, so the body never hangs in the air.
+    sweep(this.getVoxel, oldBox, [0, -yDist, 0], () => true);
 
     // done - oldBox is now at the target autostepped position
 
     // if the new position is below the old position, then the new position is invalid
     // since we trying to step upwards
-    if (oldBox.minY < y) {
+    if (oldBox.minY < y - Engine.EPSILON) {
       return;
     }
 
     body.resting[0] = tmpResting[0];
     body.resting[2] = tmpResting[2];
 
-    if (body.onStep) body.onStep(oldBox, tmpResting);
+    if (body.onStep && oldBox.minY > y + Engine.EPSILON)
+      body.onStep(oldBox, tmpResting);
     else body.aabb = oldBox.clone();
+    return slide;
   };
 
   isBodyAsleep = (body: RigidBody, dt: number, noGravity: boolean) => {
@@ -1189,4 +1302,4 @@ export class Engine {
 
 export * from "./collider";
 export * from "./rigid-body";
-export * from "./sweep";
+export { sweep } from "./sweep";

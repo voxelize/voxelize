@@ -334,7 +334,7 @@ impl Block {
                     if !Self::stage_may_match(&part.rule, stage) {
                         continue;
                     }
-                    if Self::evaluate_rule(&part.rule, pos, space) {
+                    if self.matches_part(part, pos, space) {
                         return part.red_light_level.unwrap_or(0) > 0
                             || part.green_light_level.unwrap_or(0) > 0
                             || part.blue_light_level.unwrap_or(0) > 0;
@@ -364,9 +364,9 @@ impl Block {
         voxelize_mesher::branch_layout_at([vx, vy, vz], &raw_at, registry).map(|(layout, _)| layout)
     }
 
-    /// The boxes the bodies the server simulates collide with in the voxel at
-    /// `pos`, in the block's own frame: its declared boxes, each raised to
-    /// [`Block::barrier_height`] when the block has one.
+    /// Boxes in the block's own frame, each raised to [`Block::barrier_height`]
+    /// when the block has one. For movement use [`Block::get_sweep_aabbs`]
+    /// so parts with angled collision contribute their exact surface.
     pub fn get_aabbs(
         &self,
         pos: &Vec3<i32>,
@@ -380,6 +380,51 @@ impl Block {
             }
         }
         aabbs
+    }
+
+    /// Collision shapes for server body movement in the voxel at `pos`.
+    /// Both boxes and slabs are already turned, in voxel-local coordinates.
+    /// Only the voxel translation remains.
+    pub fn get_sweep_aabbs(
+        &self,
+        pos: &Vec3<i32>,
+        space: &dyn VoxelAccess,
+        registry: &Registry,
+    ) -> (Vec<AABB>, Vec<CollisionSlab>) {
+        self.get_sweep_aabbs_for_raw(
+            pos,
+            space,
+            registry,
+            space.get_raw_voxel(pos.0, pos.1, pos.2),
+        )
+    }
+
+    /// [`Block::get_sweep_aabbs`] when the sweep has already read this voxel.
+    #[inline]
+    pub fn get_sweep_aabbs_for_raw(
+        &self,
+        pos: &Vec3<i32>,
+        space: &dyn VoxelAccess,
+        registry: &Registry,
+        raw: u32,
+    ) -> (Vec<AABB>, Vec<CollisionSlab>) {
+        // Per-part passability is a player movement setting. Server bodies
+        // use the whole block's passability and its barrier height.
+        if self.is_fluid || self.is_empty || self.is_passable {
+            return (Vec::new(), Vec::new());
+        }
+        let rotation = self.rotation_of(raw);
+        let mut slabs = Vec::new();
+        let mut boxes = self.resolve_boxes(pos, space, registry, Some((&rotation, &mut slabs)));
+        if let Some(height) = self.barrier_height {
+            for aabb in &mut boxes {
+                aabb.max_y = aabb.max_y.max(height);
+            }
+            for slab in &mut slabs {
+                slab.max_y = slab.max_y.max(height);
+            }
+        }
+        (boxes, slabs)
     }
 
     /// The block's own boxes as a simulated body meets them wherever it
@@ -408,34 +453,78 @@ impl Block {
 
     /// The boxes the block declares for the voxel at `pos` (its branch
     /// layout, its matched dynamic parts or its static boxes), before
-    /// [`Block::barrier_height`] raises them: what a client's own body
-    /// collides with and picks against.
+    /// [`Block::barrier_height`] raises them, as used for voxel picking.
     pub fn get_declared_aabbs(
         &self,
         pos: &Vec3<i32>,
         space: &dyn VoxelAccess,
         registry: &Registry,
     ) -> Vec<AABB> {
-        if self.branch.is_some() || self.branch_shell {
-            return self
-                .branch_layout_at(pos, space, registry)
-                .map_or_else(Vec::new, |layout| layout.aabbs());
-        }
-        if self.is_dynamic {
+        self.resolve_boxes(pos, space, registry, None)
+    }
+
+    fn resolve_boxes(
+        &self,
+        pos: &Vec3<i32>,
+        space: &dyn VoxelAccess,
+        registry: &Registry,
+        mut sweep: Option<(&BlockRotation, &mut Vec<CollisionSlab>)>,
+    ) -> Vec<AABB> {
+        let mut boxes = if self.branch.is_some() || self.branch_shell {
+            self.branch_layout_at(pos, space, registry)
+                .map_or_else(Vec::new, |layout| layout.aabbs())
+        } else if self.is_dynamic {
             if let Some(dynamic_patterns) = &self.dynamic_patterns {
+                // Select the same first nonempty pattern for picks and
+                // sweeps, without cloning the faces during a physics step.
+                let mut boxes = Vec::new();
                 for pattern in dynamic_patterns {
-                    let (_, aabbs, __) = Block::match_dynamic_pattern(pattern, pos, space);
-                    if aabbs.len() > 0 {
-                        return aabbs.to_owned();
+                    for part in &pattern.parts {
+                        if part.aabbs.is_empty() || !self.matches_part(part, pos, space) {
+                            continue;
+                        }
+                        if let Some((rotation, slabs)) = sweep.as_mut() {
+                            if let Some(slab) = part.collision_slab {
+                                let turned = if part.world_space {
+                                    Some(slab)
+                                } else {
+                                    slab.turned(rotation)
+                                };
+                                if let Some(slab) = turned {
+                                    slabs.push(slab);
+                                    continue;
+                                }
+                            }
+                            if !part.world_space && **rotation != BlockRotation::default() {
+                                boxes.extend(
+                                    part.aabbs
+                                        .iter()
+                                        .map(|b| rotation.rotate_aabb(b, true, true)),
+                                );
+                                continue;
+                            }
+                        }
+                        boxes.extend_from_slice(&part.aabbs);
+                    }
+                    if !boxes.is_empty() || sweep.as_ref().is_some_and(|(_, s)| !s.is_empty()) {
+                        return boxes;
                     }
                 }
-                return self.aabbs.clone();
+                self.aabbs.clone()
+            } else {
+                (self.dynamic_fn.as_ref().unwrap())(pos.to_owned(), space, registry).1
             }
-
-            (self.dynamic_fn.as_ref().unwrap())(pos.to_owned(), space, registry).1
         } else {
             self.aabbs.clone()
+        };
+        if let Some((rotation, _)) = sweep {
+            if *rotation != BlockRotation::default() {
+                for b in &mut boxes {
+                    *b = rotation.rotate_aabb(b, true, true);
+                }
+            }
         }
+        boxes
     }
 
     pub fn get_faces(
@@ -452,7 +541,7 @@ impl Block {
         if self.is_dynamic {
             if let Some(dynamic_patterns) = &self.dynamic_patterns {
                 for pattern in dynamic_patterns {
-                    let (faces, _, __) = Block::match_dynamic_pattern(pattern, pos, space);
+                    let (faces, _, __) = self.evaluate_dynamic_pattern(pattern, pos, space);
                     if faces.len() > 0 {
                         return faces.to_owned();
                     }
@@ -501,7 +590,7 @@ impl Block {
                         continue;
                     };
                     if Self::stage_may_match(&part.rule, stage)
-                        && Self::evaluate_rule(&part.rule, pos, space)
+                        && self.matches_part(part, pos, space)
                     {
                         return level;
                     }
@@ -529,6 +618,7 @@ impl Block {
 
     /// Evaluate the dynamic pattern and return the combined faces and AABBs based on the rules.
     fn evaluate_dynamic_pattern(
+        &self,
         pattern: &BlockDynamicPattern,
         pos: &Vec3<i32>,
         space: &dyn VoxelAccess,
@@ -538,7 +628,7 @@ impl Block {
         let mut combined_transparency = [false; 6];
 
         for part in &pattern.parts {
-            if Self::evaluate_rule(&part.rule, pos, space) {
+            if self.matches_part(part, pos, space) {
                 combined_faces.extend(part.faces.clone());
                 combined_aabbs.extend(part.aabbs.clone());
                 for (i, &is_transparent) in part.is_transparent.iter().enumerate() {
@@ -571,13 +661,48 @@ impl Block {
         Self::self_stage_guard(rule).map_or(true, |guard| guard == stage)
     }
 
-    fn evaluate_rule(rule: &BlockRule, pos: &Vec3<i32>, space: &dyn VoxelAccess) -> bool {
+    fn matches_part(
+        &self,
+        part: &BlockConditionalPart,
+        pos: &Vec3<i32>,
+        space: &dyn VoxelAccess,
+    ) -> bool {
+        if matches!(part.rule, BlockRule::None) {
+            return true;
+        }
+        // Keep rotated slabs on exactly the neighbours the mesher tests.
+        // Existing parts without a slab retain their rule convention.
+        let yaw = if self.y_rotatable && !part.world_space && part.collision_slab.is_some() {
+            match self.rotation_of(space.get_raw_voxel(pos.0, pos.1, pos.2)) {
+                BlockRotation::PX(a)
+                | BlockRotation::NX(a)
+                | BlockRotation::PY(a)
+                | BlockRotation::NY(a)
+                | BlockRotation::PZ(a)
+                | BlockRotation::NZ(a) => a,
+            }
+        } else {
+            0.
+        };
+        Self::evaluate_rule(&part.rule, pos, space, yaw)
+    }
+
+    fn evaluate_rule(rule: &BlockRule, pos: &Vec3<i32>, space: &dyn VoxelAccess, yaw: f32) -> bool {
         match rule {
             BlockRule::None => true,
             BlockRule::Simple(simple_rule) => {
-                let vx = simple_rule.offset.0 + pos.0;
-                let vy = simple_rule.offset.1 + pos.1;
-                let vz = simple_rule.offset.2 + pos.2;
+                let Vec3(x, y, z) = simple_rule.offset;
+                let (x, z) = if yaw != 0. && (x != 0 || z != 0) {
+                    // Mirrors voxelize_mesher::rotate_offset_y.
+                    let (sin, cos) = yaw.sin_cos();
+                    (
+                        (x as f32 * cos - z as f32 * sin).round() as i32,
+                        (x as f32 * sin + z as f32 * cos).round() as i32,
+                    )
+                } else {
+                    (x, z)
+                };
+                let (vx, vy, vz) = (x + pos.0, y + pos.1, z + pos.2);
 
                 let id_match = simple_rule.id.map_or(true, |rule_id| {
                     let id = space.get_voxel(vx, vy, vz);
@@ -600,25 +725,17 @@ impl Block {
                 match logic {
                     BlockRuleLogic::And => rules
                         .iter()
-                        .all(|rule| Self::evaluate_rule(rule, pos, space)),
+                        .all(|rule| Self::evaluate_rule(rule, pos, space, yaw)),
                     BlockRuleLogic::Or => rules
                         .iter()
-                        .any(|rule| Self::evaluate_rule(rule, pos, space)),
+                        .any(|rule| Self::evaluate_rule(rule, pos, space, yaw)),
                     BlockRuleLogic::Not => !rules
                         .iter()
-                        .any(|rule| Self::evaluate_rule(rule, pos, space)),
+                        .any(|rule| Self::evaluate_rule(rule, pos, space, yaw)),
                     // Extend with other logic types as needed
                 }
             }
         }
-    }
-
-    fn match_dynamic_pattern(
-        pattern: &BlockDynamicPattern,
-        pos: &Vec3<i32>,
-        space: &dyn VoxelAccess,
-    ) -> (Vec<BlockFace>, Vec<AABB>, [bool; 6]) {
-        Self::evaluate_dynamic_pattern(&pattern, pos, space)
     }
 
     pub fn to_mesher_block(&self) -> voxelize_mesher::Block {
