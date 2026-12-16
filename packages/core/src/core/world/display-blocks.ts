@@ -145,6 +145,7 @@ export class DisplayRimBatch {
  * block, with light in a colour, is a removal of that colour; the flood
  * that follows lights them again through the drawn block. `chunkMin` and
  * `chunkMax` are the chunk's first and last voxels (inclusive).
+ * Supply a shared output to append disjoint batches in discovery order.
  */
 export function displayRimRemovals(
   volume: Pick<VoxelLightVolume, "options" | "getTorchLightAt">,
@@ -153,12 +154,8 @@ export function displayRimRemovals(
   chunkMax: Coords3,
   reach: number,
   batch?: DisplayRimBatch,
+  removals: RimRemovals = { red: [], green: [], blue: [] },
 ): RimRemovals {
-  const removals = {
-    red: [] as Coords3[],
-    green: [] as Coords3[],
-    blue: [] as Coords3[],
-  };
   const [vx, vy, vz] = voxel;
   const x0 = Math.max(chunkMin[0], vx - reach);
   const x1 = Math.min(chunkMax[0], vx + reach);
@@ -167,6 +164,19 @@ export function displayRimRemovals(
   const y0 = Math.max(0, vy - reach);
   const y1 = Math.min(volume.options.maxHeight - 1, vy + reach);
   if (x0 > x1 || z0 > z1) return removals;
+  if (batch) {
+    for (let x = x0; x <= x1; x++) {
+      if (x === chunkMin[0] || x === chunkMax[0]) {
+        for (let z = z0; z <= z1; z++) batch.read(x, z, y0, y1, removals);
+      } else {
+        // Interior rows can touch at most two ends. Visit low z first
+        // and let the bitset coalesce all overlaps between filters.
+        if (z0 === chunkMin[2]) batch.read(x, z0, y0, y1, removals);
+        if (z1 === chunkMax[2]) batch.read(x, z1, y0, y1, removals);
+      }
+    }
+    return removals;
+  }
   const onRim = (x: number, z: number) =>
     x === chunkMin[0] ||
     x === chunkMax[0] ||
@@ -175,10 +185,6 @@ export function displayRimRemovals(
   for (let x = x0; x <= x1; x++) {
     for (let z = z0; z <= z1; z++) {
       if (!onRim(x, z)) continue;
-      if (batch) {
-        batch.read(x, z, y0, y1, removals);
-        continue;
-      }
       for (let y = y0; y <= y1; y++) {
         if (volume.getTorchLightAt(x, y, z, "RED") > 0) {
           removals.red.push([x, y, z]);

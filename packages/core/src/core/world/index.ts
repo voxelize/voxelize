@@ -9105,6 +9105,10 @@ export class World<T = any> extends Scene implements NetIntercept {
       blue: [] as Coords3[],
     };
     const rimTaken = new Set<string>();
+    // One bitset covers a whole arriving column. Distinct columns
+    // cannot emit the same cell, so their removals can share a sink
+    // without building and hashing a string for every lit channel.
+    const disjoint = arrivedNames.size === arrived.length;
     for (const [cx, cz] of arrived) {
       let batch: DisplayRimBatch | undefined;
       const minX = cx * chunkSize - maxLightLevel;
@@ -9146,7 +9150,9 @@ export class World<T = any> extends Scene implements NetIntercept {
               chunkMax,
               maxLightLevel,
               batch,
+              batch && disjoint ? rim : undefined,
             );
+            if (removals === rim) continue;
             for (const color of ["red", "green", "blue"] as const) {
               for (const at of removals[color]) {
                 const key = `${color}:${ChunkUtils.getVoxelName(at)}`;

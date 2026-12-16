@@ -95,6 +95,50 @@ describe("display overrides", () => {
 });
 
 describe("batching the reach of overlapping display filters", () => {
+  it("appends distinct columns in the same order as the scalar flood", () => {
+    const options = { size: 8, maxHeight: 35, maxLightLevel: 15, subChunks: 1 };
+    const sink = {
+      red: [] as Coords3[],
+      green: [] as Coords3[],
+      blue: [] as Coords3[],
+    };
+    const classic: (typeof sink)[] = [];
+    for (const cx of [-1, 0]) {
+      const chunk = new RawChunk("rim", [cx, 0], options);
+      const data = new Uint32Array(options.size ** 2 * options.maxHeight);
+      for (let i = 0; i < data.length; i++) data[i] = Math.imul(i, 0x9e3779b1);
+      chunk.lights.data = data;
+      const volume = {
+        options: {
+          chunkSize: options.size,
+          maxHeight: options.maxHeight,
+          maxLightLevel: 15,
+          minChunk: chunk.coords,
+          maxChunk: chunk.coords,
+        },
+        getTorchLightAt: chunk.getTorchLight.bind(chunk),
+      };
+      const max: Coords3 = [chunk.min[0] + 7, 34, 7];
+      const batch = new DisplayRimBatch(chunk);
+      const panes: Coords3[] = [
+        [cx * 8 + 4, 32, -1],
+        [cx * 8 + 2, 34, 8],
+        [cx * 8 - 1, 0, 3],
+        [cx * 8 + 4, 32, -1],
+      ];
+      for (const at of panes) {
+        const args = [volume, at, chunk.min, max, 3] as const;
+        classic.push(displayRimRemovals(...args));
+        expect(displayRimRemovals(...args, batch, sink)).toBe(sink);
+      }
+    }
+    for (const color of ["red", "green", "blue"] as const) {
+      const key = (v: Coords3) => v.join(",");
+      const expected = classic.flatMap((r) => r[color].map(key));
+      expect(sink[color].map(key)).toEqual([...new Set(expected)]);
+    }
+  });
+
   it("keeps the first read order and reads each packed light once", () => {
     const options = { size: 8, maxHeight: 69, maxLightLevel: 15, subChunks: 3 };
     const chunk = new RawChunk("rim", [-2, -3], options);

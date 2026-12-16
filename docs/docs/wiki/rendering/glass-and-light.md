@@ -674,7 +674,9 @@ A column arrives with the server's light. When adjacent panes tint
 torchlight only on the display, the column must clear the affected
 border before flooding it again. Many nearby panes can cover the same
 voxel. This option reads its packed light just once, preserving the
-order of removals for every colour. Server lighting is unchanged.
+order of removals for every colour. When a batch contains distinct
+columns, each can append straight into the shared removal lists. Repeated
+columns retain the cross-column duplicate check. Server lighting is unchanged.
 
 The option defaults to off. It only allocates a visit map for an incoming
 column next to a filter that dims light. Each vertical stack takes one
