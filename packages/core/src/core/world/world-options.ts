@@ -893,11 +893,13 @@ export type WorldClientOptions = {
   indexedChunkLookups?: boolean;
 
   /**
-   * Static opaque blocks with a block-wide `customizeMaterial` shader to
+   * Opaque blocks with a block-wide `customizeMaterial` shader to
    * batch on the GPU. Each named material gets its own buffers and one
    * indirect draw per pass across all its sections. Choose frequently
    * repeated blocks. Names match the registry case-insensitively.
    *
+   * Includes static blocks and mesh-time patterns, even when a pattern
+   * has block entity data. Stage changes must remesh the section.
    * Defaults to none. Shared materials already batch. Displaced, animated
    * and per-face materials keep their usual path, as does a world with
    * `regionArenas: null`. Set the shader before the first meshes arrive.

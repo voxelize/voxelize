@@ -92,8 +92,11 @@ world.customizeMaterial("Andesite", null, {
 Names are case-insensitive. Each selected material needs separate GPU
 buffers, so start with the most common and check the section counts in
 `world.regionArenaStats.buckets` by block id. The default list is empty.
-The option applies to static, depth-writing opaque blocks with a block-wide
-shader. Independent faces, animated blocks and shaders with vertex
+The option applies to depth-writing opaque blocks with a block-wide
+shader. You can include a block with dynamic patterns if the mesher
+selects its faces and they stay still between edits. A stage update
+replaces the section and its bounds. Attached block entity data stays
+independent of the draw. Independent faces, animated blocks and shaders with vertex
 displacement keep their usual rendering path. With `regionArenas: null`
 all sections keep individual meshes.
 

@@ -10870,14 +10870,22 @@ export class World<T = any> extends Scene implements NetIntercept {
       // Keep independent and isolated faces, moving surfaces and non-solid
       // passes on their existing paths. The cull uses the resting bounds.
       const { kind, sway, hooks } = base.chunkOptions;
+      // A pattern selects its geometry at mesh time. Even with attached
+      // entity data it stays still until a section replacement, which
+      // also replaces its bounds. Exclude procedural branches and empty
+      // patterns (a dynamic callback can own those surfaces instead).
+      const patterned =
+        block.isDynamic &&
+        !block.branch &&
+        !block.branchShell &&
+        !!block.dynamicPatterns?.some((pattern) => pattern.parts.length > 0);
       isBatched =
         block.isOpaque &&
         !block.isSeeThrough &&
         !block.isFluid &&
         !block.isPlant &&
         !block.isAnimated &&
-        !block.isDynamic &&
-        !block.isEntity &&
+        (patterned || (!block.isDynamic && !block.isEntity)) &&
         !base.transparent &&
         base.depthWrite &&
         base.depthTest &&

@@ -635,6 +635,51 @@ describe("gpuOpaqueBlocks", () => {
     expect(world["isBlockGpuBucket"]("1", 1)).toBe(false);
   });
 
+  it("replaces named pattern sections with block data and excludes moving surfaces", async () => {
+    const solid = registry().Stone;
+    const stages = {
+      isEntity: true,
+      isDynamic: true,
+      dynamicPatterns: [
+        {
+          parts: [0, 1].map((stage) => ({
+            rule: { type: "simple", offset: [0, 0, 0], stage },
+            faces: solid.faces,
+            aabbs: solid.aabbs,
+            isTransparent: solid.isTransparent,
+          })),
+        },
+      ],
+    };
+    const blocks = {
+      ...registry(),
+      Stone: block(1, "Stone", stages),
+      Other: block(6, "Other", stages),
+      Shell: block(7, "Shell", { ...stages, branchShell: true }),
+      Moving: block(8, "Moving", { ...stages, isAnimated: true }),
+      Custom: block(9, "Custom", { ...stages, dynamicPatterns: [] }),
+    };
+    const world = new World({
+      gpuOpaqueBlocks: ["Stone", "Shell", "Moving", "Custom"],
+    });
+    world.onMessage(init(blocks, SHORT) as never);
+    await world.initialize();
+    for (const { name, id } of Object.values(blocks)) {
+      if (id !== 1 && id < 6) continue;
+      world.customizeMaterial(name, null, { hooks: { key: "test" } });
+      expect(world["isBlockGpuBucket"](String(id), id)).toBe(id === 1);
+    }
+    const { chunk, quad } = stoneSection(world);
+    for (const u of [0, 0.5, 0]) {
+      const geometry = { ...quad, uvs: new Float32Array(8).fill(u) };
+      world["buildChunkMesh"](0, 0, { level: 0, geometries: [geometry] });
+      expect(chunk.meshes.get(0)).toEqual([]);
+      expect(world["arenaSets"].get("1")?.stats.sections).toBe(1);
+    }
+    world["buildChunkMesh"](0, 0, { level: 0, geometries: [] });
+    expect(world["arenaSets"].get("1")?.stats.sections ?? 0).toBe(0);
+  });
+
   it("keeps the shader and caster on one draw as edits replace its sections", async () => {
     const world = new World({
       gpuOpaqueBlocks: ["Stone"],
