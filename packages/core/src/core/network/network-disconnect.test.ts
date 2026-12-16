@@ -100,6 +100,16 @@ describe("Network.disconnect during a join", () => {
     vi.restoreAllMocks();
   });
 
+  it("does not open a socket for a mount torn down during ticket fetch", async () => {
+    const network = new Network();
+    const connecting = network.connect("http://localhost:4000", {
+      getTicket: async () => "ticket",
+    });
+    network.disconnect();
+    await expect(connecting).rejects.toMatchObject({ name: "AbortError" });
+    expect(FakeSocket.opened).toHaveLength(0);
+  });
+
   const openNetwork = async () => {
     const network = new Network({ joinRetryTimeout: 10_000 });
     const connecting = network.connect("http://localhost:4000");

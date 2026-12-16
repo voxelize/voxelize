@@ -101,40 +101,6 @@ export class StreamCorridor {
   private strideZ = 0;
   private readonly edge = { x: 0, z: 0 };
   private moving = false;
-  private readonly surveyed = new ResidentWindow();
-  private readonly requested = new ResidentWindow();
-  private readonly resident = {
-    offsets: new Uint8Array(0),
-    names: [] as (string | undefined)[],
-    reset: false,
-  };
-
-  /** Only the loaded stage is stable between changes of loadedGeneration.
-   * Request timeouts, pending loads and abandoned jobs still run each frame. */
-  needsResidentSweep(x: number, z: number, radius: number, generation: number) {
-    return this.surveyed.changed(x, z, radius, generation);
-  }
-
-  /**
-   * One byte per offset in the render square. Mark only loaded entries,
-   * never pending or filtered candidates. A turn can change the latter
-   * without crossing a boundary. The generation must change on eviction.
-   * The result is reused. On reset the caller can seed it from an index.
-   */
-  residentOffsets(x: number, z: number, radius: number, generation: number) {
-    if (radius > 256 || !Number.isInteger(radius) || radius < 0) return;
-    const resident = this.resident;
-    resident.reset = this.requested.changed(x, z, radius, generation);
-    if (resident.reset) {
-      // Pending addresses can reuse their spelling, never their stage.
-      resident.names.length = 0;
-      const count = (radius * 2 + 1) ** 2;
-      if (count > resident.offsets.length)
-        resident.offsets = new Uint8Array(count);
-      else resident.offsets.fill(0, 0, count);
-    }
-    return resident;
-  }
 
   constructor(private readonly options: StreamCorridorOptions) {
     const { minSpeed, halfWidth, maxContinuousSpeed } = options;
@@ -323,6 +289,45 @@ export class StreamCorridor {
     if (dx * dx + dz * dz <= radiusSq) return true;
     const { x, z } = aim ?? this.frontier;
     return x * dx + z * dz > 0 && Math.abs(dx * z - dz * x) <= width;
+  }
+}
+
+/** Membership depends on position and pipeline state, independently of
+ * whether the request shape is a full disc or a moving corridor. */
+export class ResidentChunks {
+  private readonly surveyed = new ResidentWindow();
+  private readonly requested = new ResidentWindow();
+  private readonly resident = {
+    offsets: new Uint8Array(0),
+    names: [] as (string | undefined)[],
+    reset: false,
+  };
+
+  /** Only the loaded stage is stable between changes of loadedGeneration.
+   * Request timeouts, pending loads and abandoned jobs still run each frame. */
+  needsResidentSweep(x: number, z: number, radius: number, generation: number) {
+    return this.surveyed.changed(x, z, radius, generation);
+  }
+
+  /**
+   * One byte per offset in the render square. Mark only loaded entries,
+   * never pending or filtered candidates. A turn can change the latter
+   * without crossing a boundary. The generation must change on eviction.
+   * The result is reused. On reset the caller can seed it from an index.
+   */
+  residentOffsets(x: number, z: number, radius: number, generation: number) {
+    if (radius > 256 || !Number.isInteger(radius) || radius < 0) return;
+    const resident = this.resident;
+    resident.reset = this.requested.changed(x, z, radius, generation);
+    if (resident.reset) {
+      // Pending addresses can reuse their spelling, never their stage.
+      resident.names.length = 0;
+      const count = (radius * 2 + 1) ** 2;
+      if (count > resident.offsets.length)
+        resident.offsets = new Uint8Array(count);
+      else resident.offsets.fill(0, 0, count);
+    }
+    return resident;
   }
 }
 

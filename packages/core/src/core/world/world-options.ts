@@ -851,8 +851,8 @@ export type WorldClientOptions = {
    * Give a replacement section the column's last visibility and foliage
    * decisions immediately, including while a distant tile covers the
    * column. Reuse the reached mask inside the shadow-safe ring until
-   * the eye section or connectivity changes. Frustum and fog are still
-   * evaluated per view. Only touch levels whose visibility changed.
+   * the eye section or connectivity changes. Frustum and fog are tested
+   * per view on first use. Only touch levels whose visibility changed.
    * Lend loaded column addresses to the distant coverage pass to avoid
    * rebuilding them as new sections arrive. Useful for tall columns. Off by
    * default, which asks the next visibility walk to update every level.
@@ -887,8 +887,8 @@ export type WorldClientOptions = {
    * Maintain an ordered list and a numeric address index of live chunks.
    * Useful when many independent bodies sample different columns each frame.
    * Trades a few references per loaded chunk and work on load and eviction
-   * for fewer temporary strings and map probes. With a stream corridor,
-   * also reuse address strings for pending columns up to radius 32.
+   * for fewer temporary strings and map probes. Reuse the loaded footprint
+   * and address strings for pending columns up to radius 32.
    * Retries always check the live pipeline. Off by default.
    *
    * @example
@@ -970,7 +970,9 @@ export type WorldClientOptions = {
    * the main thread, in milliseconds. At least one result always applies
    * per frame; the budget is checked after each apply. Urgent (player-edit)
    * results and the initial join flow bypass the budget entirely.
-   * Defaults to `3`.
+   * With indexedChunkLookups, a separate slice of the same duration
+   * retires distant chunks during play, at least maxProcessesPerUpdate
+   * at a time. Defaults to `3`.
    */
   meshApplyBudgetMs: number;
 

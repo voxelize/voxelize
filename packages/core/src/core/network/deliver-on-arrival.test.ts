@@ -89,6 +89,17 @@ describe("Network delivery on arrival", () => {
     expect(internals(network).packetQueue).toHaveLength(0);
   });
 
+  it("returns the backlog to the workers as soon as the awaited packet lands", () => {
+    const session = joinedNetwork((): boolean => session.received.length === 0);
+    const { network, received } = session;
+    const queued = packet("later");
+    internals(network).enqueuePacket(packet("needed"));
+    internals(network).enqueuePacket(queued);
+    expect(internals(network).deliverOnArrival(packet("new"))).toBe(false);
+    expect(received.map((message) => message.text)).toEqual(["needed"]);
+    expect(internals(network).packetQueue).toEqual([queued]);
+  });
+
   it("drains the queue on a sync tick too", () => {
     const { network, received } = joinedNetwork(() => true);
     internals(network).enqueuePacket(packet("a"));

@@ -298,7 +298,7 @@ import {
 import { slotStandIn } from "./shading/uniforms";
 import { singlePassWhenOneFacing } from "./single-pass-sides";
 import { getSunDiscDirection, getVisibleDiscDirection, Sky } from "./sky";
-import { StreamCorridor } from "./stream-corridor";
+import { ResidentChunks, StreamCorridor } from "./stream-corridor";
 import { StreamPacer } from "./stream-pacing";
 import { applySurfaceCoatFace } from "./surface-weather";
 import {
@@ -1003,6 +1003,7 @@ export class World<T = any> extends Scene implements NetIntercept {
   /** How much of a long frame the streaming may take while terrain is missing (`stream-pacing.ts`). */
   private streamPacer = new StreamPacer();
   private readonly streamCorridor?: StreamCorridor;
+  private readonly residentChunks?: ResidentChunks;
   /** Temporary dispatch origin only. The last draw still owns centerChunk. */
   private streamDestination?: Coords2;
   /** One extra worker pass for a footprint growing inside the current column. */
@@ -3027,6 +3028,9 @@ export class World<T = any> extends Scene implements NetIntercept {
     if (options.streamCorridor) {
       this.streamCorridor = new StreamCorridor(options.streamCorridor);
     }
+    if (options.streamCorridor || options.indexedChunkLookups) {
+      this.residentChunks = new ResidentChunks();
+    }
 
     const fade = options.farTerrainFadeMs;
     if (fade !== undefined && (!Number.isFinite(fade) || fade < 0)) {
@@ -3392,38 +3396,20 @@ export class World<T = any> extends Scene implements NetIntercept {
     inputBytes: number;
     outputBytes: number;
   } | null> {
-    const strategy = WorkerTransfer.getStrategy();
     const serializeStart = performance.now();
-
-    const neighbors = [
-      [-1, -1],
-      [0, -1],
-      [1, -1],
-      [-1, 0],
-      [0, 0],
-      [1, 0],
-      [-1, 1],
-      [0, 1],
-      [1, 1],
-    ];
-
-    const chunks = neighbors.map(([dx, dz]) =>
-      this.getChunkByCoords(cx + dx, cz + dz),
-    );
-
-    const centerChunk = chunks[4];
+    const centerChunk = this.getChunkByCoords(cx, cz);
     if (!centerChunk) {
       return null;
     }
 
-    const { min, max } = centerChunk;
+    const { min, max, name } = centerChunk;
     const heightPerSubChunk = Math.floor(
       this.options.maxHeight / this.options.subChunks,
     );
     // Raised to the chunk's cull line while it is distant, so the level the
     // line runs through meshes only its upper part and the ones entirely under
     // it produce nothing at all.
-    const floorY = this.chunkDetailFloor.get(ChunkUtils.getChunkName([cx, cz]));
+    const floorY = this.chunkDetailFloor.get(name);
     const subChunkMin = [
       min[0],
       Math.max(heightPerSubChunk * level, floorY ?? 0),
@@ -3455,21 +3441,44 @@ export class World<T = any> extends Scene implements NetIntercept {
       };
     }
 
+    // A reload can already be waiting when an edit queues a remesh. Check
+    // before looking up the other eight columns or copying their buffers.
+    if (this.chunkPipeline.isAwaitingData(name)) return null;
+
+    const strategy = WorkerTransfer.getStrategy();
     const chunksData: unknown[] = [];
     const arrayBuffers: ArrayBuffer[] = [];
+    const grid = centerChunk.options;
     let inputBytes = 0;
 
-    for (const chunk of chunks) {
-      if (!chunk || !chunk.isReady) {
-        chunksData.push(null);
-        continue;
+    // The worker reads the stencil x-fast, with the center at index 4.
+    for (let dz = -1; dz <= 1; dz++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const chunk =
+          dx === 0 && dz === 0
+            ? centerChunk
+            : this.getChunkByCoords(cx + dx, cz + dz);
+        if (!chunk?.isReady) {
+          chunksData.push(null);
+          continue;
+        }
+        const [chunkData, chunkArrayBuffers] = chunk.serialize();
+        // postMessage clones a shared object only once. Keep a column's
+        // own dimensions if it arrived under a different configuration.
+        const shape = chunkData.options;
+        if (
+          shape.size === grid.size &&
+          shape.maxHeight === grid.maxHeight &&
+          shape.subChunks === grid.subChunks &&
+          shape.maxLightLevel === grid.maxLightLevel
+        ) {
+          chunkData.options = grid;
+        }
+        chunksData.push(chunkData);
+        if (chunkArrayBuffers.length) arrayBuffers.push(...chunkArrayBuffers);
+        inputBytes +=
+          chunk.voxels.data.byteLength + chunk.lights.data.byteLength;
       }
-
-      const [chunkData, chunkArrayBuffers] = chunk.serialize();
-
-      chunksData.push(chunkData);
-      arrayBuffers.push(...chunkArrayBuffers);
-      inputBytes += chunk.voxels.data.byteLength + chunk.lights.data.byteLength;
     }
 
     const serializeMs = performance.now() - serializeStart;
@@ -3483,11 +3492,6 @@ export class World<T = any> extends Scene implements NetIntercept {
       min: subChunkMin,
       max: subChunkMax,
     };
-
-    const name = ChunkUtils.getChunkName([cx, cz]);
-    if (this.chunkPipeline.isAwaitingData(name)) {
-      return null;
-    }
 
     const workerStart = performance.now();
     const meshWorkerPool = options.isPriority
@@ -7710,9 +7714,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     const maintainChunksDuration = performance.now() - startMaintainChunks;
 
     const startRequestChunks = performance.now();
-    if (this.streamCorridor) {
-      this.updateStreamFocus(position, previousCenter, startRequestChunks);
-    }
+    this.updateStreamFocus(position, previousCenter, startRequestChunks);
     this.requestChunks(center, direction);
     const requestChunksDuration = performance.now() - startRequestChunks;
 
@@ -8531,7 +8533,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     const renderRadiusSquared = renderRadius * renderRadius;
 
     const indexed = this.options.indexedChunkLookups;
-    const cache = this.streamCorridor?.residentOffsets(
+    const cache = this.residentChunks?.residentOffsets(
       centerX,
       centerZ,
       renderRadius,
@@ -8704,7 +8706,9 @@ export class World<T = any> extends Scene implements NetIntercept {
     previousCenter: Coords2,
     now: number,
   ) {
-    const corridor = this.streamCorridor!;
+    const corridor = this.streamCorridor;
+    const options = this.options.streamCorridor;
+    if (!corridor || !options) return;
     const view = this.meshView;
     // sample and footprint reuse their vectors.
     const oldX = view.travel?.x;
@@ -8720,7 +8724,6 @@ export class World<T = any> extends Scene implements NetIntercept {
     if (this.edgeWaiting && (!view.travel || view.thirdColumn || moved)) {
       this.nextNeighbourRetryMs = 0;
     }
-    const options = this.options.streamCorridor!;
     const long = options.betweenFrames === true && this.streamPacer.isLongFrame;
     const atSpeed = options.openLeadAtSpeed === true && !!view.travel;
     // A neighbour timeout can outlast the entire lead. Expose first
@@ -9061,8 +9064,11 @@ export class World<T = any> extends Scene implements NetIntercept {
       const scan = item.data.voxelScan;
       const index = scan && this.getVoxelScanIndex();
       const offsets =
-        scan && index && scan.revision === index.revision &&
-        scan.voxels === item.data.voxels && scan.voxels.length === index.volume
+        scan &&
+        index &&
+        scan.revision === index.revision &&
+        scan.voxels === item.data.voxels &&
+        scan.voxels.length === index.volume
           ? scan.offsets
           : undefined;
       this.localLights.handleChunkLoaded(x, z, chunk, offsets);
@@ -9256,8 +9262,20 @@ export class World<T = any> extends Scene implements NetIntercept {
 
     const [centerX, centerZ] = center;
     const toRemove: string[] = [];
+    // A teleport retires an entire disc. Give teardown the same slice as
+    // mesh attachment, always freeing at least one normal intake batch.
+    // Unvisited columns stay loaded and subscribed. Each removal changes
+    // loadedGeneration, so the next sweep checks the current destination
+    // again, including when the player has already jumped back.
+    const deadline =
+      this.isTicking && this.options.indexedChunkLookups
+        ? performance.now() + this.options.meshApplyBudgetMs
+        : Infinity;
+    const minimum = Math.max(1, this.options.maxProcessesPerUpdate);
+    let spent = false;
 
     this.chunkPipeline.forEachLoaded((chunk, name) => {
+      if (spent) return;
       const [x, z] = chunk.coords;
 
       if ((x - centerX) ** 2 + (z - centerZ) ** 2 > deleteRadius ** 2) {
@@ -9303,6 +9321,9 @@ export class World<T = any> extends Scene implements NetIntercept {
         this.displayVoxelsByChunk.delete(name);
         toRemove.push(name);
         deleted.push(chunk.coords);
+        if (toRemove.length >= minimum && deadline !== Infinity) {
+          spent = performance.now() >= deadline;
+        }
       }
     });
 
@@ -9320,8 +9341,8 @@ export class World<T = any> extends Scene implements NetIntercept {
     const [centerX, centerZ] = center;
     const deleted: Coords2[] = [];
     if (
-      !this.streamCorridor ||
-      this.streamCorridor.needsResidentSweep(
+      !this.residentChunks ||
+      this.residentChunks.needsResidentSweep(
         centerX,
         centerZ,
         deleteRadius,
@@ -9426,7 +9447,8 @@ export class World<T = any> extends Scene implements NetIntercept {
     if (!this.physics || !this.options.gravity) return;
 
     const limit = this.options.maxPhysicsStepSeconds;
-    const step = limit !== undefined && limit > 0 ? Math.min(delta, limit) : delta;
+    const step =
+      limit !== undefined && limit > 0 ? Math.min(delta, limit) : delta;
     const noGravity =
       this.options.gravity[0] ** 2 +
         this.options.gravity[1] ** 2 +
@@ -13522,7 +13544,7 @@ export class World<T = any> extends Scene implements NetIntercept {
         isOcclusionSuspended,
         // During streaming the whole resident disc may need to stay
         // reachable for shadows. Test planes only on first visual use.
-        !!this.options.streamCorridor,
+        !!(this.options.streamCorridor || this.options.reuseSectionVisibility),
       );
       // A walk that could not start (camera outside the loaded disc) proves
       // nothing; fall back to frustum-only culling rather than hide the world.

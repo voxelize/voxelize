@@ -485,6 +485,7 @@ export class Network {
     // reconnect after a long session is exactly when it would have expired.
     let ticket: string | null = options.ticket ?? null;
     if (options.getTicket) {
+      const attempt = this.socket;
       try {
         ticket = await options.getTicket();
       } catch (error) {
@@ -493,6 +494,14 @@ export class Network {
           error,
         );
         ticket = null;
+      }
+      // A disconnect (including a failed renderer startup), or another
+      // connection during the fetch, owns the socket now.
+      if (!this.connectionOptions || attempt !== this.socket) {
+        throw new DOMException(
+          "Connection cancelled during ticket fetch",
+          "AbortError",
+        );
       }
     }
     this.sessionTicket = ticket;
@@ -648,22 +657,22 @@ export class Network {
    * decode (it and the ones behind it are left to the workers).
    */
   private drainOnArrival = (): boolean => {
-    if (
-      !this.connected ||
-      this.waitingForInit ||
-      this.nextDecodeSequence !== this.nextDeliverySequence ||
-      !this.intercepts.some((intercept) => intercept.wantsMessagesOnArrival?.())
+    // The first few packets can complete the spawn window. Recheck after
+    // each delivery so the workers get the rest of the queued stream, and
+    // a packet arriving now cannot overtake any of it.
+    while (
+      this.connected &&
+      !this.waitingForInit &&
+      this.nextDecodeSequence === this.nextDeliverySequence &&
+      this.intercepts.some((intercept) => intercept.wantsMessagesOnArrival?.())
     ) {
-      return false;
-    }
-    while (this.packetQueue.length > 0) {
-      if (!this.connected) return false;
+      if (this.packetQueue.length === 0) return true;
       const queued = this.packetQueue[0];
       const arrivedAt = this.packetArrivedAt.get(queued) ?? performance.now();
       if (!this.decodeAndDeliver(queued, arrivedAt)) return false;
       this.packetQueue.shift();
     }
-    return true;
+    return false;
   };
 
   private decodeAndDeliver = (
@@ -727,7 +736,9 @@ export class Network {
     }
 
     console.log("[NETWORK] Attempting to reconnect...");
-    void this.connect(this.serverURL, this.connectionOptions);
+    void this.connect(this.serverURL, this.connectionOptions).catch(
+      reportReconnectFailure,
+    );
   };
 
   join = async (world: string) => {
@@ -1154,7 +1165,9 @@ export class Network {
       return false;
     }
     console.log("[NETWORK] Reconnect requested; attempting now");
-    void this.connect(this.serverURL, this.connectionOptions);
+    void this.connect(this.serverURL, this.connectionOptions).catch(
+      reportReconnectFailure,
+    );
     return true;
   };
 
@@ -1434,7 +1447,9 @@ export class Network {
     this.packetQueue = [];
     this.initPacketReceived = false;
     this.joinSocket = null;
-    void this.connect(this.serverURL, this.connectionOptions);
+    void this.connect(this.serverURL, this.connectionOptions).catch(
+      reportReconnectFailure,
+    );
   };
 
   /**
@@ -1858,4 +1873,9 @@ export class Network {
     this.nextDeliverySequence = this.nextDecodeSequence;
     this.decodedAhead.clear();
   };
+}
+
+function reportReconnectFailure(error: unknown) {
+  if (error instanceof DOMException && error.name === "AbortError") return;
+  console.error("[NETWORK] Reconnect failed", error);
 }

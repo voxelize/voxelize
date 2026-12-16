@@ -66,17 +66,6 @@ export class RawChunk {
     this.max = [(x + 1) * size, maxHeight, (z + 1) * size];
   }
 
-  private static copyToTransferableArrayBuffer(
-    source: ArrayBufferLike,
-    byteOffset: number,
-    byteLength: number,
-  ): ArrayBuffer {
-    const view = new Uint8Array(source, byteOffset, byteLength);
-    const copy = new ArrayBuffer(byteLength);
-    new Uint8Array(copy).set(view);
-    return copy;
-  }
-
   serialize(): [SerializedChunkPayload, ArrayBuffer[]] {
     const strategy = WorkerTransfer.getStrategy();
     if (strategy === "shared") {
@@ -107,16 +96,10 @@ export class RawChunk {
       ];
     }
 
-    const voxelsCopy = RawChunk.copyToTransferableArrayBuffer(
-      this.voxels.data.buffer,
-      this.voxels.data.byteOffset,
-      this.voxels.data.byteLength,
-    );
-    const lightsCopy = RawChunk.copyToTransferableArrayBuffer(
-      this.lights.data.buffer,
-      this.lights.data.byteOffset,
-      this.lights.data.byteLength,
-    );
+    // The typed-array constructor copies just the view, even on a shared
+    // slot, into a fresh transferable buffer in one step.
+    const voxelsCopy = new Uint32Array(this.voxels.data).buffer;
+    const lightsCopy = new Uint32Array(this.lights.data).buffer;
 
     return [
       {

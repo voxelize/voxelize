@@ -3,7 +3,6 @@ import {
   Color,
   DataArrayTexture,
   DataTexture,
-  DoubleSide,
   FloatType,
   Group,
   HalfFloatType,
@@ -17,11 +16,9 @@ import {
   RepeatWrapping,
   RGBAFormat,
   SRGBColorSpace,
-  Texture,
   UnsignedByteType,
   Vector2,
   Vector3,
-  Vector4,
 } from "three/webgpu";
 
 import { WorkerPool } from "../../libs/worker-pool";
@@ -39,19 +36,13 @@ import {
   buildFarMaterialTable,
   FAR_LAYER_SIZE,
   FAR_MATERIAL_TEXELS,
-  FAR_TINTED_LAYER,
   farFaceKey,
   farMaterialFaces,
   FarMaterialTable,
   farPaletteTable,
   farWallSpan,
 } from "./far-terrain-materials";
-import {
-  FAR_FACE_KIND,
-  FarMeshCounts,
-  FarMeshData,
-  FarMeshInput,
-} from "./far-terrain-mesh";
+import { FarMeshCounts, FarMeshData, FarMeshInput } from "./far-terrain-mesh";
 import { farSeamScale } from "./far-terrain-seam";
 import { FAR_SHADOW_NONE, type FarShadowInput } from "./far-terrain-shadow";
 import {
@@ -1187,7 +1178,7 @@ export class FarTerrain extends Group {
       this.hasWaterLook = true;
       this.depthCenter = null;
     }
-    if (this.depthCenter) this.writeDepth(tile);
+    if (this.depthCenter && this.writeDepth(tile)) this.markWaterMapsDirty();
     this.reliefs.set(id, reliefOf(tile));
     this.planVersion += 1;
     this.hasBuildCandidates = true;
@@ -1720,7 +1711,7 @@ export class FarTerrain extends Group {
         skyClass: this.skyClass,
         waterSurface:
           this.water && !this.options.floatingOnly
-            ? (this.descriptor?.waterSurface ?? null)
+            ? this.descriptor?.waterSurface ?? null
             : null,
         seamEvery: data.key.level <= EDGE_MAX_LEVEL ? this.chunkSize : null,
         submergedDepth: FAR_SEABED_DROP,
@@ -2123,9 +2114,8 @@ export class FarTerrain extends Group {
   }
 
   /**
-   * Lay the sea-depth map out around the viewer again once it has drifted
-   * far enough from its centre, from every resident tile, coarse first so
-   * the finer ones land on top.
+   * Rebuild the sea and shadow maps when the viewer has moved far
+   * enough from the centre of their shared window.
    */
   private updateDepth(position: Vector3) {
     const center = this.depthCenter;
@@ -2153,11 +2143,29 @@ export class FarTerrain extends Group {
       this.depth.fill(255);
       this.depthLevel.fill(255);
       this.look.fill(0);
+      // A jump can leave every resident tile outside the new window.
+      // The GPU needs the cleared maps even when no tile writes to them.
+      this.markWaterMapsDirty();
     }
     this.heights.fill(FAR_SHADOW_NONE);
     this.heightLevel.fill(255);
     this.heightsVersion += 1;
-    for (const tile of this.resident.values()) this.writeDepth(tile.data);
+    // Lay down the finest tiles first. The coarser stand-ins then skip
+    // every texel already covered. A fine tile misaligned with the map
+    // can inherit colour from an earlier tile at its edge, so keep
+    // arrival order on those grids.
+    const tiles = Array.from(this.resident.values());
+    if (
+      tiles.every(
+        ({ data: { step, size } }) =>
+          step >= DEPTH_BLOCKS_PER_TEXEL ||
+          (DEPTH_BLOCKS_PER_TEXEL % step === 0 &&
+            ((size - 1) * step) % DEPTH_BLOCKS_PER_TEXEL === 0),
+      )
+    ) {
+      tiles.sort((a, b) => a.data.key.level - b.data.key.level);
+    }
+    for (const tile of tiles) this.writeDepth(tile.data);
   }
 
   /**
@@ -2201,133 +2209,93 @@ export class FarTerrain extends Group {
     });
   }
 
-  /** A tile's sea depths and heights into the maps, over each sample's own cell. */
-  private writeDepth(tile: FarTileData) {
-    this.writeHeights(tile);
-    if (this.options.floatingOnly || (!this.water && !this.hasWaterLook)) return;
-    const surface = this.descriptor?.waterSurface;
-    if (surface === undefined) return;
-    const { x: originX, y: originZ } = this.depthWindow.value;
-    const span = (tile.size - 1) * tile.step;
-    const tileX = tile.key.tx * span;
-    const tileZ = tile.key.tz * span;
-    const per = DEPTH_BLOCKS_PER_TEXEL;
-    const { waters } = tile;
-    let touched = false;
-    for (let j = 0; j < tile.size - 1; j++) {
-      const z = tileZ + j * tile.step;
-      const tz0 = Math.max(0, Math.floor((z - originZ) / per));
-      const tz1 = Math.min(
-        DEPTH_TEXELS,
-        Math.ceil((z + tile.step - originZ) / per),
-      );
-      if (tz0 >= tz1) continue;
-      for (let i = 0; i < tile.size - 1; i++) {
-        const x = tileX + i * tile.step;
-        const tx0 = Math.max(0, Math.floor((x - originX) / per));
-        const tx1 = Math.min(
-          DEPTH_TEXELS,
-          Math.ceil((x + tile.step - originX) / per),
-        );
-        if (tx0 >= tx1) continue;
-        const sample = j * tile.size + i;
-        // A look texel holds the field at its own lattice point (the far
-        // shading reads it half a texel over), so a tile finer than the
-        // map writes it from the sample standing there, not from the last
-        // of the several inside the texel: that one lies up to a texel
-        // off, and across a water that turns over a few chunks the far
-        // side read more turned than the loaded side of the same pool.
-        const isLookSample =
-          tile.step >= per || (x % per === 0 && z % per === 0);
-        const height = tile.heights[sample];
-        const value = Math.round(
-          Math.min(1, Math.max(0, (surface - height) / DEPTH_RANGE)) * 255,
-        );
-        for (let tz = tz0; tz < tz1; tz++) {
-          for (let tx = tx0; tx < tx1; tx++) {
-            const at = tz * DEPTH_TEXELS + tx;
-            if (this.depthLevel[at] < tile.key.level) continue;
-            if (this.water) this.depth[at] = value;
-            this.depthLevel[at] = tile.key.level;
-            if (isLookSample) {
-              for (let c = 0; c < 4; c++) {
-                this.look[at * 4 + c] = waters ? waters[sample * 4 + c] : 0;
-              }
-            }
-            touched = true;
-          }
-        }
-      }
-    }
-    if (touched) {
-      if (this.water) this.depthTexture.needsUpdate = true;
-      this.lookTexture.needsUpdate = true;
-    }
+  private markWaterMapsDirty() {
+    if (this.water) this.depthTexture.needsUpdate = true;
+    this.lookTexture.needsUpdate = true;
   }
 
   /**
-   * A tile's highest surface per texel, its canopy over the ground where
-   * crowns cover most of a sample; a finer tile replaces a coarser one's.
+   * Visit each texel in the tile's overlap with the window once. Heights
+   * take the tallest sample of the finest layer. Water reads two specific
+   * samples from that layer. Returns whether the water maps changed.
    */
-  private writeHeights(tile: FarTileData) {
+  private writeDepth(tile: FarTileData): boolean {
     const { x: originX, y: originZ } = this.depthWindow.value;
-    const span = (tile.size - 1) * tile.step;
-    const tileX = tile.key.tx * span;
-    const tileZ = tile.key.tz * span;
+    const { size, step, heights, canopy, waters, key } = tile;
+    const { level } = key;
+    const span = (size - 1) * step;
+    const x0 = key.tx * span - originX;
+    const z0 = key.tz * span - originZ;
     const per = DEPTH_BLOCKS_PER_TEXEL;
-    const level = tile.key.level;
-    let touched = false;
-    for (let j = 0; j < tile.size - 1; j++) {
-      const z = tileZ + j * tile.step;
-      const tz0 = Math.max(0, Math.floor((z - originZ) / per));
-      const tz1 = Math.min(
-        DEPTH_TEXELS,
-        Math.ceil((z + tile.step - originZ) / per),
-      );
-      if (tz0 >= tz1) continue;
-      for (let i = 0; i < tile.size - 1; i++) {
-        const x = tileX + i * tile.step;
-        const tx0 = Math.max(0, Math.floor((x - originX) / per));
-        const tx1 = Math.min(
-          DEPTH_TEXELS,
-          Math.ceil((x + tile.step - originX) / per),
-        );
-        if (tx0 >= tx1) continue;
-        const sample = j * tile.size + i;
-        let height = this.options.floatingOnly
-          ? FAR_SHADOW_NONE
-          : tile.heights[sample];
-        // Only the upper face and the crowns above it can cast shadows
-        // in a world without a terrain floor. Empty cells stay open.
-        const slab = this.options.skyCanopy ? tile.sky?.[sample * 2] ?? 0 : 0;
-        if (slab > 0) height = Math.max(height, slab);
-        const canopy = tile.canopy;
-        if (canopy && canopy[sample * 4] > 0 && canopy[sample * 4 + 2] >= 128) {
-          // Match the root used by the mesher. A tree can cast a shadow
-          // above the terrain without changing the sea depth below it.
-          if (this.options.skyCanopy) {
-            if (slab > 0) height = Math.max(height, slab + canopy[sample * 4]);
-          } else {
-            height += canopy[sample * 4];
-          }
-        }
-        for (let tz = tz0; tz < tz1; tz++) {
-          for (let tx = tx0; tx < tx1; tx++) {
-            const at = tz * DEPTH_TEXELS + tx;
-            const was = this.heightLevel[at];
-            if (was < level) continue;
-            if (was > level) {
-              this.heights[at] = height;
-              this.heightLevel[at] = level;
-            } else if (height > this.heights[at]) {
-              this.heights[at] = height;
+    const left = Math.max(0, Math.floor(x0 / per));
+    const right = Math.min(DEPTH_TEXELS, Math.ceil((x0 + span) / per));
+    const top = Math.max(0, Math.floor(z0 / per));
+    const bottom = Math.min(DEPTH_TEXELS, Math.ceil((z0 + span) / per));
+    if (left >= right || top >= bottom) return false;
+
+    const { floatingOnly, skyCanopy } = this.options;
+    const surface =
+      !floatingOnly && (this.water || this.hasWaterLook)
+        ? this.descriptor?.waterSurface
+        : undefined;
+    let shaded = false;
+    let wet = false;
+    for (let tz = top; tz < bottom; tz++) {
+      const z = tz * per - z0;
+      const j0 = Math.max(0, Math.floor(z / step));
+      const j1 = Math.min(size - 1, Math.ceil((z + per) / step));
+      for (let tx = left; tx < right; tx++) {
+        const at = tz * DEPTH_TEXELS + tx;
+        const was = this.heightLevel[at];
+        const writeWater =
+          surface !== undefined && this.depthLevel[at] >= level;
+        if (was < level && !writeWater) continue;
+
+        const x = tx * per - x0;
+        const i0 = Math.max(0, Math.floor(x / step));
+        const i1 = Math.min(size - 1, Math.ceil((x + per) / step));
+        if (was >= level) {
+          let peak = was === level ? this.heights[at] : FAR_SHADOW_NONE;
+          for (let j = j0; j < j1; j++) {
+            const end = j * size + i1;
+            for (let s = j * size + i0; s < end; s++) {
+              let height = floatingOnly ? FAR_SHADOW_NONE : heights[s];
+              const slab = skyCanopy ? tile.sky?.[s * 2] ?? 0 : 0;
+              if (slab > 0) height = Math.max(height, slab);
+              if (canopy && canopy[s * 4 + 2] >= 128) {
+                // A crown sits on the same surface as it does in the mesher.
+                if (!skyCanopy) height += canopy[s * 4];
+                else if (slab > 0)
+                  height = Math.max(height, slab + canopy[s * 4]);
+              }
+              if (height > peak) peak = height;
             }
-            touched = true;
           }
+          this.heights[at] = peak;
+          this.heightLevel[at] = level;
+          shaded = true;
         }
+
+        if (!writeWater) continue;
+        // Depth takes the last overlapping sample in row-major order.
+        // Regional colour reads the sample on the texel lattice.
+        const last = (j1 - 1) * size + i1 - 1;
+        if (this.water)
+          this.depth[at] = Math.round(
+            Math.min(1, Math.max(0, (surface - heights[last]) / DEPTH_RANGE)) *
+              255,
+          );
+        this.depthLevel[at] = level;
+        if (step >= per || (x === i0 * step && z === j0 * step)) {
+          const sample = step >= per ? last : j0 * size + i0;
+          for (let c = 0; c < 4; c++)
+            this.look[at * 4 + c] = waters ? waters[sample * 4 + c] : 0;
+        }
+        wet = true;
       }
     }
-    if (touched) this.heightsVersion += 1;
+    if (shaded) this.heightsVersion += 1;
+    return wet;
   }
 
   private updateWater(position: Vector3, descriptor: FarTerrainDescriptor) {

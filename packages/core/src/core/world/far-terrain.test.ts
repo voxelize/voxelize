@@ -2,9 +2,8 @@ import { DataTexture, Vector3 } from "three/webgpu";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ChunkUtils } from "../../utils/chunk-utils";
+
 import { ChunkRenderer } from "./chunk-renderer";
-import { FAR_NO_SEA, type FarTerrainUniforms } from "./shading/far-terrain";
-import { FAR_SHADOW_NONE } from "./far-terrain-shadow";
 import {
   FAR_TERRAIN_METHOD,
   FarBuiltTile,
@@ -19,7 +18,9 @@ import {
   FAR_QUAD_VERTICES,
   FarMeshInput,
 } from "./far-terrain-mesh";
+import { FAR_SHADOW_NONE } from "./far-terrain-shadow";
 import { FarFaceLook, FarTerrainDescriptor } from "./far-terrain-tiles";
+import { FAR_NO_SEA, type FarTerrainUniforms } from "./shading/far-terrain";
 
 vi.mock("./workers/far-terrain-worker.ts?worker&inline", () => ({
   default: class {},
@@ -1171,6 +1172,92 @@ describe("FarTerrain floating land", () => {
 });
 
 describe("FarTerrain water", () => {
+  it("keeps each texel's colour, depth and highest crown when a flight recentres the maps", () => {
+    const far = new FarTerrain(shared());
+    far.configure({ ...descriptor, tileSamples: 9, levels: 4 });
+    const move = (v: number) => far["updateDepth"](new Vector3(v, 120, v));
+    const bytes = (words: Uint8Array) => btoa(String.fromCharCode(...words));
+    const reply = JSON.parse(tileReply(-1, -1, 9));
+    move(0);
+    far.onMethodReply(FAR_TERRAIN_METHOD, {
+      ...reply,
+      level: 3,
+      step: 16,
+      waters: bytes(new Uint8Array(81 * 4).fill(250)),
+    });
+    // The fine tile spans [-16, 0) on each axis. A texel covers 4x4
+    // samples. Its colour comes from the first, depth from the last,
+    // and its shadow can come from a crown anywhere in between.
+    const heights = new Uint8Array(81 * 2);
+    const waters = new Uint8Array(81 * 4);
+    for (let i = 0; i < 81; i++) {
+      heights[i * 2] = 60 + (i % 9) + 2 * Math.floor(i / 9);
+      waters.set([i, 1, 2, 3], i * 4);
+    }
+    const canopy = new Uint8Array(81 * 4);
+    canopy.set([30, 0, 128, 0], 12 * 4);
+    far.onMethodReply(FAR_TERRAIN_METHOD, {
+      ...reply,
+      heights: bytes(heights),
+      waters: bytes(waters),
+      canopy: bytes(canopy),
+    });
+
+    const check = (at: number, peak: number, bed: number, colour: number) => {
+      expect(far["heights"][at]).toBe(peak);
+      expect(far["depth"][at]).toBe(Math.round(((86.875 - bed) * 255) / 32));
+      expect([...far["look"].subarray(at * 4, at * 4 + 4)]).toEqual([
+        colour,
+        1,
+        2,
+        3,
+      ]);
+    };
+    const { w: width, z: per } = uniformsOf(far).depthWindow.value;
+    const corner = (width / 2 - 2) * (width + 1);
+    check(corner, 95, 69, 0);
+    check(corner + width + 1, 81, 81, 40);
+    expect(far["heights"][corner - 1]).toBe(100);
+    const snapshot = [far["heights"], far["depth"], far["look"]].map((a) =>
+      a.slice(),
+    );
+    move((width / 2 - 1) * per); // Only the final texel overlaps.
+    check(0, 81, 81, 40);
+    expect(far["heights"][1]).toBe(FAR_SHADOW_NONE);
+    const version = far["depthTexture"].version;
+    move(width * per); // Nothing has arrived here yet.
+    expect(far["depthTexture"].version).toBeGreaterThan(version);
+    expect(far["heights"].every((value) => value === FAR_SHADOW_NONE)).toBe(
+      true,
+    );
+    expect(far["depth"].every((value) => value === 255)).toBe(true);
+    expect(far["look"].every((value) => value === 0)).toBe(true);
+    move(0);
+    [far["heights"], far["depth"], far["look"]].forEach((a, i) =>
+      expect(a.every((value, j) => value === snapshot[i][j])).toBe(true),
+    );
+    far.dispose();
+  });
+
+  it("preserves the earlier tile's colour when a fine partial texel misses the lattice", () => {
+    const far = new FarTerrain(shared());
+    far.configure({ ...descriptor, levels: 3 });
+    far.onMethodReply(FAR_TERRAIN_METHOD, {
+      ...JSON.parse(tileReply()),
+      level: 2,
+      step: 8,
+      waters: btoa("\x55".repeat(9 * 4)),
+    });
+    // A four-block tile starting at (4, 4) has no sample at (0, 0).
+    far.onMethodReply(FAR_TERRAIN_METHOD, tileReply(1, 1));
+    far["updateDepth"](new Vector3(0, 120, 0));
+    const width = uniformsOf(far).depthWindow.value.w;
+    const at = (width / 2) * (width + 1);
+    expect(far["depthLevel"][at]).toBe(0);
+    expect(far["look"][at * 4]).toBe(85);
+    far.dispose();
+  });
+
   it("omits the far sea and its bed while floating land and trees cast shadows", async () => {
     const casts: Float32Array[] = [];
     const inputs: FarMeshInput[] = [];

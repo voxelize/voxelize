@@ -9,8 +9,17 @@ import {
   Sprite,
   Vector3,
 } from "three";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  assert,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 
+import { ChunkSharedPool } from "../../libs/chunk-shared-pool";
 import { Coords2 } from "../../types";
 import { ChunkUtils } from "../../utils";
 
@@ -43,9 +52,11 @@ vi.mock("../../libs/workers/interval-worker?worker&inline", () => ({
 
 import { Block, BlockRuleLogic } from "./block";
 import { Chunk } from "./chunk";
+import { REBUILD_COOLDOWN_MS } from "./pipelines";
+import { RawChunk, type SerializedChunkPayload } from "./raw-chunk";
+import { SectionVisibilityGraph } from "./section-visibility";
 
 import { BlockEntityUpdateData, World } from "./index";
-import { REBUILD_COOLDOWN_MS } from "./pipelines";
 
 type WorldInternals = {
   maintainChunks: (center: Coords2) => void;
@@ -257,6 +268,34 @@ describe("World hidden draw leaves", () => {
 });
 
 describe("World culling camera", () => {
+  it("skips the plane pass in a shadow-safe disc without a flight corridor", () => {
+    const dimensions = { subChunks: 4, maxHeight: 64, chunkSize: 16 };
+    const world = new World({
+      ...dimensions,
+      isCullingChunksByFrustum: true,
+      isCullingChunksByOcclusion: true,
+      isCullingChunksByFog: false,
+      reuseSectionVisibility: true,
+      chunkCullShadowSafeDistance: 32,
+    });
+    const graph = new SectionVisibilityGraph(dimensions);
+    world["sectionVisibility"] = graph;
+    graph.addChunk(0, 0);
+    graph.addChunk(0, 1);
+    const camera = new PerspectiveCamera(60, 1, 0.1, 100);
+    camera.position.set(8, 8, 8);
+    const test = vi.spyOn(graph["frustum"].planes[0], "distanceToPoint");
+    world["updateChunkVisibility"](camera);
+    expect(graph.columnMask(0, 1, true)).toBe(15);
+    expect(test).not.toHaveBeenCalled();
+    // A caller outside the safe ring still gets the precise answer.
+    expect(graph.columnMask(0, 1, false)).toBe(0);
+    expect(test).toHaveBeenCalled();
+    camera.rotation.y = Math.PI;
+    world["updateChunkVisibility"](camera);
+    expect(graph.isSectionVisible(0, 1, 0)).toBe(true);
+  });
+
   it("leaves the camera children to the scene walk only by opt-in", () => {
     for (const option of [undefined, false]) {
       const world = new World({
@@ -301,7 +340,8 @@ describe("World moon shadows", () => {
       const pools = [new Group()];
       const excluded = new Group();
       world.add(excluded);
-      const csm = world.csmRenderer!;
+      const csm = world.csmRenderer;
+      assert(csm);
       csm.addShadowExclusion(excluded);
       const hide = vi.spyOn(csm, "hideNonCasters");
       const ledger = vi.spyOn(world.localLights, "beginShadowFrame");
@@ -428,6 +468,98 @@ describe("World light uploads", () => {
   });
 });
 
+describe("World mesh dispatch", () => {
+  const column = (world: World, x: number, z: number) => {
+    const chunk = new Chunk("column", [x, z], {
+      size: 2,
+      maxHeight: 8,
+      subChunks: 4,
+      maxLightLevel: 15,
+    });
+    // Both channels are slices. A transfer must leave the originals intact.
+    const words = new Uint32Array(66).fill(0xffffffff);
+    chunk.voxels.data = words.subarray(1, 33);
+    chunk.lights.data = words.subarray(33, 65);
+    world.chunkPipeline.markLoaded([x, z], chunk);
+    return chunk;
+  };
+  const scene = () => {
+    const world = new World({ chunkSize: 2, maxHeight: 8, subChunks: 4 });
+    world.isInitialized = true;
+    world.registry.blocksById.set(0, { isEmpty: true } as Block);
+    return world;
+  };
+
+  it("settles empty sections and defers reloads without gathering neighbours", async () => {
+    const world = scene();
+    const center = column(world, 0, 0);
+    const lookup = vi.spyOn(world, "getChunkByCoords");
+    const copy = vi.spyOn(center, "serialize");
+    center.voxels.data.fill(0);
+    expect(await world["dispatchMeshWorker"](0, 0, 0)).toMatchObject({
+      geometries: [],
+    });
+    center.voxels.data[0] = 1;
+    world.chunkPipeline.markProcessing([0, 0], "load", {
+      id: center.id,
+      x: 0,
+      z: 0,
+      meshes: [],
+      voxels: center.voxels.data,
+      lights: center.lights.data,
+    });
+    expect(await world["dispatchMeshWorker"](0, 0, 0)).toBeNull();
+    expect(lookup.mock.calls).toEqual([
+      [0, 0],
+      [0, 0],
+    ]);
+    expect(copy).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])(
+    "sends complete columns in worker order with gaps, shared = %s",
+    async (shared) => {
+      vi.stubGlobal("crossOriginIsolated", shared);
+      ChunkSharedPool.resetForTests();
+      const world = scene();
+      const expected = Array.from({ length: 9 }, (_, i) => {
+        if (i === 2) return null;
+        const chunk = column(world, -4 + (i % 3), 1 + Math.floor(i / 3));
+        if (i === 6) {
+          chunk.lights.data = new Uint32Array(0);
+          return null;
+        }
+        chunk.voxels.data[0] = i + 1;
+        chunk.lights.data[31] = 0xf000 + i;
+        return chunk;
+      });
+      world["meshWorkerPool"].addJob = ({ message, buffers, resolve }) => {
+        const { chunksData } = structuredClone(message, { transfer: buffers });
+        expect(buffers).toHaveLength(shared ? 0 : 14);
+        expect(chunksData).toHaveLength(expected.length);
+        expect(chunksData[0].options).toBe(chunksData[4].options);
+        expected.forEach((chunk, i) => {
+          const payload: SerializedChunkPayload = chunksData[i];
+          if (!chunk) return expect(payload).toBeNull();
+          const copy = RawChunk.deserialize(payload);
+          expect(copy.coords).toEqual(chunk.coords);
+          expect(copy.voxels.data).toEqual(chunk.voxels.data);
+          expect(copy.lights.data).toEqual(chunk.lights.data);
+        });
+        resolve({ geometries: [] });
+      };
+      try {
+        const result = await world["dispatchMeshWorkerMeasured"](-3, 2, 1, {
+          isRecordingStats: false,
+        });
+        expect(result?.inputBytes).toBe(7 * 2 * 32 * 4);
+      } finally {
+        ChunkSharedPool.resetForTests();
+      }
+    },
+  );
+});
+
 describe("World requests during fast travel", () => {
   it("scans blocked sections once and dispatches at the neighbour deadline", () => {
     const world = joinedWorld();
@@ -482,7 +614,8 @@ describe("World requests during fast travel", () => {
       });
       world.isInitialized = true;
       world.renderRadius = 9;
-      const travel = world["streamCorridor"]!;
+      const travel = world["streamCorridor"];
+      assert(travel);
       travel.sample(0, 0, 0, 16);
       travel.sample(7, 0, 200, 16);
       now = 100;
@@ -573,10 +706,14 @@ describe("World requests during fast travel", () => {
     }
   });
 
-  const residentWorld = (indexedChunkLookups: boolean, radius: number) => {
+  const residentWorld = (
+    indexedChunkLookups: boolean,
+    radius: number,
+    corridor = true,
+  ) => {
     const world = new World({
       indexedChunkLookups,
-      streamCorridor: { minSpeed: 20, halfWidth: 2 },
+      streamCorridor: corridor ? { minSpeed: 20, halfWidth: 2 } : undefined,
       maxChunkRequestsPerUpdate: 300,
       minChunk: [-20, -20],
       maxChunk: [20, 20],
@@ -596,6 +733,67 @@ describe("World requests during fast travel", () => {
       );
     return { world, pipe, add };
   };
+
+  it("reuses a full stationary disc and still requests a hole after eviction", () => {
+    const { world, pipe, add } = residentWorld(true, 1, false);
+    const sweep = () => internals(world).maintainChunks([0, 0]);
+    const ask = () => world["requestChunks"]([0, 0], new Vector3(1, 0, 0));
+    const visits = vi.spyOn(pipe, "forEachLoaded");
+    const stages = vi.spyOn(pipe, "getStage");
+    add([0, 0]);
+    add([1, 0]);
+    add([-1, 0]);
+    add([0, 1]);
+    add([0, -1]);
+    sweep();
+    ask();
+    stages.mockClear();
+    sweep();
+    ask();
+    expect(visits).toHaveBeenCalledTimes(1);
+    expect(stages).not.toHaveBeenCalled();
+    pipe.remove("-1|0");
+    ask();
+    expect(pipe.isInStage("-1|0", "requested")).toBe(true);
+  });
+
+  it.each([false, true])(
+    "slices teleport teardown and rechecks the return trip (corridor %s)",
+    (corridor) => {
+      const { world, pipe, add } = residentWorld(true, 2, corridor);
+      world["isTicking"] = true;
+      world.options.maxProcessesPerUpdate = 2;
+      world.options.meshApplyBudgetMs = 1;
+      world.on("chunk-unloaded", () => {
+        now += 0.6;
+      });
+      for (let x = -2; x <= 2; x++) add([x, 0]);
+      const sweep = (x: number) => internals(world).maintainChunks([x, 0]);
+      sweep(15);
+      expect(unloaded(world)).toEqual([
+        [-2, 0],
+        [-1, 0],
+      ]);
+      expect(pipe.loadedCount).toBe(3);
+      sweep(15);
+      expect(pipe.loadedCount).toBe(1);
+      add([15, 0]);
+      // Return before the last column is retired. It is still subscribed.
+      sweep(0);
+      expect(pipe.isInStage("2|0", "loaded")).toBe(true);
+      expect(unloaded(world)).toEqual([
+        [-2, 0],
+        [-1, 0],
+        [0, 0],
+        [1, 0],
+        [15, 0],
+      ]);
+      sweep(15);
+      sweep(15);
+      expect(pipe.loadedCount).toBe(0);
+      expect(unloaded(world).filter(([x]) => x === 2)).toHaveLength(1);
+    },
+  );
 
   it("only skips stable loaded columns, invalidating on movement, eviction, radius and late arrivals", () => {
     const { world, pipe, add } = residentWorld(false, 2);
@@ -743,7 +941,8 @@ describe("World requests during fast travel", () => {
       world.renderRadius = 9;
       world["hasSpawnWindow"] = joined;
       world["meshView"].arrival = true;
-      const c = world["streamCorridor"]!;
+      const c = world["streamCorridor"];
+      assert(c);
       now = 0;
       c.sample(0, 0, now, 16);
       world.chunkPipeline.markRequested([0, 8]);
@@ -777,7 +976,8 @@ describe("World requests during fast travel", () => {
     world.renderRadius = 9;
     now = 0;
     world.chunkPipeline.markRequested([0, 9]);
-    const c = world["streamCorridor"]!;
+    const c = world["streamCorridor"];
+    assert(c);
     c.sample(0, 0, (now += 6000), 16);
     c.sample(6, 0, (now += 160), 16);
     c.sample(6, 6, (now += 160), 16);
@@ -822,7 +1022,8 @@ describe("World requests during fast travel", () => {
     world.renderRadius = 6;
     world.chunkPipeline.markRequested([0, 4]);
     now = 6000;
-    const corridor = world["streamCorridor"]!;
+    const corridor = world["streamCorridor"];
+    assert(corridor);
     corridor.sample(0, 0, now, 16);
     corridor.sample(6, 0, (now += 200), 16);
     const request = () => world["requestChunks"]([0, 0], new Vector3(0, 0, -1));
@@ -857,7 +1058,10 @@ describe("client physics clock", () => {
     world.options.maxPhysicsStepSeconds = 0;
     updatePhysics(0.7);
     expect(iterateBody.mock.calls.map(([, dt]) => dt)).toEqual([
-      0.7, 0.1, 1 / 120, 0.7,
+      0.7,
+      0.1,
+      1 / 120,
+      0.7,
     ]);
   });
 });
