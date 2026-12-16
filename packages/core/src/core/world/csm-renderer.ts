@@ -1210,15 +1210,18 @@ export class CSMRenderer {
   /**
    * Fills the lattice frame from the near cascades as they were fitted for
    * this draw: each camera's basis (it looks from the sun down its -z), its
-   * span, and the player's whole-block position as the origin.
+   * span, and the player's whole-block position at the last full draw.
+   * Both lattice writers and receivers must agree on that origin.
    */
-  private updateLatticeFrame(layers: number) {
+  private updateLatticeFrame(layers: number, keepOrigin: boolean) {
     const frame = this.latticeFrameState;
-    frame.origin.set(
-      Math.floor(this.lastCameraPosition.x),
-      Math.floor(this.lastCameraPosition.y),
-      Math.floor(this.lastCameraPosition.z),
-    );
+    if (!keepOrigin) {
+      frame.origin.set(
+        Math.floor(this.lastCameraPosition.x),
+        Math.floor(this.lastCameraPosition.y),
+        Math.floor(this.lastCameraPosition.z),
+      );
+    }
     for (let index = 0; index < layers; index++) {
       const camera = this.cascades[index].camera;
       const basis = camera.matrixWorld.elements;
@@ -1289,14 +1292,15 @@ export class CSMRenderer {
     this.collectTranslucentCasters(scene.children, source, casters);
     // With nothing see-through in the scene, the first pass's clear is the
     // whole layer: all light through, no face in the lattice half.
-    // A lattice texel stores its plane relative to one origin shared by
-    // both cameras. Retaining a layer across a whole-block move would
-    // displace every face in that layer by the origin change.
+    // The lattice stores planes relative to one whole-block origin. Keep
+    // it pinned for short moves when refreshing only the first camera.
+    // Bound drift even for custom outer refresh policies, so half-float
+    // faces in the nearest layer stay close to the player's coordinates.
     const origin = this.latticeFrameState.origin;
     const eye = this.lastCameraPosition;
     const clear = this.regionClear;
     const reuse =
-      clear &&
+      !!clear &&
       layers === 2 &&
       !forced &&
       casters.length > 0 &&
@@ -1304,9 +1308,9 @@ export class CSMRenderer {
       this.renderedThisFrame.includes(0) &&
       !this.renderedThisFrame.includes(1) &&
       (!latticeMaterialFor ||
-        (origin.x === Math.floor(eye.x) &&
-          origin.y === Math.floor(eye.y) &&
-          origin.z === Math.floor(eye.z)));
+        (Math.abs(origin.x - Math.floor(eye.x)) <= 2 &&
+          Math.abs(origin.y - Math.floor(eye.y)) <= 2 &&
+          Math.abs(origin.z - Math.floor(eye.z)) <= 2));
     const passes = casters.length === 0 ? 1 : reuse ? regions / layers : regions;
     const paired = !!latticeMaterialFor && (reuse || this.config.pairTranslucentPasses);
     const lightPassesBeforeLattice = paired ? 1 : Math.min(layers, passes);
@@ -1380,7 +1384,7 @@ export class CSMRenderer {
         );
         // Refresh the shared frame once, even for an empty layer.
         if (latticeMaterialFor && pass + 1 === lightPassesBeforeLattice) {
-          this.updateLatticeFrame(layers);
+          this.updateLatticeFrame(layers, reuse);
           source.beginLattice?.(this.latticeFrameState);
         }
       }

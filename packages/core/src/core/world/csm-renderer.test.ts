@@ -1040,8 +1040,9 @@ describe("CSMRenderer translucent caster layer", () => {
     // Empty selection must remove the old face rather than retain a ghost.
     empty = true;
     expect(frame(0.7)).toEqual(partial);
-    expect(frame(1.1)).toEqual(lattice ? full : partial);
+    expect(frame(1.1)).toEqual(partial);
     expect(csm.getCascadeMatrix(1)).toEqual(outer);
+    if (lattice) expect(csm.latticeFrame.origin.x).toBe(0);
     empty = false;
     interrupt = true;
     expect(() => frame(1.4)).toThrow("interrupted");
@@ -1051,6 +1052,13 @@ describe("CSMRenderer translucent caster layer", () => {
     expect(frame(1.7)).toEqual(["clear0", ...full]);
     csm.forceRender();
     expect(frame(1.9)).toEqual(["clear0", ...full]);
+    if (lattice) expect(csm.latticeFrame.origin.x).toBe(1);
+    // The second camera still has the same projection. The nearest
+    // lattice can reuse the origin for two crossings, then must rebase.
+    expect(frame(3.2)).toEqual(partial);
+    if (lattice) expect(csm.latticeFrame.origin.x).toBe(1);
+    expect(frame(4.2)).toEqual(lattice ? full : partial);
+    if (lattice) expect(csm.latticeFrame.origin.x).toBe(4);
     expect(frame(6.1)).toEqual(full);
     csm.markAllCascadesForRender();
     expect(frame(6.3)).toEqual(["clear0", ...full]);

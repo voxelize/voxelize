@@ -383,8 +383,10 @@ const world = new VOXELIZE.World({
 
 This replaces the second camera's glass draws with a viewport clear per
 region of the first camera. It leaves the nearest map on its usual schedule.
-Changing the shared lattice origin, replacing the caster source and forcing
-a warmup all trigger full refreshes. Streamed terrain follows the outer
+Both cameras use the whole-block origin of their last full refresh. Crossing
+a block boundary keeps the pattern anchored to its pane. Moving over two
+blocks from that origin on any axis, replacing the caster source or forcing
+a warmup triggers a full refresh. Streamed terrain follows the outer
 map's delay. Call `world.invalidateShadowMaps()` for immediate changes to
 glass or lighting. Leave the switch off for moving translucent actors that
 need both projections every frame, or when the clears cost more than the

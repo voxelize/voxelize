@@ -65,6 +65,8 @@ export type WorldClientOptions = {
    * second shadow camera while only the first camera redraws. This trades
    * two full caster passes for two viewport clears. The outer tint follows
    * the opaque map's refresh schedule, including after terrain streams in.
+   * A partial update keeps the last full draw's lattice origin for up to
+   * two blocks of motion on each axis, then refreshes both layers.
    * Call invalidateShadowMaps() for immediate material or shape changes.
    * Off by default. Only affects translucent sunlight.
    *
