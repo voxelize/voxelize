@@ -31,6 +31,12 @@ import {
 } from "./shadow-casters";
 
 export interface CSMConfig {
+  /**
+   * Optionally omit leaf meshes known to be empty in this opaque pass.
+   * Call omit synchronously for each leaf. Visibility is restored before
+   * any other pass. Forced warmup bypasses this hook.
+   */
+  forEachEmptyCaster?: (camera: Camera, omit: (leaf: Object3D) => void) => void;
   cascades: number;
   /** Coalesce redraws after the first cascade. Off by default. */
   outerShadowRefresh?: readonly ShadowRefresh[];
@@ -348,6 +354,12 @@ export class CSMRenderer {
    */
   private casterBatch = new BorrowedCasterScene();
   private batchCasters: Object3D[] = [];
+  private readonly skippedCasters: Object3D[] = [];
+  private readonly omitCaster = (leaf: Object3D) => {
+    if (!leaf.visible || leaf.children.length) return;
+    this.skippedCasters.push(leaf);
+    leaf.visible = false;
+  };
   private poolSwapStack: Object3D[] = [];
   private arePoolDepthMaterialsSwapped = false;
 
@@ -1108,6 +1120,7 @@ export class CSMRenderer {
         maxEntityShadowDistance,
         instancePools,
         activePools,
+        forced,
       );
       this.cascadeNeedsRender[i] = false;
       this.cascadeDrawCounts[i] += 1;
@@ -1428,6 +1441,7 @@ export class CSMRenderer {
     maxEntityShadowDistance: number,
     instancePools: Group[] | undefined,
     activePools: Group[],
+    forced: boolean,
   ) {
     const hidden = this.hiddenEntities;
     hidden.length = 0;
@@ -1478,16 +1492,21 @@ export class CSMRenderer {
 
     // The cascade starts empty: cleared by this pass's own load ops, not a
     // pass of its own before it.
-    renderClearing(renderer, scene, camera, {
-      color: true,
-      depth: true,
-      stencil: true,
-    });
-
-    for (let h = 0; h < hidden.length; h++) {
-      hidden[h].object.visible = hidden[h].visible;
+    try {
+      if (!forced) this.config.forEachEmptyCaster?.(camera, this.omitCaster);
+      renderClearing(renderer, scene, camera, {
+        color: true,
+        depth: true,
+        stencil: true,
+      });
+    } finally {
+      for (const leaf of this.skippedCasters) leaf.visible = true;
+      this.skippedCasters.length = 0;
+      for (let h = 0; h < hidden.length; h++) {
+        hidden[h].object.visible = hidden[h].visible;
+      }
+      hidden.length = 0;
     }
-    hidden.length = 0;
 
     if (casters.length === 0) return;
     if (!this.arePoolDepthMaterialsSwapped && activePools.length > 0) {

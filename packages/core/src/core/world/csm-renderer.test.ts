@@ -70,6 +70,48 @@ const drain = (
 };
 
 describe("CSMRenderer redraw policy", () => {
+  it("omits only visible leaves in an opaque pass and restores them before warmup", () => {
+    const leaf = new Mesh(), parent = new Group(), dormant = new Mesh();
+    parent.add(new Mesh());
+    dormant.visible = false;
+    const scene = new Scene();
+    scene.add(leaf, parent, dormant);
+    const csm = new CSMRenderer({
+      forEachEmptyCaster: (_camera, omit) => {
+        omit(leaf);
+        omit(leaf);
+        omit(parent);
+        omit(dormant);
+      },
+    });
+    const { renderer } = makeRenderer();
+    const camera = makeCamera(new Vector3(0, 40, 0), new Vector3(10, 40, 0));
+    const draw = () => {
+      csm.update(camera, SUN, camera.position);
+      csm.markAllCascadesForRender();
+      csm.render(renderer, scene);
+    };
+    const visible: boolean[] = [];
+    renderer.render = () => {
+      expect(parent.visible).toBe(true);
+      expect(dormant.visible).toBe(false);
+      visible.push(leaf.visible);
+    };
+    draw();
+    expect(visible.length).toBeGreaterThan(0);
+    expect(visible.every((v) => !v)).toBe(true);
+    expect(leaf.visible).toBe(true);
+    visible.length = 0;
+    csm.forceRender();
+    draw();
+    expect(visible.length).toBeGreaterThan(0);
+    expect(visible.every(Boolean)).toBe(true);
+    renderer.render = () => { throw new Error("draw failed"); };
+    expect(draw).toThrow("draw failed");
+    expect(leaf.visible).toBe(true);
+    expect(dormant.visible).toBe(false);
+  });
+
   it("can sample a moving rig without walking the listener", () => {
     const rig = new Group();
     const camera = new PerspectiveCamera();

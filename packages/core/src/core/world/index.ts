@@ -11484,7 +11484,13 @@ export class World<T = any> extends Scene implements NetIntercept {
     // sizes used to sit behind `if (!this.csmRenderer)` and never ran,
     // because this constructor-time renderer already existed -- the sizes
     // have to be right here, at the only creation site.
+    const limit = this.options.opaqueShadowSectionLimit ?? 0;
     this.csmRenderer = new CSMRenderer({
+      forEachEmptyCaster:
+        limit >= 1 && Number.isFinite(limit)
+          ? (camera, omit) =>
+              this.gpuTerrainCulls.forEachEmptyCaster(camera, limit, omit)
+          : undefined,
       cascades: 3,
       outerShadowRefresh: this.options.outerShadowRefresh,
       pairTranslucentPasses: this.options.pairTranslucentPasses,

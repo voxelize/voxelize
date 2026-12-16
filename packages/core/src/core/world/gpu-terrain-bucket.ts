@@ -2395,6 +2395,32 @@ export class GpuTerrainCulls {
   }
 
   /**
+   * Report only owned leaves with no drawable section for this cascade.
+   * Making a leaf invisible for the depth pass also avoids sibling cull
+   * dispatches. A stand-in that borrows its geometry can still request
+   * its own list. No main-camera visibility or packed list is changed.
+   */
+  forEachEmptyCaster(
+    camera: Camera,
+    limit: number,
+    omit: (leaf: Object3D) => void,
+  ) {
+    if (!(limit >= 1 && Number.isFinite(limit))) return;
+    _matrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    for (const bucket of this.buckets) {
+      const leaf = bucket.mesh;
+      if (
+        leaf.visible &&
+        !leaf.children.length &&
+        leaf.userData.gpuTerrain === bucket &&
+        !bucket.hasDrawnSection(camera, _matrix, limit)
+      ) {
+        omit(leaf);
+      }
+    }
+  }
+
+  /**
    * Select roots for a shadow pass with a bounded section prepass.
    * A leaf mesh can only speak for its own geometry. Always retain
    * parents, stand-ins and meshes outside this group. The returned

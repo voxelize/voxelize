@@ -2331,6 +2331,17 @@ describe("GpuTerrainBucket", () => {
       for (const limit of [0, -1, NaN, Infinity]) {
         expect(select(limit).map((r) => r.id)).toEqual(all);
       }
+      const empty = (limit: number) => {
+        const ids: number[] = [];
+        culls.forEachEmptyCaster(camera, limit, (root) => ids.push(root.id));
+        return ids;
+      };
+      for (const limit of [0, -1, NaN, Infinity]) expect(empty(limit)).toEqual([]);
+      expect(empty(1)).toEqual([leaf.mesh.id]);
+      expect(empty(2)).toEqual([leaf.mesh.id, large.mesh.id]);
+      leaf.mesh.visible = false;
+      expect(empty(1)).toEqual([]);
+      leaf.mesh.visible = true;
       const subset = select(1);
       expect(subset.map((r) => r.id)).toEqual(all.filter((id) => id !== leaf.mesh.id));
       expect(roots.map((r) => r.id)).toEqual(all);
@@ -2339,9 +2350,11 @@ describe("GpuTerrainBucket", () => {
       // effect without waiting for a new frame or a different camera.
       camera.position.x = 8;
       camera.updateMatrixWorld();
+      expect(empty(1)).toEqual([]);
       expect(select(1)).toBe(subset);
       expect(subset.map((r) => r.id)).toEqual(all);
       leaf.setSectionVisible("a", false);
+      expect(empty(1)).toEqual([leaf.mesh.id]);
       expect(select(1)).not.toContain(leaf.mesh);
       culls.setSweepRoots(null);
       expect(subset).toHaveLength(0);

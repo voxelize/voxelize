@@ -89,6 +89,18 @@ export type WorldClientOptions = {
   translucentShadowSectionLimit?: number;
 
   /**
+   * Before a directional depth pass, test small GPU terrain groups
+   * against that cascade. Skip the indirect draw and cull dispatch if
+   * every visible section misses. Larger groups keep the GPU path.
+   * The limit is per group. Zero (default) disables the CPU test.
+   * Forced warmup visits all materials.
+   *
+   * @example
+   * new World({ opaqueShadowSectionLimit: 64 });
+   */
+  opaqueShadowSectionLimit?: number;
+
+  /**
    * Cast directional shadows from the moon below the horizon handoff.
    * Defaults to true. Set false for nights with diffuse illumination:
    * the sun still fades at dusk, then the cascades sleep until dawn.
