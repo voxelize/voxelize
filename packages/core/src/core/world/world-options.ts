@@ -336,6 +336,17 @@ export type WorldClientOptions = {
   clientOnlyMeshing: boolean;
 
   /**
+   * When an edit or a light flood reaches beyond the loaded columns, let
+   * the arriving column request its own meshes. Avoids retrying sections
+   * that have no voxel data, including the one above the world ceiling.
+   * Loaded neighbours still rebuild immediately. Off by default. Only
+   * applies with {@link clientOnlyMeshing}.
+   * @example
+   * const world = new World({ deferUnloadedRemesh: true });
+   */
+  deferUnloadedRemesh?: boolean;
+
+  /**
    * The minimum light level even when sunlight and torch light levels are at zero. Defaults to `0.04`.
    */
   minLightLevel: number;

@@ -575,6 +575,23 @@ information and keeps the pending voxel payload. Local predicted edits
 keep their usual path. This option defaults to off and works independently
 of the worker scan.
 
+## Editing at the edge of a loaded region
+
+```ts
+const world = new VOXELIZE.World({ deferUnloadedRemesh: true });
+```
+
+An edit to a corner voxel can affect four columns. A light removal can
+reach farther. If a neighbouring column has no data, a job for that
+section can retry every frame, even after the viewer turns away.
+Enable this option to queue only sections with local voxel data.
+The client builds the rest when their columns arrive and rebuilds the
+shared edges then. The world ceiling has no section above it.
+
+Local edits to loaded columns retain their priority, including when a new
+snapshot is pending. Failed worker jobs still retry. The option defaults
+to off and has no effect when the server supplies the initial meshes.
+
 ## Keeping baked emitters out of the analytical light registry
 
 When a block gets all of its light from the voxel field, a corresponding

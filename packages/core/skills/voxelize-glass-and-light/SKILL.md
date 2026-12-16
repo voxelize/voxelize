@@ -213,6 +213,12 @@ a replacement column waits for its frame. Each voxel snapshot must already
 include earlier server writes. Mesh-only packets do not replace those
 writes. This is independent of the worker index and defaults to off.
 
+If light or edit traffic reaches past the loaded region, use
+`new World({ deferUnloadedRemesh: true })` to queue work only for
+sections with local voxel data. Arrival rebuilds the shared border.
+The option defaults to off and requires client-side meshing. Loaded
+columns still retry failed jobs.
+
 For a world with far terrain, `streamCorridor: { minSpeed: 18, halfWidth: 3 }`
 on `new World` concentrates new requests along the actual motion above
 18 horizontal blocks per second. Workers prioritize first meshes at eye

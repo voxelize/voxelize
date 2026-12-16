@@ -13033,7 +13033,24 @@ export class World<T = any> extends Scene implements NetIntercept {
       if (tracked.indexOf(mark) !== -1) return;
       if (tracked.length < World.SLICE_TRACKED_SECTIONS) tracked.push(mark);
     }
+    if (this.deferRemesh(cx, cz, level)) return;
     this.meshPipeline.onVoxelChange(cx, cz, level, isUrgent);
+  }
+
+  // A corner edit can reach three absent columns. Reserving a mesh for
+  // one of those fails every frame until it loads, possibly forever if
+  // the camera turns away. Client meshing already invalidates all shared
+  // edges on arrival. A loaded column awaiting a refresh still owns data
+  // and must keep its normal retries, including the player's urgent lane.
+  private deferRemesh(cx: number, cz: number, level: number): boolean {
+    if (!this.options.deferUnloadedRemesh || !this.options.clientOnlyMeshing) {
+      return false;
+    }
+    return (
+      level < 0 ||
+      level >= this.options.subChunks ||
+      !this.chunkPipeline.getLoadedByCoords(cx, cz)
+    );
   }
 
   private markChunkForRemesh(coords: Coords2) {
@@ -13046,6 +13063,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     minLevel: number,
     maxLevel: number,
   ) {
+    if (this.deferRemesh(coords[0], coords[1], minLevel)) return;
     for (let level = minLevel; level <= maxLevel; level++) {
       this.meshPipeline.onVoxelChange(coords[0], coords[1], level);
     }
