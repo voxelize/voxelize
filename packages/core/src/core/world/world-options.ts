@@ -63,7 +63,8 @@ export type WorldClientOptions = {
   /**
    * For static translucent casters, retain the tint and lattice of the
    * second shadow camera while only the first camera redraws. This trades
-   * two full caster passes for two viewport clears. The outer tint follows
+   * two full caster passes for two viewport clears. With pairTranslucentPasses
+   * one draw clears both the first camera's cells. The outer tint follows
    * the opaque map's refresh schedule, including after terrain streams in.
    * A partial update keeps the last full draw's lattice origin for up to
    * two blocks of motion on each axis, then refreshes both layers.

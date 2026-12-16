@@ -1,6 +1,8 @@
 import { positionGeometry, uniform, vec4 } from "three/tsl";
 import {
   AlwaysDepth,
+  BufferGeometry,
+  Float32BufferAttribute,
   NodeMaterial,
   QuadMesh,
   type Renderer,
@@ -17,7 +19,10 @@ import {
  * over it instead: a full-screen quad, which the target's viewport and
  * scissor confine to the cell, writing the clear depth everywhere it lands
  * and, by default, no colour. A transmission atlas can clear its colour
- * to white in the same draw.
+ * to white in the same draw. For interleaved pairs of atlas cells, the
+ * alternating-quarters footprint covers cells 0 and 2 in one submission.
+ * Keep the full viewport for this footprint. No fragment shader discard
+ * or depth write touches the two preserved cells.
  */
 export class ScissoredDepthClear {
   private readonly depth = uniform(1);
@@ -25,7 +30,10 @@ export class ScissoredDepthClear {
   private readonly quad: QuadMesh;
   private readonly prepared = new WeakMap<Renderer, Promise<void>>();
 
-  constructor(clearColor?: "white") {
+  constructor(
+    clearColor?: "white",
+    readonly footprint: "viewport" | "alternating-quarters" = "viewport",
+  ) {
     const material = this.material;
     material.name = "voxelize-scissored-depth-clear";
     material.colorWrite = clearColor === "white";
@@ -43,6 +51,20 @@ export class ScissoredDepthClear {
     // keys a graph no build ahead of time (`prepare`) can match.
     material.vertexNode = vec4(positionGeometry.xy, 0, 1);
     this.quad = new QuadMesh(material);
+    if (footprint === "alternating-quarters") {
+      // QuadMesh normally shares its fullscreen triangle across all
+      // renderers. Give this draw its own two rectangles in clip space.
+      const points: number[] = [];
+      for (const x of [-1, 0]) {
+        const right = x + 0.5;
+        points.push(x, -1, 0, right, -1, 0, right, 1, 0);
+        points.push(x, -1, 0, right, 1, 0, x, 1, 0);
+      }
+      this.quad.geometry = new BufferGeometry().setAttribute(
+        "position",
+        new Float32BufferAttribute(points, 3),
+      );
+    }
   }
 
   /**
@@ -83,6 +105,7 @@ export class ScissoredDepthClear {
   }
 
   dispose(): void {
+    if (this.footprint === "alternating-quarters") this.quad.geometry.dispose();
     this.material.dispose();
   }
 }

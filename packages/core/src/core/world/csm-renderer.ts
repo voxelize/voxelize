@@ -42,7 +42,8 @@ export interface CSMConfig {
   outerShadowRefresh?: readonly ShadowRefresh[];
   /**
    * Draw each near cascade's transmission and lattice together so terrain
-   * can reuse the camera's packed sections. The atlas layout stays fixed.
+   * can reuse the camera's packed sections. With retainOuterTransmittance,
+   * clear the first camera's two cells together. The atlas layout stays fixed.
    * Off by default, which draws all transmission passes before any lattice.
    */
   pairTranslucentPasses?: boolean;
@@ -322,7 +323,7 @@ export class CSMRenderer {
    * lattice halves (`TranslucentCasterSource.latticeMaterialFor`).
    */
   private translucentTarget: RenderTarget | null = null;
-  private readonly regionClear?: ScissoredDepthClear;
+  private regionClear?: ScissoredDepthClear;
   /** Set only after a complete atlas draw, cleared on failure or invalidation. */
   private retainedRenderer: Renderer | null = null;
   private translucentLayerSize = 0;
@@ -399,9 +400,6 @@ export class CSMRenderer {
 
   constructor(config: Partial<CSMConfig> = {}) {
     this.config = { ...defaultConfig, ...config };
-    if (config.retainOuterTransmittance) {
-      this.regionClear = new ScissoredDepthClear("white");
-    }
     if (config.outerShadowRefresh?.length) {
       this.outerShadows = new OuterShadowQueue(
         this.config.cascades,
@@ -1175,6 +1173,8 @@ export class CSMRenderer {
     ) {
       this.translucentTarget.dispose();
       this.translucentTarget = null;
+      this.regionClear?.dispose();
+      this.regionClear = undefined;
     }
     this.translucentSource = source;
     if (source && !this.translucentTarget) {
@@ -1185,6 +1185,14 @@ export class CSMRenderer {
       const size = Math.max(256, Math.floor(this.config.shadowMapSize / 2));
       const layers = Math.min(NEAR_CASTER_CASCADES, this.cascades.length);
       const regions = layers * (hasLattice ? 2 : 1);
+      if (this.config.retainOuterTransmittance) {
+        this.regionClear = new ScissoredDepthClear(
+          "white",
+          regions === 4 && this.config.pairTranslucentPasses
+            ? "alternating-quarters"
+            : "viewport",
+        );
+      }
       const target = new RenderTarget(size * regions, size, {
         type: THREE.HalfFloatType,
         depthBuffer: true,
@@ -1373,8 +1381,9 @@ export class CSMRenderer {
       let selected = -1;
       // The terrain has one packed shadow list. Switching cameras between
       // a light draw and its lattice would force it to pack the list again.
-      // A full refresh clears every region in the first pass. When only
-      // drawing camera zero each viewport must instead clear itself.
+      // A full refresh clears every region in the first pass. On a
+      // partial refresh clear only the cells belonging to camera zero.
+      const together = clear?.footprint === "alternating-quarters";
       for (let pass = 0; pass < passes; pass++) {
         lattice = paired ? pass % 2 === 1 : pass >= layers;
         const index = paired ? Math.floor(pass / 2) : pass % layers;
@@ -1388,11 +1397,13 @@ export class CSMRenderer {
         // cascade can see surfaces that lie outside the first one.
         const region = lattice ? layers + index : index;
         target.viewport.set(region * size, 0, size, size);
-        if (clear && (reuse || (warm && pass === 0))) {
+        if (clear && (pass === 0 ? reuse || warm : reuse && !together)) {
           // Link the clear pipeline on the first full refresh and while
           // warming up. The caster material hook must never see the quad.
           renderer.setRenderObjectFunction(previous);
+          if (together) target.viewport.set(0, 0, target.width, target.height);
           clear.clear(renderer);
+          if (together) target.viewport.set(region * size, 0, size, size);
           renderer.setRenderObjectFunction(drawCaster);
         }
         renderClearing(

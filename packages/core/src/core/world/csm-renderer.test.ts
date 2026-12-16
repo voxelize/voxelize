@@ -1073,11 +1073,16 @@ describe("CSMRenderer translucent caster layer", () => {
     return mesh;
   };
 
-  it.each([true, false])("retains only a matching outer projection (lattice %s)", (lattice) => {
+  it.each([
+    [true, true],
+    [true, false],
+    [false, true],
+    [false, false],
+  ])("retains only a matching outer projection (lattice %s, paired %s)", (lattice, paired) => {
     const csm = new CSMRenderer({
       cascades: 2,
       retainOuterTransmittance: true,
-      pairTranslucentPasses: lattice,
+      pairTranslucentPasses: paired,
       outerShadowRefresh: [{ intervalMs: 100000, maxTravel: 4 }],
     });
     const scene = new Scene();
@@ -1091,10 +1096,16 @@ describe("CSMRenderer translucent caster layer", () => {
       if (target?.texture.name === "csm-translucent") {
         const region = target.viewport.x / target.viewport.z;
         if (object === scene) {
+          expect(target.viewport.z).toBe(target.height);
           expect(renderer.autoClearDepth).toBe(renderer.autoClearColor);
           visits.push((renderer.autoClearColor ? "full" : "draw") + region);
         } else {
-          const material = (object as unknown as Mesh).material as NodeMaterial;
+          const mesh = object as unknown as Mesh;
+          const material = mesh.material as NodeMaterial;
+          // Only the paired geometry can safely draw over the whole atlas.
+          const both = paired && target.width === target.height * 4;
+          expect(target.viewport.z).toBe(both ? target.width : target.height);
+          expect(mesh.geometry.getAttribute("position").count).toBe(both ? 12 : 3);
           expect(renderer.getRenderObjectFunction()).toBeNull();
           expect(renderer.autoClear).toBe(false);
           expect(material.fragmentNode).toBeTruthy();
@@ -1121,8 +1132,16 @@ describe("CSMRenderer translucent caster layer", () => {
       csm.render(renderer, scene);
       return visits;
     };
-    const full = lattice ? ["full0", "draw2", "draw1", "draw3"] : ["full0", "draw1"];
-    const partial = lattice ? ["clear0", "draw0", "clear2", "draw2"] : ["clear0", "draw0"];
+    const full = !lattice
+      ? ["full0", "draw1"]
+      : paired
+        ? ["full0", "draw2", "draw1", "draw3"]
+        : ["full0", "draw1", "draw2", "draw3"];
+    const partial = !lattice
+      ? ["clear0", "draw0"]
+      : paired
+        ? ["clear0", "draw0", "draw2"]
+        : ["clear0", "draw0", "clear2", "draw2"];
     expect(frame(0)).toEqual(["clear0", ...full]);
     const outer = csm.getCascadeMatrix(1)!.clone();
     expect(frame(0.3)).toEqual(partial);
@@ -1153,6 +1172,16 @@ describe("CSMRenderer translucent caster layer", () => {
     expect(frame(6.3)).toEqual(["clear0", ...full]);
     csm.setTranslucentCasters({ ...source });
     expect(frame(6.5)).toEqual(["clear0", ...full]);
+    if (lattice && paired) {
+      // Switching to tint alone must replace the two-quarter geometry
+      // before clearing the narrower target, and vice versa.
+      csm.setTranslucentCasters({ materialFor: source.materialFor });
+      expect(frame(6.7)).toEqual(["clear0", "full0", "draw1"]);
+      expect(frame(6.9)).toEqual(["clear0", "draw0"]);
+      csm.setTranslucentCasters(source);
+      expect(frame(7.1)).toEqual(["clear0", ...full]);
+      expect(frame(7.3)).toEqual(partial);
+    }
     csm.dispose();
   });
 
