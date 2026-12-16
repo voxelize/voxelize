@@ -157,6 +157,7 @@ const world = new VOXELIZE.World({
   localLights: {
     maxRegisteredLights: 12288,
     compactGrid: true,
+    stableLightRows: true,
     cacheStaticLightCells: true,
     skipZeroShareBlocks: true,
   },

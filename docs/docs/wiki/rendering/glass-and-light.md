@@ -651,6 +651,27 @@ overflow table.
 Measure the queue time during movement on the target device. Leave the
 option off (the default) if the renderer can fall back to WebGL.
 
+### Keeping fixed lamps in the same texture rows
+
+```ts
+const world = new VOXELIZE.World({
+  localLights: { compactGrid: true, stableLightRows: true },
+});
+```
+
+As a camera passes between two lamps their selection scores can trade
+places. By default the engine packs light records in score order, which
+also changes the references in every grid cell reached by either lamp.
+Enable `stableLightRows` at construction to keep surviving records in
+place while they fit in the active part of the texture. New lights and
+records displaced by a shrinking selection fill the gaps in score order.
+Both compact layouts support this option. It adds a 255-byte rank table
+and preserves selection, overflow tie breaks, shadows and fades.
+
+Compare grid and overflow texture writes on the same moving path.
+Record updates still run, and a scene where most lights move between
+cells may see little benefit. The default is off.
+
 ### Reusing cells for fixed lights
 
 ```ts

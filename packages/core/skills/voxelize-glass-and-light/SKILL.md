@@ -16,6 +16,7 @@ sources:
   - packages/physics-engine/src/index.ts
   - docs/docs/tutorials/basics/10-player-control.md
   - packages/core/src/core/world/local-lights/clustering.ts
+  - packages/core/src/core/world/local-lights/types.ts
   - packages/core/src/core/world/gpu-terrain-bucket.ts
   - packages/core/src/core/world/chunk-materials.ts
   - packages/core/src/core/world/order-independent-transparency.ts
@@ -322,6 +323,11 @@ to store each packed light row and weight in two bytes. This halves the
 grid and overflow textures without changing the shader or quality tier.
 A CPU copy lets the renderer skip unchanged tables as lights move. After
 the first draw, small edits update only the affected rows.
+When moving past many fixed lamps, try
+`localLights: { compactGrid: true, stableLightRows: true }`. Surviving
+lights keep their texture rows when possible, so rank changes alone
+can leave both tables untouched. Compare upload bytes and queue calls
+along the same route. The default is off.
 Keep the default 32-bit tables for a WebGL fallback. See the example
 client and the glass and light page.
 

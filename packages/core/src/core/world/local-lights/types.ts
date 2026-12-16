@@ -155,6 +155,16 @@ export interface LocalLightsOptions {
    */
   compactGridGapRows?: number;
   /**
+   * Keep compact grid references stable when camera motion reorders
+   * selected lights. Retain each surviving record inside the new active
+   * prefix and fill any holes in score order. Reduces uploads for fixed
+   * lights without changing selection, overflow tie breaks or fades.
+   * Off by default. Set at construction with compactGrid enabled.
+   * @example
+   * new World({ localLights: { compactGrid: true, stableLightRows: true } });
+   */
+  stableLightRows?: boolean;
+  /**
    * Reuse the cells and attenuation of static point and spot lights in
    * the compact grid. Useful when moving sources frequently trigger a
    * repack among many fixed lights. Selection, energy, shadows and fades
