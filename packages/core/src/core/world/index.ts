@@ -521,6 +521,8 @@ type PendingMeshResult = {
   generation: number;
   outputBytes?: number;
   waitedForBytes?: boolean;
+  /** Start of the first border wait, carried through budgeted releases. */
+  heldAt?: number;
   /** An expired border reservation cannot wait on that neighbour again. */
   borderExpired?: boolean;
 };
@@ -4046,7 +4048,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     geometries: GeometryProtocol[],
     connectivity: number,
     generation?: number,
-    upload?: Pick<PendingMeshResult, "outputBytes" | "waitedForBytes">,
+    upload?: Pick<PendingMeshResult, "outputBytes" | "waitedForBytes" | "heldAt">,
     canHold = true,
   ) {
     const key = MeshPipeline.makeKey(cx, cz, level);
@@ -4070,7 +4072,11 @@ export class World<T = any> extends Scene implements NetIntercept {
         geometries,
         connectivity,
         generation,
-        heldAt: performance.now(),
+        // Several neighbours can finish in different frames. Renewing the
+        // hold on each release can outlive the original job's watchdog.
+        heldAt: this.budgetBorderUploads()
+          ? upload?.heldAt ?? performance.now()
+          : performance.now(),
         outputBytes: upload?.outputBytes,
         waitedForBytes: upload?.waitedForBytes,
       });
@@ -11967,6 +11973,16 @@ export class World<T = any> extends Scene implements NetIntercept {
   private lastStuckMeshSweepMs = 0;
   private nextNeighbourRetryMs = Infinity;
 
+  private budgetBorderUploads(): boolean {
+    const cap = this.options.meshApplyBudgetBytes ?? 0;
+    return (
+      this.isTicking &&
+      this.options.preflightMeshUploads === true &&
+      cap > 0 &&
+      Number.isFinite(cap)
+    );
+  }
+
   /**
    * The mesh pipeline's leak watchdog, run from the per-frame update on a
    * coarse cadence. Single-flight dispatch means one unsettled job silently
@@ -12004,14 +12020,7 @@ export class World<T = any> extends Scene implements NetIntercept {
       );
       // Losing a neighbour can expire an entire column together. Respect
       // the frame allowance without restarting the wait at the next drain.
-      const cap = this.options.meshApplyBudgetBytes;
-      if (
-        this.isTicking &&
-        this.options.preflightMeshUploads &&
-        cap &&
-        cap > 0 &&
-        Number.isFinite(cap)
-      ) {
+      if (this.budgetBorderUploads()) {
         for (const held of overdue) {
           this.meshPipeline.resumeBorderUpload(
             MeshPipeline.makeKey(held.cx, held.cz, held.level),
@@ -12163,6 +12172,13 @@ export class World<T = any> extends Scene implements NetIntercept {
       // Dispatch reserves a worker synchronously only when it needs one;
       // an air section completes locally without taking a slot.
       if (pool.workingCount + pool.queue.length >= jobLimit) {
+        // Cached, long-frame and urgent picks can all reach this test.
+        // Voxel boxes use either pool without a terrain refill callback.
+        if (
+          this.options.streamCorridor?.betweenFrames &&
+          this.meshPipeline.dirtyCount > 0
+        )
+          this.scheduleDirtyChunkProcessing();
         return;
       }
       const key = candidates.shift() as string;

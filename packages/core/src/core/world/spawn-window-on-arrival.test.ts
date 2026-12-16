@@ -696,6 +696,47 @@ describe("travel work charged between frames", () => {
     expect(send).toHaveBeenCalledWith(0, 1, 2, false);
   });
 
+  it("retries a picked section when a box took the last worker", () => {
+    const now = vi.spyOn(performance, "now");
+    for (const lane of ["cached", "long", "urgent"]) {
+      now.mockReturnValue(20);
+      const w = joiningWorld(true);
+      const urgent = lane === "urgent";
+      w["streamPacer"].startFrame(lane === "long" ? 41 : 8);
+      w.options.meshJobsInFlight = 1;
+      const free = { options: { maxWorker: 1 }, workingCount: 0, queue: [] };
+      const busy = { ...free, workingCount: 1 };
+      Object.assign(w, {
+        meshWorkerPool: urgent ? free : busy,
+        urgentMeshWorkerPool: urgent ? busy : free,
+      });
+      w["isSectionMeshable"] = () => true;
+      w["isLightWorkPending"] = () => false;
+      const send = vi.fn(() => new Promise<null>(() => {}));
+      w["dispatchMeshWorker"] = send;
+      w.meshPipeline.onVoxelChange(1, 0, 0, urgent);
+      if (lane === "cached") {
+        w["meshCandidates"] = ["1,0:0"];
+        w["meshCandidatesAt"] = 20;
+      }
+      const frames: FrameRequestCallback[] = [];
+      vi.stubGlobal("requestAnimationFrame", (f: FrameRequestCallback) =>
+        frames.push(f),
+      );
+      w["processDirtyChunks"]();
+      w["processDirtyChunks"]();
+      expect(send).not.toHaveBeenCalled();
+      expect(frames).toHaveLength(1);
+
+      // No arrival, movement, edit or worker callback wakes this section.
+      busy.workingCount = 0;
+      now.mockReturnValue(28);
+      frames.shift()!(28);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(send).toHaveBeenCalledWith(1, 0, 0, urgent);
+    }
+  });
+
   it("charges released borders at their decoded size and drops stale holds immediately", () => {
     vi.spyOn(performance, "now").mockReturnValue(0);
     for (const mode of ["off", "on", "stale", "waited"]) {
@@ -778,6 +819,41 @@ describe("travel work charged between frames", () => {
       expect(w["borderSwapHold"].size).toBe(0);
     }
     expect(warn).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps one budgeted border deadline across successive neighbours", () => {
+    const now = vi.spyOn(performance, "now").mockReturnValue(0);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const w = flight();
+    w["isTicking"] = true;
+    w["streamPacer"].startFrame(8);
+    w.options.meshApplyBudgetBytes = 500;
+    w.options.preflightMeshUploads = true;
+    w.options.borderSwapHoldMs = 20_000;
+    w["scheduleMeshResultDrain"] = vi.fn();
+    w["scheduleDirtyChunkProcessing"] = vi.fn();
+    w["buildChunkMeshTimed"] = vi.fn();
+    w["hasUndrawnNeighbor"] = () => true;
+    w.meshPipeline.markFreshFromServer(0, 5, 2);
+    dispatch(w, 0, 5, 2, 320)();
+    w["drainPendingMeshResults"]();
+
+    // One neighbour draws, but another is still missing. Restarting the
+    // clock here would let the 30 s watchdog reclaim a live reservation.
+    now.mockReturnValue(15_000);
+    w["releaseBorderSwaps"](0, 6);
+    w["drainPendingMeshResults"]();
+    expect(w["borderSwapHold"].size).toBe(1);
+    now.mockReturnValue(31_000);
+    w["sweepStuckMeshJobs"]();
+    expect(w["borderSwapHold"].size).toBe(0);
+    expect(w["pendingMeshResults"]).toHaveLength(1);
+    expect(w.meshPipeline.shouldStartJob("0,5:2")).toBe(false);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(w.meshApplyStats.bytes).toBe(0);
+    w["drainPendingMeshResults"]();
+    expect(w.meshApplyStats.bytes).toBe(320);
+    expect(w.meshPipeline.dirtyCount).toBe(0);
   });
 
   function uploadFlight() {
