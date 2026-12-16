@@ -60,6 +60,7 @@ import {
   BufferGeometry,
   type Camera,
   type ComputeNode,
+  type Object3D,
   Frustum,
   IndirectStorageBufferAttribute,
   Matrix4,
@@ -2372,6 +2373,8 @@ export class GpuTerrainBucket {
  */
 export class GpuTerrainCulls {
   private readonly buckets = new Set<GpuTerrainBucket>();
+  private borrowed?: GpuTerrainBucket[];
+  private usingRoots = false;
 
   // The sweep is only a hint about siblings. A requester always runs
   // prepareCull for itself, including material changes, queued reveals,
@@ -2390,6 +2393,23 @@ export class GpuTerrainCulls {
     this.lastRenderer = undefined;
   }
 
+  /**
+   * Scope the next sibling sweeps to a pass that borrows only these
+   * scene roots. Descendants and stand-ins still prepare themselves on
+   * request. Call with null in the pass's finally block to release them.
+   */
+  setSweepRoots(roots: readonly Object3D[] | null) {
+    this.invalidateSweep();
+    this.usingRoots = roots !== null;
+    const selected = (this.borrowed ??= []);
+    selected.length = 0;
+    if (!roots) return;
+    for (const root of roots) {
+      const bucket = root.userData.gpuTerrain as GpuTerrainBucket | undefined;
+      if (bucket && this.buckets.has(bucket)) selected.push(bucket);
+    }
+  }
+
   /** The buckets culled together. */
   get members(): ReadonlySet<GpuTerrainBucket> {
     return this.buckets;
@@ -2403,6 +2423,10 @@ export class GpuTerrainCulls {
 
   delete(bucket: GpuTerrainBucket) {
     this.buckets.delete(bucket);
+    if (this.usingRoots && this.borrowed) {
+      const index = this.borrowed.indexOf(bucket);
+      if (index >= 0) this.borrowed.splice(index, 1);
+    }
     this.invalidateSweep();
   }
 
@@ -2456,7 +2480,8 @@ export class GpuTerrainCulls {
     }
     const kernels = this.kernels;
     kernels.length = 0;
-    for (const bucket of this.buckets) {
+    const selected = this.usingRoots ? this.borrowed : undefined;
+    for (const bucket of selected ?? this.buckets) {
       if (bucket !== requester && !bucket.mesh.visible) continue;
       const prepared = bucket.prepareCull(
         renderer,
@@ -2467,6 +2492,17 @@ export class GpuTerrainCulls {
         this.sweep !== undefined,
       );
       if (prepared) kernels.push(...prepared);
+    }
+    // A borrowed mesh can draw a hidden bucket's geometry. In that
+    // case the requester isn't a root and still needs its own cull.
+    if (
+      selected &&
+      requester &&
+      this.buckets.has(requester) &&
+      !selected.includes(requester)
+    ) {
+      const own = requester.prepareCull(renderer, camera, _matrix);
+      if (own) kernels.push(...own);
     }
     if (kernels.length > 0)
       renderer.compute(kernels as unknown as ComputeNode[]);

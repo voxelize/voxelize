@@ -50,7 +50,8 @@ export type WorldClientOptions = {
 
   /**
    * Draw each near shadow camera's light and lattice passes consecutively.
-   * With reuseGpuTerrainSweep they share one terrain visibility sweep.
+   * Only sweep terrain in the caster list. With reuseGpuTerrainSweep
+   * both passes share one terrain visibility sweep.
    * Does not change the atlas layout or shadow refresh cadence.
    * Defaults to false. Only applies when translucent shadows are enabled.
    *

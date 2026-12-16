@@ -195,6 +195,8 @@ export interface CSMShadowLedger {
  */
 export interface TranslucentCasterSource {
   materialFor(object: Object3D, material: THREE.Material): THREE.Material | null;
+  /** Scope sibling work to the borrowed scene roots. Released with null. */
+  setSweepRoots?(roots: readonly Object3D[] | null): void;
   /**
    * The lattice pass (optional): the material each see-through caster
    * writes its face into the layer's lattice half with (which plane, which
@@ -1298,6 +1300,7 @@ export class CSMRenderer {
       },
     );
     try {
+      source.setSweepRoots?.(casters);
       // The terrain has one packed shadow list. Switching cameras between
       // a light draw and its lattice would force it to pack the list again.
       // The first draw clears every region. Subsequent draws touch disjoint
@@ -1325,6 +1328,7 @@ export class CSMRenderer {
       target.viewport.set(0, 0, target.width, target.height);
       renderer.setRenderObjectFunction(previous);
       renderer.setClearColor(clearColor, clearAlpha);
+      source.setSweepRoots?.(null);
     }
   }
 

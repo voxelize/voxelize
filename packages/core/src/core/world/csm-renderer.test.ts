@@ -1089,11 +1089,12 @@ describe("CSMRenderer translucent caster layer", () => {
     for (const paired of [false, true]) {
       const csm = new CSMRenderer(paired ? { pairTranslucentPasses: true } : {});
       const scene = new Scene();
+      const culls = new GpuTerrainCulls({ reuseSweep: true });
       const bucket = new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
         vertexCapacity: 1024,
         sectionCapacity: 4,
         positionUnits: 1,
-        culls: new GpuTerrainCulls({ reuseSweep: true }),
+        culls,
       });
       bucket.setSectionGeometry("pane", new BoxGeometry(), 0, 40, 0);
       scene.add(bucket.mesh);
@@ -1104,9 +1105,14 @@ describe("CSMRenderer translucent caster layer", () => {
       lattice.name = "lattice";
       const starts: number[] = [];
       const regions: number[] = [];
+      const scopes: number[] = [];
       csm.setTranslucentCasters({
         materialFor: () => light,
         latticeMaterialFor: () => lattice,
+        setSweepRoots: (roots) => {
+          scopes.push(roots?.length ?? 0);
+          culls.setSweepRoots(roots);
+        },
         beginLattice: () => starts.push(regions.length),
       });
       const { draws, renderer } = makeLayerRenderer();
@@ -1136,6 +1142,7 @@ describe("CSMRenderer translucent caster layer", () => {
 
       expect(scene.children).toBe(children);
       expect(starts).toEqual([paired ? 1 : 2]);
+      expect(scopes).toEqual([1, 0]);
       expect(regions).toEqual(paired ? [0, 2, 1, 3] : [0, 1, 2, 3]);
       const layer = draws.filter((d) => d.target === "csm-translucent");
       expect(layer.map((d) => d.material)).toEqual(

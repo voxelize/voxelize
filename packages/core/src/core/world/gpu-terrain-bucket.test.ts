@@ -2304,6 +2304,46 @@ describe("GpuTerrainBucket", () => {
       expect(frame(true)).toBe(40);
     });
 
+    it("limits sibling sweeps to borrowed roots without losing a hidden requester", () => {
+      for (const reuseSweep of [true, false]) {
+        const culls = new GpuTerrainCulls({ reuseSweep });
+        const { renderer, submissions } = recorder();
+        const member = () => {
+          const b = new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
+            vertexCapacity: 512,
+            sectionCapacity: 4,
+            positionUnits: UNITS,
+            culls,
+          });
+          b.setSectionGeometry("s", section(4), 0, 0, -5);
+          return b;
+        };
+        const first = member();
+        const other = member();
+        const hidden = member();
+        hidden.mesh.visible = false;
+        const camera = new PerspectiveCamera();
+        culls.setSweepRoots([first.mesh]);
+        // The hidden stand-in is first. Only its own bucket and the other
+        // root in this pass should be packed, even though all are in view.
+        hidden.cullFor(renderer, camera);
+        first.cullFor(renderer, camera);
+        expect(submissions.map((s) => s.length)).toEqual([8]);
+        culls.setSweepRoots(null);
+        // Same camera. A new sweep must include the other visible bucket.
+        first.cullFor(renderer, camera);
+        expect(submissions.map((s) => s.length)).toEqual([8, 4]);
+        other.cullFor(renderer, camera);
+        expect(submissions).toHaveLength(2);
+        // A stale stand-in cannot revive a retired bucket.
+        culls.setSweepRoots([hidden.mesh]);
+        culls.delete(hidden);
+        culls.cullFor(renderer, new PerspectiveCamera(), hidden);
+        expect(submissions).toHaveLength(2);
+        culls.setSweepRoots(null);
+      }
+    });
+
     it("defers packing empty transparent groups only on a bounded prepass", () => {
       const bias = POSITION_BLOCK_BIAS;
       for (const reuseSweep of [true, false]) {
