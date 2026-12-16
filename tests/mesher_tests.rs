@@ -313,35 +313,39 @@ fn test_greedy_meshing_layer() {
     };
     let mut chunk = Chunk::new("test", coords.0, coords.1, &chunk_opts);
 
+    // Leave known air underneath, clear of the vertical section seam.
     for x in 0..16 {
         for z in 0..16 {
-            chunk.set_voxel(x, 0, z, 1);
+            chunk.set_voxel(x, 1, z, 1);
         }
     }
 
     chunks.add(chunk);
 
-    let space = chunks.make_space(&coords, 1).needs_voxels().build();
-
     let min = Vec3(0, 0, 0);
     let max = Vec3(16, 16, 16);
 
-    let geometries = mesh_space_for_test(&min, &max, &space, &registry);
+    let quads = |chunks: &Chunks| {
+        let space = chunks.make_space(&coords, 1).needs_voxels().build();
+        mesh_space_for_test(&min, &max, &space, &registry)
+            .iter()
+            .map(|g| g.indices.len() / 6)
+            .sum::<usize>()
+    };
 
-    assert!(
-        !geometries.is_empty(),
-        "Greedy meshing should produce geometry"
-    );
+    // Unknown neighbours may draw at every edge vertex. Stitching splits
+    // each side into 16 quads and each 64-point cap into 62 triangles.
+    assert_eq!(quads(&chunks), 4 * 16 + 2 * 31);
 
-    let total_faces = geometries
-        .iter()
-        .map(|g| g.indices.len() / 6)
-        .sum::<usize>();
-
-    assert!(
-        total_faces <= 6,
-        "Greedy meshing should merge the layer into a small number of faces, got {total_faces}"
-    );
+    // Once the neighbours are known air all six planes can stay whole.
+    for x in -1..=1 {
+        for z in -1..=1 {
+            if x != 0 || z != 0 {
+                chunks.add(Chunk::new("air", x, z, &chunk_opts));
+            }
+        }
+    }
+    assert_eq!(quads(&chunks), 6);
 }
 
 #[test]
