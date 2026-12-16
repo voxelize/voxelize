@@ -737,6 +737,40 @@ describe("travel work charged between frames", () => {
     }
   });
 
+  it("retires saturated retries, uploads and late replies on disposal", () => {
+    const w = joiningWorld(true);
+    w["isTicking"] = true;
+    w["streamPacer"].startFrame(8);
+    w.options.meshJobsInFlight = 1;
+    w["isSectionMeshable"] = () => true;
+    const send = vi.fn(() => new Promise<null>(() => {}));
+    w["dispatchMeshWorker"] = send;
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal("requestAnimationFrame", (f: FrameRequestCallback) =>
+      frames.push(f),
+    );
+    // Occupy the single slot until terminate() drops its waiting job.
+    w["meshWorkerPool"].addJob({ message: {}, resolve: () => {} });
+    w.meshPipeline.onVoxelChange(1, 0, 0);
+    w["processDirtyChunks"]();
+    expect(frames).toHaveLength(1);
+    dispatch(w, 0, 1, 0, 220)();
+    w.meshPipeline.markFreshFromServer(0, 2, 0);
+    dispatch(w, 0, 2, 0, 320)();
+    const reply = dispatch(w, 0, 3, 0, 420);
+    expect(w["pendingFreshMeshResults"]).toHaveLength(1);
+    expect(w["pendingMeshResults"]).toHaveLength(1);
+
+    w.dispose();
+    for (const frame of frames.splice(0)) frame(32);
+    reply();
+    expect(send).not.toHaveBeenCalled();
+    expect(w.meshApplyStats.bytes).toBe(0);
+    expect(w["pendingFreshMeshResults"]).toHaveLength(0);
+    expect(w["pendingMeshResults"]).toHaveLength(0);
+    expect(frames).toHaveLength(0);
+  });
+
   it("charges released borders at their decoded size and drops stale holds immediately", () => {
     vi.spyOn(performance, "now").mockReturnValue(0);
     for (const mode of ["off", "on", "stale", "waited"]) {

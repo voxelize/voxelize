@@ -3226,6 +3226,8 @@ export class World<T = any> extends Scene implements NetIntercept {
     this.sectionReveals.clear();
     this.sectionVisibility?.clear();
     this.borderSwapHold.clear();
+    this.pendingMeshResults.length = 0;
+    this.pendingFreshMeshResults.length = 0;
     // The unknown-texture checker is one page-wide texture every untextured
     // surface shares (`AtlasTexture.makeUnknownTexture`): the next world
     // would only re-upload it.
@@ -4051,6 +4053,8 @@ export class World<T = any> extends Scene implements NetIntercept {
     upload?: Pick<PendingMeshResult, "outputBytes" | "waitedForBytes" | "heldAt">,
     canHold = true,
   ) {
+    // A direct meshChunkLocally call may finish across a world switch.
+    if (this.isDisposed) return;
     const key = MeshPipeline.makeKey(cx, cz, level);
     // The section keeps its old mesh (and its job stays in flight, so it is
     // not dispatched again) until no neighbour it was meshed against is
@@ -12069,6 +12073,9 @@ export class World<T = any> extends Scene implements NetIntercept {
    * goes to the next frame.
    */
   private processDirtyChunks = () => {
+    // A saturated pool can leave a retry scheduled past disposal. Its
+    // terminated workers could never take the job or wake the next pass.
+    if (this.isDisposed) return;
     const urgentKeys = this.meshPipeline.urgentDirtyKeys();
     if (
       urgentKeys.length === 0 &&
@@ -12322,6 +12329,7 @@ export class World<T = any> extends Scene implements NetIntercept {
       outputBytes?: number;
     } | null,
   ) {
+    if (this.isDisposed) return;
     if (!result) {
       // dispatchMeshWorker answers null when the chunk is mid-load/update or
       // gone. startJob reserved this generation; without releasing it,
@@ -12491,6 +12499,7 @@ export class World<T = any> extends Scene implements NetIntercept {
    * contract. Leftovers reschedule for the next frame.
    */
   private drainPendingMeshResults() {
+    if (this.isDisposed) return;
     const fresh = this.pendingFreshMeshResults;
     const rebuilt = this.pendingMeshResults;
     if (fresh.length === 0 && rebuilt.length === 0) return;
