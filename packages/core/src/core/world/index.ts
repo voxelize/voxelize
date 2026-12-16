@@ -2990,7 +2990,15 @@ export class World<T = any> extends Scene implements NetIntercept {
     this.gpuTerrainCulls = new GpuTerrainCulls({
       reuseSweep: options.reuseGpuTerrainSweep,
     });
-    if (options.pairTranslucentPasses) {
+    const sectionLimit = options.translucentShadowSectionLimit ?? 0;
+    if (sectionLimit >= 1 && Number.isFinite(sectionLimit)) {
+      this.translucentCasters.selectSweepRoots = (roots, camera) =>
+        this.gpuTerrainCulls.selectShadowRoots(roots, camera, sectionLimit);
+    }
+    if (
+      options.pairTranslucentPasses ||
+      this.translucentCasters.selectSweepRoots
+    ) {
       this.translucentCasters.setSweepRoots = (roots) =>
         this.gpuTerrainCulls.setSweepRoots(roots);
     }

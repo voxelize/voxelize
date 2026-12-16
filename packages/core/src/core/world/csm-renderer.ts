@@ -195,6 +195,12 @@ export interface CSMShadowLedger {
  */
 export interface TranslucentCasterSource {
   materialFor(object: Object3D, material: THREE.Material): THREE.Material | null;
+  /**
+   * Optionally return the roots visible from this cascade. The result is
+   * borrowed until the camera changes or the pass ends. Leave the input
+   * intact. Forced renders bypass selection to warm all materials.
+   */
+  selectSweepRoots?(roots: readonly Object3D[], camera: Camera): Object3D[];
   /** Scope sibling work to the borrowed scene roots. Released with null. */
   setSweepRoots?(roots: readonly Object3D[] | null): void;
   /**
@@ -1113,7 +1119,7 @@ export class CSMRenderer {
       this.translucentSource &&
       this.renderedThisFrame.some((index) => index < NEAR_CASTER_CASCADES)
     ) {
-      this.renderTranslucentCasters(renderer, scene);
+      this.renderTranslucentCasters(renderer, scene, forced);
     }
     renderer.setRenderTarget(null);
   }
@@ -1246,7 +1252,11 @@ export class CSMRenderer {
     }
   }
 
-  private renderTranslucentCasters(renderer: Renderer, scene: Scene) {
+  private renderTranslucentCasters(
+    renderer: Renderer,
+    scene: Scene,
+    forced: boolean,
+  ) {
     const target = this.translucentTarget;
     const source = this.translucentSource;
     if (!target || !source) return;
@@ -1300,7 +1310,9 @@ export class CSMRenderer {
       },
     );
     try {
-      source.setSweepRoots?.(casters);
+      const select = forced ? undefined : source.selectSweepRoots;
+      if (!select) source.setSweepRoots?.(casters);
+      let selected = -1;
       // The terrain has one packed shadow list. Switching cameras between
       // a light draw and its lattice would force it to pack the list again.
       // The first draw clears every region. Subsequent draws touch disjoint
@@ -1308,12 +1320,20 @@ export class CSMRenderer {
       for (let pass = 0; pass < passes; pass++) {
         lattice = paired ? pass % 2 === 1 : pass >= layers;
         const index = paired ? Math.floor(pass / 2) : pass % layers;
+        const camera = this.cascades[index].camera;
+        if (select && selected !== index) {
+          scene.children = select.call(source, casters, camera);
+          source.setSweepRoots?.(scene.children);
+          selected = index;
+        }
+        // Even an empty first cascade owns the atlas clear. Another
+        // cascade can see surfaces that lie outside the first one.
         const region = lattice ? layers + index : index;
         target.viewport.set(region * size, 0, size, size);
         renderClearing(
           renderer,
           scene,
-          this.cascades[index].camera,
+          camera,
           pass === 0 ? { color: true, depth: true } : {},
         );
         // Refresh the shared frame once, even for an empty layer.

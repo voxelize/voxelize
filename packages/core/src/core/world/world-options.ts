@@ -61,6 +61,19 @@ export type WorldClientOptions = {
   pairTranslucentPasses?: boolean;
 
   /**
+   * Before drawing translucent sunlight, skip a GPU terrain bucket with
+   * no sections in this cascade. Limit the CPU visibility check to
+   * buckets with at most this many sections. Larger buckets always use
+   * their usual GPU cull. Forced warmup visits every caster.
+   *
+   * Off by default. Use with pairTranslucentPasses to share the check
+   * between the transmission and lattice regions.
+   * @example
+   * new World({ translucentShadowSectionLimit: 64, pairTranslucentPasses: true });
+   */
+  translucentShadowSectionLimit?: number;
+
+  /**
    * Cast directional shadows from the moon below the horizon handoff.
    * Defaults to true. Set false for nights with diffuse illumination:
    * the sun still fades at dusk, then the cascades sleep until dawn.

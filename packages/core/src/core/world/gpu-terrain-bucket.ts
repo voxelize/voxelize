@@ -2374,6 +2374,7 @@ export class GpuTerrainBucket {
 export class GpuTerrainCulls {
   private readonly buckets = new Set<GpuTerrainBucket>();
   private borrowed?: GpuTerrainBucket[];
+  private shadowRoots?: Object3D[];
   private usingRoots = false;
 
   // The sweep is only a hint about siblings. A requester always runs
@@ -2394,6 +2395,43 @@ export class GpuTerrainCulls {
   }
 
   /**
+   * Select roots for a shadow pass with a bounded section prepass.
+   * A leaf mesh can only speak for its own geometry. Always retain
+   * parents, stand-ins and meshes outside this group. The returned
+   * array is reused on the next selection or released by setSweepRoots(null).
+   */
+  selectShadowRoots(
+    roots: readonly Object3D[],
+    camera: Camera,
+    limit: number,
+  ): Object3D[] {
+    const selected = (this.shadowRoots ??= []);
+    selected.length = 0;
+    const check = Number.isFinite(limit) && limit >= 1;
+    if (check) {
+      _matrix.multiplyMatrices(
+        camera.projectionMatrix,
+        camera.matrixWorldInverse,
+      );
+    }
+    for (const root of roots) {
+      const bucket = root.userData.gpuTerrain as GpuTerrainBucket | undefined;
+      if (
+        check &&
+        bucket &&
+        root.children.length === 0 &&
+        bucket.mesh === root &&
+        this.buckets.has(bucket) &&
+        !bucket.hasDrawnSection(camera, _matrix, limit)
+      ) {
+        continue;
+      }
+      selected.push(root);
+    }
+    return selected;
+  }
+
+  /**
    * Scope the next sibling sweeps to a pass that borrows only these
    * scene roots. Descendants and stand-ins still prepare themselves on
    * request. Call with null in the pass's finally block to release them.
@@ -2403,7 +2441,10 @@ export class GpuTerrainCulls {
     this.usingRoots = roots !== null;
     const selected = (this.borrowed ??= []);
     selected.length = 0;
-    if (!roots) return;
+    if (!roots) {
+      if (this.shadowRoots) this.shadowRoots.length = 0;
+      return;
+    }
     for (const root of roots) {
       const bucket = root.userData.gpuTerrain as GpuTerrainBucket | undefined;
       if (bucket && this.buckets.has(bucket)) selected.push(bucket);

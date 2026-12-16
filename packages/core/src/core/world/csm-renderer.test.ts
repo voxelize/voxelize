@@ -1154,6 +1154,70 @@ describe("CSMRenderer translucent caster layer", () => {
     }
   });
 
+  it("clears an empty first region, draws the second and warms both", () => {
+    for (const paired of [false, true]) {
+      const csm = new CSMRenderer({ pairTranslucentPasses: paired });
+      const culls = new GpuTerrainCulls({ reuseSweep: true });
+      const bucket = new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
+        vertexCapacity: 1024,
+        sectionCapacity: 4,
+        positionUnits: 1,
+        culls,
+      });
+      // Beyond the first near cascade but inside the second.
+      bucket.setSectionGeometry("pane", new BoxGeometry(), 48, 40, 0);
+      const scene = new Scene();
+      scene.add(bucket.mesh);
+      const children = scene.children;
+      const selected: number[] = [];
+      const scopes: (number | null)[] = [];
+      csm.setTranslucentCasters({
+        materialFor: (_, material) => material,
+        latticeMaterialFor: (_, material) => material,
+        selectSweepRoots: (roots, camera) => {
+          const subset = culls.selectShadowRoots(roots, camera, 4);
+          selected.push(subset.length);
+          return subset;
+        },
+        setSweepRoots: (roots) => {
+          scopes.push(roots?.length ?? null);
+          culls.setSweepRoots(roots);
+        },
+      });
+      const { draws, renderer } = makeLayerRenderer();
+      const clears: number[] = [];
+      const render = renderer.render.bind(renderer);
+      renderer.render = ((scene: Scene, camera: Camera) => {
+        const target = renderer.getRenderTarget();
+        if (target?.texture.name === "csm-translucent") {
+          expect(renderer.autoClearColor).toBe(renderer.autoClearDepth);
+          if (renderer.autoClearColor) clears.push(target.viewport.x);
+        }
+        return render(scene, camera);
+      }) as typeof renderer.render;
+      const camera = makeCamera(new Vector3(0, 40, 0), new Vector3(10, 40, 0));
+      const draw = () => {
+        csm.update(camera, SUN, camera.position);
+        csm.render(renderer, scene);
+        expect(scene.children).toBe(children);
+        return draws.filter((d) => d.target === "csm-translucent").length;
+      };
+      expect(draw()).toBe(2);
+      expect(selected).toEqual(paired ? [0, 1] : [0, 1, 0, 1]);
+      expect(scopes).toEqual([...selected, null]);
+      expect(clears).toEqual([0]);
+
+      draws.length = selected.length = scopes.length = 0;
+      csm.markAllCascadesDirty();
+      csm.forceRender();
+      expect(draw()).toBe(4);
+      expect(selected).toEqual([]);
+      expect(scopes).toEqual([1, null]);
+      bucket.dispose();
+      csm.dispose();
+    }
+  });
+
   it("clears the layer in one pass when nothing see-through is in the scene", () => {
     const csm = new CSMRenderer({ pairTranslucentPasses: true });
     const scene = new Scene();

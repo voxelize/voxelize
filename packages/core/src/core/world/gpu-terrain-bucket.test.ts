@@ -5,6 +5,7 @@ import {
   Frustum,
   Matrix4,
   MeshBasicNodeMaterial,
+  Object3D,
   OrthographicCamera,
   PerspectiveCamera,
   Vector3,
@@ -2302,6 +2303,49 @@ describe("GpuTerrainBucket", () => {
       }
       expect(frame()).toBe(390);
       expect(frame(true)).toBe(40);
+    });
+
+    it("filters only bounded shadow leaves owned by the sweep", () => {
+      const culls = new GpuTerrainCulls();
+      const camera = markShadowView(new OrthographicCamera(-1, 1, 1, -1, 0.1, 10));
+      const bias = POSITION_BLOCK_BIAS;
+      const member = () => {
+        const bucket = new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
+          vertexCapacity: 512,
+          sectionCapacity: 4,
+          positionUnits: UNITS,
+          culls,
+        });
+        bucket.setSectionGeometry("a", section(4), bias + 8, bias, bias - 4);
+        return bucket;
+      };
+      const leaf = member(), large = member(), parent = member(), retired = member();
+      large.setSectionGeometry("b", section(4), bias + 8, bias, bias - 6);
+      parent.mesh.add(new Object3D());
+      culls.delete(retired);
+      const alias = new Object3D();
+      alias.userData.gpuTerrain = leaf;
+      const roots = [new Object3D(), leaf.mesh, alias, parent.mesh, large.mesh, retired.mesh];
+      const select = (limit: number) => culls.selectShadowRoots(roots, camera, limit);
+      const all = roots.map((r) => r.id);
+      for (const limit of [0, -1, NaN, Infinity]) {
+        expect(select(limit).map((r) => r.id)).toEqual(all);
+      }
+      const subset = select(1);
+      expect(subset.map((r) => r.id)).toEqual(all.filter((id) => id !== leaf.mesh.id));
+      expect(roots.map((r) => r.id)).toEqual(all);
+
+      // Same camera object, new view. A visibility change must also take
+      // effect without waiting for a new frame or a different camera.
+      camera.position.x = 8;
+      camera.updateMatrixWorld();
+      expect(select(1)).toBe(subset);
+      expect(subset.map((r) => r.id)).toEqual(all);
+      leaf.setSectionVisible("a", false);
+      expect(select(1)).not.toContain(leaf.mesh);
+      culls.setSweepRoots(null);
+      expect(subset).toHaveLength(0);
+      for (const bucket of [leaf, large, parent, retired]) bucket.dispose();
     });
 
     it("limits sibling sweeps to borrowed roots without losing a hidden requester", () => {
