@@ -89,6 +89,7 @@ import {
   resolveNavigationRetryMs,
   type PageUnavailable,
 } from "./page-availability";
+import { takePageBootstrap, type PageBootstrap } from "./page-bootstrap";
 import {
   createAgentPerfTraceId,
   isAgentPerfLogging,
@@ -436,6 +437,7 @@ export class Agent {
     worldName: string,
     /** In-game display name (`agentName` query param the client joined with). */
     public readonly name: string,
+    private readonly pageBootstrap?: PageBootstrap,
   ) {
     this.browser = browser;
     this.page = page;
@@ -477,6 +479,7 @@ export class Agent {
   }
 
   static async launch(options: AgentLaunchOptions): Promise<Agent> {
+    const pageBootstrap = takePageBootstrap(options.url);
     const readyTimeout = resolveReadyTimeoutMs();
     const {
       url,
@@ -502,7 +505,8 @@ export class Agent {
       // Fatal renderer aborts (V8 OOM, mojo errors, sandbox CHECKs) only
       // surface on Chromium's stderr; dumpio pipes it into the daemon log so
       // a dead tab always leaves its reason behind.
-      dumpio: true,
+      // Chromium can echo a page error before our log redaction runs.
+      dumpio: !pageBootstrap,
       // A CDP call against a page whose main thread is starved for minutes
       // (the same saturated-box case AGENT_READY_TIMEOUT_MS exists for)
       // otherwise fails on puppeteer's own 180s protocol ceiling before the
@@ -632,6 +636,7 @@ export class Agent {
       pidFile,
       world,
       name,
+      pageBootstrap,
     );
     agent.watchdogPidValue = watchdogPid;
     browser.on("disconnected", () => agent.handleBrowserDisconnected());
@@ -649,19 +654,19 @@ export class Agent {
       };
     });
 
-    if (authUrl) {
-      let status: number;
-      try {
-        status = await signInThrough(page, authUrl);
-      } catch (error) {
-        // Nothing else would close this browser: the daemon registers its
-        // exit hooks only once launch returns.
-        await agent.close();
-        throw error;
+    try {
+      if (authUrl) {
+        const status = await signInThrough(page, authUrl);
+        console.log(
+          `[voxelize-agent] visited auth url: ${authUrl} (answered ${status})`,
+        );
       }
-      console.log(
-        `[voxelize-agent] visited auth url: ${authUrl} (answered ${status})`,
-      );
+      await pageBootstrap?.install(page);
+    } catch (error) {
+      // Nothing else would close this browser: the daemon registers its
+      // exit hooks only once launch returns.
+      await agent.close();
+      throw error;
     }
 
     // Visual tests of held items opt into rendering the first-person arm,
@@ -900,6 +905,7 @@ export class Agent {
       );
       const stale = this.page;
       const page = await this.browser.newPage();
+      await this.pageBootstrap?.install(page);
       this.attachPageLogging(page);
       await this.installClientUpdateGuard(page);
       this.page = page;
@@ -1059,9 +1065,10 @@ export class Agent {
   }
 
   private attachPageLogging(page: Page): void {
+    const redact = (text: string) => this.pageBootstrap?.redact(text) ?? text;
     page.on("console", (msg) => {
       const type = msg.type();
-      let text = msg.text();
+      let text = redact(msg.text());
       if (text.startsWith("[PERF] ")) {
         writeClientPerfLine(text);
         console.log(text);
@@ -1077,7 +1084,7 @@ export class Agent {
             .map((arg) => arg.remoteObject().description ?? "")
             .filter((description) => description.length > 0);
           if (descriptions.length > 0) {
-            text = descriptions.join(" ");
+            text = redact(descriptions.join(" "));
           }
         }
         console.error(`[agent-page] ${type}:`, truncateLogText(text));
@@ -1095,7 +1102,9 @@ export class Agent {
     page.on("pageerror", (err) => {
       console.error(
         "[agent-page-error]",
-        truncateLogText(err instanceof Error ? err.message : String(err)),
+        truncateLogText(
+          redact(err instanceof Error ? err.message : String(err)),
+        ),
       );
     });
   }

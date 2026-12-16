@@ -14,6 +14,20 @@ See `voxelize-agent --help` for all flags. The daemon listens on
 `http://127.0.0.1:<port>` and exposes routes such as `/healthz`, `/me`,
 `/snapshot`, `/screenshot`, `/sc`, `/act`, `/entities`, and `/events`.
 
+### Private page bootstrap
+
+A trusted launcher can pass one short-lived string to its own client by setting
+`AGENT_PAGE_BOOTSTRAP` in the daemon's environment to JSON with fields `origin`,
+`key` and `value`. Use the client's exact HTTPS origin (loopback HTTP works for
+tests) and a private property name such as `__sessionValue`. Keep the value out
+of command lines, URLs and session metadata.
+
+The agent consumes the variable before starting Chromium. It sets the
+non-enumerable property on the matching top-level window before client scripts
+run, including on reload. Scripts on that origin can read it. Use a trusted
+origin and delete the property after reading it. The launcher must start a new
+session when the credential expires.
+
 ## Health
 
 `GET /healthz` reflects the real liveness of the whole chain, not just the
