@@ -260,6 +260,7 @@ import {
   ChunkPipeline,
   MeshPipeline,
   type MeshView,
+  firstMeshLeadRank,
   inMeshLead,
   describeChunkRequestHistory,
 } from "./pipelines";
@@ -8760,12 +8761,31 @@ export class World<T = any> extends Scene implements NetIntercept {
     );
   }
 
+  // A turn can change the leading corner while a result sits in the
+  // queue. Rank at draw time, once for the whole drain. Equal ranks
+  // keep their order, including all results beyond the short lead.
+  private prioritizeFirstUploads([x, z]: Coords2) {
+    const fresh = this.pendingFreshMeshResults;
+    const view = this.meshView;
+    if (
+      fresh.length < 2 ||
+      !this.options.streamCorridor?.prioritizeUploads ||
+      !this.options.clientOnlyMeshing ||
+      !(view.travel || view.arrival)
+    ) return;
+    const rank = (r: PendingMeshResult) =>
+      firstMeshLeadRank(r.level, r.cx - x, r.cz - z, view);
+    fresh.sort((a, b) => rank(a) - rank(b));
+  }
+
   // The usual RAF drain may run after the next draw. Pull forward only
   // completed first meshes that have come under the camera in the meantime.
-  private applyReadyLead([x, z]: Coords2) {
+  private applyReadyLead(center: Coords2) {
     const fresh = this.pendingFreshMeshResults;
     if (!fresh.length || !this.canAdvanceStream()) return;
     let start = performance.now();
+    this.prioritizeFirstUploads(center);
+    const [x, z] = center;
     for (let i = 0; i < fresh.length; i++) {
       const r = fresh[i];
       if (!this.needsFirstUpload(r.level, r.cx - x, r.cz - z)) continue;
@@ -12345,6 +12365,9 @@ export class World<T = any> extends Scene implements NetIntercept {
     }
     const start = performance.now();
 
+    if (fresh.length > 1) {
+      this.prioritizeFirstUploads(this.streamDestination ?? this.centerChunk);
+    }
     while (fresh.length > 0 || rebuilt.length > 0) {
       // New ground first; a rebuild still lands after every few of them, so
       // a long flight does not hold a changed section back for its length.

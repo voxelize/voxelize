@@ -21,6 +21,14 @@ export type StreamCorridorOptions = {
    */
   openLeadAtSpeed?: boolean;
   /**
+   * Give finished first meshes under the camera and along its path the
+   * same priority as worker dispatch. Set fullHeightRadius to include
+   * whole columns on either side of a crossing. Applies only to client
+   * meshing, within the usual time, byte and rebuild limits. Defaults
+   * to false (worker completion order).
+   */
+  prioritizeUploads?: boolean;
+  /**
    * After a long frame and a discontinuous move, use the horizontal
    * view to narrow the first batch of new requests. Keeps three columns
    * around the destination clear for a turn. Actual travel takes over

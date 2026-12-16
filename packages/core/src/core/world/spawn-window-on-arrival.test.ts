@@ -658,6 +658,52 @@ describe("travel work charged between frames", () => {
     expect(world["pendingFreshMeshResults"]).toHaveLength(0);
   });
 
+  it("can finish the moving footprint before distant uploads without starving rebuilds", () => {
+    vi.spyOn(performance, "now").mockReturnValue(0);
+    for (const prioritizeUploads of [undefined, true]) {
+      const world = flight();
+      world["isTicking"] = true;
+      world["streamPacer"].startFrame(8);
+      world.options.meshApplyBudgetBytes = 500;
+      if (prioritizeUploads) {
+        world.options.streamCorridor!.prioritizeUploads = true;
+      }
+      world["scheduleMeshResultDrain"] = vi.fn();
+      const seen: number[][] = [];
+      world["applyMeshResult"] = vi.fn((x: number, z: number, level: number) => {
+        seen.push([x, z, level]);
+        world.meshApplyStats.bytes += 500;
+      });
+      const distant = [[7, 5, 1], [5, 5, 2]];
+      const lead = [2, 0, 1];
+      const roof = [1, -1, 6];
+      const floor = [1, -1, 1];
+      const center = [0, 0, 2];
+      const finished = [...distant, lead, roof, floor, center];
+      for (const [x, z, level] of finished) dispatch(world, x, z, level)();
+      world["pendingMeshResults"].push({
+        cx: -3,
+        cz: 0,
+        level: 1,
+        geometries: [],
+        connectivity: 0,
+        generation: 2,
+      });
+      // The corner came into view after the workers replied.
+      world["meshView"].footprint = { x: 1, z: -1 };
+      expect(seen).toHaveLength(0);
+      for (let i = 1; i <= 7; ++i) {
+        world["drainPendingMeshResults"]();
+        expect(seen).toHaveLength(i);
+      }
+      const order = prioritizeUploads
+        ? [center, floor, roof, lead, ...distant]
+        : finished;
+      order.splice(3, 0, [-3, 0, 1]);
+      expect(seen).toEqual(order);
+    }
+  });
+
   it("leaves the ordinary time budget alone without a positive byte cap", () => {
     vi.spyOn(performance, "now").mockReturnValue(0);
     for (const limit of [undefined, 0, -1]) {
