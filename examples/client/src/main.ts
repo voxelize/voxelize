@@ -122,6 +122,8 @@ const world = new VOXELIZE.World({
   farTerrainFadeMs: 0,
   // Rebuild the far side of a border edit when its column arrives.
   deferUnloadedRemesh: true,
+  // Read shared borders once where display filters overlap.
+  batchDisplayRims: true,
   // Spread GPU writes across draws, scaling the allowance on slow arrivals.
   meshApplyBudgetBytes: 512 * 1024,
   meshApplyCatchUpMs: 80,

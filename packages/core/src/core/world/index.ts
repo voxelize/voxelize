@@ -142,6 +142,7 @@ import {
   applyDisplayBlockOverrides,
   dimsTorchlight,
   type DisplayBlocks,
+  DisplayRimBatch,
   displayRelightUpdates,
   displayRimRemovals,
   findDisplayVoxels,
@@ -9054,6 +9055,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     };
     const rimTaken = new Set<string>();
     for (const [cx, cz] of arrived) {
+      let batch: DisplayRimBatch | undefined;
       const minX = cx * chunkSize - maxLightLevel;
       const maxX = (cx + 1) * chunkSize - 1 + maxLightLevel;
       const minZ = cz * chunkSize - maxLightLevel;
@@ -9082,12 +9084,17 @@ export class World<T = any> extends Scene implements NetIntercept {
             const server = displayBlocks.serverBlocks.get(id);
             const drawn = this.getBlockAt(vx, vy, vz);
             if (!server || !drawn || !dimsTorchlight(server, drawn)) continue;
+            if (this.options.batchDisplayRims && !batch) {
+              const chunk = this.getChunkByCoords(cx, cz);
+              if (chunk) batch = new DisplayRimBatch(chunk);
+            }
             const removals = displayRimRemovals(
               this,
               voxel,
               chunkMin,
               chunkMax,
               maxLightLevel,
+              batch,
             );
             for (const color of ["red", "green", "blue"] as const) {
               for (const at of removals[color]) {

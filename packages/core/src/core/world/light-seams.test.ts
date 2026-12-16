@@ -4,7 +4,11 @@ import type { Coords3 } from "../../types";
 import { BlockUtils, ChunkUtils, LightColor } from "../../utils";
 
 import { Block, BlockRotation } from "./block";
-import { displayRelightUpdates, displayRimRemovals } from "./display-blocks";
+import {
+  DisplayRimBatch,
+  displayRelightUpdates,
+  displayRimRemovals,
+} from "./display-blocks";
 import {
   analyzeLightOperations,
   buildLightJobs,
@@ -908,7 +912,7 @@ describe("display overrides relight what arrived lit the server's way", () => {
     expect(world.getTorchLightAt(...beyond, "BLUE")).toBeGreaterThan(
       truth.getTorchLightAt(...beyond, "BLUE"),
     );
-    const rim = () =>
+    const rim = (batch?: DisplayRimBatch) =>
       displayRimRemovals(
         world,
         [15, Y, 0],
@@ -917,6 +921,7 @@ describe("display overrides relight what arrived lit the server's way", () => {
         [16, 0, 0],
         [31, CHUNK_OPTIONS.maxHeight - 1, 15],
         CHUNK_OPTIONS.maxLightLevel,
+        batch,
       );
 
     // The pane relit again alone cannot take it: a removal from the pane
@@ -930,7 +935,9 @@ describe("display overrides relight what arrived lit the server's way", () => {
 
     // With the arrived chunk's rim cleared first, the light is the drawn
     // world's again.
-    world.relight(displayRelightUpdates(world, drawn, serverPane), rim());
+    const cleared = rim(new DisplayRimBatch(east));
+    expect(cleared).toEqual(rim());
+    world.relight(displayRelightUpdates(world, drawn, serverPane), cleared);
     const off = lightOff(world, truth);
     expect(off.slice(0, 8), `${off.length} voxel(s) off`).toEqual([]);
   });

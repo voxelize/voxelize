@@ -575,6 +575,23 @@ information and keeps the pending voxel payload. Local predicted edits
 keep their usual path. This option defaults to off and works independently
 of the worker scan.
 
+## Streaming beside filtered glass
+
+```ts
+const world = new VOXELIZE.World({ batchDisplayRims: true });
+```
+
+A column arrives with the server's light. When adjacent panes tint
+torchlight only on the display, the column must clear the affected
+border before flooding it again. Many nearby panes can cover the same
+voxel. This option reads its packed light just once, preserving the
+order of removals for every colour. Server lighting is unchanged.
+
+The option defaults to off. It only allocates a visit map for an incoming
+column next to a filter that dims light. Each vertical stack takes one
+bit per voxel rounded up to a whole 32-bit word. A 16 × 256 × 16 column
+uses 8 KiB until this relight finishes.
+
 ## Editing at the edge of a loaded region
 
 ```ts

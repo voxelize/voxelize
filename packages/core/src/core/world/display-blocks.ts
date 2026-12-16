@@ -1,8 +1,10 @@
 import type { Coords3 } from "../../types";
+import { LightUtils } from "../../utils/light-utils";
 
 import type { Block } from "./block";
 import { applyBlockOverrides, type BlockOverride } from "./block-overrides";
 import type { ProcessedUpdate, VoxelLightVolume } from "./lighting";
+import type { RawChunk } from "./raw-chunk";
 
 /**
  * Display overrides (`World.setDisplayBlockOverrides`): changes the client
@@ -91,6 +93,47 @@ export function dimsTorchlight(server: Block, drawn: Block): boolean {
   );
 }
 
+type RimRemovals = Record<"red" | "green" | "blue", Coords3[]>;
+
+/**
+ * One incoming column, for the duration of one relight. Two filters on a
+ * wall often cover almost the same rim. Remember even dark samples and
+ * skip whole runs of 32 visited heights at once. Iterate low bits first
+ * so the flood receives each channel in the original first-visit order.
+ */
+export class DisplayRimBatch {
+  private readonly words: number;
+  private readonly visited: Uint32Array;
+
+  constructor(private readonly chunk: RawChunk) {
+    const { size, maxHeight } = chunk.options;
+    this.words = Math.ceil(maxHeight / 32);
+    this.visited = new Uint32Array(size * size * this.words);
+  }
+
+  read(x: number, z: number, y0: number, y1: number, out: RimRemovals) {
+    const { min, options } = this.chunk;
+    const offset = ((x - min[0]) * options.size + z - min[2]) * this.words;
+    const first = y0 >>> 5;
+    const last = y1 >>> 5;
+    for (let word = first; word <= last; word++) {
+      const low = word === first ? -1 << (y0 & 31) : -1;
+      const high = word === last ? -1 >>> (31 - (y1 & 31)) : -1;
+      const i = offset + word;
+      let bits = low & high & ~this.visited[i];
+      if (!bits) continue;
+      this.visited[i] |= bits;
+      for (; bits; bits &= bits - 1) {
+        const y = word * 32 + 31 - Math.clz32(bits & -bits);
+        const light = this.chunk.getRawLight(x, y, z);
+        if (LightUtils.extractRedLight(light)) out.red.push([x, y, z]);
+        if (LightUtils.extractGreenLight(light)) out.green.push([x, y, z]);
+        if (LightUtils.extractBlueLight(light)) out.blue.push([x, y, z]);
+      }
+    }
+  }
+}
+
 /**
  * Torchlight to take away where a chunk that just arrived meets a block
  * already relit for its drawn copy (in a loaded neighbour) that lets less
@@ -104,12 +147,13 @@ export function dimsTorchlight(server: Block, drawn: Block): boolean {
  * `chunkMax` are the chunk's first and last voxels (inclusive).
  */
 export function displayRimRemovals(
-  volume: VoxelLightVolume,
+  volume: Pick<VoxelLightVolume, "options" | "getTorchLightAt">,
   voxel: Coords3,
   chunkMin: Coords3,
   chunkMax: Coords3,
   reach: number,
-): { red: Coords3[]; green: Coords3[]; blue: Coords3[] } {
+  batch?: DisplayRimBatch,
+): RimRemovals {
   const removals = {
     red: [] as Coords3[],
     green: [] as Coords3[],
@@ -131,6 +175,10 @@ export function displayRimRemovals(
   for (let x = x0; x <= x1; x++) {
     for (let z = z0; z <= z1; z++) {
       if (!onRim(x, z)) continue;
+      if (batch) {
+        batch.read(x, z, y0, y1, removals);
+        continue;
+      }
       for (let y = y0; y <= y1; y++) {
         if (volume.getTorchLightAt(x, y, z, "RED") > 0) {
           removals.red.push([x, y, z]);

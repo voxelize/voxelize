@@ -347,6 +347,16 @@ export type WorldClientOptions = {
   deferUnloadedRemesh?: boolean;
 
   /**
+   * Read each affected rim voxel once per arriving column when several
+   * display overrides filter the same torchlight. Off by default. Costs
+   * one bit per voxel rounded up to 32 heights, allocated only on contact
+   * with an already loaded filter and discarded after relighting.
+   * @example
+   * const world = new World({ batchDisplayRims: true });
+   */
+  batchDisplayRims?: boolean;
+
+  /**
    * The minimum light level even when sunlight and torch light levels are at zero. Defaults to `0.04`.
    */
   minLightLevel: number;

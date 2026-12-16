@@ -213,6 +213,12 @@ a replacement column waits for its frame. Each voxel snapshot must already
 include earlier server writes. Mesh-only packets do not replace those
 writes. This is independent of the worker index and defaults to off.
 
+For dense groups of display filters, use
+`new World({ batchDisplayRims: true })`. On arrival a column reads each
+affected edge voxel once, sharing its packed light across overlapping
+filters. The temporary visit map uses one bit per voxel with heights
+rounded up to the next multiple of 32. This option defaults to off.
+
 If light or edit traffic reaches past the loaded region, use
 `new World({ deferUnloadedRemesh: true })` to queue work only for
 sections with local voxel data. Arrival rebuilds the shared border.

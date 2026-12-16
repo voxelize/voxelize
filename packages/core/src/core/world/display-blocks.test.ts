@@ -5,6 +5,8 @@ import type { Coords3 } from "../../types";
 import type { Block } from "./block";
 import {
   applyDisplayBlockOverrides,
+  DisplayRimBatch,
+  displayRimRemovals,
   findDisplayVoxels,
 } from "./display-blocks";
 import { RawChunk } from "./raw-chunk";
@@ -89,5 +91,73 @@ describe("display overrides", () => {
     const key = (v: Coords3) => v.join(",");
     expect(found.map(key).sort()).toEqual(placed.map(key).sort());
     for (const [x, y, z] of found) expect(chunk.getVoxel(x, y, z)).toBe(7);
+  });
+});
+
+describe("batching the reach of overlapping display filters", () => {
+  it("keeps the first read order and reads each packed light once", () => {
+    const options = { size: 8, maxHeight: 69, maxLightLevel: 15, subChunks: 3 };
+    const chunk = new RawChunk("rim", [-2, -3], options);
+    const data = new Uint32Array(options.size ** 2 * options.maxHeight);
+    chunk.lights.data = data;
+    for (let i = 0; i < data.length; i++)
+      data[i] = i % 5 ? Math.imul(i, 0x9e3779b1) : 0;
+    let samples = 0;
+    const seen = new Set<string>();
+    const volume = {
+      options: {
+        chunkSize: options.size,
+        maxHeight: options.maxHeight,
+        maxLightLevel: 15,
+        minChunk: chunk.coords,
+        maxChunk: chunk.coords,
+      },
+      getTorchLightAt(...args: Parameters<RawChunk["getTorchLight"]>) {
+        samples++;
+        seen.add(args.slice(0, 3).join(","));
+        return chunk.getTorchLight(...args);
+      },
+    };
+    const panes: Coords3[] = [
+      [-17, 32, -23],
+      [-8, 33, -22],
+      [-11, 0, -16],
+      [-11, 68, -25],
+      [-17, 50, -25],
+      [-17, 32, -23],
+      [-14, 16, -17],
+      [-8, 48, -19],
+      [-18, 66, -16],
+      [-32, 15, -24],
+    ];
+    const read = (at: Coords3, batch?: DisplayRimBatch) =>
+      displayRimRemovals(volume, at, chunk.min, [-9, 68, -17], 15, batch);
+    const classic = panes.map((at) => read(at));
+    const baseline = samples;
+    let rawReads = 0;
+    const raw = chunk.getRawLight.bind(chunk);
+    chunk.getRawLight = (...args) => {
+      rawReads++;
+      return raw(...args);
+    };
+    const batch = new DisplayRimBatch(chunk);
+    const fast = panes.map((at) => read(at, batch));
+    for (const color of ["red", "green", "blue"] as const) {
+      const ordered = classic.flatMap((r) => r[color].map((v) => v.join(",")));
+      expect(fast.flatMap((r) => r[color].map((v) => v.join(",")))).toEqual([
+        ...new Set(ordered),
+      ]);
+    }
+    expect(rawReads).toBe(seen.size);
+    expect(rawReads).toBeGreaterThan(0);
+    expect(baseline).toBeGreaterThan(rawReads * 6);
+    expect(samples).toBe(baseline);
+    // An arrival at the same address must observe replacement light.
+    data.fill(0);
+    expect(read(panes[0], new DisplayRimBatch(chunk))).toEqual({
+      red: [],
+      green: [],
+      blue: [],
+    });
   });
 });
