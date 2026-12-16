@@ -19,6 +19,8 @@ export type HeldMeshResult<G> = {
   connectivity: number;
   generation: number;
   heldAt: number;
+  outputBytes?: number;
+  waitedForBytes?: boolean;
 };
 
 export class BorderSwapHold<G> {

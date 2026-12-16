@@ -1019,7 +1019,8 @@ export type WorldClientOptions = {
    * Check the next queued section's decoded size against the unused
    * {@link meshApplyBudgetBytes} allowance. Once a nonempty section lands,
    * stop before a result that would exceed the allowance. A section can
-   * wait for bytes only once. The first nonempty result and fresh uploads
+   * wait for bytes only once, even across a border hold.
+   * The first nonempty result and fresh uploads
    * in the prioritized travel lead always proceed, even when oversized.
    * Can delay distant terrain and rebuilds. Defaults to false and has
    * no effect without a positive byte budget.

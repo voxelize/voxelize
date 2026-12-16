@@ -4044,6 +4044,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     geometries: GeometryProtocol[],
     connectivity: number,
     generation?: number,
+    upload?: Pick<PendingMeshResult, "outputBytes" | "waitedForBytes">,
     canHold = true,
   ) {
     const key = MeshPipeline.makeKey(cx, cz, level);
@@ -4068,6 +4069,8 @@ export class World<T = any> extends Scene implements NetIntercept {
         connectivity,
         generation,
         heldAt: performance.now(),
+        outputBytes: upload?.outputBytes,
+        waitedForBytes: upload?.waitedForBytes,
       });
       return;
     }
@@ -4090,7 +4093,7 @@ export class World<T = any> extends Scene implements NetIntercept {
       connectivity,
     };
 
-    this.buildChunkMesh(cx, cz, mesh);
+    this.buildChunkMesh(cx, cz, mesh, upload?.outputBytes);
 
     if (!wasDrawn && this.isChunkDrawn(cx, cz)) {
       this.releaseBorderSwaps(cx, cz);
@@ -4144,6 +4147,7 @@ export class World<T = any> extends Scene implements NetIntercept {
       result.geometries,
       result.connectivity,
       generation,
+      result,
     );
   }
 
@@ -8811,6 +8815,7 @@ export class World<T = any> extends Scene implements NetIntercept {
         r.geometries,
         r.connectivity,
         r.generation,
+        r,
       );
       const now = performance.now();
       this.streamPacer.spendPastCap(now - start);
@@ -10268,7 +10273,12 @@ export class World<T = any> extends Scene implements NetIntercept {
     return scratch;
   }
 
-  private buildChunkMesh(cx: number, cz: number, data: MeshProtocol) {
+  private buildChunkMesh(
+    cx: number,
+    cz: number,
+    data: MeshProtocol,
+    outputBytes?: number,
+  ) {
     const applyStart = performance.now();
     this.buildChunkMeshTimed(cx, cz, data);
     const applyMs = performance.now() - applyStart;
@@ -10277,9 +10287,8 @@ export class World<T = any> extends Scene implements NetIntercept {
     if (applyMs > this.meshApplyStats.maxMs) {
       this.meshApplyStats.maxMs = applyMs;
     }
-    this.meshApplyStats.bytes += this.estimateGeometryProtocolBytes(
-      data.geometries,
-    );
+    this.meshApplyStats.bytes +=
+      outputBytes ?? this.estimateGeometryProtocolBytes(data.geometries);
   }
 
   private isQuantizedChunkVoxel(voxel: number) {
@@ -11999,6 +12008,7 @@ export class World<T = any> extends Scene implements NetIntercept {
           held.geometries,
           held.connectivity,
           held.generation,
+          held,
           false,
         );
       }
@@ -12090,6 +12100,20 @@ export class World<T = any> extends Scene implements NetIntercept {
     for (;;) {
       if (candidates.length === 0) {
         if (isUrgent || picksLeft === 0) break;
+        // A turn invalidates the ranked keys. Don't scan the whole
+        // backlog for a slot we cannot take. Long frames still need
+        // the fresh count to decide whether to arm the refill timer.
+        if (
+          this.options.streamCorridor?.betweenFrames &&
+          !this.streamPacer.isLongFrame &&
+          (this.meshDispatchesInWindow >= this.options.maxMeshesPerUpdate ||
+            pool.workingCount + pool.queue.length >= jobLimit)
+        ) {
+          // A box job may hold the last slot without a terrain callback.
+          if (this.meshPipeline.dirtyCount > 0)
+            this.scheduleDirtyChunkProcessing();
+          return;
+        }
         picksLeft -= 1;
         this.meshCandidates = this.meshPipeline.nearestDirtyKeys(
           this.streamDestination ?? this.centerChunk,
@@ -12284,6 +12308,7 @@ export class World<T = any> extends Scene implements NetIntercept {
         result.geometries,
         result.connectivity,
         generation,
+        result,
       );
       if (ahead) this.streamPacer.spendPastCap(performance.now() - start);
     } else if (this.obsoleteStreamMesh(key, generation)) {
@@ -12484,6 +12509,7 @@ export class World<T = any> extends Scene implements NetIntercept {
         result.geometries,
         result.connectivity,
         result.generation,
+        result,
       );
       if (
         performance.now() - start >= budgetMs ||
@@ -13316,16 +13342,9 @@ export class World<T = any> extends Scene implements NetIntercept {
   private releaseBorderSwaps(cx: number, cz: number) {
     const released = this.borderSwapHold.takeAround(cx, cz);
     if (released.length === 0) return;
-    for (const held of released) {
-      this.pendingMeshResults.push({
-        cx: held.cx,
-        cz: held.cz,
-        level: held.level,
-        geometries: held.geometries,
-        connectivity: held.connectivity,
-        generation: held.generation,
-      });
-    }
+    // Keep the measured size and any previous byte deferral. A neighbour
+    // becoming visible is neither a free upload nor a new job.
+    for (const held of released) this.pendingMeshResults.push(held);
     this.scheduleMeshResultDrain();
   }
 

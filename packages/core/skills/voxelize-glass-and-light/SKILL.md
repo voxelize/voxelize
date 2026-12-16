@@ -269,7 +269,8 @@ border rebuilds of complete columns keep the local geometry visible.
 If attachments finish quickly but queue writes spike, try
 `new World({ meshApplyBudgetBytes: 512 * 1024, preflightMeshUploads: true })`.
 This checks the next section's decoded size before accepting it. The
-first nonempty upload still lands. A result can wait for bytes once.
+first nonempty upload still lands. A result can wait for bytes once,
+even across a border hold.
 With `streamCorridor.prioritizeUploads`, fresh meshes in the travel lead
 skip this check. Compare actual queue writes and look for slower distant
 handoffs or delayed rebuilds. See `examples/client/src/main.ts`.
