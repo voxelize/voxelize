@@ -328,6 +328,14 @@ one extra interval per map, measured from the last actual draw. Travel limits,
 explicit invalidations and forced draws bypass the wait. Omit for zero slack.
 See `examples/client/src/main.ts` for a choice based on elapsed frame time.
 
+To absorb a short spike on a fast display, try passing
+`nearShadowGrace: { intervalMs: 12, maxTravel: 0.4 }` to
+`renderShadowMaps` on that call. Only an isolated nearest update may
+wait, at most once, while both limits hold since the previous draw.
+The map and fit stay paired. Forced frames, explicit invalidations and
+eligible outer passes bypass it. Omit for the normal rate. Watch nearby
+moving shadows for a one-frame lag. Use positive finite limits.
+
 ## Skip zero-share block handles
 
 Set `localLights: { skipZeroShareBlocks: true }` when large numbers of

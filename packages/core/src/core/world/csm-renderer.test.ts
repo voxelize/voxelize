@@ -289,17 +289,76 @@ describe("CSMRenderer outer shadow refresh", () => {
     drain(csm, scene, counter, initialSlackMs);
     const initial = csm.getDebugState().cascadeDrawCounts;
     expect(initial.every((count) => count > 0)).toBe(true);
-    const draw = (ms: number, x = 0, sun = SUN, slackMs = initialSlackMs) => {
+    const draw = (
+      ms: number,
+      x = 0,
+      sun = SUN,
+      slackMs = initialSlackMs,
+      grace?: { intervalMs: number; maxTravel: number },
+    ) => {
       now = 1000 + ms;
       const p = new Vector3(x, 40, 0);
       csm.update(makeCamera(p, new Vector3(x + 10, 40, 0)), sun, p);
-      csm.render(counter.renderer, scene, [], 32, [], undefined, slackMs);
+      csm.render(
+        counter.renderer,
+        scene,
+        [],
+        32,
+        [],
+        undefined,
+        slackMs,
+        grace,
+      );
       return csm
         .getDebugState()
         .cascadeDrawCounts.map((n, i) => n - initial[i]);
     };
     return { csm, draw };
   };
+
+  it("keeps the last near map and projection paired for at most one busy pass", () => {
+    const { csm, draw } = fixture();
+    const busy = (ms: number, x: number) =>
+      draw(ms, x, SUN, 0, { intervalMs: 14, maxTravel: 0.5 });
+    const map = csm.getCascadeMatrix(0)!.clone();
+    expect(busy(6, 0.25)).toEqual([0, 0, 0]);
+    expect(csm.getCascadeMatrix(0)!.equals(map)).toBe(true);
+    expect(busy(10, 0.25)).toEqual([1, 0, 0]);
+    expect(csm.getCascadeMatrix(0)!.equals(map)).toBe(false);
+    csm.markAllCascadesForRender("terrain");
+    expect(busy(12, 0.25)).toEqual([1, 0, 0]);
+    expect(draw(13, 0.25)).toEqual([2, 0, 0]);
+    expect(busy(18, 0.75)).toEqual([3, 0, 0]);
+    expect(busy(32, 0.85)).toEqual([4, 1, 0]);
+    expect(busy(46, 0.95)).toEqual([5, 1, 0]);
+  });
+
+  it("honours warmup, shared passes, immediate requests and bad limits", () => {
+    const { csm, draw } = fixture();
+    const busy = (ms: number, x: number, maxTravel = 1, intervalMs = 14) =>
+      draw(ms, x, SUN, 0, { intervalMs, maxTravel });
+    expect(busy(1, 0.1, -1)).toEqual([1, 0, 0]);
+    expect(busy(2, 0.2, Infinity)).toEqual([2, 0, 0]);
+    expect(busy(3, 0.3, 1, NaN)).toEqual([3, 0, 0]);
+    expect(busy(4, 0.4, 1, Infinity)).toEqual([4, 0, 0]);
+    csm.forceRender();
+    expect(busy(6, 0.5)).toEqual([5, 1, 0]);
+    csm.markAllCascadesForRender();
+    expect(busy(8, 0.5)).toEqual([6, 1, 1]);
+    expect(busy(9, 0.6)).toEqual([7, 2, 1]);
+    csm.markAllCascadesDirty();
+    expect(busy(11, 0.6)).toEqual([8, 2, 2]);
+  });
+
+  it("can force terrain work on a busy stationary frame", () => {
+    const { csm, draw } = fixture(true);
+    const rule = { intervalMs: 15, maxTravel: 1 };
+    // A stationary frame needs no draw at the resolved fit.
+    expect(draw(3, 0, SUN, 0, rule)).toEqual([0, 0, 0]);
+    csm.markAllCascadesForRender("terrain");
+    csm.forceRender();
+    expect(draw(5, 0, SUN, 0, rule)).toEqual([1, 1, 0]);
+  });
 
   it("counts travel and elapsed time from the last granted draw", () => {
     const { csm, draw } = fixture();

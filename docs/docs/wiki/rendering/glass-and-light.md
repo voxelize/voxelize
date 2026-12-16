@@ -385,6 +385,29 @@ so a 32 ms interval becomes eligible by 64 ms even under continuous load.
 Omitted, nonfinite and negative values add zero. The nearest map, first draws,
 travel limits, explicit invalidations and forced frames keep their usual timing.
 
+### Holding one nearby shadow update
+
+For a busy frame on a fast display, pass an optional `nearShadowGrace` to
+`renderShadowMaps`. A small interval keeps this off for slower displays.
+
+```ts
+const grace = { intervalMs: 12, maxTravel: 0.4 };
+// In the animation callback after updating the scene
+world.renderShadowMaps(renderer, entities, instancePools, {
+  nearShadowGrace: performance.now() - frameStart > 4 ? grace : undefined,
+});
+```
+
+If only the nearest cascade needs a pass, its current map and matrix can
+stay paired for one more frame. Both limits start at the last draw.
+The example needs an age below 12 ms and travel below 0.4 blocks.
+Pending changes survive and the next requested draw goes ahead even
+on another busy frame. First draws, explicit invalidations, forced frames
+and passes shared with eligible outer maps always proceed. Omission,
+nonpositive limits and nonfinite limits preserve the normal schedule.
+This can delay a moving shadow by one frame. Check the nearest feet
+and shadows of fast objects when choosing limits.
+
 ### Reusing static window shadows
 
 With translucent shadows enabled, a near camera draws both the colour

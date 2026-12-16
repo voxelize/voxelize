@@ -1,6 +1,6 @@
 import { Vector3 } from "three/webgpu";
 
-/** One outer cascade. Either limit makes a pending redraw eligible. */
+/** One directional cascade. Either limit makes a pending redraw eligible. */
 export interface ShadowRefresh {
   /** Minimum time in milliseconds between ordinary redraws while close to the last fit. */
   intervalMs: number;
@@ -9,7 +9,7 @@ export interface ShadowRefresh {
 }
 
 /**
- * The near map always draws at its normal rate. For the rest there is
+ * This queue schedules only the outer maps. For these there is
  * one grant per frame. Pick the oldest eligible map, even when every
  * fit changes on every frame. Waiting does not commit a new camera,
  * touch an atlas or acknowledge a pending redraw.

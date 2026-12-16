@@ -255,6 +255,7 @@ import {
   type WorldRenderEffects,
 } from "./render-effects";
 import type { TranslucentCasterSource } from "./csm-renderer";
+import type { ShadowRefresh } from "./outer-shadows";
 import { StreamPacer } from "./stream-pacing";
 import {
   ChunkPipeline,
@@ -10157,6 +10158,14 @@ export class World<T = any> extends Scene implements NetIntercept {
        * Defaults to zero. Negative and nonfinite values add no time.
        */
       outerShadowSlackMs?: number;
+      /**
+       * On this call, let an isolated nearest-cascade update wait one
+       * draw if both limits hold since the last redraw. Pending terrain
+       * and camera changes accumulate. Never skips consecutive updates,
+       * first draws, explicit invalidations, forced or shared passes.
+       * Omit for the normal rate. Use positive finite milliseconds and blocks.
+       */
+      nearShadowGrace?: ShadowRefresh;
     } = {},
   ) {
     if (!this.csmRenderer) return;
@@ -10199,6 +10208,7 @@ export class World<T = any> extends Scene implements NetIntercept {
         instancePools,
         poolBounds,
         options.outerShadowSlackMs,
+        options.nearShadowGrace,
       );
 
       this.localLights.renderShadows(

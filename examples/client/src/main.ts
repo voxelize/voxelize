@@ -2013,6 +2013,7 @@ composer.setSize(
 /** The longest step a frame is drawn with: a tab back from the background does not jump. */
 const MAX_FRAME_SECONDS = 0.1;
 
+const briefShadowGrace = { intervalMs: 12, maxTravel: 0.4 };
 const animate = (timestamp?: number) => {
   requestAnimationFrame(animate);
   const frameStart = performance.now();
@@ -2033,8 +2034,10 @@ const animate = (timestamp?: number) => {
     if (godRays) world.getCelestialLight(godRays.light);
     // On busy frames give distant maps another 8 ms. Moving far enough
     // still wakes them immediately.
+    const busy = performance.now() - frameStart > 4;
     world.renderShadowMaps(renderer, collectShadowCasters(), undefined, {
-      outerShadowSlackMs: performance.now() - frameStart > 4 ? 8 : 0,
+      outerShadowSlackMs: busy ? 8 : 0,
+      nearShadowGrace: busy ? briefShadowGrace : undefined,
     });
   }
   composer.render(frameSeconds);

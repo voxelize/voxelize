@@ -301,6 +301,9 @@ export class CSMRenderer {
   private cascadeDrawCounts: number[] = [];
   private cascadeGeometryStale: boolean[] = [];
   private readonly outerShadows?: OuterShadowQueue;
+  // Only a completed draw grants one opportunity to hold its map and fit.
+  private nearDrawAt = -Infinity;
+  private readonly nearEye = new Vector3();
   private tempMatrix = new Matrix4();
   private tempVec3 = new Vector3();
 
@@ -457,6 +460,7 @@ export class CSMRenderer {
 
   /// Every cascade re-renders on its next shadow pass.
   markAllCascadesDirty() {
+    this.nearDrawAt = -Infinity;
     this.retainedRenderer = null;
     this.outerShadows?.invalidate();
     for (let i = 0; i < this.cascadeDirty.length; i++) {
@@ -500,6 +504,7 @@ export class CSMRenderer {
   /** Terrain arrivals can share a redraw. Explicit invalidations never wait on a timer. */
   markAllCascadesForRender(reason: "immediate" | "terrain" = "immediate") {
     if (reason === "immediate") {
+      this.nearDrawAt = -Infinity;
       this.retainedRenderer = null;
       this.outerShadows?.invalidate();
     }
@@ -908,6 +913,8 @@ export class CSMRenderer {
   /**
    * Draw pending cascades. `outerShadowSlackMs` gives each scheduled outer
    * map up to one extra interval on this call. Defaults to zero.
+   * An optional nearShadowGrace can defer a lone near update once.
+   * Its age and travel limits count from the last actual draw.
    */
   render(
     renderer: Renderer,
@@ -917,6 +924,7 @@ export class CSMRenderer {
     instancePools?: Group[],
     poolBounds?: readonly (Box3 | null)[],
     outerShadowSlackMs = 0,
+    nearShadowGrace?: ShadowRefresh,
   ) {
     // A fit's matrix is what receivers sample the map with, so the scratch
     // camera projects as the renderer draws the cascades. three sets a
@@ -1001,6 +1009,27 @@ export class CSMRenderer {
         ? this.cascadeNeedsRender.some((v) => v)
         : this.cascadeNeedsRender[0] || next > 0;
     if (!anyNeedsRender) {
+      return;
+    }
+
+    // Coalesce only a standalone near pass. When an outer map is
+    // granted, share its caster walk and translucent atlas as usual.
+    // Leave every pending flag set and keep sampling the previous fit.
+    if (
+      nearShadowGrace &&
+      !forced &&
+      (next === undefined
+        ? !this.cascadeNeedsRender.includes(true, 1)
+        : next < 0) &&
+      now >= this.nearDrawAt &&
+      Number.isFinite(nearShadowGrace.intervalMs) &&
+      now - this.nearDrawAt < nearShadowGrace.intervalMs &&
+      Number.isFinite(nearShadowGrace.maxTravel) &&
+      nearShadowGrace.maxTravel > 0 &&
+      this.lastCameraPosition.distanceToSquared(this.nearEye) <
+        nearShadowGrace.maxTravel ** 2
+    ) {
+      this.nearDrawAt = -Infinity;
       return;
     }
 
@@ -1126,6 +1155,9 @@ export class CSMRenderer {
       if (i > 0) {
         outer?.drew(i, this.lastCameraPosition, now);
         hasRenderedFarCascade = true;
+      } else {
+        this.nearDrawAt = now;
+        this.nearEye.copy(this.lastCameraPosition);
       }
     }
 
