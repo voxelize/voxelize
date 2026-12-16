@@ -521,6 +521,8 @@ type PendingMeshResult = {
   generation: number;
   outputBytes?: number;
   waitedForBytes?: boolean;
+  /** An expired border reservation cannot wait on that neighbour again. */
+  borderExpired?: boolean;
 };
 /** A mesh dispatch window (`maxMeshesPerUpdate` sections), about a frame. */
 const MESH_DISPATCH_WINDOW_MS = 16;
@@ -11996,21 +11998,42 @@ export class World<T = any> extends Scene implements NetIntercept {
       console.warn(
         `[world] ${overdue.length} re-mesh(es) waited over ` +
           `${this.options.borderSwapHoldMs}ms for a neighbour to draw and were ` +
-          `swapped in without it: ${overdue
+          `released without it: ${overdue
             .map((held) => `${held.cx},${held.cz}:${held.level}`)
             .join(", ")}`,
       );
-      for (const held of overdue) {
-        this.applyMeshResult(
-          held.cx,
-          held.cz,
-          held.level,
-          held.geometries,
-          held.connectivity,
-          held.generation,
-          held,
-          false,
-        );
+      // Losing a neighbour can expire an entire column together. Respect
+      // the frame allowance without restarting the wait at the next drain.
+      const cap = this.options.meshApplyBudgetBytes;
+      if (
+        this.isTicking &&
+        this.options.preflightMeshUploads &&
+        cap &&
+        cap > 0 &&
+        Number.isFinite(cap)
+      ) {
+        for (const held of overdue) {
+          this.meshPipeline.resumeBorderUpload(
+            MeshPipeline.makeKey(held.cx, held.cz, held.level),
+            held.generation,
+            nowMs,
+          );
+          this.pendingMeshResults.push({ ...held, borderExpired: true });
+        }
+        this.scheduleMeshResultDrain();
+      } else {
+        for (const held of overdue) {
+          this.applyMeshResult(
+            held.cx,
+            held.cz,
+            held.level,
+            held.geometries,
+            held.connectivity,
+            held.generation,
+            held,
+            false,
+          );
+        }
       }
     }
 
@@ -12510,6 +12533,7 @@ export class World<T = any> extends Scene implements NetIntercept {
         result.connectivity,
         result.generation,
         result,
+        !result.borderExpired,
       );
       if (
         performance.now() - start >= budgetMs ||

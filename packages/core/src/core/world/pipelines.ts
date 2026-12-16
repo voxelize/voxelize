@@ -865,6 +865,16 @@ export class MeshPipeline {
     return this.states.get(key)?.generation === generation;
   }
 
+  /** @internal A timed-out border now waits in the upload queue. Give
+   * that reservation its own watchdog interval, even after a long pause.
+   * Never revive removed columns or a job that was already released. */
+  resumeBorderUpload(key: string, generation: number, nowMs: number) {
+    const state = this.states.get(key);
+    if (state?.inFlightGenerations.has(generation)) {
+      state.inFlightStartedAt.set(generation, nowMs);
+    }
+  }
+
   onJobComplete(key: string, jobGeneration: number): boolean {
     const state = this.states.get(key);
     if (!state) return false;

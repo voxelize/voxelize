@@ -741,6 +741,45 @@ describe("travel work charged between frames", () => {
     }
   });
 
+  it("paces expired borders without renewing their hold on a missing column", () => {
+    const now = vi.spyOn(performance, "now");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    for (const enabled of [true, false]) {
+      now.mockReturnValue(0);
+      const w = flight();
+      w["isTicking"] = true;
+      w["streamPacer"].startFrame(8);
+      w.options.meshApplyBudgetBytes = 512 * 1024;
+      w.options.borderSwapHoldMs = 100;
+      w.options.preflightMeshUploads = enabled;
+      w["scheduleMeshResultDrain"] = vi.fn();
+      w["scheduleDirtyChunkProcessing"] = vi.fn();
+      w["buildChunkMeshTimed"] = vi.fn();
+      w["hasUndrawnNeighbor"] = () => true;
+      const bytes = 300 * 1024;
+      for (const z of [3, 4, 5]) {
+        w.meshPipeline.markFreshFromServer(0, z, 2);
+        dispatch(w, 0, z, 2, bytes)();
+      }
+      w["drainPendingMeshResults"]();
+      expect(w["borderSwapHold"].size).toBe(3);
+      w.meshPipeline.onVoxelChange(0, 4, 2);
+      // A suspended tab also crosses the job watchdog's deadline.
+      now.mockReturnValue(32_000);
+      w["sweepStuckMeshJobs"]();
+      expect(w.meshPipeline.shouldStartJob("0,4:2")).toBe(!enabled);
+      expect(w.meshApplyStats.bytes).toBe(enabled ? 0 : bytes * 2);
+      w["drainPendingMeshResults"]();
+      expect(w.meshApplyStats.bytes).toBe(enabled ? bytes : bytes * 2);
+      w["drainPendingMeshResults"]();
+      expect(w.meshApplyStats.bytes).toBe(bytes * 2);
+      expect(w.meshPipeline.shouldStartJob("0,4:2")).toBe(true);
+      expect(w["pendingMeshResults"]).toHaveLength(0);
+      expect(w["borderSwapHold"].size).toBe(0);
+    }
+    expect(warn).toHaveBeenCalledTimes(2);
+  });
+
   function uploadFlight() {
     vi.spyOn(performance, "now").mockReturnValue(0);
     const world = flight();
