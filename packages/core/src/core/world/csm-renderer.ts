@@ -1012,6 +1012,12 @@ export class CSMRenderer {
       return;
     }
 
+    // The host can spend time uploading terrain between update and render.
+    // Keep the outer schedule on its update clock, but measure near-map
+    // age at the point where we would reuse it.
+    const nearAge = nearShadowGrace
+      ? performance.now() - this.nearDrawAt
+      : Infinity;
     // Coalesce only a standalone near pass. When an outer map is
     // granted, share its caster walk and translucent atlas as usual.
     // Leave every pending flag set and keep sampling the previous fit.
@@ -1021,9 +1027,9 @@ export class CSMRenderer {
       (next === undefined
         ? !this.cascadeNeedsRender.includes(true, 1)
         : next < 0) &&
-      now >= this.nearDrawAt &&
+      nearAge >= 0 &&
       Number.isFinite(nearShadowGrace.intervalMs) &&
-      now - this.nearDrawAt < nearShadowGrace.intervalMs &&
+      nearAge < nearShadowGrace.intervalMs &&
       Number.isFinite(nearShadowGrace.maxTravel) &&
       nearShadowGrace.maxTravel > 0 &&
       this.lastCameraPosition.distanceToSquared(this.nearEye) <
@@ -1156,7 +1162,8 @@ export class CSMRenderer {
         outer?.drew(i, this.lastCameraPosition, now);
         hasRenderedFarCascade = true;
       } else {
-        this.nearDrawAt = now;
+        // Grace can first be requested on the next call.
+        this.nearDrawAt = performance.now();
         this.nearEye.copy(this.lastCameraPosition);
       }
     }

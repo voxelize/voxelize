@@ -295,10 +295,12 @@ describe("CSMRenderer outer shadow refresh", () => {
       sun = SUN,
       slackMs = initialSlackMs,
       grace?: { intervalMs: number; maxTravel: number },
+      renderDelayMs = 0,
     ) => {
       now = 1000 + ms;
       const p = new Vector3(x, 40, 0);
       csm.update(makeCamera(p, new Vector3(x + 10, 40, 0)), sun, p);
+      now += renderDelayMs;
       csm.render(
         counter.renderer,
         scene,
@@ -315,6 +317,17 @@ describe("CSMRenderer outer shadow refresh", () => {
     };
     return { csm, draw };
   };
+
+  it("counts a delay between update and render against near shadow grace", () => {
+    const { csm, draw } = fixture();
+    const grace = { intervalMs: 14, maxTravel: 0.5 };
+    // The map was young at update, but 26 ms old by the time of use.
+    expect(draw(6, 0.25, SUN, 0, grace, 20)).toEqual([1, 0, 0]);
+    // The replacement is just 1 ms old even though updates were 21 ms apart.
+    csm.markAllCascadesForRender("terrain");
+    expect(draw(27, 0.25, SUN, 0, grace)).toEqual([1, 0, 0]);
+    expect(draw(28, 0.25, SUN, 0, grace)).toEqual([2, 0, 0]);
+  });
 
   it("keeps the last near map and projection paired for at most one busy pass", () => {
     const { csm, draw } = fixture();
