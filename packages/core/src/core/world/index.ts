@@ -11462,6 +11462,7 @@ export class World<T = any> extends Scene implements NetIntercept {
       cascades: 3,
       outerShadowRefresh: this.options.outerShadowRefresh,
       pairTranslucentPasses: this.options.pairTranslucentPasses,
+      retainOuterTransmittance: this.options.retainOuterTransmittance,
       updateCameraChildrenOnCull: this.options.updateCameraChildrenOnCull,
       shadowMapSize: 2048,
       farShadowMapSize: 2048,

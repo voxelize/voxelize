@@ -22,6 +22,7 @@ import {
 import { renderClearing } from "./clearing-render";
 import { boundsIntersectSphere } from "./dynamic-caster-bounds";
 import { OuterShadowQueue, type ShadowRefresh } from "./outer-shadows";
+import { ScissoredDepthClear } from "./scissored-depth-clear";
 import {
   BorrowedCasterScene,
   isMarkedNeverCaster,
@@ -39,6 +40,8 @@ export interface CSMConfig {
    * Off by default, which draws all transmission passes before any lattice.
    */
   pairTranslucentPasses?: boolean;
+  /** Keep the second camera's static transmission until it draws. Off by default. */
+  retainOuterTransmittance?: boolean;
   /** Update camera children during the view test. Defaults to true. */
   updateCameraChildrenOnCull?: boolean;
   shadowMapSize: number;
@@ -313,6 +316,9 @@ export class CSMRenderer {
    * lattice halves (`TranslucentCasterSource.latticeMaterialFor`).
    */
   private translucentTarget: RenderTarget | null = null;
+  private readonly regionClear?: ScissoredDepthClear;
+  /** Set only after a complete atlas draw, cleared on failure or invalidation. */
+  private retainedRenderer: Renderer | null = null;
   private translucentLayerSize = 0;
   /** The frame the lattice half was last drawn in (`latticeFrame`). */
   private readonly latticeFrameState = {
@@ -381,6 +387,9 @@ export class CSMRenderer {
 
   constructor(config: Partial<CSMConfig> = {}) {
     this.config = { ...defaultConfig, ...config };
+    if (config.retainOuterTransmittance) {
+      this.regionClear = new ScissoredDepthClear("white");
+    }
     if (config.outerShadowRefresh?.length) {
       this.outerShadows = new OuterShadowQueue(
         this.config.cascades,
@@ -438,6 +447,7 @@ export class CSMRenderer {
 
   /// Every cascade re-renders on its next shadow pass.
   markAllCascadesDirty() {
+    this.retainedRenderer = null;
     this.outerShadows?.invalidate();
     for (let i = 0; i < this.cascadeDirty.length; i++) {
       this.cascadeDirty[i] = true;
@@ -479,7 +489,10 @@ export class CSMRenderer {
 
   /** Terrain arrivals can share a redraw. Explicit invalidations never wait on a timer. */
   markAllCascadesForRender(reason: "immediate" | "terrain" = "immediate") {
-    if (reason === "immediate") this.outerShadows?.invalidate();
+    if (reason === "immediate") {
+      this.retainedRenderer = null;
+      this.outerShadows?.invalidate();
+    }
     for (let i = 0; i < this.cascadeNeedsRender.length; i++) {
       this.cascadeNeedsRender[i] = true;
     }
@@ -1130,11 +1143,12 @@ export class CSMRenderer {
    * (rgb) and its depth (a), both near cascades side by side in one
    * half-float texture (one binding for the chunk shading, which is close to
    * WebGPU's sixteen sampled textures per stage). `source` picks each
-   * caster's material. Drawn when a near cascade redraws (both halves: a
-   * clear wipes the whole texture), so a still scene keeps it; receivers
+   * caster's material. Both halves redraw together unless the host opts
+   * into retaining the second camera's layer. Receivers
    * read it with `sunTransmittance`. `null` frees it.
    */
   setTranslucentCasters(source: TranslucentCasterSource | null) {
+    this.retainedRenderer = null;
     const hasLattice = !!source?.latticeMaterialFor;
     if (
       this.translucentTarget &&
@@ -1275,8 +1289,26 @@ export class CSMRenderer {
     this.collectTranslucentCasters(scene.children, source, casters);
     // With nothing see-through in the scene, the first pass's clear is the
     // whole layer: all light through, no face in the lattice half.
-    const passes = casters.length > 0 ? regions : 1;
-    const paired = !!latticeMaterialFor && this.config.pairTranslucentPasses;
+    // A lattice texel stores its plane relative to one origin shared by
+    // both cameras. Retaining a layer across a whole-block move would
+    // displace every face in that layer by the origin change.
+    const origin = this.latticeFrameState.origin;
+    const eye = this.lastCameraPosition;
+    const clear = this.regionClear;
+    const reuse =
+      clear &&
+      layers === 2 &&
+      !forced &&
+      casters.length > 0 &&
+      this.retainedRenderer === renderer &&
+      this.renderedThisFrame.includes(0) &&
+      !this.renderedThisFrame.includes(1) &&
+      (!latticeMaterialFor ||
+        (origin.x === Math.floor(eye.x) &&
+          origin.y === Math.floor(eye.y) &&
+          origin.z === Math.floor(eye.z)));
+    const passes = casters.length === 0 ? 1 : reuse ? regions / layers : regions;
+    const paired = !!latticeMaterialFor && (reuse || this.config.pairTranslucentPasses);
     const lightPassesBeforeLattice = paired ? 1 : Math.min(layers, passes);
     const sceneChildren = scene.children;
     scene.children = casters;
@@ -1310,13 +1342,16 @@ export class CSMRenderer {
       },
     );
     try {
+      const warm = forced || this.retainedRenderer !== renderer;
+      this.retainedRenderer = null;
+      const drawCaster = renderer.getRenderObjectFunction();
       const select = forced ? undefined : source.selectSweepRoots;
       if (!select) source.setSweepRoots?.(casters);
       let selected = -1;
       // The terrain has one packed shadow list. Switching cameras between
       // a light draw and its lattice would force it to pack the list again.
-      // The first draw clears every region. Subsequent draws touch disjoint
-      // viewports, so each lattice sees clear depth in either draw order.
+      // A full refresh clears every region in the first pass. When only
+      // drawing camera zero each viewport must instead clear itself.
       for (let pass = 0; pass < passes; pass++) {
         lattice = paired ? pass % 2 === 1 : pass >= layers;
         const index = paired ? Math.floor(pass / 2) : pass % layers;
@@ -1330,11 +1365,18 @@ export class CSMRenderer {
         // cascade can see surfaces that lie outside the first one.
         const region = lattice ? layers + index : index;
         target.viewport.set(region * size, 0, size, size);
+        if (clear && (reuse || (warm && pass === 0))) {
+          // Link the clear pipeline on the first full refresh and while
+          // warming up. The caster material hook must never see the quad.
+          renderer.setRenderObjectFunction(previous);
+          clear.clear(renderer);
+          renderer.setRenderObjectFunction(drawCaster);
+        }
         renderClearing(
           renderer,
           scene,
           camera,
-          pass === 0 ? { color: true, depth: true } : {},
+          pass === 0 && !reuse ? { color: true, depth: true } : {},
         );
         // Refresh the shared frame once, even for an empty layer.
         if (latticeMaterialFor && pass + 1 === lightPassesBeforeLattice) {
@@ -1342,6 +1384,7 @@ export class CSMRenderer {
           source.beginLattice?.(this.latticeFrameState);
         }
       }
+      if (clear) this.retainedRenderer = renderer;
     } finally {
       scene.children = sceneChildren;
       casters.length = 0;
@@ -1609,6 +1652,8 @@ export class CSMRenderer {
     }
     this.translucentTarget?.dispose();
     this.translucentTarget = null;
+    this.regionClear?.dispose();
+    this.retainedRenderer = null;
     this.depthMaterial.dispose();
     this.cascades = [];
   }

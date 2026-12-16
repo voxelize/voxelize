@@ -366,6 +366,30 @@ Use positive finite milliseconds and blocks. Missing or invalid entries wait
 zero milliseconds. Omit the option or pass an empty list for the original
 schedule. Longer waits may show lagging shadows on moving objects.
 
+### Reusing static window shadows
+
+With translucent shadows enabled, a near camera draws both the colour
+passing through a pane and the pattern of its frame. By default a redraw
+of one camera also refreshes the other camera's glass. For buildings with
+many static windows, keep the second camera's glass until its opaque map
+refreshes.
+
+```ts
+const world = new VOXELIZE.World({
+  outerShadowRefresh: [{ intervalMs: 24, maxTravel: 1.5 }],
+  retainOuterTransmittance: true,
+});
+```
+
+This replaces the second camera's glass draws with a viewport clear per
+region of the first camera. It leaves the nearest map on its usual schedule.
+Changing the shared lattice origin, replacing the caster source and forcing
+a warmup all trigger full refreshes. Streamed terrain follows the outer
+map's delay. Call `world.invalidateShadowMaps()` for immediate changes to
+glass or lighting. Leave the switch off for moving translucent actors that
+need both projections every frame, or when the clears cost more than the
+window draws.
+
 ## Requesting detail during fast travel
 
 If a fast camera leaves holes in the loaded terrain while far terrain

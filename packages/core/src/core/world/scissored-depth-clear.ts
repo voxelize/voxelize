@@ -16,7 +16,8 @@ import {
  * cells, each redrawn on its own (a shadow atlas), clears a cell by drawing
  * over it instead: a full-screen quad, which the target's viewport and
  * scissor confine to the cell, writing the clear depth everywhere it lands
- * and no colour.
+ * and, by default, no colour. A transmission atlas can clear its colour
+ * to white in the same draw.
  */
 export class ScissoredDepthClear {
   private readonly depth = uniform(1);
@@ -24,10 +25,15 @@ export class ScissoredDepthClear {
   private readonly quad: QuadMesh;
   private readonly prepared = new WeakMap<Renderer, Promise<void>>();
 
-  constructor() {
+  constructor(clearColor?: "white") {
     const material = this.material;
     material.name = "voxelize-scissored-depth-clear";
-    material.colorWrite = false;
+    material.colorWrite = clearColor === "white";
+    if (material.colorWrite) {
+      material.name = "voxelize-scissored-white-clear";
+      material.fragmentNode = vec4(1);
+      material.toneMapped = false;
+    }
     material.depthTest = true;
     material.depthFunc = AlwaysDepth;
     material.depthWrite = true;

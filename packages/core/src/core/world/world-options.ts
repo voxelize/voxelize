@@ -61,6 +61,19 @@ export type WorldClientOptions = {
   pairTranslucentPasses?: boolean;
 
   /**
+   * For static translucent casters, retain the tint and lattice of the
+   * second shadow camera while only the first camera redraws. This trades
+   * two full caster passes for two viewport clears. The outer tint follows
+   * the opaque map's refresh schedule, including after terrain streams in.
+   * Call invalidateShadowMaps() for immediate material or shape changes.
+   * Off by default. Only affects translucent sunlight.
+   *
+   * @example
+   * new World({ retainOuterTransmittance: true });
+   */
+  retainOuterTransmittance?: boolean;
+
+  /**
    * Before drawing translucent sunlight, skip a GPU terrain bucket with
    * no sections in this cascade. Limit the CPU visibility check to
    * buckets with at most this many sections. Larger buckets always use

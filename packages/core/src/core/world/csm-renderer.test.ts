@@ -944,6 +944,7 @@ describe("CSMRenderer translucent caster layer", () => {
       },
       getRenderTarget: () => target,
       cameras: [] as unknown[],
+      getClearDepth: () => 1,
       clear: () => undefined,
       getClearColor: (color: { set: (v: number) => unknown }) => color,
       getClearAlpha: () => 1,
@@ -982,6 +983,81 @@ describe("CSMRenderer translucent caster layer", () => {
     mesh.name = name;
     return mesh;
   };
+
+  it.each([true, false])("retains only a matching outer projection (lattice %s)", (lattice) => {
+    const csm = new CSMRenderer({
+      cascades: 2,
+      retainOuterTransmittance: true,
+      pairTranslucentPasses: lattice,
+      outerShadowRefresh: [{ intervalMs: 100000, maxTravel: 4 }],
+    });
+    const scene = new Scene();
+    scene.add(pane("window"));
+    const { renderer } = makeLayerRenderer();
+    const visits: string[] = [];
+    const render = renderer.render.bind(renderer);
+    let interrupt = false;
+    renderer.render = ((object: Scene, camera: Camera) => {
+      const target = renderer.getRenderTarget();
+      if (target?.texture.name === "csm-translucent") {
+        const region = target.viewport.x / target.viewport.z;
+        if (object === scene) {
+          expect(renderer.autoClearDepth).toBe(renderer.autoClearColor);
+          visits.push((renderer.autoClearColor ? "full" : "draw") + region);
+        } else {
+          const material = (object as unknown as Mesh).material as NodeMaterial;
+          expect(renderer.getRenderObjectFunction()).toBeNull();
+          expect(renderer.autoClear).toBe(false);
+          expect(material.fragmentNode).toBeTruthy();
+          expect(material.colorWrite && material.depthWrite).toBe(true);
+          visits.push("clear" + region);
+          if (interrupt) throw new Error("interrupted");
+        }
+      }
+      return render(object, camera);
+    }) as typeof renderer.render;
+    const material = new MeshBasicNodeMaterial();
+    let empty = false;
+    const source = {
+      materialFor: () => material,
+      latticeMaterialFor: lattice ? () => material : undefined,
+      selectSweepRoots: (roots: readonly Object3D[]) => empty ? [] : roots.slice(),
+    };
+    csm.setTranslucentCasters(source);
+    csm.setLightDirection(SUN);
+    const frame = (x: number) => {
+      visits.length = 0;
+      const eye = new Vector3(x, 40, 0);
+      csm.update(makeCamera(eye, new Vector3(20, 40, 0)), SUN, eye);
+      csm.render(renderer, scene);
+      return visits;
+    };
+    const full = lattice ? ["full0", "draw2", "draw1", "draw3"] : ["full0", "draw1"];
+    const partial = lattice ? ["clear0", "draw0", "clear2", "draw2"] : ["clear0", "draw0"];
+    expect(frame(0)).toEqual(["clear0", ...full]);
+    const outer = csm.getCascadeMatrix(1)!.clone();
+    expect(frame(0.3)).toEqual(partial);
+    // Empty selection must remove the old face rather than retain a ghost.
+    empty = true;
+    expect(frame(0.7)).toEqual(partial);
+    expect(frame(1.1)).toEqual(lattice ? full : partial);
+    expect(csm.getCascadeMatrix(1)).toEqual(outer);
+    empty = false;
+    interrupt = true;
+    expect(() => frame(1.4)).toThrow("interrupted");
+    expect(renderer.getRenderObjectFunction()).toBeNull();
+    expect(renderer.autoClear).toBe(true);
+    interrupt = false;
+    expect(frame(1.7)).toEqual(["clear0", ...full]);
+    csm.forceRender();
+    expect(frame(1.9)).toEqual(["clear0", ...full]);
+    expect(frame(6.1)).toEqual(full);
+    csm.markAllCascadesForRender();
+    expect(frame(6.3)).toEqual(["clear0", ...full]);
+    csm.setTranslucentCasters({ ...source });
+    expect(frame(6.5)).toEqual(["clear0", ...full]);
+    csm.dispose();
+  });
 
   it("lays the near cascades side by side in one half-size layer, and frees it", () => {
     const csm = new CSMRenderer({ shadowMapSize: 1024, farShadowMapSize: 512 });
