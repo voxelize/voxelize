@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 
 import * as THREE from "three/webgpu";
-import { describe, it } from "vitest";
+import { describe, it, vi } from "vitest";
 
 import { BoneTextureManager } from "./bone-texture-manager";
 
@@ -31,6 +31,66 @@ function dirtyRange(manager: BoneTextureManager): [number, number] {
 }
 
 describe("BoneTextureManager", () => {
+  it("clips a pose to its changed pixels and keeps a wrapped pose in one write", () => {
+    const manager = new BoneTextureManager(1024, 2);
+    const texture = manager.getTexture();
+    const width = manager.getWidth();
+    const writeTexture = vi.fn();
+    const gpuTexture = {};
+    const renderer = {
+      backend: {
+        isWebGPUBackend: true,
+        device: { queue: { writeTexture } },
+        get: () => ({ texture: gpuTexture }),
+      },
+    } as unknown as THREE.Renderer;
+    manager.upload(renderer);
+    const matrix = new THREE.Matrix4().makeRotationX(1);
+    const row = width / 8; // two bones of four texels per slot
+    for (const [first, last, x, y, w, h] of [
+      [0, 0, 0, 0, 8, 1],
+      [row - 1, row - 1, width - 8, 0, 8, 1],
+      [row + 3, row + 5, 24, 1, 24, 1],
+      [row - 1, row, 0, 0, width, 2],
+    ]) {
+      writeTexture.mockClear();
+      manager.setBoneMatrix(first, 0, matrix);
+      manager.setBoneMatrix(last, 1, matrix);
+      manager.upload(renderer);
+      manager.upload(renderer); // clean
+      assert.equal(writeTexture.mock.calls.length, 1);
+      const [destination, pixels, layout, size] = writeTexture.mock.calls[0];
+      assert.deepEqual(destination, { texture: gpuTexture, origin: { x, y } });
+      assert.equal(pixels, texture.image.data);
+      assert.deepEqual(layout, {
+        offset: (y * width + x) * 8,
+        bytesPerRow: width * 8,
+        rowsPerImage: h,
+      });
+      assert.deepEqual(size, { width: w, height: h });
+    }
+  });
+
+  it("holds hidden edits until visible and requests a full bind without a GPU copy", () => {
+    const manager = new BoneTextureManager(4, 3);
+    const texture = manager.getTexture();
+    const renderer = { backend: {} } as THREE.Renderer;
+    manager.upload(renderer);
+    const version = texture.version;
+    manager.setBoneMatrix(1, 2, new THREE.Matrix4().makeRotationY(1));
+    vi.stubGlobal("document", { hidden: true });
+    try {
+      manager.upload(renderer);
+      assert.equal(texture.version, version);
+      assert.deepEqual(dirtyRange(manager), [20, 23]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    manager.upload(renderer);
+    assert.equal(texture.version, version + 1);
+    assert.deepEqual(dirtyRange(manager), [Infinity, -1]);
+  });
+
   it("starts every bone slot at identity, and nothing past them", () => {
     for (const [maxInstances, bones] of [
       [1, 1],

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 
 import * as THREE from "three/webgpu";
-import { describe, it } from "vitest";
+import { describe, it, vi } from "vitest";
 
 import { defineSkinnedFamily } from "./define-skinned-family";
 import { InstancedEntity } from "./instanced-entity";
@@ -11,6 +11,11 @@ import {
   SkinnedInstancePool,
 } from "./skinned-instance-pool";
 import { buildSkinnedPartsGeometry, SkinnedPart } from "./skinned-parts";
+
+function required<T>(value: T | null | undefined): T {
+  if (value == null) throw new Error("Missing test fixture");
+  return value;
+}
 
 const PARTS: SkinnedPart[] = [
   { bone: 0, size: [0.6, 0.4, 0.8], at: [0, 0.5, 0] },
@@ -94,7 +99,7 @@ describe("SkinnedInstancePool", () => {
     for (;;) {
       const key = pool.peekNextVariantKey();
       if (!pool.warmNextVariant()) break;
-      keys.push(key!);
+      keys.push(required(key));
     }
     assert.equal(keys.length, pool.warmableVariantCount());
     assert.equal(new Set(keys).size, keys.length);
@@ -150,7 +155,7 @@ describe("SkinnedInstancePool", () => {
       2,
     );
     const slot = pool.allocate("a");
-    const mesh = pool.listVariantMeshes().get("a")!;
+    const mesh = required(pool.listVariantMeshes().get("a"));
     const attr = mesh.geometry.getAttribute("instanceEmissive");
     assert.equal(attr.getX(0), 1);
     pool.setEmissive(slot, 0);
@@ -158,12 +163,74 @@ describe("SkinnedInstancePool", () => {
     pool.dispose();
   });
 
+  it("decays overlapping hits, clears reused slots and uploads bones between hits", () => {
+    const pool = new SkinnedInstancePool(
+      testConfig({ hitEffectIntensity: 0.75 }),
+      2,
+    );
+    pool.allocate("a");
+    const a = pool.allocate("a");
+    const b = pool.allocate("b");
+    const meshes = pool.listVariantMeshes();
+    const hits = (key: string) => {
+      const mesh = meshes.get(key);
+      assert.ok(mesh);
+      return mesh.geometry.getAttribute("instanceHitEffect");
+    };
+    const writeTexture = vi.fn();
+    const renderer = {
+      backend: {
+        isWebGPUBackend: true,
+        device: { queue: { writeTexture } },
+        get: () => ({ texture: {} }),
+      },
+    } as unknown as THREE.Renderer;
+    const clock = vi.spyOn(performance, "now").mockReturnValue(100);
+    const frame = (time: number, first: number, second: number) => {
+      clock.mockReturnValue(time);
+      pool.update(0, renderer);
+      assert.equal(hits("a").getX(0), 0);
+      assert.equal(hits("a").getX(1), first);
+      assert.equal(hits("b").getX(0), second);
+    };
+    try {
+      frame(100, 0, 0);
+      pool.markHit(a);
+      frame(100, 0.75, 0);
+      frame(200, 0.5, 0);
+      pool.markHit(b);
+      frame(300, 0.25, 0.5);
+      pool.markHit(a);
+      frame(400, 0.5, 0.25);
+      pool.free(a);
+      pool.allocate("a");
+      frame(450, 0, 0.125);
+      frame(500, 0, 0);
+      writeTexture.mockClear();
+      pool.setBoneMatrix(b, 1, new THREE.Matrix4().makeRotationX(1));
+      frame(600, 0, 0);
+      assert.equal(writeTexture.mock.calls.length, 1);
+      pool.markHit(b);
+      frame(750, 0, 0.375);
+      frame(1000, 0, 0);
+    } finally {
+      clock.mockRestore();
+      pool.dispose();
+    }
+  });
+
   it("tints one individual and hands the next body in its slot the paint", () => {
     const pool = new SkinnedInstancePool(testConfig(), 2);
     const first = pool.allocate("a");
     pool.allocate("a");
-    const tint = pool.listVariantMeshes().get("a")!.geometry.getAttribute("instanceTint");
-    assert.deepEqual(readTint(tint, 0), [1, 1, 1], "the paint as baked by default");
+    const tint = required(
+      pool.listVariantMeshes().get("a"),
+    ).geometry.getAttribute("instanceTint");
+    assert.deepEqual(
+      readTint(tint, 0),
+      [1, 1, 1],
+      "the paint as baked by default",
+    );
     assert.deepEqual(readTint(tint, 1), [1, 1, 1]);
 
     pool.setInstanceTint(first, 0.75, 0.5, 0.25);
@@ -173,7 +240,11 @@ describe("SkinnedInstancePool", () => {
     pool.free(first);
     assert.deepEqual(readTint(tint, 0), [1, 1, 1], "a freed slot forgets it");
     pool.allocate("a");
-    assert.deepEqual(readTint(tint, 0), [1, 1, 1], "the next animal there is its own");
+    assert.deepEqual(
+      readTint(tint, 0),
+      [1, 1, 1],
+      "the next animal there is its own",
+    );
     pool.dispose();
   });
 });
@@ -203,7 +274,9 @@ describe("InstancedEntity", () => {
     probe.tint = [0.75, 0.5, 0.25];
     probe.onCreate({ position: [0, 0, 0], variant: "a" });
     const tintOf = (variant: string) =>
-      pool.listVariantMeshes().get(variant)!.geometry.getAttribute("instanceTint");
+      required(pool.listVariantMeshes().get(variant)).geometry.getAttribute(
+        "instanceTint",
+      );
     assert.deepEqual(readTint(tintOf("a"), 0), [0.75, 0.5, 0.25]);
 
     // A variant change moves the body to another pool; the tint goes with it.

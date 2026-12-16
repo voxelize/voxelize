@@ -194,6 +194,7 @@ export class SkinnedInstancePool<
   private variants: Set<string>;
   private textureSource: SkinnedTextureSource;
   private hitEffectIntensity: number;
+  private hasHitEffects = false;
   private warnedFullKeys = new Set<string>();
 
   private zeroMatrix = new THREE.Matrix4().makeScale(0, 0, 0);
@@ -412,12 +413,12 @@ export class SkinnedInstancePool<
   allocate(variant: TVariant, isBaby = false): number {
     const pool = this.getOrCreateVariantPool(variant, isBaby);
     if (!pool) return -1;
-    if (pool.freeIndices.length === 0) {
+    const localIndex = pool.freeIndices.pop();
+    if (localIndex === undefined) {
       this.warnFull(pool.key);
       return -1;
     }
 
-    const localIndex = pool.freeIndices.pop()!;
     const boneOffset = pool.boneManager.allocate();
 
     if (boneOffset === -1) {
@@ -585,6 +586,7 @@ export class SkinnedInstancePool<
     if (!resolved) return;
     resolved.slot.hitEffect = this.hitEffectIntensity;
     resolved.slot.hitEffectDecayStart = performance.now();
+    this.hasHitEffects = true;
   }
 
   setInstanceLightColor(
@@ -635,10 +637,20 @@ export class SkinnedInstancePool<
   }
 
   update(_deltaTime: number, renderer: THREE.Renderer): void {
+    if (this.hasHitEffects) this.updateHitEffects();
+    for (const pool of this.variantPools.values()) {
+      pool.boneManager.upload(renderer);
+    }
+  }
+
+  // Walking the slots of every warmed variant created a map iterator per
+  // variant and an entry pair per body, even in frames without a single hit.
+  private updateHitEffects(): void {
     const now = performance.now();
+    this.hasHitEffects = false;
 
     for (const pool of this.variantPools.values()) {
-      for (const [localIndex, slot] of pool.slots) {
+      for (const slot of pool.slots.values()) {
         if (slot.hitEffect > 0) {
           const elapsed = now - slot.hitEffectDecayStart;
           if (elapsed >= HIT_EFFECT_DURATION_MS) {
@@ -646,13 +658,12 @@ export class SkinnedInstancePool<
           } else {
             slot.hitEffect =
               this.hitEffectIntensity * (1 - elapsed / HIT_EFFECT_DURATION_MS);
+            this.hasHitEffects = true;
           }
-          pool.instanceHitEffectAttr.setX(localIndex, slot.hitEffect);
-          markInstanceChanged(pool.instanceHitEffectAttr, localIndex);
+          pool.instanceHitEffectAttr.setX(slot.localIndex, slot.hitEffect);
+          markInstanceChanged(pool.instanceHitEffectAttr, slot.localIndex);
         }
       }
-
-      pool.boneManager.upload(renderer);
     }
   }
 
@@ -696,5 +707,6 @@ export class SkinnedInstancePool<
     }
     this.variantPools.clear();
     this.globalSlotToVariant.clear();
+    this.hasHitEffects = false;
   }
 }

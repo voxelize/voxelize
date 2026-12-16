@@ -1,10 +1,14 @@
 import * as THREE from "three/webgpu";
 
-import { writeTextureRows } from "../../utils/gpu-texture-writes";
+import { writeTextureRowRuns } from "../../utils/gpu-texture-writes";
 
 const BONE_TEXTURE_MAX_WIDTH = 2048;
 /** RGBA half floats: four channels of two bytes. */
 const BONE_TEXEL_BYTES = 8;
+// The queue reads both bounds synchronously. Share one rectangle across
+// all variants without allocating in the frame loop.
+const uploadRows = new Uint32Array(2);
+const uploadColumns = new Uint32Array(2);
 const IDENTITY_MATRIX_ELEMENTS = [
   1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1,
 ] as const;
@@ -157,9 +161,9 @@ export class BoneTextureManager {
     this.markDirty(instanceIndex, boneIndex);
   }
 
-  // Uploads only the rows covering the dirty pixel range, straight to the
-  // GPU queue. Marking the whole texture with `needsUpdate` re-uploaded
-  // every pool's full bone texture each animated frame.
+  // Upload the changed pixels in one rectangle. Most poses touch a small
+  // part of one 16 KiB row. A range wrapping across rows needs their
+  // full width to cover both ends in one queue call.
   //
   // A hidden page skips the upload and keeps the dirty range for its first
   // visible frame. Its update tick still runs at 60 Hz off a worker timer,
@@ -172,14 +176,23 @@ export class BoneTextureManager {
 
     const startRow = Math.floor(this.dirtyMinPixel / this.width);
     const endRow = Math.floor(this.dirtyMaxPixel / this.width);
-    const isWritten = writeTextureRows(
+    const singleRow = startRow === endRow;
+    uploadRows[0] = startRow;
+    uploadRows[1] = endRow + 1;
+    uploadColumns[0] = singleRow ? this.dirtyMinPixel % this.width : 0;
+    uploadColumns[1] = singleRow
+      ? (this.dirtyMaxPixel % this.width) + 1
+      : this.width;
+    const isWritten = writeTextureRowRuns(
       renderer,
       this.texture,
       this.data,
       this.width,
       BONE_TEXEL_BYTES,
-      startRow,
-      endRow - startRow + 1,
+      uploadRows,
+      uploadRows.length,
+      undefined,
+      uploadColumns,
     );
     // Not GPU-resident yet: the first bind uploads the full data array.
     if (!isWritten) this.texture.needsUpdate = true;
