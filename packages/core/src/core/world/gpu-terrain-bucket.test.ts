@@ -1732,11 +1732,12 @@ describe("GpuTerrainBucket", () => {
     });
 
     it("only drops the last dispatch for compact views with reserved appends, including after growth", async () => {
-      for (const [compact, tightBounds, cullPadding, main, shadow] of [
+      for (const [compact, tightBounds, cullPadding, main, shadow, packQuadIndices] of [
         [false, true, 1, 4, 4],
         [true, false, 0, 4, 4],
         [true, false, 1, 3, 4],
         [true, true, 0, 3, 3],
+        [true, false, 0, 3, 3, true],
       ] as const) {
         const bucket = new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
           vertexCapacity: 1024,
@@ -1745,6 +1746,7 @@ describe("GpuTerrainBucket", () => {
           compact,
           tightBounds,
           cullPadding,
+          packQuadIndices,
         });
         const compiled: unknown[][] = [];
         const renderer = {

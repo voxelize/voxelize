@@ -1857,7 +1857,9 @@ export class GpuTerrainBucket {
     const isForced = view.isRepackForced;
     const tight = this.options.tightBounds;
     const checkRoom =
-      tight || (view === this.views.main && (this.options.cullPadding ?? 0) > 0);
+      tight ||
+      supportsQuads ||
+      (view === this.views.main && (this.options.cullPadding ?? 0) > 0);
     // One section appears at most once. Its slice of the source buffer
     // reserves all its indices, so a whole pack fits and the append sum is
     // at most room. Limit the shortcut to sizes where listed + append
@@ -1919,8 +1921,9 @@ export class GpuTerrainBucket {
           const mustAppend = isInside.and(isCurrent.not());
           if (checkRoom) {
             // A padded view can stay packed for many frames. A tight test
-            // can turn a whole row on at a plane. Reserve all appends now
-            // so an incomplete list never waits for a recull.
+            // can turn a whole row on at a plane. Even with loose bounds,
+            // compressed sources need their full decoded length reserved
+            // so a fast turn never appends a partial list.
             If(mustAppend, () => {
               atomicAdd(word("append"), flag.y);
             });
