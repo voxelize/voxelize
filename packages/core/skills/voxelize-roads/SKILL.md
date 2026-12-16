@@ -17,4 +17,4 @@ Use `plan.within(min, max)` with exclusive world XZ limits in each chunk. Choose
 
 The cell edge value from `voxelize::RoadCell::sample(seed, size, x, z).edge()` traces streets near zero. Use the same seed and cell_size with nonzero winding to bias a planned route along them. Use a second smaller scale for grout. Keep all seeds and coordinates independent of chunk order.
 
-For a connected street grid use `RoadCell::streets(seed, 64, width, min, max)?` per chunk. It returns unique world XZ cells with exclusive upper bounds. The caller controls surface elevations and protected lots. Use `RoadPlan` for individual graded routes requiring obstacles, curbs or supports.
+For a connected street grid use `RoadCell::streets(seed, 64, width, min, max)?` per chunk. It returns unique world XZ cells with exclusive upper bounds. The caller controls surface elevations and protected lots. Use `voxelize::RoadPlan` for individual graded routes requiring obstacles, curbs or supports.
