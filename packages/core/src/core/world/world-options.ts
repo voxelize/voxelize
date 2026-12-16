@@ -822,6 +822,18 @@ export type WorldClientOptions = {
   packGpuSectionIds?: boolean;
 
   /**
+   * Upload one source word per ordinary terrain quad. The GPU expands
+   * the original six indices when packing a section for drawing. A
+   * section with custom triangles falls back intact. Trades encoding
+   * and compute work for less upload traffic during streaming. Keeps
+   * the same buffer capacity. Off by default. Requires GPU terrain.
+   *
+   * @example
+   * const world = new World({ packGpuTerrainQuads: true });
+   */
+  packGpuTerrainQuads?: boolean;
+
+  /**
    * Reuse unchanged draw bindings on GPU terrain buckets. Camera
    * culling, indirect draws and shared uniforms still run. Graphs with
    * custom per-object work or extra storage keep the usual refresh.

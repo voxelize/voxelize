@@ -76,6 +76,13 @@ import {
 import { CompactMergeGeometry, packAndMeasure } from "./chunk-geometry-merge";
 import { setSectionBounds } from "./chunk-region-arenas";
 import { FreeRanges } from "./free-ranges";
+import {
+  ADDRESS_MASK,
+  QUAD_BIT,
+  quadSource,
+  THROUGH_03,
+  THROUGH_12,
+} from "./gpu-terrain-quads";
 import { markTerrainRecords } from "./shading/draw-refresh";
 import type { Vec4Node } from "./shading/types";
 import { isShadowView } from "./shadow-casters";
@@ -829,6 +836,8 @@ export type GpuTerrainBucketOptions = {
   reuseBindings?: boolean;
   /** Compare in-place vertex and index patches on compact buckets. */
   reuseVertices?: boolean;
+  /** Encode the two standard quad folds on upload. Off by default. */
+  packQuadIndices?: boolean;
 };
 
 function hasSpareLane(geometry: BufferGeometry) {
@@ -1176,15 +1185,29 @@ export class GpuTerrainBucket {
     // A grow may carry the old indices on the GPU alone. Only compare
     // against a CPU range written in full since the most recent grow.
     const indices = this.sourceIndex.array as Uint32Array;
+    const flags = this.flags.array as Uint32Array;
+    const flagAt = slot.id * 4;
+    const quads = this.options.packQuadIndices
+      ? quadSource(index, slot.vertexStart)
+      : undefined;
+    const formatChanged = this.options.packQuadIndices &&
+      !!quads !== (flags[flagAt] >= QUAD_BIT);
+    const sourceCount = quads ? index.count / 6 : index.count;
     const countChanged = slot.indexCount !== index.count;
     const indexPatch =
-      compare && index.count <= slot.indexCount ? this.patch : undefined;
+      compare && !formatChanged && index.count <= slot.indexCount
+        ? this.patch : undefined;
     indexPatch?.reset();
     let writeIndex =
       !this.options.compact ||
+      !!formatChanged ||
       (countChanged && !indexPatch) ||
       slot.indexLayout !== this.layout;
-    if ("parts" in index) {
+    if (quads) {
+      writeIndex = writeIndices(
+        quads, sourceCount, indices, slot.indexStart, 0, writeIndex, indexPatch,
+      );
+    } else if ("parts" in index) {
       let base = slot.vertexStart;
       let out = slot.indexStart;
       for (const part of index.parts) {
@@ -1216,7 +1239,7 @@ export class GpuTerrainBucket {
       this.queueUpload(
         this.sourceIndex,
         indexPatch?.first ?? slot.indexStart,
-        indexPatch ? indexPatch.end - indexPatch.first : index.count,
+        indexPatch ? indexPatch.end - indexPatch.first : sourceCount,
       );
     }
     // A shorter list can match the old prefix exactly. The cull still
@@ -1296,9 +1319,7 @@ export class GpuTerrainBucket {
       if (recordChanged) this.sectionsChanged();
       return;
     }
-    const flags = this.flags.array as Uint32Array;
-    const flagAt = slot.id * 4;
-    flags[flagAt] = slot.indexStart;
+    flags[flagAt] = slot.indexStart + (quads ? QUAD_BIT : 0);
     flags[flagAt + 1] = index.count;
     // A remesh in place keeps the section's visibility; a section new to
     // its slot is shown.
@@ -1828,6 +1849,7 @@ export class GpuTerrainBucket {
     const state = storage(view.state, "uint", STATE_WORDS).toAtomic();
     const packDispatch = storage(view.packDispatch, "uint", 3);
     const source = storage(sourceIndex, "uint", sourceIndex.count).toReadOnly();
+    const supportsQuads = this.options.packQuadIndices;
     const packed = storage(packedIndex, "uint", room);
     const length = storage(view.args, "uint", 5).toAtomic();
     const planes = view.planes;
@@ -2008,7 +2030,12 @@ export class GpuTerrainBucket {
               If(start.lessThan(room), () => {
                 shared.element(uint(3)).assign(start);
                 shared.element(uint(4)).assign(uint(room).sub(start));
-                shared.element(uint(5)).assign(source.element(flag.x));
+                // Both formats start with the first rebased vertex.
+                // Strip both tags before repeating it across the hole.
+                const first = supportsQuads
+                  ? source.element(flag.x.bitAnd(ADDRESS_MASK)).bitAnd(ADDRESS_MASK)
+                  : source.element(flag.x);
+                shared.element(uint(5)).assign(first);
               });
               slots.element(id).assign(uvec4(0, 0, 0, NOT_HELD));
             });
@@ -2046,7 +2073,27 @@ export class GpuTerrainBucket {
               update: WORKGROUP,
             },
             ({ i }: { i: ReturnType<typeof uint> }) => {
-              packed.element(start.add(i)).assign(source.element(from.add(i)));
+              const dst = packed.element(start.add(i));
+              if (!supportsQuads) {
+                dst.assign(source.element(from.add(i)));
+                return;
+              }
+              // All lanes of this workgroup copy the same section.
+              // Keep consecutive lanes on consecutive output words.
+              If(from.greaterThanEqual(uint(QUAD_BIT)), () => {
+                const face = from.bitAnd(ADDRESS_MASK).add(i.div(uint(6)));
+                const word = source.element(face).toVar();
+                const corners = select(
+                  word.greaterThanEqual(uint(QUAD_BIT)),
+                  uint(THROUGH_03),
+                  uint(THROUGH_12),
+                );
+                const shift = i.mod(uint(6)).mul(uint(2));
+                const offset = corners.shiftRight(shift).bitAnd(3);
+                dst.assign(word.bitAnd(ADDRESS_MASK).add(offset));
+              }).Else(() => {
+                dst.assign(source.element(from.add(i)));
+              });
             },
           );
         });

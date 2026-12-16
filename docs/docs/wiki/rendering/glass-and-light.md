@@ -199,6 +199,27 @@ for subsequent edits. Compare buffer writes and occupied vertices on a
 moving route and while building. Individual meshes and CPU arenas are
 unchanged.
 
+## Packing source indices for terrain quads
+
+```ts
+const world = new VOXELIZE.World({ packGpuTerrainQuads: true });
+```
+
+If streaming terrain spends a large share of its upload budget on indices,
+enable `packGpuTerrainQuads` for GPU terrain buckets. It defaults to
+`false` and works independently of `compactGpuTerrain`.
+
+Each quad must use one of two index sequences relative to its base vertex,
+`[0, 1, 2, 2, 1, 3]` or `[0, 1, 3, 3, 2, 0]`. A section can mix the two
+diagonals. If any group of indices differs, the whole section keeps its
+flat index list.
+
+Eligible sections upload one 32-bit word per source quad instead of six
+(4 bytes of index data per quad, down from 24). The GPU expands these words
+when it packs visible indices during culling. Pool capacity, vertex data,
+final draw indices and the indirect draw list stay the same. Compare upload
+bytes and the cost of packing visible quads on the same moving route.
+
 ## Keeping unchanged vertex channels on the GPU
 
 ```ts

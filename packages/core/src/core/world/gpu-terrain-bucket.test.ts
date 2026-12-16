@@ -16,6 +16,10 @@ import {
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  mergeSectionGeometries,
+  ScratchMergeStorage,
+} from "./chunk-geometry-merge";
+import {
   GpuTerrainArenas,
   GpuTerrainBucket,
   GpuTerrainCulls,
@@ -151,6 +155,133 @@ describe("packed section ids", () => {
       expect(bucket.mesh.geometry.hasAttribute("sectionId")).toBe(true);
       bucket.dispose();
     }
+  });
+});
+
+const quadBucket = (packQuadIndices?: boolean) =>
+  new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
+    compact: true,
+    reuseVertices: true,
+    packQuadIndices,
+    vertexCapacity: 1024,
+    sectionCapacity: 64,
+    positionUnits: UNITS,
+  });
+
+describe("quad source uploads", () => {
+  const tag = 0x80000000;
+
+  it("keeps the raw format by default, even for two standard diagonals", () => {
+    const bucket = quadBucket();
+    const geometry = section(8);
+    geometry.getIndex()!.array.set([4, 5, 7, 7, 6, 4], 6);
+    bucket.setSectionGeometry("a", geometry, 0, 0, 0);
+    const { flags, sourceIndex } = bucket as unknown as Internals;
+    expect([...flags.array.slice(0, 4)]).toEqual([0, 12, 3, 1]);
+    expect(sourceIndex.array.slice(0, 12)).toEqual(geometry.getIndex()!.array);
+    bucket.dispose();
+  });
+
+  it("uploads one word per quad and patches only a changed fold while hidden", () => {
+    const bucket = quadBucket(true);
+    bucket.setSectionGeometry("a", section(8), 0, 0, 0);
+    const { flags, sourceIndex, slots } = bucket as unknown as Internals;
+    const geometry = section(12);
+    geometry.getIndex()!.array.set([4, 5, 7, 7, 6, 4], 6);
+    const put = () => bucket.setSectionGeometry("b", geometry, 16, 0, 0);
+    sourceIndex.clearUpdateRanges();
+    put();
+    const { id, vertexStart: v, indexStart: i } = slots.get("b")!;
+    const record = () => [...flags.array.slice(id * 4, id * 4 + 4)];
+    const words = () => [...sourceIndex.array.slice(i, i + 3)];
+    expect(record()).toEqual([tag + i, 18, 3, 1]);
+    expect(words()).toEqual([v, tag + v + 4, v + 8]);
+    expect(sourceIndex.updateRanges).toEqual([{ start: i, count: 3 }]);
+
+    bucket.setSectionVisible("b", false);
+    sourceIndex.clearUpdateRanges();
+    geometry.getIndex()!.array.set([4, 5, 6, 6, 5, 7], 6);
+    put();
+    expect(record()).toEqual([tag + i, 18, 2, 2]);
+    expect(words()).toEqual([v, v + 4, v + 8]);
+    expect(sourceIndex.updateRanges).toEqual([{ start: i + 1, count: 1 }]);
+
+    sourceIndex.clearUpdateRanges();
+    geometry.getAttribute("light").array.fill(3);
+    put();
+    expect(sourceIndex.updateRanges).toHaveLength(0);
+    bucket.setSectionVisible("b", true);
+    expect(record()).toEqual([tag + i, 18, 3, 2]);
+    bucket.dispose();
+  });
+
+  it("rebases each part and changes format for a single custom triangle at the same length", () => {
+    const bucket = quadBucket(true);
+    const scratch = new ScratchMergeStorage();
+    const parts = [[0, 1, 2, 2, 1, 3], [0, 1, 3, 3, 2, 0]].map(
+      (indices, voxel) => ({
+        voxel: voxel + 1,
+        positions: new Uint16Array(12),
+        uvs: new Uint16Array(8),
+        lights: new Uint32Array(4),
+        normals: new Int8Array(12),
+        lightTwist: new Uint8Array(16),
+        indices: new Uint32Array(indices),
+      }),
+    );
+    const put = (key: string) => {
+      const geometry = mergeSectionGeometries(
+        parts,
+        { chunkSize: 16, positionUnits: UNITS, positionBias: POSITION_BLOCK_BIAS },
+        scratch.take,
+        scratch.forGpuSlot,
+      )!;
+      bucket.setSectionGeometry(key, geometry, 0, 0, 0);
+      expect(scratch.forGpuSlot.pendingIndices).toBeUndefined();
+    };
+    put("a");
+    put("b");
+    const { flags, sourceIndex, slots } = bucket as unknown as Internals;
+    const { id, vertexStart: v, indexStart: i } = slots.get("b")!;
+    const record = () => [...flags.array.slice(id * 4, id * 4 + 4)];
+    const words = (n: number) => [...sourceIndex.array.slice(i, i + n)];
+    expect(v).toBeGreaterThan(0);
+    expect(words(2)).toEqual([v, tag + v + 4]);
+    expect(record()).toEqual([tag + i, 12, 3, 1]);
+
+    sourceIndex.clearUpdateRanges();
+    parts[1].indices[5] = 1;
+    put("b");
+    expect(record()).toEqual([i, 12, 3, 2]);
+    expect(words(12)).toEqual(
+      [0, 1, 2, 2, 1, 3, 4, 5, 7, 7, 6, 5].map((n) => n + v),
+    );
+    expect(sourceIndex.updateRanges).toEqual([{ start: i, count: 12 }]);
+
+    sourceIndex.clearUpdateRanges();
+    parts[1].indices[5] = 0;
+    put("b");
+    expect(words(2)).toEqual([v, tag + v + 4]);
+    expect(record()).toEqual([tag + i, 12, 3, 3]);
+    expect(sourceIndex.updateRanges).toEqual([{ start: i, count: 2 }]);
+    bucket.dispose();
+  });
+
+  it("preserves a trailing triangle and restores visibility on slot reuse", () => {
+    const bucket = quadBucket(true);
+    const mixed = section(8);
+    mixed.setIndex([0, 1, 2, 2, 1, 3, 4, 5, 6]);
+    bucket.setSectionGeometry("a", mixed, 0, 0, 0);
+    const { flags, sourceIndex, slots } = bucket as unknown as Internals;
+    expect([...flags.array.slice(0, 4)]).toEqual([0, 9, 3, 1]);
+    expect([...sourceIndex.array.slice(0, 9)]).toEqual([...mixed.getIndex()!.array]);
+    bucket.setSectionVisible("a", false);
+    bucket.clearSection("a");
+    bucket.setSectionGeometry("b", section(8), 0, 0, 0);
+    expect(slots.get("b")!.id).toBe(0);
+    expect([...flags.array.slice(0, 4)]).toEqual([tag, 12, 3, 2]);
+    expect([...sourceIndex.array.slice(0, 2)]).toEqual([0, 4]);
+    bucket.dispose();
   });
 });
 
@@ -1089,6 +1220,33 @@ describe("GpuTerrainBucket", () => {
       }
     });
 
+    it("rewrites even a zero-valued quad after a GPU-only grow", async () => {
+      const bucket = quadBucket(true);
+      const { renderer, update } = gpu();
+      await bucket.compileCulls(renderer);
+      const state = bucket as unknown as State;
+      const first = section(512);
+      first.getIndex()!.array.set([0, 1, 3, 3, 2, 0]);
+      bucket.setSectionGeometry("a", first, 0, 0, 0);
+      draw(bucket, update);
+      expect(state.sourceIndex.array[0]).toBe(0x80000000);
+      bucket.setSectionGeometry("b", section(768), 16, 0, 0);
+      draw(bucket, update);
+      const indices = state.sourceIndex;
+      // The GPU still holds the other diagonal. A zero on the CPU
+      // only becomes reliable once we submit the new prefix.
+      expect(indices.array[0]).toBe(0);
+      indices.clearUpdateRanges();
+      bucket.setSectionGeometry("a", section(4), 0, 0, 0);
+      expect(indices.updateRanges).toEqual([{ start: 0, count: 1 }]);
+      expect(state.flags.array[3]).toBe(2);
+      indices.clearUpdateRanges();
+      bucket.setSectionGeometry("a", section(4), 0, 0, 0);
+      expect(indices.updateRanges).toHaveLength(0);
+      expect(state.flags.array[3]).toBe(2);
+      bucket.dispose();
+    });
+
     it("never compares a compact replacement to zeroes left by a GPU-only grow", async () => {
       const bucket = new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
         compact: true,
@@ -1508,6 +1666,26 @@ describe("GpuTerrainBucket", () => {
       builder.compute = kernel;
       return builder.build().computeShader;
     };
+
+    it("embeds both draw orders in the pack kernel only when enabled", () => {
+      const emit = (enabled: boolean) => {
+        const bucket = quadBucket(enabled);
+        const camera = new PerspectiveCamera();
+        bucket.setSectionGeometry("face", section(4), 0, 0, 0);
+        const { renderer } = recorder();
+        const kernels = bucket.prepareCull(renderer, camera, viewOf(camera))!;
+        const code = emitKernel(kernels[2]);
+        bucket.dispose();
+        return code;
+      };
+      expect(emit(false)).not.toContain("2147483647");
+      const code = emit(true);
+      expect(code).toContain("2147483647");
+      for (const order of [[0, 1, 2, 2, 1, 3], [0, 1, 3, 3, 2, 0]]) {
+        const packed = order.reduceRight((n, corner) => n * 4 + corner, 0);
+        expect(code).toContain(String(packed));
+      }
+    });
 
     it("decodes the extent bytes in the generated compute shader only when enabled", () => {
       const emit = (tight: boolean) => {

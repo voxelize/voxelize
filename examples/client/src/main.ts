@@ -102,6 +102,8 @@ const world = new VOXELIZE.World({
   // Stream adjacent sections in a single upload per vertex channel.
   compactGpuTerrain: true,
   reuseGpuTerrainVertices: true,
+  // Upload one source index word per standard terrain quad.
+  packGpuTerrainQuads: true,
   // Keep the section id beside XYZ in rigid quantized vertices.
   packGpuSectionIds: true,
   // Diffuse nights. The moon keeps its light but casts no sharp shadows.

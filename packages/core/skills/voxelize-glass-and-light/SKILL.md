@@ -180,6 +180,15 @@ their bounds while merging. Keep the scratch geometry local to the
 synchronous copy. Check both upload counts and relocation costs on
 the first edit that grows a section. The default keeps spare room.
 
+If source index uploads dominate, try `new World({ packGpuTerrainQuads: true })`
+as in `examples/client/src/main.ts`. GPU terrain sections upload one
+32-bit word per quad instead of six when every quad uses
+`[0, 1, 2, 2, 1, 3]` or `[0, 1, 3, 3, 2, 0]` relative to its base vertex.
+Other sections keep flat indices. Compare upload bytes and the cost of
+decoding during the cull pass that packs visible indices. Pool capacity,
+final draw indices and the indirect draw list stay unchanged. This defaults
+off and works with or without `compactGpuTerrain`.
+
 For rigid shared draws try `new World({ packGpuSectionIds: true })`.
 The fourth component of each quantized position can hold a section
 id when no vertex uses it for wind. This removes a four-byte attribute
