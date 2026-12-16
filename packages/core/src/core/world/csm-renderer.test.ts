@@ -1,5 +1,6 @@
 import {
   BoxGeometry,
+  type Camera,
   Group,
   InstancedMesh,
   Material,
@@ -17,6 +18,7 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { CSMRenderer, shadowReachOf } from "./csm-renderer";
+import { GpuTerrainBucket, GpuTerrainCulls } from "./gpu-terrain-bucket";
 import {
   BorrowedCasterScene,
   isNonCasterEffect,
@@ -1083,14 +1085,78 @@ describe("CSMRenderer translucent caster layer", () => {
     ]);
   });
 
+  it("can reuse each cascade's terrain sweep across both regions of the atlas", () => {
+    for (const paired of [false, true]) {
+      const csm = new CSMRenderer(paired ? { pairTranslucentPasses: true } : {});
+      const scene = new Scene();
+      const bucket = new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
+        vertexCapacity: 1024,
+        sectionCapacity: 4,
+        positionUnits: 1,
+        culls: new GpuTerrainCulls({ reuseSweep: true }),
+      });
+      bucket.setSectionGeometry("pane", new BoxGeometry(), 0, 40, 0);
+      scene.add(bucket.mesh);
+      const children = scene.children;
+      const light = new MeshBasicNodeMaterial();
+      light.name = "light";
+      const lattice = new MeshBasicNodeMaterial();
+      lattice.name = "lattice";
+      const starts: number[] = [];
+      const regions: number[] = [];
+      csm.setTranslucentCasters({
+        materialFor: () => light,
+        latticeMaterialFor: () => lattice,
+        beginLattice: () => starts.push(regions.length),
+      });
+      const { draws, renderer } = makeLayerRenderer();
+      const compute = vi.fn();
+      Object.assign(renderer, { compute, _attributes: { update: () => {} } });
+      const render = renderer.render.bind(renderer);
+      renderer.render = ((scene: Scene, camera: Camera) => {
+        const target = renderer.getRenderTarget();
+        if (target?.texture.name === "csm-translucent") {
+          expect(renderer.autoClearColor).toBe(regions.length === 0);
+          expect(renderer.autoClearDepth).toBe(regions.length === 0);
+          const region = target.viewport.x / target.viewport.z;
+          regions.push(region);
+          const matrix = new Matrix4().multiplyMatrices(
+            camera.projectionMatrix,
+            camera.matrixWorldInverse,
+          );
+          expect(matrix).toEqual(csm.getCascadeMatrix(region % 2));
+          // Exercise the bucket's actual prepare and dispatch at each draw.
+          bucket.cullFor(renderer, camera);
+        }
+        return render(scene, camera);
+      }) as typeof renderer.render;
+      const camera = makeCamera(new Vector3(0, 40, 0), new Vector3(10, 40, 0));
+      csm.update(camera, SUN, camera.position);
+      csm.render(renderer, scene);
+
+      expect(scene.children).toBe(children);
+      expect(starts).toEqual([paired ? 1 : 2]);
+      expect(regions).toEqual(paired ? [0, 2, 1, 3] : [0, 1, 2, 3]);
+      const layer = draws.filter((d) => d.target === "csm-translucent");
+      expect(layer.map((d) => d.material)).toEqual(
+        regions.map((r) => (r < 2 ? "light" : "lattice")),
+      );
+      expect(compute).toHaveBeenCalledTimes(paired ? 2 : 4);
+      bucket.dispose();
+      csm.dispose();
+    }
+  });
+
   it("clears the layer in one pass when nothing see-through is in the scene", () => {
-    const csm = new CSMRenderer();
+    const csm = new CSMRenderer({ pairTranslucentPasses: true });
     const scene = new Scene();
     scene.add(pane("stone-a"), pane("stone-b"));
     const children = [...scene.children];
+    const beginLattice = vi.fn();
     csm.setTranslucentCasters({
       materialFor: () => null,
       latticeMaterialFor: () => null,
+      beginLattice,
     });
     const { draws, renderer } = makeLayerRenderer();
     const walked = walksOfLayer(renderer);
@@ -1099,6 +1165,7 @@ describe("CSMRenderer translucent caster layer", () => {
     csm.render(renderer, scene);
 
     expect(walked).toEqual([[]]);
+    expect(beginLattice).toHaveBeenCalledTimes(1);
     expect(scene.children).toEqual(children);
     expect(draws.filter((d) => d.target === "csm-translucent")).toEqual([]);
   });

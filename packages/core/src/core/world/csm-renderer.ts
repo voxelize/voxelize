@@ -33,6 +33,12 @@ export interface CSMConfig {
   cascades: number;
   /** Coalesce redraws after the first cascade. Off by default. */
   outerShadowRefresh?: readonly ShadowRefresh[];
+  /**
+   * Draw each near cascade's transmission and lattice together so terrain
+   * can reuse the camera's packed sections. The atlas layout stays fixed.
+   * Off by default, which draws all transmission passes before any lattice.
+   */
+  pairTranslucentPasses?: boolean;
   /** Update camera children during the view test. Defaults to true. */
   updateCameraChildrenOnCull?: boolean;
   shadowMapSize: number;
@@ -1257,7 +1263,9 @@ export class CSMRenderer {
     this.collectTranslucentCasters(scene.children, source, casters);
     // With nothing see-through in the scene, the first pass's clear is the
     // whole layer: all light through, no face in the lattice half.
-    const drawn = casters.length > 0 ? layers : 1;
+    const passes = casters.length > 0 ? regions : 1;
+    const paired = !!latticeMaterialFor && this.config.pairTranslucentPasses;
+    const lightPassesBeforeLattice = paired ? 1 : Math.min(layers, passes);
     const sceneChildren = scene.children;
     scene.children = casters;
     renderer.setRenderTarget(target);
@@ -1268,12 +1276,13 @@ export class CSMRenderer {
     // (The lattice half reads the same clear as "no face": its plane code
     // is 0 there.)
     renderer.setClearColor(0xffffff, 1);
-    let pick = (object: Object3D, material: THREE.Material) =>
-      source.materialFor(object, material);
+    let lattice = false;
     // Only see-through casters draw, each with its transmittance material.
     renderer.setRenderObjectFunction(
       (object, drawScene, drawCamera, geometry, material, group, lightsNode, clippingContext, passId) => {
-        const caster = pick(object, material);
+        const caster = lattice && latticeMaterialFor
+          ? latticeMaterialFor.call(source, object, material)
+          : source.materialFor(object, material);
         if (!caster) return;
         renderer.renderObject(
           object,
@@ -1289,27 +1298,25 @@ export class CSMRenderer {
       },
     );
     try {
-      for (let index = 0; index < drawn; index++) {
-        target.viewport.set(index * size, 0, size, size);
+      // The terrain has one packed shadow list. Switching cameras between
+      // a light draw and its lattice would force it to pack the list again.
+      // The first draw clears every region. Subsequent draws touch disjoint
+      // viewports, so each lattice sees clear depth in either draw order.
+      for (let pass = 0; pass < passes; pass++) {
+        lattice = paired ? pass % 2 === 1 : pass >= layers;
+        const index = paired ? Math.floor(pass / 2) : pass % layers;
+        const region = lattice ? layers + index : index;
+        target.viewport.set(region * size, 0, size, size);
         renderClearing(
           renderer,
           scene,
           this.cascades[index].camera,
-          index === 0 ? { color: true, depth: true } : {},
+          pass === 0 ? { color: true, depth: true } : {},
         );
-      }
-      if (latticeMaterialFor) {
-        // The light pass leaves the depth as the clear left it (its casters
-        // neither test nor write it): the lattice casters test and write
-        // it, each region its own viewport, so the face nearest the sun
-        // wins.
-        this.updateLatticeFrame(layers);
-        source.beginLattice?.(this.latticeFrameState);
-        pick = (object, material) =>
-          latticeMaterialFor.call(source, object, material);
-        for (let index = 0; index < layers && casters.length > 0; index++) {
-          target.viewport.set((layers + index) * size, 0, size, size);
-          renderClearing(renderer, scene, this.cascades[index].camera, {});
+        // Refresh the shared frame once, even for an empty layer.
+        if (latticeMaterialFor && pass + 1 === lightPassesBeforeLattice) {
+          this.updateLatticeFrame(layers);
+          source.beginLattice?.(this.latticeFrameState);
         }
       }
     } finally {

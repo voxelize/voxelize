@@ -11449,6 +11449,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     this.csmRenderer = new CSMRenderer({
       cascades: 3,
       outerShadowRefresh: this.options.outerShadowRefresh,
+      pairTranslucentPasses: this.options.pairTranslucentPasses,
       updateCameraChildrenOnCull: this.options.updateCameraChildrenOnCull,
       shadowMapSize: 2048,
       farShadowMapSize: 2048,

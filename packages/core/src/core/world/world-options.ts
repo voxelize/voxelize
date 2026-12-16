@@ -49,6 +49,17 @@ export type WorldClientOptions = {
   outerShadowRefresh?: readonly ShadowRefresh[];
 
   /**
+   * Draw each near shadow camera's light and lattice passes consecutively.
+   * With reuseGpuTerrainSweep they share one terrain visibility sweep.
+   * Does not change the atlas layout or shadow refresh cadence.
+   * Defaults to false. Only applies when translucent shadows are enabled.
+   *
+   * @example
+   * new World({ pairTranslucentPasses: true, reuseGpuTerrainSweep: true });
+   */
+  pairTranslucentPasses?: boolean;
+
+  /**
    * Cast directional shadows from the moon below the horizon handoff.
    * Defaults to true. Set false for nights with diffuse illumination:
    * the sun still fades at dusk, then the cascades sleep until dawn.
