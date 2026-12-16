@@ -1350,7 +1350,13 @@ export class FarTerrain extends Group {
       // With nothing of its ground on screen there is nothing to dissolve
       // over (a teleport's end, a tile kept from an earlier visit): it shows
       // whole at once instead of rising out of the sky.
-      if (isDrawn && tile.opacity === 0 && !this.isGroundShown(tile.data.key)) {
+      // A single step to full opacity needs no ancestor or child probes.
+      if (
+        step < 1 &&
+        isDrawn &&
+        tile.opacity === 0 &&
+        !this.isGroundShown(tile.data.key)
+      ) {
         tile.opacity = 1;
       }
       tile.opacity = Math.min(
