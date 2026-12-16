@@ -151,7 +151,7 @@ impl Lights {
         };
         let unit_sun = is_sunlight && *max_light_level == 1;
         while let Some(LightNode { voxel, level }) = queue.pop_front() {
-            if level == 0 || (INDEXED && level == 1 && !unit_sun) {
+            if level == 0 || (level == 1 && !unit_sun) {
                 continue;
             }
 
@@ -190,23 +190,10 @@ impl Lights {
                 let nvx = vx + ox;
                 let nvz = vz + oz;
 
-                let known = if INDEXED {
+                if INDEXED {
                     if nvx < x0 || nvz < z0 || nvx >= x1 || nvz >= z1 {
                         continue;
                     }
-                    // Filters and optical density can only reduce this
-                    // bound. Most neighbours already have an equal or
-                    // stronger channel, so skip their block and rotation.
-                    let direct = is_sunlight && *oy == -1 && level == *max_light_level;
-                    let known = if is_sunlight {
-                        space.get_sunlight(nvx, nvy, nvz)
-                    } else {
-                        space.get_torch_light(nvx, nvy, nvz, color)
-                    };
-                    if known >= level - u32::from(!direct) {
-                        continue;
-                    }
-                    known
                 } else {
                     let Vec2(ncx, ncz) =
                         ChunkUtils::map_voxel_to_chunk(nvx, nvy, nvz, config.chunk_size);
@@ -230,8 +217,20 @@ impl Lights {
                     {
                         continue;
                     }
-                    0
+                }
+
+                // Even in open air this step loses one level, except full
+                // sunlight straight down. Skip the block and rotation reads
+                // when the neighbour already meets that upper bound.
+                let direct = is_sunlight && *oy == -1 && level == *max_light_level;
+                let known = if is_sunlight {
+                    space.get_sunlight(nvx, nvy, nvz)
+                } else {
+                    space.get_torch_light(nvx, nvy, nvz, color)
                 };
+                if known >= level - u32::from(!direct) {
+                    continue;
+                }
 
                 let next_voxel = [nvx, nvy, nvz];
                 let n_id = space.get_voxel(nvx, nvy, nvz);
@@ -255,21 +254,8 @@ impl Lights {
                     color,
                 );
 
-                if next_level == 0 {
-                    continue;
-                }
-
-                // To not continue:
-                // (1) Light cannot be flooded from source block to neighbor.
-                // (2) Neighbor light level is greater or equal to self.
-                if !Lights::can_enter(&source_transparency, &n_transparency, *ox, *oy, *oz)
-                    || (if INDEXED {
-                        known
-                    } else if is_sunlight {
-                        space.get_sunlight(nvx, nvy, nvz)
-                    } else {
-                        space.get_torch_light(nvx, nvy, nvz, color)
-                    } >= next_level)
+                if known >= next_level
+                    || !Lights::can_enter(&source_transparency, &n_transparency, *ox, *oy, *oz)
                 {
                     continue;
                 }
@@ -280,7 +266,7 @@ impl Lights {
                     space.set_torch_light(nvx, nvy, nvz, next_level, color);
                 }
 
-                if INDEXED && next_level == 1 && !unit_sun {
+                if next_level == 1 && !unit_sun {
                     continue;
                 }
                 queue.push_back(LightNode {

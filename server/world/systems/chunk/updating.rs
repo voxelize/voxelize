@@ -5,13 +5,12 @@ use nanoid::nanoid;
 use specs::{Entities, LazyUpdate, ReadExpect, System, WorldExt, WriteExpect, WriteStorage};
 
 use crate::{
-    beer_lambert_transmit, expand_coupled_updates, perf_toggle, record_profile,
-    refuse_blocked_wide_updates,
+    expand_coupled_updates, perf_toggle, record_profile, refuse_blocked_wide_updates,
     sample_random_ticks, BlockUtils, ChunkInterests, ChunkUtils, Chunks, ClientFilter,
-    CurrentChunkComp, ETypeComp, EntityFlag, IDComp, JsonComp, LightColor, LightNode, Lights,
-    Mesher, Message, MessageQueues, MessageType, MetadataComp, PerfToggle, RandomTickCatchUp,
-    Registry, Stats, UpdateLane, UpdateProtocol, Vec2, Vec3, VoxelAccess, VoxelComp, VoxelPacker,
-    WorldConfig, ROTATION_BYTE_MASK,
+    CurrentChunkComp, ETypeComp, EntityFlag, IDComp, JsonComp, LightColor, LightNode, LightUtils,
+    Lights, Mesher, Message, MessageQueues, MessageType, MetadataComp, PerfToggle,
+    RandomTickCatchUp, Registry, Stats, UpdateLane, UpdateProtocol, Vec2, Vec3, VoxelAccess,
+    VoxelComp, VoxelPacker, WorldConfig, ROTATION_BYTE_MASK,
 };
 
 pub const VOXEL_NEIGHBORS: [[i32; 3]; 6] = [
@@ -44,7 +43,6 @@ const RED: LightColor = LightColor::Red;
 const GREEN: LightColor = LightColor::Green;
 const BLUE: LightColor = LightColor::Blue;
 const SUNLIGHT: LightColor = LightColor::Sunlight;
-const ALL_TRANSPARENT: [bool; 6] = [true, true, true, true, true, true];
 
 fn get_chest_adjacent_offsets(y_rot: u32) -> [(i32, i32, i32); 2] {
     let is_x_axis = y_rot == 0 || y_rot == 8;
@@ -833,7 +831,6 @@ fn commit_batch(
             .push((voxel, raw, lane));
     }
 
-    let mut removed_light_sources = Vec::new();
     let mut processed_updates = Vec::new();
 
     // Voxels whose active tickers must be consulted once every write in this
@@ -876,16 +873,16 @@ fn commit_batch(
 
             let current_type = registry.get_block_by_id(current_id);
             let updated_type = registry.get_block_by_id(updated_id);
-            let voxel_pos = voxel.clone();
-
-            let current_is_light = current_type.is_light_at(&voxel_pos, &*chunks);
-            let updated_is_light = updated_type.is_light_at(&voxel_pos, &*chunks);
-
-            if current_is_light && !updated_is_light {
-                removed_light_sources.push((voxel.clone(), current_type.clone()));
-            }
-
-            processed_updates.push((voxel.clone(), raw, current_raw, current_id, updated_id));
+            // A staged emitter must be queried while its old state is still here.
+            let current_is_light = current_type.is_light_at(&voxel, &*chunks);
+            processed_updates.push((
+                voxel.clone(),
+                raw,
+                current_raw,
+                current_id,
+                updated_id,
+                current_is_light,
+            ));
             chunks.watch.note_write(&voxel, current_id, updated_id);
 
             let rotation = BlockUtils::extract_rotation(raw);
@@ -1070,49 +1067,15 @@ fn commit_batch(
     let mut green_removals = Vec::new();
     let mut blue_removals = Vec::new();
 
-    for (voxel, light_block) in &removed_light_sources {
-        let voxel_pos = voxel.clone();
-        let red_level = light_block.get_torch_light_level_at(&voxel_pos, &*chunks, &RED);
-        let green_level = light_block.get_torch_light_level_at(&voxel_pos, &*chunks, &GREEN);
-        let blue_level = light_block.get_torch_light_level_at(&voxel_pos, &*chunks, &BLUE);
-
-        if red_level > 0 {
-            red_removals.push(voxel.clone());
-        }
-        if green_level > 0 {
-            green_removals.push(voxel.clone());
-        }
-        if blue_level > 0 {
-            blue_removals.push(voxel.clone());
-        }
-
-        let Vec3(vx, vy, vz) = voxel;
-        if light_block.is_opaque && chunks.get_sunlight(*vx, *vy, *vz) != 0 {
-            sunlight_removals.push(voxel.clone());
-        }
-    }
-
-    let mut torch_emissions: Vec<(Vec3<i32>, u32, LightColor)> = Vec::new();
-
-    let mut red_flood = VecDeque::new();
-    let mut green_flood = VecDeque::new();
-    let mut blue_flood = VecDeque::new();
+    let mut opened = Vec::new();
+    let mut emitters = Vec::new();
     let mut sun_flood = VecDeque::new();
 
-    for (voxel, raw, current_raw, current_id, updated_id) in processed_updates {
+    for (voxel, raw, current_raw, current_id, updated_id, current_is_light) in processed_updates {
         let Vec3(vx, vy, vz) = voxel;
-
         let current_type = registry.get_block_by_id(current_id);
         let updated_type = registry.get_block_by_id(updated_id);
-        let voxel_pos = voxel.clone();
-
-        let current_is_light = current_type.is_light_at(&voxel_pos, &*chunks);
-        let updated_is_light = updated_type.is_light_at(&voxel_pos, &*chunks);
-        let is_removed_light_source = current_is_light && !updated_is_light;
-
-        if is_removed_light_source && !current_type.is_opaque {
-            continue;
-        }
+        let updated_is_light = updated_type.is_light_at(&voxel, &*chunks);
 
         let rotation = BlockUtils::extract_rotation(raw);
         let current_rotation = BlockUtils::extract_rotation(current_raw);
@@ -1123,214 +1086,60 @@ fn commit_batch(
             updated_type.is_transparent
         };
 
-        // Light only ever reads four things about a voxel: whether it is
-        // opaque, which faces let light through, how much it attenuates, and
-        // what it emits. When none of those changed, the light field is
-        // already exactly what a removal and reflood would recompute, so
-        // skip both. This is what makes fluids cheap: a level change, or
-        // air becoming non-attenuating water, used to tear down the cell's
-        // whole sunlight column and flood it back to the same values — one
-        // BFS per cell per step, the dominant cost of a spreading lake.
-        // The client light analysis (`analyzeLightOperations`) mirrors this.
-        let light_invariant = current_type.is_opaque == updated_type.is_opaque
-            && current_type.light_attenuation == updated_type.light_attenuation
+        // Only the faces and optical density affect sunlight. Changing a
+        // lamp or its colour filter alone must not tear down the entire
+        // daylight column and flood it back to the same values.
+        let sky_changed = current_type.is_opaque != updated_type.is_opaque
+            || current_type.light_attenuation != updated_type.light_attenuation
+            || current_transparency != updated_transparency;
+        if !sky_changed
             && current_type.light_filter == updated_type.light_filter
-            && current_transparency == updated_transparency
             && !current_is_light
-            && !updated_is_light;
-        if light_invariant {
+            && !updated_is_light
+        {
             continue;
         }
 
-        // A coloured filter takes torch light off like attenuation does: the
-        // light through the cell is removed and flooded back through it.
-        if updated_type.is_opaque
-            || updated_type.light_attenuation > 0
-            || updated_type.light_filter != [0, 0, 0]
-        {
-            if chunks.get_sunlight(vx, vy, vz) != 0 {
-                sunlight_removals.push(voxel.clone());
-            }
-            if chunks.get_torch_light(vx, vy, vz, &RED) != 0 {
-                red_removals.push(voxel.clone());
-            }
-            if chunks.get_torch_light(vx, vy, vz, &GREEN) != 0 {
-                green_removals.push(voxel.clone());
-            }
-            if chunks.get_torch_light(vx, vy, vz, &BLUE) != 0 {
-                blue_removals.push(voxel.clone());
-            }
-        } else {
-            let mut remove_counts = 0;
-
-            let light_data = [
-                (&SUNLIGHT, chunks.get_sunlight(vx, vy, vz)),
-                (&RED, chunks.get_red_light(vx, vy, vz)),
-                (&GREEN, chunks.get_green_light(vx, vy, vz)),
-                (&BLUE, chunks.get_blue_light(vx, vy, vz)),
-            ];
-
-            VOXEL_NEIGHBORS.iter().for_each(|&[ox, oy, oz]| {
-                let nvy = vy + oy;
-                if nvy < 0 || nvy >= max_height {
-                    return;
-                }
-
-                let nvx = vx + ox;
-                let nvz = vz + oz;
-
-                let n_block = registry.get_block_by_id(chunks.get_voxel(nvx, nvy, nvz));
-                let n_transparency =
-                    n_block.get_rotated_transparency(&chunks.get_voxel_rotation(nvx, nvy, nvz));
-
-                if !(Lights::can_enter(&current_transparency, &n_transparency, ox, oy, oz)
-                    && !Lights::can_enter(&updated_transparency, &n_transparency, ox, oy, oz))
-                {
-                    return;
-                }
-
-                light_data.iter().for_each(|&(color, source_level)| {
-                    let is_sunlight = *color == LightColor::Sunlight;
-
-                    let n_level = if is_sunlight {
-                        chunks.get_sunlight(nvx, nvy, nvz)
-                    } else {
-                        chunks.get_torch_light(nvx, nvy, nvz, color)
-                    };
-
-                    if n_level < source_level
-                        || (oy == -1
-                            && is_sunlight
-                            && n_level == max_light_level
-                            && source_level == max_light_level)
-                    {
-                        remove_counts += 1;
-                        match color {
-                            LightColor::Sunlight => sunlight_removals.push(Vec3(nvx, nvy, nvz)),
-                            LightColor::Red => red_removals.push(Vec3(nvx, nvy, nvz)),
-                            LightColor::Green => green_removals.push(Vec3(nvx, nvy, nvz)),
-                            LightColor::Blue => blue_removals.push(Vec3(nvx, nvy, nvz)),
-                        }
-                    }
-                });
-            });
-
-            if remove_counts == 0 {
-                if chunks.get_sunlight(vx, vy, vz) != 0 {
-                    sunlight_removals.push(voxel.clone());
-                }
-                if chunks.get_torch_light(vx, vy, vz, &RED) != 0 {
-                    red_removals.push(voxel.clone());
-                }
-                if chunks.get_torch_light(vx, vy, vz, &GREEN) != 0 {
-                    green_removals.push(voxel.clone());
-                }
-                if chunks.get_torch_light(vx, vy, vz, &BLUE) != 0 {
-                    blue_removals.push(voxel.clone());
-                }
-            }
+        // Clear the edited cell, including when just one face closes.
+        // The removal front visits the old field in every direction. Starting
+        // it at the neighbour instead can erase a surviving lamp or leave
+        // another colour trapped on this side of the closed face.
+        let light = chunks.get_raw_light(vx, vy, vz);
+        if sky_changed && LightUtils::extract_sunlight(light) != 0 {
+            sunlight_removals.push(voxel.clone());
+        }
+        if LightUtils::extract_red_light(light) != 0 {
+            red_removals.push(voxel.clone());
+        }
+        if LightUtils::extract_green_light(light) != 0 {
+            green_removals.push(voxel.clone());
+        }
+        if LightUtils::extract_blue_light(light) != 0 {
+            blue_removals.push(voxel.clone());
         }
 
         if updated_is_light {
-            let red_level = updated_type.get_torch_light_level_at(&voxel_pos, &*chunks, &RED);
-            let green_level = updated_type.get_torch_light_level_at(&voxel_pos, &*chunks, &GREEN);
-            let blue_level = updated_type.get_torch_light_level_at(&voxel_pos, &*chunks, &BLUE);
-
-            if red_level > 0 {
-                chunks.set_torch_light(vx, vy, vz, red_level, &RED);
-                torch_emissions.push((voxel.clone(), red_level, RED));
-                red_flood.push_back(LightNode {
-                    voxel: [voxel.0, voxel.1, voxel.2],
-                    level: red_level,
-                });
-            }
-            if green_level > 0 {
-                chunks.set_torch_light(vx, vy, vz, green_level, &GREEN);
-                torch_emissions.push((voxel.clone(), green_level, GREEN));
-                green_flood.push_back(LightNode {
-                    voxel: [voxel.0, voxel.1, voxel.2],
-                    level: green_level,
-                });
-            }
-            if blue_level > 0 {
-                chunks.set_torch_light(vx, vy, vz, blue_level, &BLUE);
-                torch_emissions.push((voxel.clone(), blue_level, BLUE));
-                blue_flood.push_back(LightNode {
-                    voxel: [voxel.0, voxel.1, voxel.2],
-                    level: blue_level,
-                });
-            }
-        } else if current_type.is_opaque && !updated_type.is_opaque {
-            VOXEL_NEIGHBORS.iter().for_each(|&[ox, oy, oz]| {
-                let nvy = vy + oy;
-
-                if nvy < 0 {
-                    return;
-                }
-
-                if nvy >= max_height {
-                    if Lights::can_enter(&ALL_TRANSPARENT, &updated_transparency, ox, -1, oz) {
-                        sun_flood.push_back(LightNode {
-                            voxel: [vx + ox, vy, vz + oz],
-                            level: max_light_level,
-                        })
-                    }
-                    return;
-                }
-
-                let nvx = vx + ox;
-                let nvz = vz + oz;
-
-                let n_block = registry.get_block_by_id(chunks.get_voxel(nvx, nvy, nvz));
-                let n_transparency =
-                    n_block.get_rotated_transparency(&chunks.get_voxel_rotation(nvx, nvy, nvz));
-
-                let n_voxel = [nvx, nvy, nvz];
-
-                if !Lights::can_enter(&current_transparency, &n_transparency, ox, oy, oz)
-                    && Lights::can_enter(&updated_transparency, &n_transparency, ox, oy, oz)
-                {
-                    let sun_val = chunks.get_sunlight(nvx, nvy, nvz);
-                    let sun_level = beer_lambert_transmit(sun_val, updated_type.light_attenuation);
-                    if sun_level > 0 {
-                        sun_flood.push_back(LightNode {
-                            voxel: n_voxel,
-                            level: sun_level,
-                        })
-                    }
-
-                    if !is_removed_light_source {
-                        let red_val = chunks.get_torch_light(nvx, nvy, nvz, &RED);
-                        let red_level =
-                            beer_lambert_transmit(red_val, updated_type.light_attenuation);
-                        if red_level > 0 {
-                            red_flood.push_back(LightNode {
-                                voxel: n_voxel,
-                                level: red_level,
-                            })
-                        }
-
-                        let green_val = chunks.get_torch_light(nvx, nvy, nvz, &GREEN);
-                        let green_level =
-                            beer_lambert_transmit(green_val, updated_type.light_attenuation);
-                        if green_level > 0 {
-                            green_flood.push_back(LightNode {
-                                voxel: n_voxel,
-                                level: green_level,
-                            })
-                        }
-
-                        let blue_val = chunks.get_torch_light(nvx, nvy, nvz, &BLUE);
-                        let blue_level =
-                            beer_lambert_transmit(blue_val, updated_type.light_attenuation);
-                        if blue_level > 0 {
-                            blue_flood.push_back(LightNode {
-                                voxel: n_voxel,
-                                level: blue_level,
-                            })
-                        }
-                    }
-                }
+            emitters.push(voxel);
+        }
+        // A channel blocked completely had no removal front to re-light it.
+        // Admit newly exposed faces and colours even on transparent blocks.
+        if !updated_type.is_opaque
+            && (current_type.is_opaque
+                || current_type.light_attenuation > updated_type.light_attenuation
+                || (0..3).any(|i| current_type.light_filter[i] > updated_type.light_filter[i])
+                || (0..6).any(|i| !current_transparency[i] && updated_transparency[i]))
+        {
+            opened.push(([vx, vy, vz], sky_changed));
+        }
+        if sky_changed
+            && vy == max_height - 1
+            && Lights::can_enter_into(&updated_transparency, 0, -1, 0)
+        {
+            // The open sky is the source. Flooding from the top cell itself
+            // would skip writing it and applying its attenuation.
+            sun_flood.push_back(LightNode {
+                voxel: [vx, max_height, vz],
+                level: max_light_level,
             });
         }
     }
@@ -1401,12 +1210,60 @@ fn commit_batch(
         Lights::remove_lights(&mut *chunks, &blue_removals, &BLUE, config, registry);
     }
 
-    // A removal can zero a torch level that a newly placed light source set
-    // during this batch, so re-assert emissions before flooding from them.
-    for (voxel, level, color) in &torch_emissions {
-        let Vec3(vx, vy, vz) = *voxel;
-        if chunks.get_torch_light(vx, vy, vz, color) < *level {
-            chunks.set_torch_light(vx, vy, vz, *level, color);
+    let mut red_flood = VecDeque::new();
+    let mut green_flood = VecDeque::new();
+    let mut blue_flood = VecDeque::new();
+
+    // Let removals see the old field at full strength, even when a bright
+    // source was replaced with a dim one. Only the final block may emit.
+    for voxel in emitters {
+        let Vec3(x, y, z) = voxel;
+        let block = registry.get_block_by_id(chunks.get_voxel(x, y, z));
+        for (color, queue) in [
+            (RED, &mut red_flood),
+            (GREEN, &mut green_flood),
+            (BLUE, &mut blue_flood),
+        ] {
+            let level = block.get_torch_light_level_at(&voxel, &*chunks, &color);
+            if level > 0 {
+                if chunks.get_torch_light(x, y, z, &color) < level {
+                    chunks.set_torch_light(x, y, z, level, &color);
+                }
+                queue.push_back(LightNode {
+                    voxel: [x, y, z],
+                    level,
+                });
+            }
+        }
+    }
+
+    // Opening a wall beside a lamp in the same batch that removes it must
+    // never seed a flood with the lamp's old light. Sample neighbours only
+    // after removals, as the client's deferred seeds do. The flood checks
+    // face transparency and applies attenuation when entering the opening.
+    for ([x, y, z], sky_changed) in opened {
+        for [dx, dy, dz] in VOXEL_NEIGHBORS {
+            let voxel = [x + dx, y + dy, z + dz];
+            if !(0..max_height).contains(&voxel[1]) {
+                continue;
+            }
+            let light = chunks.get_raw_light(voxel[0], voxel[1], voxel[2]);
+            if light == 0 {
+                continue;
+            }
+            let sun = LightUtils::extract_sunlight(light);
+            if sky_changed && sun > 0 {
+                sun_flood.push_back(LightNode { voxel, level: sun });
+            }
+            for (level, queue) in [
+                (LightUtils::extract_red_light(light), &mut red_flood),
+                (LightUtils::extract_green_light(light), &mut green_flood),
+                (LightUtils::extract_blue_light(light), &mut blue_flood),
+            ] {
+                if level > 0 {
+                    queue.push_back(LightNode { voxel, level });
+                }
+            }
         }
     }
 
@@ -1947,11 +1804,17 @@ mod write_budget_tests {
 
     use super::*;
     use crate::world::generators::FlatlandStage;
-    use crate::{Block, LightUtils, World, WorldConfigBuilder};
+    use crate::{
+        Block, BlockConditionalPart, BlockDynamicPattern, BlockRule, BlockSimpleRule, World,
+        WorldConfigBuilder,
+    };
 
     const STONE: u32 = 5;
     const GLASS: u32 = 6;
     const LAMP: u32 = 7;
+    const SOLID_LAMP: u32 = 8;
+    const FILTER: u32 = 9;
+    const SWITCH: u32 = 10;
 
     fn registry() -> Registry {
         let mut registry = Registry::new();
@@ -1962,6 +1825,38 @@ mod write_budget_tests {
                 .id(LAMP)
                 .is_transparent(true)
                 .red_light_level(12)
+                .build(),
+        );
+        registry.register_block(
+            &Block::new("Solid Lamp")
+                .id(SOLID_LAMP)
+                .torch_light_level(15)
+                .build(),
+        );
+        registry.register_block(
+            &Block::new("Filter")
+                .id(FILTER)
+                .is_transparent(true)
+                .light_filter([0, 6, 15])
+                .build(),
+        );
+        registry.register_block(
+            &Block::new("Switch")
+                .id(SWITCH)
+                .is_transparent(true)
+                .dynamic_patterns(&[BlockDynamicPattern {
+                    parts: vec![BlockConditionalPart {
+                        rule: BlockRule::Simple(BlockSimpleRule {
+                            offset: Vec3(0, 0, 0),
+                            id: None,
+                            rotation: None,
+                            stage: Some(1),
+                        }),
+                        is_transparent: [true; 6],
+                        green_light_level: Some(10),
+                        ..Default::default()
+                    }],
+                }])
                 .build(),
         );
         registry
@@ -2110,6 +2005,225 @@ mod write_budget_tests {
             }
         }
         field
+    }
+
+    #[test]
+    fn clearing_a_lamp_with_its_wall_restores_the_original_light() {
+        actix::System::new().block_on(async {
+            let mut world = world("clear-lit-wall", |config| config.max_updates_per_batch(64));
+            let before = field(&world);
+            for lamp in [SOLID_LAMP, LAMP] {
+                world
+                    .chunks_mut()
+                    .update_voxels(&[(Vec3(7, 5, 7), lamp), (Vec3(8, 5, 7), STONE)]);
+                settle(&mut world);
+                assert!(world.chunks().get_red_light(7, 5, 6) > 0);
+
+                world
+                    .chunks_mut()
+                    .update_voxels(&[(Vec3(7, 5, 7), 0), (Vec3(8, 5, 7), 0)]);
+                settle(&mut world);
+                assert_eq!(world.chunks().get_red_light(8, 5, 7), 0);
+                for (actual, original) in field(&world).iter().zip(&before) {
+                    assert_eq!(actual, original);
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn replacing_a_bright_lamp_at_the_ceiling_preserves_only_the_new_light() {
+        actix::System::new().block_on(async {
+            let mut world = world("replace-ceiling-lamp", |config| config.max_height(32));
+            for (id, red, sunlight) in [(SOLID_LAMP, 15, 0), (LAMP, 12, 15), (0, 0, 15)] {
+                world.chunks_mut().update_voxel(&Vec3(7, 31, 7), id);
+                settle(&mut world);
+                let chunks = world.chunks();
+                assert_eq!(chunks.get_sunlight(7, 31, 7), sunlight);
+                assert_eq!(chunks.get_red_light(7, 31, 7), red);
+                assert_eq!(chunks.get_red_light(7, 30, 7), red.saturating_sub(1));
+            }
+        });
+    }
+
+    /// Rebuild light from just the final voxels, the way a fresh load does.
+    /// Compare the whole ring: a change at the origin reaches four chunks.
+    fn assert_fresh_light(world: &World, writes: &[(Vec3<i32>, u32)]) {
+        let chunks = world.chunks();
+        let config = world.config();
+        let center = Vec2(0, 0);
+        for (Vec3(x, y, z), raw) in writes {
+            assert_eq!(chunks.get_raw_voxel(*x, *y, *z), *raw);
+        }
+        let mut fresh = chunks
+            .make_space(&center, config.max_light_level as usize)
+            .needs_height_maps()
+            .needs_voxels()
+            .strict()
+            .build();
+        Lights::light_fresh_chunk(&mut fresh, &world.registry(), &config);
+        for coords in chunks.light_traversed_chunks(&center) {
+            let chunk = chunks.raw(&coords).unwrap();
+            let expected = fresh.get_lights(coords.0, coords.1).unwrap();
+            if chunk.lights.data == expected.data {
+                continue;
+            }
+            for x in chunk.min.0..chunk.max.0 {
+                for y in 0..chunk.max.1 {
+                    for z in chunk.min.2..chunk.max.2 {
+                        let got = chunk.get_raw_light(x, y, z);
+                        let want = fresh.get_raw_light(x, y, z);
+                        assert_eq!(
+                            got, want,
+                            "after {writes:?}, ({x}, {y}, {z}) holds {got:#06x}, fresh {want:#06x}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mixed_lamp_swaps_and_removals_match_a_fresh_load_in_either_order() {
+        actix::System::new().block_on(async {
+            for batch in [1, 3] {
+                let mut world = world("lamp-swaps", |config| {
+                    config.max_height(32).max_updates_per_batch(batch)
+                });
+                for reverse in [false, true] {
+                    // The external lane sorts by position. Mirror the row so the
+                    // lamp and wall also trade places in the commit order.
+                    for mut row in [
+                        [SOLID_LAMP, LAMP, STONE],
+                        [0, LAMP, 0],
+                        [STONE, LAMP, SOLID_LAMP],
+                        [0, SOLID_LAMP, LAMP],
+                        [LAMP, FILTER, SOLID_LAMP],
+                        [SOLID_LAMP, LAMP, FILTER],
+                        [0, 0, 0],
+                    ] {
+                        if reverse {
+                            row.reverse();
+                        }
+                        let writes = row
+                            .into_iter()
+                            .enumerate()
+                            .map(|(x, id)| (Vec3(x as i32, 8, 0), id))
+                            .collect::<Vec<_>>();
+                        world.chunks_mut().update_voxels(&writes);
+                        settle(&mut world);
+                        assert_fresh_light(&world, &writes);
+                    }
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn clearing_a_filter_restores_even_a_fully_blocked_channel() {
+        actix::System::new().block_on(async {
+            let mut world = world("lamp-filter", |config| config.max_height(32));
+            for pane in [FILTER, GLASS, FILTER, 0] {
+                let writes = [(Vec3(0, 8, 0), SOLID_LAMP), (Vec3(1, 8, 0), pane)];
+                world.chunks_mut().update_voxels(&writes);
+                settle(&mut world);
+                assert_fresh_light(&world, &writes);
+            }
+        });
+    }
+
+    #[test]
+    fn switching_a_staged_light_off_removes_its_old_emission() {
+        actix::System::new().block_on(async {
+            let mut world = world("lamp-switch", |config| config.max_height(32));
+            let on = BlockUtils::insert_stage(SWITCH, 1);
+            for (raw, green) in [(on, 10), (SWITCH, 0), (on, 10), (0, 0)] {
+                let writes = [(Vec3(0, 8, 0), raw)];
+                world.chunks_mut().update_voxels(&writes);
+                settle(&mut world);
+                assert_eq!(world.chunks().get_green_light(0, 8, 0), green);
+                assert_fresh_light(&world, &writes);
+            }
+        });
+    }
+
+    #[test]
+    fn level_one_sunlight_still_reaches_the_bottom_of_a_reopened_column() {
+        actix::System::new().block_on(async {
+            let mut world = world("unit-sun", |config| {
+                config.max_height(32).max_light_level(1)
+            });
+            for (block, sun) in [(STONE, 0), (GLASS, 1)] {
+                world.chunks_mut().update_voxel(&Vec3(8, 31, 8), block);
+                settle(&mut world);
+                assert_eq!(world.chunks().get_sunlight(8, 0, 8), sun);
+            }
+        });
+    }
+
+    /// Time only commit_batch's lighting phase, excluding world setup, voxel
+    /// writes, tickers and meshing. Run with --profile release-dev -- --ignored --nocapture.
+    #[test]
+    #[ignore = "prints median light times for repeated placement and clearing"]
+    fn bench_edit_lighting() {
+        actix::System::new().block_on(async {
+            let world = world("bench-edit-light", |config| config.max_height(128));
+            let wall = (0..16)
+                .map(|x| (Vec3(x, 30, 1), if x % 4 == 1 { SOLID_LAMP } else { STONE }))
+                .collect();
+            let roof = (0..16)
+                .flat_map(|x| (0..16).map(move |z| (Vec3(x, 60, z), STONE)))
+                .collect();
+            for (name, edits) in [
+                ("transparent", vec![(Vec3(8, 96, 8), LAMP)]),
+                ("lit-wall", wall),
+                ("roof", roof),
+            ] {
+                let mut times = [Vec::new(), Vec::new()];
+                for round in 0..24 {
+                    for (clear, samples) in times.iter_mut().enumerate() {
+                        let writes: Vec<_> = edits
+                            .iter()
+                            .map(|(v, id)| (v.clone(), if clear == 1 { 0 } else { *id }))
+                            .collect();
+                        let ecs = world.ecs();
+                        let mut phases = UpdatePhases::default();
+                        ecs.write_resource::<Chunks>().clear_cache();
+                        commit_batch(
+                            &mut ecs.write_resource::<Chunks>(),
+                            &ecs.read_resource::<LazyUpdate>(),
+                            &ecs.entities(),
+                            &mut ecs.write_storage::<JsonComp>(),
+                            &world.config(),
+                            &world.registry(),
+                            0,
+                            writes
+                                .iter()
+                                .map(|(v, id)| (v.clone(), *id, UpdateLane::External))
+                                .collect(),
+                            &mut Vec::new(),
+                            &mut TickBudget::paused(f64::MAX),
+                            &mut TickBudget::paused(f64::MAX),
+                            &mut phases,
+                        );
+                        if round == 0 {
+                            assert_fresh_light(&world, &writes);
+                        }
+                        if round >= 3 {
+                            samples.push(phases.light);
+                        }
+                    }
+                }
+                let [place, clear] = times.map(|mut samples| {
+                    samples.sort_unstable();
+                    samples[samples.len() / 2]
+                });
+                println!(
+                    "{name} (n={}) place {place:?}, clear {clear:?}",
+                    edits.len()
+                );
+            }
+        });
     }
 
     /// The lane splits a bulk edit wherever its budget falls, and lights each

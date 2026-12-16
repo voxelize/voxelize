@@ -208,6 +208,7 @@ import {
 import { HeldServerUpdates } from "./held-server-updates";
 import { ItemDef, ItemRegistry } from "./items";
 import { auditLightCones, LightCones } from "./light-cones";
+import { accumulateLightSeeds, prepareLightFlood } from "./light-seeds";
 import {
   LightBatch,
   LightJob,
@@ -222,9 +223,9 @@ import {
   floodLight,
   foldLightJobsBack,
   groupLightJobs,
-  mergeLightOperations,
   mergeSingleColorResult,
   packLightSeeds,
+  queueLightSpillRefresh,
   removeLight,
   unpackLightSeeds,
   removeLightsBatch,
@@ -2731,6 +2732,10 @@ export class World<T = any> extends Scene implements NetIntercept {
   // must be re-established after a rejoin, drained through the paced
   // chunk-request flow.
   private chunkRefreshQueue = new Set<string>();
+  // A continuously changing lamp beyond view needs at most one refresh
+  // per second per edge chunk. Keep the last request queued until due.
+  private nextEdgeRefresh = new WeakMap<Chunk, number>();
+  private refreshingSnapshots = new WeakSet<object>();
 
   /** When overdue chunk requests were last looked for; see `reportOverdueChunkRequests`. */
   private overdueRequestsCheckedAt = Number.NEGATIVE_INFINITY;
@@ -6600,9 +6605,10 @@ export class World<T = any> extends Scene implements NetIntercept {
     updates: UpdateProtocol[],
   ): PendingBlockUpdate[] {
     const blockUpdates: PendingBlockUpdate[] = [];
+    let outside: UpdateProtocol[] | undefined;
     const ordered = this.options.orderedChunkReloads;
-    const reloads = ordered && this.chunkPipeline.getReloads();
-    const backlog = ordered && (this.queuedBlockUpdates > 0 || this.isTrackingChunks);
+    const reloads = this.chunkPipeline.getReloads();
+    const backlog = this.queuedBlockUpdates > 0 || this.isTrackingChunks;
 
     for (const update of updates) {
       const { vx, vy, vz, voxel } = update;
@@ -6621,13 +6627,14 @@ export class World<T = any> extends Scene implements NetIntercept {
       const chunk = this.getChunkByPosition(vx, vy, vz);
       if (
         !chunk?.isReady ||
-        (reloads &&
-          reloads.size &&
+        (reloads.size &&
+          (ordered || this.refreshingSnapshots.has(chunk.voxelSnapshotId)) &&
           reloads.get(chunk.name)?.data.voxels?.byteLength)
       ) {
         const chunkName = ChunkUtils.getChunkName(
           ChunkUtils.mapVoxelToChunk([vx, vy, vz], this.options.chunkSize),
         );
+        if (!chunk?.isReady) (outside ??= []).push(update);
         if (this.chunkPipeline.getStage(chunkName) !== null) {
           // Requested, or its snapshot is waiting to be applied: that
           // snapshot can predate this update (the server sends LOAD then
@@ -6658,7 +6665,7 @@ export class World<T = any> extends Scene implements NetIntercept {
 
       // An earlier queued write can change this word before our turn,
       // even when the later update restores the current value.
-      let needsUpdate = ordered && (backlog || blockUpdates.length > 0);
+      let needsUpdate = backlog || blockUpdates.length > 0;
       if (!needsUpdate) {
         const currentRotation = this.getVoxelRotationAt(vx, vy, vz);
         needsUpdate =
@@ -6690,11 +6697,19 @@ export class World<T = any> extends Scene implements NetIntercept {
         };
         // Worker serialization can replace the buffer mid-batch. Retain
         // only the payload identity, without keeping the chunk alive.
-        if (ordered) entry.snapshot = chunk.voxelSnapshotId;
+        if (ordered || this.refreshingSnapshots.has(chunk.voxelSnapshotId))
+          entry.snapshot = chunk.voxelSnapshotId;
         blockUpdates.push(entry);
       }
     }
 
+    if (outside)
+      queueLightSpillRefresh(
+        outside,
+        this,
+        this.chunkRefreshQueue,
+        this.refreshingSnapshots,
+      );
     return blockUpdates;
   }
 
@@ -8403,6 +8418,8 @@ export class World<T = any> extends Scene implements NetIntercept {
   private resyncChunkStagesAfterRejoin() {
     this.reportChunkIdReplacements(true);
     this.chunkRefreshQueue.clear();
+    this.nextEdgeRefresh = new WeakMap();
+    this.refreshingSnapshots = new WeakSet();
     // Held against the previous server process; the refresh snapshots the
     // rejoin requests supersede them.
     this.heldServerUpdates.clear();
@@ -8604,6 +8621,13 @@ export class World<T = any> extends Scene implements NetIntercept {
     let refreshBudget = requestLimit - toRequest.length;
     for (const name of this.chunkRefreshQueue) {
       if (refreshBudget <= 0) break;
+      const chunk = this.getChunkByName(name);
+      if (chunk) {
+        const now = performance.now();
+        if ((this.nextEdgeRefresh.get(chunk) ?? 0) > now) continue;
+        this.nextEdgeRefresh.set(chunk, now + 1000);
+        this.refreshingSnapshots.add(chunk.voxelSnapshotId);
+      }
       this.chunkRefreshQueue.delete(name);
       if (!this.chunkPipeline.getStage(name)) continue;
       refreshBatch.push(ChunkUtils.parseChunkName(name) as number[]);
@@ -9105,9 +9129,11 @@ export class World<T = any> extends Scene implements NetIntercept {
       voxels.push(voxel);
     };
 
+    const arrivedChunks = new Map<string, Chunk>();
     for (const [cx, cz] of arrived) {
       const chunk = this.getChunkByCoords(cx, cz);
-      if (!chunk) continue;
+      if (!chunk || arrivedChunks.has(chunk.name)) continue;
+      arrivedChunks.set(chunk.name, chunk);
       const own = findDisplayVoxels(
         chunk.voxels.data,
         chunkSize,
@@ -9118,62 +9144,40 @@ export class World<T = any> extends Scene implements NetIntercept {
       this.displayVoxelsByChunk.set(chunk.name, own);
       own.forEach(take);
     }
-    const arrivedNames = new Set(
-      arrived.map((coords) => ChunkUtils.getChunkName(coords)),
-    );
     const rim = {
       red: [] as Coords3[],
       green: [] as Coords3[],
       blue: [] as Coords3[],
     };
-    const rimTaken = new Set<string>();
-    for (const [cx, cz] of arrived) {
+    for (const chunk of arrivedChunks.values()) {
+      const [cx, cz] = chunk.coords;
       const minX = cx * chunkSize - maxLightLevel;
       const maxX = (cx + 1) * chunkSize - 1 + maxLightLevel;
       const minZ = cz * chunkSize - maxLightLevel;
       const maxZ = (cz + 1) * chunkSize - 1 + maxLightLevel;
-      const chunkMin: Coords3 = [cx * chunkSize, 0, cz * chunkSize];
-      const chunkMax: Coords3 = [
-        (cx + 1) * chunkSize - 1,
-        maxHeight - 1,
-        (cz + 1) * chunkSize - 1,
-      ];
+      const dimmers: Coords3[] = [];
       for (let dx = -1; dx <= 1; dx++) {
         for (let dz = -1; dz <= 1; dz++) {
           if (dx === 0 && dz === 0) continue;
           const name = ChunkUtils.getChunkName([cx + dx, cz + dz]);
           // A neighbour that arrived in this batch holds the server's light
           // too: relit with its own blocks above, nothing stale to clear.
-          const isRelit = !arrivedNames.has(name);
+          if (arrivedChunks.has(name)) continue;
           const near = this.displayVoxelsByChunk.get(name);
           if (!near) continue;
           for (const voxel of near) {
             const [vx, vy, vz] = voxel;
             if (vx < minX || vx > maxX || vz < minZ || vz > maxZ) continue;
             take(voxel);
-            if (!isRelit) continue;
             const id = this.getVoxelAt(vx, vy, vz);
             const server = displayBlocks.serverBlocks.get(id);
             const drawn = this.getBlockAt(vx, vy, vz);
             if (!server || !drawn || !dimsTorchlight(server, drawn)) continue;
-            const removals = displayRimRemovals(
-              this,
-              voxel,
-              chunkMin,
-              chunkMax,
-              maxLightLevel,
-            );
-            for (const color of ["red", "green", "blue"] as const) {
-              for (const at of removals[color]) {
-                const key = `${color}:${ChunkUtils.getVoxelName(at)}`;
-                if (rimTaken.has(key)) continue;
-                rimTaken.add(key);
-                rim[color].push(at);
-              }
-            }
+            dimmers.push(voxel);
           }
         }
       }
+      if (dimmers.length) displayRimRemovals(chunk, dimmers, rim);
     }
     if (voxels.length === 0) return;
 
@@ -9183,7 +9187,11 @@ export class World<T = any> extends Scene implements NetIntercept {
       displayBlocks.serverBlocks,
     );
     if (updates.length === 0) return;
-    const lightOps = analyzeLightOperations(this, updates);
+    const lightOps = analyzeLightOperations(
+      this,
+      updates,
+      this.activeLightBatch?.jobs,
+    );
     lightOps.removals.red.push(...rim.red);
     lightOps.removals.green.push(...rim.green);
     lightOps.removals.blue.push(...rim.blue);
@@ -9192,9 +9200,10 @@ export class World<T = any> extends Scene implements NetIntercept {
     }
     if (!lightOps.hasOperations) return;
     if (this.options.useLightWorkers) {
-      this.accumulatedLightOps = this.accumulatedLightOps
-        ? mergeLightOperations(this.accumulatedLightOps, lightOps)
-        : lightOps;
+      this.accumulatedLightOps = accumulateLightSeeds(
+        this.accumulatedLightOps,
+        lightOps,
+      );
       this.flushAccumulatedLightOps();
     } else {
       this.executeLightOperationsSyncAll(lightOps);
@@ -11693,6 +11702,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     const writeBudgetMs = this.updateSliceMs() * World.UPDATE_SLICE_WRITE_SHARE;
 
     const processedUpdates: ProcessedUpdate[] = [];
+    let evicted: UpdateProtocol[] | undefined;
     // How far into `updates` the slice got. Counted by position, since an
     // update outside the world's height is passed over without being
     // processed.
@@ -11740,6 +11750,12 @@ export class World<T = any> extends Scene implements NetIntercept {
         // one write below puts the whole new word in.
         const chunk = this.getChunkByPosition(vx, vy, vz);
         const snapshot = updates[consumed].snapshot;
+        if (source === "server" && !chunk?.isReady) {
+          // The source left the view between slices. The queued edit no
+          // longer has its wire light, so keep all reachable neighbours.
+          (evicted ??= []).push({ vx, vy, vz, light: 0xfff });
+          continue;
+        }
         // A replacement already includes the older server write. Local
         // predictions have no snapshot and still drain and emit as usual.
         if (snapshot && chunk?.voxelSnapshotId !== snapshot) {
@@ -11766,7 +11782,7 @@ export class World<T = any> extends Scene implements NetIntercept {
         const newValue = newBlock.rotationBitsAreState
           ? withStateBits(packed, stateBits ?? 0)
           : packed;
-        if (snapshot && oldRaw === newValue) continue;
+        if (source === "server" && oldRaw === newValue) continue;
         if (chunk && oldRaw !== newValue) {
           this.recordVoxelHistory(vx, vy, vz, oldRaw);
           this.triggerBlockUpdateListeners(
@@ -11827,6 +11843,13 @@ export class World<T = any> extends Scene implements NetIntercept {
       // Outside a slice every mark goes through.
       this.sliceTrackedSections = null;
     }
+    if (evicted)
+      queueLightSpillRefresh(
+        evicted,
+        this,
+        this.chunkRefreshQueue,
+        this.refreshingSnapshots,
+      );
     // A changed block placed by an edit is relit with its chunk's when a
     // neighbour arrives (`relightDisplayBlocks`).
     const displayIds = this.displayBlocks?.ids;
@@ -11839,14 +11862,19 @@ export class World<T = any> extends Scene implements NetIntercept {
         this.displayVoxelsByChunk.get(name)?.push(voxel);
       }
     }
-    const lightOps = analyzeLightOperations(this, processedUpdates);
+    const lightOps = analyzeLightOperations(
+      this,
+      processedUpdates,
+      this.activeLightBatch?.jobs,
+    );
     this.blockUpdatesApplied += processedUpdates.length;
     this.lightSeedsAnalyzed += countLightSeeds(lightOps);
 
     if (this.options.useLightWorkers && lightOps.hasOperations) {
-      this.accumulatedLightOps = this.accumulatedLightOps
-        ? mergeLightOperations(this.accumulatedLightOps, lightOps)
-        : lightOps;
+      this.accumulatedLightOps = accumulateLightSeeds(
+        this.accumulatedLightOps,
+        lightOps,
+      );
     } else if (lightOps.hasOperations) {
       this.executeLightOperationsSyncAll(lightOps);
     }
@@ -12585,7 +12613,9 @@ export class World<T = any> extends Scene implements NetIntercept {
 
     const chunksData: (object | null)[] = [];
     const arrayBuffers: ArrayBuffer[] = [];
-    const chunksInSpace: string[] = [];
+    // A LOAD can replace a column while a worker is lighting it. Keep only
+    // the identities of the copied payloads, without pinning unloaded chunks.
+    const snapshots = new Map<string, object>();
 
     this.forEachLightSnapshotChunk(group, (chunk) => {
       if (!chunk) {
@@ -12595,11 +12625,11 @@ export class World<T = any> extends Scene implements NetIntercept {
       const [data, buffers] = chunk.serialize();
       chunksData.push(data);
       arrayBuffers.push(...buffers);
-      chunksInSpace.push(chunk.name);
+      snapshots.set(chunk.name, chunk.voxelSnapshotId);
     });
 
-    if (chunksInSpace.length > this.lightJobHighWaterChunks) {
-      this.lightJobHighWaterChunks = chunksInSpace.length;
+    if (snapshots.size > this.lightJobHighWaterChunks) {
+      this.lightJobHighWaterChunks = snapshots.size;
     }
     // The copies are the job's memory footprint, and this one cannot be
     // made to wait: it is larger than the budget on its own. A batch merged
@@ -12617,7 +12647,7 @@ export class World<T = any> extends Scene implements NetIntercept {
       );
       console.warn(
         `[world] light jobs ${jobs.map((job) => job.jobId).join(", ")} copy ` +
-          `${chunksInSpace.length} chunks (${megabytes(snapshotBytes)}MB of a ` +
+          `${snapshots.size} chunks (${megabytes(snapshotBytes)}MB of a ` +
           `${megabytes(this.options.lightSnapshotBudgetBytes)}MB budget, grid ` +
           `${maxChunkX - minChunkX + 1}x${maxChunkZ - minChunkZ + 1}, ` +
           `${seeds} seeds); this snapshot is a large burst allocation`,
@@ -12656,9 +12686,16 @@ export class World<T = any> extends Scene implements NetIntercept {
           0,
           this.lightSnapshotBytesInFlight - snapshotBytes,
         );
-        jobs.forEach((job, index) =>
-          this.handleLightJobResult(job, result?.results?.[index] ?? null),
-        );
+        jobs.forEach((job, index) => {
+          const answer = result?.results?.[index] ?? null;
+          if (answer) {
+            for (const change of answer.modifiedChunks)
+              change.snapshot = snapshots.get(
+                ChunkUtils.getChunkName(change.coords),
+              );
+          }
+          this.handleLightJobResult(job, answer);
+        });
       },
     });
   }
@@ -12744,9 +12781,15 @@ export class World<T = any> extends Scene implements NetIntercept {
     }
 
     if (result?.modifiedChunks) {
-      for (const { coords, lights, minY, maxY } of result.modifiedChunks) {
+      for (const {
+        coords,
+        lights,
+        minY,
+        maxY,
+        snapshot,
+      } of result.modifiedChunks) {
         const chunk = this.getChunkByCoords(coords[0], coords[1]);
-        if (!chunk) continue;
+        if (!chunk || chunk.voxelSnapshotId !== snapshot) continue;
         mergeSingleColorResult(
           chunk,
           lights,
@@ -12782,44 +12825,34 @@ export class World<T = any> extends Scene implements NetIntercept {
     const { maxHeight, subChunks } = this.options;
     const subChunkHeight = maxHeight / subChunks;
 
-    const allChunkCoords = new Map<string, Coords2>();
-    const modifiedYRanges = new Map<string, { minY: number; maxY: number }>();
-    const widenYRange = (
-      ranges: Map<string, { minY: number; maxY: number }>,
-      key: string,
-      minY: number,
-      maxY: number,
-    ) => {
-      const existing = ranges.get(key);
-      if (!existing) {
-        ranges.set(key, { minY, maxY });
-      } else {
-        existing.minY = Math.min(existing.minY, minY);
-        existing.maxY = Math.max(existing.maxY, maxY);
+    // A wall can read light across a border while another section of its
+    // chunk changes independently. Collect both sets of sections, including
+    // faces that sample one row above or below the changed light.
+    const remesh = new Map<Chunk, Set<number>>();
+    const includeRows = (chunk: Chunk, minY: number, maxY: number) => {
+      let levels = remesh.get(chunk);
+      if (!levels) {
+        levels = new Set();
+        remesh.set(chunk, levels);
       }
+      const first = Math.max(0, Math.floor((minY - 1) / subChunkHeight));
+      const last = Math.min(
+        subChunks - 1,
+        Math.floor((maxY + 1) / subChunkHeight),
+      );
+      for (let level = first; level <= last; level++) levels.add(level);
     };
-    // Faces on a section's top or bottom row sample the light one voxel
-    // into the next section, so the remesh range reaches one voxel past the
-    // modified rows before it is mapped onto section levels.
-    const levelsFor = (range: { minY: number; maxY: number }) =>
-      [
-        Math.max(0, Math.floor((range.minY - 1) / subChunkHeight)),
-        Math.min(subChunks - 1, Math.floor((range.maxY + 1) / subChunkHeight)),
-      ] as const;
-
-    // Chunks whose light did not change but whose meshes read a border
-    // voxel that did. Without this, a torch lights the floor of its own
-    // chunk while the wall one chunk over stays black until a reload.
-    const borderNeighborCoords = new Map<string, Coords2>();
-    const borderNeighborYRanges = new Map<
-      string,
-      { minY: number; maxY: number }
-    >();
 
     for (const result of batch.results) {
-      for (const { coords, lights, minY, maxY } of result.modifiedChunks) {
+      for (const {
+        coords,
+        lights,
+        minY,
+        maxY,
+        snapshot,
+      } of result.modifiedChunks) {
         const chunk = this.getChunkByCoords(coords[0], coords[1]);
-        if (!chunk) continue;
+        if (!chunk || chunk.voxelSnapshotId !== snapshot) continue;
         // Every job's own light goes in, over the rows it wrote and no
         // others: two jobs of one colour can each write into a chunk their
         // boxes both cross, and a merge of the whole column walked every
@@ -12834,37 +12867,19 @@ export class World<T = any> extends Scene implements NetIntercept {
           maxY,
         );
 
-        const key = `${coords[0]},${coords[1]}`;
-        allChunkCoords.set(key, coords);
-        widenYRange(modifiedYRanges, key, minY, maxY);
+        chunk.isDirty = true;
+        includeRows(chunk, minY, maxY);
       }
       for (const { coords, minY, maxY } of result.borderNeighbors) {
-        const key = `${coords[0]},${coords[1]}`;
-        borderNeighborCoords.set(key, coords);
-        widenYRange(borderNeighborYRanges, key, minY, maxY);
+        const neighbor = this.getChunkByCoords(coords[0], coords[1]);
+        if (neighbor) includeRows(neighbor, minY, maxY);
       }
     }
 
-    for (const [key, coords] of allChunkCoords) {
-      const chunk = this.getChunkByCoords(coords[0], coords[1]);
-      if (!chunk) continue;
-      const modifiedYRange = modifiedYRanges.get(key);
-      if (!modifiedYRange) continue;
-
-      chunk.isDirty = true;
-      const [minLevel, maxLevel] = levelsFor(modifiedYRange);
-      this.markChunkForRemeshLevels(coords, minLevel, maxLevel);
-    }
-
-    for (const [key, coords] of borderNeighborCoords) {
-      // A neighbour that also had its own light merged was remeshed above,
-      // over a range that already covers its border rows.
-      if (allChunkCoords.has(key)) continue;
-      if (!this.getChunkByCoords(coords[0], coords[1])) continue;
-      const range = borderNeighborYRanges.get(key);
-      if (!range) continue;
-      const [minLevel, maxLevel] = levelsFor(range);
-      this.markChunkForRemeshLevels(coords, minLevel, maxLevel);
+    for (const [chunk, levels] of remesh) {
+      const [cx, cz] = chunk.coords;
+      for (const level of levels)
+        this.meshPipeline.onVoxelChange(cx, cz, level);
     }
   }
 
@@ -12889,12 +12904,7 @@ export class World<T = any> extends Scene implements NetIntercept {
       // Deferred seeds read their neighbours here, where the light is
       // current; the worker path does the same against its snapshot.
       this.floodLight(
-        LightUtils.resolveDeferredSeeds(
-          this,
-          lightOps.floods,
-          color,
-          this.options.maxHeight,
-        ),
+        prepareLightFlood(this, lightOps.floods, color, this.options.maxHeight),
         color,
       );
     }

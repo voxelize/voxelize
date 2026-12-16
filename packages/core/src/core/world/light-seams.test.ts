@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
 
 import type { Coords3 } from "../../types";
-import { BlockUtils, ChunkUtils, LightColor } from "../../utils";
+import { BlockUtils, ChunkUtils, LightColor, LightUtils } from "../../utils";
 
 import { Block, BlockRotation } from "./block";
 import { displayRelightUpdates, displayRimRemovals } from "./display-blocks";
@@ -12,7 +12,9 @@ import {
   groupLightJobs,
   LightJobGroup,
   LightNode,
+  LightOperations,
   LightWorkerResult,
+  mergeLightOperations,
   mergeSingleColorResult,
   packLightSeeds,
   ProcessedUpdate,
@@ -52,6 +54,9 @@ const SERVER_ICE = 10;
 const ICE = 11;
 /** The amber pane as the server has it: no filter, plain glass to light. */
 const SERVER_AMBER = 12;
+const SOLID_LAMP = 13;
+const PANEL = 14;
+const CYAN_LAMP = 15;
 
 const TORCH_LEVEL = 15;
 const DIM_LEVEL = 6;
@@ -151,6 +156,7 @@ const BLOCKS: Block[] = [
   block(AMBER_PANE, "Amber Pane", { lightFilter: [0, 2, 8] }),
   block(AZURE_PANE, "Azure Pane", { lightFilter: [8, 3, 0] }),
   lamp(WHITE_LAMP, "White Lamp", 15, 15, 15),
+  lamp(CYAN_LAMP, "Cyan Lamp", 0, 15, 15),
   block(SERVER_ICE, "Server Ice", {
     isOpaque: true,
     isTransparent: [false, false, false, false, false, false],
@@ -158,6 +164,14 @@ const BLOCKS: Block[] = [
   // A client's display override of it: see-through, taking 2 levels off.
   block(ICE, "Ice", { lightAttenuation: 2 }),
   block(SERVER_AMBER, "Server Amber Pane"),
+  block(PANEL, "Panel", {
+    isTransparent: [false, true, true, true, true, true],
+  }),
+  {
+    ...lamp(SOLID_LAMP, "Solid Lamp", 15, 14, 12),
+    isOpaque: true,
+    isTransparent: [false, false, false, false, false, false],
+  },
 ];
 
 const registry = new Registry();
@@ -166,6 +180,12 @@ for (const b of BLOCKS) {
   registry.blocksByName.set(b.name, b);
   registry.nameMap.set(b.name, b.id);
   registry.idMap.set(b.id, b.name);
+}
+
+function fixture<K, V>(table: Map<K, V>, key: K): V {
+  const value = table.get(key);
+  if (value === undefined) throw new Error(`Missing test fixture for ${key}`);
+  return value;
 }
 
 type WorkerMessage = { data: Record<string, unknown> };
@@ -257,7 +277,7 @@ class ClientWorld implements VoxelLightVolume {
   }
 
   /** Writes the blocks and returns what the main thread hands the analysis. */
-  private write(
+  write(
     edits: { voxel: Coords3; id: number; stage?: number }[],
   ): ProcessedUpdate[] {
     return edits.map(({ voxel, id, stage = 0 }) => {
@@ -273,8 +293,8 @@ class ClientWorld implements VoxelLightVolume {
         voxel,
         oldId,
         newId: id,
-        oldBlock: registry.blocksById.get(oldId)!,
-        newBlock: registry.blocksById.get(id)!,
+        oldBlock: fixture(registry.blocksById, oldId),
+        newBlock: fixture(registry.blocksById, id),
         oldRotation: rotation,
         newRotation: rotation,
         oldStage,
@@ -291,7 +311,9 @@ class ClientWorld implements VoxelLightVolume {
   /** Writes a block with no relight: the voxel data a chunk arrives with. */
   place(voxel: Coords3, id: number) {
     const [x, y, z] = voxel;
-    this.chunkAt(x, z)!.setVoxel(x, y, z, id);
+    const chunk = this.chunkAt(x, z);
+    if (!chunk) throw new Error(`placement outside the world at ${voxel}`);
+    chunk.setVoxel(x, y, z, id);
   }
 
   /**
@@ -328,6 +350,10 @@ class ClientWorld implements VoxelLightVolume {
     ) {
       ops.hasOperations = true;
     }
+    this.runOps(ops);
+  }
+
+  runOps(ops: LightOperations) {
     if (!ops.hasOperations) return;
 
     let jobCount = 0;
@@ -452,7 +478,7 @@ class ClientWorld implements VoxelLightVolume {
   relitFromScratch(): ClientWorld {
     const fresh = new ClientWorld();
     for (const [name, chunk] of this.chunks) {
-      fresh.chunks.get(name)!.voxels.data.set(chunk.voxels.data);
+      fixture(fresh.chunks, name).voxels.data.set(chunk.voxels.data);
     }
     for (const color of COLORS) {
       const seeds = fresh.emitters(color);
@@ -520,6 +546,265 @@ const expectNoSeams = (world: ClientWorld) => {
 };
 
 describe("client relight across job boxes and chunk borders", () => {
+  it("keeps a shadow one cell from a corner out of three unaffected mesh sections", () => {
+    const world = new ClientWorld();
+    // A two-cell shadow ends just short of both chunk sides and the next
+    // section at y=8. The refill reads y=7 and both sides at x=0 and z=0.
+    world.forEachVoxel((x, y, z) => {
+      if (y > FLOOR_Y) world.setSunlightAt(x, y, z, 15);
+    });
+    const ops = analyzeLightOperations(
+      world,
+      world.write([{ voxel: [1, 6, 1], id: STONE }]),
+    );
+    const jobs = buildLightJobs(ops, 0, VOLUME_OPTIONS, (color) => color);
+    const [group] = groupLightJobs(jobs, VOLUME_OPTIONS);
+    const { results } = runWorker(world["groupMessage"](group));
+    expect(results).toHaveLength(1);
+    expect(results[0].modifiedChunks).toMatchObject([
+      { coords: [0, 0], minY: 5, maxY: 6 },
+    ]);
+    expect(results[0].borderNeighbors).toEqual([]);
+    world.runOps(ops);
+    expect(world.getSunlightAt(1, 5, 1)).toBe(14);
+    expect(world.getSunlightAt(1, 6, 1)).toBe(0);
+  });
+
+  it("leaves the sky alone for transparent emitters and colour filters, even at the top of a pending column", () => {
+    const world = new ClientWorld();
+    const voxel: Coords3 = [0, CHUNK_OPTIONS.maxHeight - 1, 0];
+    const change = (id: number) => world.write([{ voxel, id }]);
+    world.place(voxel, STONE);
+    const skyJobs = buildLightJobs(
+      analyzeLightOperations(world, change(AIR)),
+      0,
+      VOLUME_OPTIONS,
+      (color) => color,
+    );
+    expect(skyJobs.some((job) => job.color === "SUNLIGHT")).toBe(true);
+    for (const level of [0, 15]) {
+      world.setSunlightAt(...voxel, level);
+      for (const id of [TORCH, AMBER_PANE, AZURE_PANE, AIR]) {
+        const ops = analyzeLightOperations(world, change(id), skyJobs);
+        expect(ops.hasOperations).toBe(true);
+        expect(ops.removals.sunlight).toEqual([]);
+        expect(ops.floods.sunlight).toEqual([]);
+      }
+    }
+    // The equally transparent, attenuating block does change daylight.
+    const ice = analyzeLightOperations(world, change(ICE), skyJobs);
+    expect(ice.removals.sunlight).toEqual([voxel]);
+    expect(ice.floods.sunlight).toEqual([{ voxel, level: 15 }]);
+  });
+
+  it("returns only the changed colour when a lamp is replaced at a four-chunk corner", () => {
+    const world = new ClientWorld();
+    const voxel: Coords3 = [-1, 7, -1];
+    world.edit([{ voxel, id: WHITE_LAMP }]);
+    const ops = analyzeLightOperations(
+      world,
+      world.write([{ voxel, id: CYAN_LAMP }]),
+    );
+    const jobs = buildLightJobs(ops, 0, VOLUME_OPTIONS, (color) => color);
+    const [group] = groupLightJobs(jobs, VOLUME_OPTIONS);
+    const { results } = runWorker(world["groupMessage"](group));
+    expect(group.jobs.map((job) => job.color).sort()).toEqual([
+      "BLUE",
+      "GREEN",
+      "RED",
+    ]);
+    for (const [i, result] of results.entries()) {
+      if (group.jobs[i].color === "RED") {
+        expect(result.modifiedChunks.length).toBeGreaterThanOrEqual(4);
+        // The diagonal still needs the border mark if a new LOAD replaces
+        // its own voxel snapshot before this result is merged.
+        expect(
+          result.borderNeighbors.map(({ coords }) => coords),
+        ).toContainEqual([0, 0]);
+      } else {
+        // Both other channels were cleared and rebuilt to the same levels.
+        expect(result.modifiedChunks).toEqual([]);
+        expect(result.borderNeighbors).toEqual([]);
+      }
+    }
+    world.runOps(ops);
+    expectNoSeams(world);
+  });
+
+  it("clears a lamp and its wall together across a chunk border", () => {
+    const world = new ClientWorld();
+    for (const id of [SOLID_LAMP, TORCH]) {
+      world.edit([
+        { voxel: [15, Y, 1], id },
+        { voxel: [16, Y, 1], id: STONE },
+      ]);
+      expect(world.getTorchLightAt(15, Y, 0, "RED")).toBeGreaterThan(0);
+      world.edit([
+        { voxel: [15, Y, 1], id: AIR },
+        { voxel: [16, Y, 1], id: AIR },
+      ]);
+      expectNoSeams(world);
+    }
+  });
+
+  it("uses only the last emitter when several edits share a worker batch", () => {
+    const world = new ClientWorld();
+    const voxel: Coords3 = [8, Y, 8];
+    const change = (id: number) =>
+      analyzeLightOperations(world, world.write([{ voxel, id }]));
+    world.runOps(mergeLightOperations(change(TORCH), change(AIR)));
+    expectNoSeams(world);
+    world.runOps(mergeLightOperations(change(TORCH), change(DIM_LAMP)));
+    expectNoSeams(world);
+    world.edit([
+      { voxel, id: AIR },
+      { voxel, id: TORCH },
+    ]);
+    expectNoSeams(world);
+  });
+
+  it("clears light still on the worker when the next edit arrives", () => {
+    const world = new ClientWorld();
+    const voxel: Coords3 = [8, Y, 8];
+    const first = analyzeLightOperations(
+      world,
+      world.write([{ voxel, id: TORCH }]),
+    );
+    const jobs = buildLightJobs(first, 0, VOLUME_OPTIONS, (color) => color);
+    // This other edit is outside the pending job and needs no light work.
+    const distant = analyzeLightOperations(
+      world,
+      world.write([{ voxel: [40, Y, 8], id: STONE }]),
+      jobs,
+    );
+    expect(distant.hasOperations).toBe(false);
+    const snapshot = new ClientWorld();
+    snapshot.place(voxel, TORCH);
+    const second = analyzeLightOperations(
+      world,
+      world.write([
+        { voxel, id: DIM_LAMP },
+        { voxel: [9, Y, 8], id: STONE },
+      ]),
+      jobs,
+    );
+    // The first batch lands after the second edit was analysed, but before
+    // its worker takes a snapshot. Only light comes back from the worker.
+    snapshot.runOps(first);
+    for (const [name, chunk] of snapshot.chunks) {
+      fixture(world.chunks, name).lights.data.set(chunk.lights.data);
+    }
+    world.runOps(second);
+    expectNoSeams(world);
+  });
+
+  it("clears a switched lamp even when its replacement closes only one face", () => {
+    const world = new ClientWorld();
+    const voxel: Coords3 = [1, Y, 1];
+    world.edit([{ voxel, id: SWITCH_LAMP, stage: 1 }]);
+    expect(world.getTorchLightAt(...voxel, "RED")).toBe(TORCH_LEVEL);
+    world.edit([{ voxel, id: PANEL }]);
+    expectNoSeams(world);
+  });
+
+  it("preserves the sky when a lamp at the world ceiling is removed", () => {
+    const world = new ClientWorld().relitWithSkyFromScratch();
+    const voxel: Coords3 = [1, CHUNK_OPTIONS.maxHeight - 1, 1];
+    for (const id of [SOLID_LAMP, TORCH, AIR]) {
+      world.edit([{ voxel, id }]);
+      expect(world.getSunlightAt(...voxel)).toBe(
+        id === SOLID_LAMP ? 0 : CHUNK_OPTIONS.maxLightLevel,
+      );
+    }
+    expectNoSeams(world);
+  });
+
+  it("keeps the strongest surviving lamp per channel across a cleared wall", () => {
+    const world = new ClientWorld();
+    world.edit([
+      { voxel: [14, Y, 0], id: CYAN_LAMP },
+      { voxel: [15, Y, 0], id: WHITE_LAMP },
+      { voxel: [16, Y, 0], id: STONE },
+      { voxel: [17, Y, 0], id: SOLID_LAMP },
+    ]);
+    world.edit([
+      { voxel: [15, Y, 0], id: AIR },
+      { voxel: [16, Y, 0], id: AIR },
+    ]);
+    expect(rgbAt(world, [15, Y, 0])).toEqual([13, 14, 14]);
+    expectNoSeams(world);
+
+    // Both survivors dim. The opaque one also opens its cell to the other.
+    world.edit([
+      { voxel: [14, Y, 0], id: WARM_LAMP },
+      { voxel: [17, Y, 0], id: DIM_LAMP },
+    ]);
+    expect(rgbAt(world, [15, Y, 0])).toEqual([11, 6, 4]);
+    expectNoSeams(world);
+  });
+
+  it("closing one face during a clear keeps the lamp behind it", () => {
+    const world = new ClientWorld();
+    world.edit([
+      { voxel: [-1, Y, 0], id: TORCH },
+      { voxel: [1, Y, 0], id: WARM_LAMP },
+    ]);
+    world.edit([
+      { voxel: [0, Y, 0], id: PANEL },
+      { voxel: [-1, Y, 0], id: AIR },
+    ]);
+    expect(rgbAt(world, [1, Y, 0])).toEqual([12, 7, 2]);
+    expectNoSeams(world);
+  });
+
+  it("reopens a dark channel through a face, a filter or an attenuator", () => {
+    const world = new ClientWorld();
+    const opening: Coords3 = [0, Y, 0];
+    world.edit([{ voxel: [1, Y, 0], id: WARM_LAMP }]);
+    for (const id of [PANEL, AMBER_PANE, ICE]) {
+      world.edit([{ voxel: opening, id }]);
+      expect(world.getTorchLightAt(...opening, "BLUE")).toBe(0);
+      world.edit([{ voxel: opening, id: AIR }]);
+      expect(rgbAt(world, opening), `opening block ${id}`).toEqual([11, 6, 1]);
+    }
+    expectNoSeams(world);
+  });
+
+  it("overlapping builds and clears converge in either traversal order", () => {
+    const world = new ClientWorld();
+    const build: { voxel: Coords3; id: number; stage?: number }[] = [
+      { voxel: [-1, Y, -1], id: SWITCH_LAMP, stage: 1 },
+      { voxel: [0, Y, -1], id: STONE },
+      { voxel: [0, Y, 0], id: SOLID_LAMP },
+    ];
+    const clear = build.map(({ voxel }) => ({ voxel, id: AIR }));
+    const replace = [
+      { voxel: build[2].voxel, id: CYAN_LAMP },
+      { voxel: build[1].voxel, id: SWITCH_LAMP, stage: 1 },
+      { voxel: build[0].voxel, id: DIM_LAMP },
+    ];
+    for (const reverse of [false, true]) {
+      const order = (edits: typeof build) =>
+        reverse ? [...edits].reverse() : edits;
+      world.edit(order(build));
+      expect(rgbAt(world, build[0].voxel)).toEqual([15, 15, 15]);
+      // Three slices share a job. None of the intermediate sources survive.
+      const ops = [clear, replace, clear]
+        .map((edits) =>
+          analyzeLightOperations(world, world.write(order(edits))),
+        )
+        .reduce(mergeLightOperations);
+      world.runOps(ops);
+      // The slab has no sky and the last clear took every source away.
+      for (const [name, chunk] of world.chunks) {
+        expect(
+          chunk.lights.data.some((light) => light !== 0),
+          name,
+        ).toBe(false);
+      }
+    }
+  });
+
   it("breaking one of two torches 17 apart leaves the other's light whole", () => {
     // The in-game repro: torches 17 blocks apart on one floor, the far one
     // broken. Its job box is ±15 around it, so the near torch sits just
@@ -765,7 +1050,7 @@ describe("main-thread removeLightsBatch", () => {
     world.edit([{ voxel: [3, Y, 3], id: DIM_LAMP }]);
     world.edit([{ voxel: [4, Y, 3], id: TORCH }]);
 
-    world.chunkAt(4, 3)!.setVoxel(4, Y, 3, AIR);
+    world.place([4, Y, 3], AIR);
     for (const color of COLORS) {
       removeLightsBatch(world, [[4, Y, 3]], color);
     }
@@ -778,7 +1063,7 @@ describe("main-thread removeLightsBatch", () => {
     world.edit([{ voxel: [-1, Y, 0], id: TORCH }]);
     world.edit([{ voxel: [16, Y, 0], id: TORCH }]);
 
-    world.chunkAt(16, 0)!.setVoxel(16, Y, 0, AIR);
+    world.place([16, Y, 0], AIR);
     for (const color of COLORS) {
       removeLightsBatch(world, [[16, Y, 0]], color);
     }
@@ -825,7 +1110,7 @@ describe("display overrides relight what arrived lit the server's way", () => {
     expect(world.getSunlightAt(0, roofY, 0)).toBe(0);
 
     const drawn = world.swap(SERVER_ICE, ICE);
-    const serverIce = registry.blocksById.get(SERVER_ICE)!;
+    const serverIce = fixture(registry.blocksById, SERVER_ICE);
     world.relight(
       displayRelightUpdates(world, drawn, new Map([[ICE, serverIce]])),
     );
@@ -852,7 +1137,7 @@ describe("display overrides relight what arrived lit the server's way", () => {
     const serverRed = world.getTorchLightAt(...beyond, "RED");
 
     const drawn = world.swap(SERVER_AMBER, AMBER_PANE);
-    const serverPane = registry.blocksById.get(SERVER_AMBER)!;
+    const serverPane = fixture(registry.blocksById, SERVER_AMBER);
     world.relight(
       displayRelightUpdates(world, drawn, new Map([[AMBER_PANE, serverPane]])),
     );
@@ -873,7 +1158,9 @@ describe("display overrides relight what arrived lit the server's way", () => {
     built.place([16, Y, 0], TORCH);
     const world = built.relitWithSkyFromScratch();
     const drawn = world.swap(SERVER_ICE, ICE);
-    const serverIce = new Map([[ICE, registry.blocksById.get(SERVER_ICE)!]]);
+    const serverIce = new Map([
+      [ICE, fixture(registry.blocksById, SERVER_ICE)],
+    ]);
     world.relight(displayRelightUpdates(world, drawn, serverIce));
     world.relight(displayRelightUpdates(world, drawn, serverIce));
     const off = lightOff(world, world.relitWithSkyFromScratch());
@@ -889,13 +1176,13 @@ describe("display overrides relight what arrived lit the server's way", () => {
     built.place([15, Y, 0], SERVER_AMBER);
     built.place([12, Y, 0], WHITE_LAMP);
     const world = built.relitFromScratch();
-    const east = world.chunkAt(16, 0)!;
+    const east = fixture(world.chunks, ChunkUtils.getChunkName([1, 0]));
     // What chunk 1 arrives with: the server's light, through plain glass.
     const serverLight = new Uint32Array(east.lights.data);
 
     const drawn = world.swap(SERVER_AMBER, AMBER_PANE);
     const serverPane = new Map([
-      [AMBER_PANE, registry.blocksById.get(SERVER_AMBER)!],
+      [AMBER_PANE, fixture(registry.blocksById, SERVER_AMBER)],
     ]);
     world.relight(displayRelightUpdates(world, drawn, serverPane));
     const truth = world.relitFromScratch();
@@ -908,22 +1195,13 @@ describe("display overrides relight what arrived lit the server's way", () => {
     expect(world.getTorchLightAt(...beyond, "BLUE")).toBeGreaterThan(
       truth.getTorchLightAt(...beyond, "BLUE"),
     );
-    const rim = () =>
-      displayRimRemovals(
-        world,
-        [15, Y, 0],
-        // Chunk 1's first and last voxels, as World.relightDisplayBlocks
-        // passes an arrived chunk's.
-        [16, 0, 0],
-        [31, CHUNK_OPTIONS.maxHeight - 1, 15],
-        CHUNK_OPTIONS.maxLightLevel,
-      );
+    const rim = () => displayRimRemovals(east, drawn);
 
     // The pane relit again alone cannot take it: a removal from the pane
     // stops at light brighter than its own.
     const stale = world.relitFromScratch();
     stale.chunks.forEach((chunk, name) =>
-      chunk.lights.data.set(world.chunks.get(name)!.lights.data),
+      chunk.lights.data.set(fixture(world.chunks, name).lights.data),
     );
     stale.relight(displayRelightUpdates(stale, drawn, serverPane));
     expect(lightOff(stale, truth).length).toBeGreaterThan(0);
@@ -934,4 +1212,104 @@ describe("display overrides relight what arrived lit the server's way", () => {
     const off = lightOff(world, truth);
     expect(off.slice(0, 8), `${off.length} voxel(s) off`).toEqual([]);
   });
+});
+
+it("remeshes a wall lit across a border even when a higher section of its chunk also changed", async () => {
+  const { World } = await import("./index");
+  const { MeshPipeline } = await import("./pipelines");
+  const world = new ClientWorld();
+  // The lower lamp just reaches x=15. Only the wall's face in chunk 1
+  // sees that light. The upper lamp writes into chunk 1 at y >= 9.
+  const lower: Coords3 = [11, Y, 8];
+  const upper: Coords3 = [23, 14, 8];
+  world.place([16, Y, 8], STONE);
+  world.edit([
+    { voxel: lower, id: DIM_LAMP },
+    { voxel: upper, id: DIM_LAMP },
+  ]);
+  expect(world.getTorchLightAt(15, Y, 8, "RED")).toBeGreaterThan(0);
+
+  const edits = world.write([
+    { voxel: lower, id: AIR },
+    { voxel: upper, id: AIR },
+  ]);
+  const ops = analyzeLightOperations(world, edits);
+  const jobs = buildLightJobs(ops, 0, VOLUME_OPTIONS, (color) => color);
+  const [group] = groupLightJobs(jobs, VOLUME_OPTIONS);
+  const { results } = runWorker(world["groupMessage"](group));
+  const meshPipeline = new MeshPipeline();
+  const receiver: InstanceType<typeof World> = Object.create(World.prototype);
+  Object.assign(receiver, {
+    options: CHUNK_OPTIONS,
+    getChunkByCoords: (x: number, z: number) =>
+      world.chunks.get(ChunkUtils.getChunkName([x, z])),
+    meshPipeline,
+  });
+  receiver["applyBatchResults"]({
+    batchId: 0,
+    jobs,
+    totalJobs: jobs.length,
+    completedJobs: jobs.length,
+    pendingDispatch: [],
+    results: results.map((result, i) => ({
+      ...result,
+      color: group.jobs[i].color,
+      boundingBox: group.jobs[i].boundingBox,
+    })),
+  });
+  expect(world.getTorchLightAt(15, Y, 8, "RED")).toBe(0);
+  expect(meshPipeline.isDirty(MeshPipeline.makeKey(1, 0, 1))).toBe(true);
+  expect(meshPipeline.isDirty(MeshPipeline.makeKey(1, 0, 0))).toBe(true);
+});
+
+it("finishes a tall shaft removal before refilling from its neighbours", () => {
+  const world = new ClientWorld();
+  const top = CHUNK_OPTIONS.maxHeight - 1;
+  for (let y = Y; y <= top; y++) world.setSunlightAt(8, y, 8, 15);
+  world.place([8, top, 8], STONE);
+  // Compress the job budget to four visits so a short shaft needs three
+  // passes. An opening halfway down can still see the unvisited old light.
+  const opening = {
+    voxel: [8, top - 4, 8] as Coords3,
+    level: LightUtils.LEVEL_FROM_NEIGHBORS,
+  };
+  const [job] = buildLightJobs(
+    {
+      hasOperations: true,
+      removals: { sunlight: [[8, top, 8]], red: [], green: [], blue: [] },
+      floods: { sunlight: [opening], red: [], green: [], blue: [] },
+    },
+    0,
+    VOLUME_OPTIONS,
+    (color) => color,
+  );
+  job.boundingBox = { min: [8, top, 8], shape: [1, 1, 1] };
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  try {
+    for (let pass = 0; pass < 3; pass++) {
+      const [group] = groupLightJobs([job], VOLUME_OPTIONS);
+      const {
+        results: [result],
+      } = runWorker(world["groupMessage"](group));
+      for (const { coords, lights } of result.modifiedChunks)
+        fixture(world.chunks, ChunkUtils.getChunkName(coords)).lights.data.set(
+          lights,
+        );
+      if (pass < 2) {
+        expect(result.pendingRemovals?.length).toBeGreaterThan(0);
+        expect(result.pendingFloods).toContainEqual(opening);
+      } else {
+        expect(result.pendingRemovals).toBeUndefined();
+        expect(result.pendingFloods).toBeUndefined();
+      }
+      job.lightOps = {
+        removals: [],
+        pendingRemovals: result.pendingRemovals,
+        floods: result.pendingFloods ?? [],
+      };
+    }
+  } finally {
+    warn.mockRestore();
+  }
+  for (let y = Y; y <= top; y++) expect(world.getSunlightAt(8, y, 8)).toBe(0);
 });

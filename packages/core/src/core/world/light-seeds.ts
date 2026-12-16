@@ -1,6 +1,88 @@
 import type { Coords3 } from "../../types";
+import { BlockUtils } from "../../utils/block-utils";
+import { LightColor, LightUtils } from "../../utils/light-utils";
+
+import type { LightOperations, VoxelLightVolume } from "./lighting";
 
 type SeedNode = { voxel: Coords3; level: number };
+
+/** Only for the world's private, unscheduled work. Keep the existing
+ * prefix in place as new edit slices arrive behind a busy worker. */
+export function accumulateLightSeeds(
+  pending: LightOperations | null,
+  slice: LightOperations,
+): LightOperations {
+  if (!pending) return slice;
+  // A single large fill can exceed the argument limit of push(...items).
+  for (const key of ["sunlight", "red", "green", "blue"] as const) {
+    const removals = pending.removals[key];
+    const floods = pending.floods[key];
+    for (const voxel of slice.removals[key]) removals.push(voxel);
+    for (const node of slice.floods[key]) floods.push(node);
+  }
+  pending.hasOperations ||= slice.hasOperations;
+  return pending;
+}
+
+/**
+ * Start from the field left by removals, in both the worker and sync paths.
+ * A queued edit can be undone or replaced before the job gets its snapshot.
+ * Neighbours and resumed flood nodes already hold their light. Only a live
+ * emitter or the open sky can raise a seed above what the cell now holds.
+ */
+export function prepareLightFlood(
+  space: Omit<VoxelLightVolume, "options">,
+  seeds: SeedNode[],
+  color: LightColor,
+  maxHeight: number,
+): SeedNode[] {
+  const floods = LightUtils.resolveDeferredSeeds(
+    space,
+    seeds,
+    color,
+    maxHeight,
+  );
+  for (const node of floods) {
+    const [x, y, z] = node.voxel;
+    if (color === "SUNLIGHT") {
+      const current = space.getSunlightAt(x, y, z);
+      if (current >= node.level) continue;
+      const block = space.getBlockAt(x, y, z);
+      if (
+        y !== maxHeight - 1 ||
+        !block ||
+        !LightUtils.canEnterInto(
+          BlockUtils.getBlockRotatedTransparency(
+            block,
+            space.getVoxelRotationAt(x, y, z),
+          ),
+          0,
+          -1,
+          0,
+        )
+      ) {
+        node.level = 0;
+        continue;
+      }
+      node.level = LightUtils.beerLambertTransmit(
+        node.level,
+        block.lightAttenuation,
+      );
+      if (node.level > current) space.setSunlightAt(x, y, z, node.level);
+    } else {
+      const current = space.getTorchLightAt(x, y, z, color);
+      if (current >= node.level) continue;
+      const block = space.getBlockAt(x, y, z);
+      const emission = block
+        ? BlockUtils.getBlockTorchLightLevelAt(block, color, node.voxel, space)
+        : 0;
+      node.level = Math.max(current, emission);
+      if (node.level > current)
+        space.setTorchLightAt(x, y, z, node.level, color);
+    }
+  }
+  return floods;
+}
 
 /** What one light job starts from. */
 export type LightSeeds = {

@@ -34,6 +34,7 @@ vi.mock("../../libs/workers/interval-worker?worker&inline", () => ({
 }));
 
 import type { Block } from "./block";
+
 import { World } from "./index";
 
 /** A world past its handshake (its bounds are the server's), standing in chunk (0, 0). */
@@ -56,6 +57,11 @@ const joiningWorld = (betweenFrames?: boolean, indexedChunkLookups = false) => {
   world.renderRadius = 4;
   return world;
 };
+
+function required<T>(value: T | null | undefined): T {
+  if (value == null) throw new Error("Missing test fixture");
+  return value;
+}
 
 const cells = 2 * 2 * 2;
 
@@ -128,13 +134,13 @@ describe("a joining world's spawn window", () => {
     ] as const) {
       blocks.set(id, { id, ...block } as unknown as Block);
     }
-    const index = world.getVoxelScanIndex()!;
+    const index = required(world.getVoxelScanIndex());
     expect(index.volume).toBe(cells);
     expect([...index.ids]).toEqual([2, 3]);
     expect(world.getVoxelScanIndex()).toBe(index);
     const previous = joiningWorld();
     previous.options.indexedBlockScans = true;
-    const old = previous.getVoxelScanIndex()!;
+    const old = required(previous.getVoxelScanIndex());
     expect(old.revision).not.toBe(index.revision);
 
     const lights = vi.spyOn(world.localLights, "handleChunkLoaded");
@@ -148,7 +154,7 @@ describe("a joining world's spawn window", () => {
       partial = false,
     ) => {
       const message = load([x, z]);
-      const data = message.chunks![0];
+      const data = required(message.chunks)[0];
       if (partial) data.voxels = data.voxels.slice(1);
       const voxels = replace ? data.voxels.slice() : data.voxels;
       Object.assign(data, { voxelScan: { revision, offsets, voxels } });
@@ -267,14 +273,14 @@ describe("ordered chunk reloads", () => {
     const drain = () => world["processChunks"]([0, 0]);
     const reload = (id: number) => {
       const message = load([0, 0]);
-      message.chunks![0].voxels.fill(id);
+      required(message.chunks)[0].voxels.fill(id);
       world.onMessage(message);
     };
     const meshOnly = () => {
       const message = load([0, 0]);
       // Missing bytes decode as empty typed arrays.
-      message.chunks![0].voxels = new Uint32Array(0);
-      message.chunks![0].lights = new Uint32Array(0);
+      required(message.chunks)[0].voxels = new Uint32Array(0);
+      required(message.chunks)[0].lights = new Uint32Array(0);
       world.onMessage(message);
     };
     const edit = (...ids: number[]) => {
@@ -342,7 +348,7 @@ describe("ordered chunk reloads", () => {
     edit(2, 2);
     expect(read()).toEqual([2, 1]);
     vi.stubGlobal("crossOriginIsolated", true);
-    const loaded = world.getChunkByCoords(0, 0)!;
+    const loaded = required(world.getChunkByCoords(0, 0));
     const before = loaded.voxels.data;
     ChunkSharedPool.resetForTests();
     try {
@@ -350,7 +356,7 @@ describe("ordered chunk reloads", () => {
       expect(loaded.voxels.data).not.toBe(before);
       meshOnly();
       drain();
-      frames.shift()!(1);
+      required(frames.shift())(1);
       expect(read()).toEqual([2, 2]);
     } finally {
       ChunkSharedPool.resetForTests();
@@ -369,24 +375,121 @@ describe("ordered chunk reloads", () => {
     drain();
     expect(read()).toEqual([3, 3]);
     // First the old slice, then the held write against the new data.
-    frames.shift()!(1);
+    required(frames.shift())(1);
     expect(read()).toEqual([3, 3]);
-    frames.shift()!(2);
+    required(frames.shift())(2);
     expect(read()).toEqual([1, 3]);
   });
 
-  it("keeps a reversal queued behind the write it undoes", () => {
-    const { world, drain, reload, edit, read } = receiver();
+  it("refreshes a neighbouring chunk when the source leaves during a split write", () => {
+    const { world, reload, drain } = receiver();
+    world.options.maxLightLevel = 3;
     reload(1);
+    world.onMessage(load([1, 0]));
     drain();
     const frames = sliceWrites(world);
-    edit(2, 2);
-    edit(2, 1);
-    expect(read()).toEqual([2, 1]);
-    for (let n = 0; n < 4 && frames.length; n++) frames.shift()!(n);
-    expect(read()).toEqual([2, 1]);
-    expect(world["queuedBlockUpdates"]).toBe(0);
+    world.onMessage({
+      type: "UPDATE",
+      updates: [0, 2].map((vx) => ({ vx, vy: 0, vz: 0, voxel: 2, light: 0 })),
+    } as MessageProtocol);
+    world.chunkPipeline.remove("1|0");
+    required(frames.shift())(1);
+    expect([...world["chunkRefreshQueue"]]).toEqual(["0|0"]);
   });
+
+  it("refreshes a lit edge once when an unloaded neighbour changes", () => {
+    const { world, drain, reload } = receiver();
+    world.options.maxLightLevel = 3;
+    reload(1);
+    drain();
+    const loaded = required(world.getChunkByCoords(0, 0));
+    loaded.lights.data.fill(0xf000);
+    const queue = world["chunkRefreshQueue"];
+    const outside = (vx: number, light: number) =>
+      world.onMessage({
+        type: "UPDATE",
+        updates: Array.from({ length: 8 }, () => ({
+          vx,
+          vy: 0,
+          vz: 1,
+          voxel: 0,
+          light,
+        })),
+      } as MessageProtocol);
+    outside(2, 0xf000);
+    expect(queue.size).toBe(0);
+    loaded.setTorchLight(1, 0, 1, 2, "RED");
+    outside(4, 0);
+    expect(queue.size).toBe(0);
+    outside(2, 0);
+    expect([...queue]).toEqual(["0|0"]);
+    queue.clear();
+    loaded.lights.data.fill(0);
+    outside(-1, 0xf00);
+    expect([...queue]).toEqual(["0|0"]);
+  });
+
+  it.each([false, true])(
+    "merges light only into the original voxel data (replaced %s)",
+    (replace) => {
+      const { world, drain, reload, meshOnly } = receiver();
+      reload(1);
+      drain();
+      world.options.maxLightLevel = 15;
+      const pool = world["lightWorkerPool"];
+      const submit = vi
+        .spyOn(pool, "addJob")
+        .mockImplementation(() => undefined);
+      world["scheduleLightJobs"]({
+        hasOperations: true,
+        removals: { sunlight: [], red: [], green: [], blue: [] },
+        floods: {
+          sunlight: [],
+          red: [{ voxel: [0, 0, 0], level: 15 }],
+          green: [],
+          blue: [],
+        },
+      });
+      const job = submit.mock.calls[0]?.[0];
+      if (!job?.resolve) throw new Error("expected a dispatched light job");
+      if (replace) reload(2);
+      else meshOnly();
+      drain();
+      job.resolve({
+        results: [
+          {
+            modifiedChunks: [
+              {
+                coords: [0, 0],
+                lights: new Uint32Array(cells).fill(0xf00),
+                minY: 0,
+                maxY: 1,
+              },
+            ],
+            borderNeighbors: [],
+          },
+        ],
+      });
+      expect(world.getTorchLightAt(0, 0, 0, "RED")).toBe(replace ? 0 : 15);
+    },
+  );
+
+  it.each([false, true])(
+    "keeps a reversal behind its queued write (ordered reloads %s)",
+    (ordered) => {
+      const { world, drain, reload, edit, read } = receiver();
+      world.options.orderedChunkReloads = ordered;
+      reload(1);
+      drain();
+      const frames = sliceWrites(world);
+      edit(2, 2);
+      edit(2, 1);
+      expect(read()).toEqual([2, 1]);
+      for (let n = 0; n < 4 && frames.length; n++) required(frames.shift())(n);
+      expect(read()).toEqual([2, 1]);
+      expect(world["queuedBlockUpdates"]).toBe(0);
+    },
+  );
 });
 
 describe("travel work charged between frames", () => {
@@ -414,7 +517,7 @@ describe("travel work charged between frames", () => {
   it("signals sustained travel to background work until a stop or jump", () => {
     expect(joiningWorld().isStreamingAhead).toBe(false);
     const world = joiningWorld(false);
-    const travel = world["streamCorridor"]!;
+    const travel = required(world["streamCorridor"]);
     travel.sample(0, 0, 0, 2);
     expect(world.isStreamingAhead).toBe(false);
     travel.sample(4, 0, 200, 2);
@@ -459,7 +562,7 @@ describe("travel work charged between frames", () => {
   it("wakes a short-frame turn before a missing neighbour replies", () => {
     const w = flight(false);
     Object.assign(w.options, { chunkSize: 16, subChunks: 8, maxHeight: 128 });
-    Object.assign(w.options.streamCorridor!, {
+    Object.assign(required(w.options.streamCorridor), {
       openLeadAtSpeed: true,
       fullHeightRadius: 2,
     });
@@ -522,7 +625,7 @@ describe("travel work charged between frames", () => {
     for (const enabled of [true, false]) {
       const w = flight();
       if (enabled) {
-        w.options.streamCorridor!.openLeadAtSpeed = true;
+        required(w.options.streamCorridor).openLeadAtSpeed = true;
         w.options.clientOnlyMeshing = false;
       }
       w["streamPacer"].startFrame(8);
@@ -567,7 +670,7 @@ describe("travel work charged between frames", () => {
     world["maintainChunks"]([0, 0]);
     const unload = world.packets.find((p) => p.type === "UNLOAD");
     expect(unload).toBeDefined();
-    const { chunks } = unload!.json as { chunks: Coords2[] };
+    const { chunks } = required(unload).json as { chunks: Coords2[] };
     expect(chunks).toHaveLength(9);
     expect(chunks).toContainEqual([40, 21]);
     expect(chunks).not.toContainEqual([70, 70]);
@@ -634,7 +737,7 @@ describe("travel work charged between frames", () => {
     world.meshApplyStats.bytes = 8000;
     const accepted = [10, 0, 240, 260, 900, 800, 600, 400];
     world["applyMeshResult"] = vi.fn(() => {
-      world.meshApplyStats.bytes += accepted.shift()!;
+      world.meshApplyStats.bytes += required(accepted.shift());
     });
     for (let z = 4; z < 11; z++) dispatch(world, 0, z, 2)();
     dispatch(world, 1, 0, 2)(); // Immediate crossing, outside the drain.
@@ -697,7 +800,7 @@ describe("travel work charged between frames", () => {
 
   it("retargets all levels on an exact seam crossing, then restores the normal wait", () => {
     const w = flight();
-    w.options.streamCorridor!.fullHeightRadius = 0.5;
+    required(w.options.streamCorridor).fullHeightRadius = 0.5;
     w["isTicking"] = true;
     w["meshCandidates"].push("0,0:0");
     w.prefetchPosition(new Vector3(-2.25, 1, 4.25));
@@ -719,7 +822,7 @@ describe("travel work charged between frames", () => {
 
   it("admits a roof at the edge before the centre crosses and keeps the crossing batch", () => {
     const w = flight();
-    w.options.streamCorridor!.fullHeightRadius = 0.5;
+    required(w.options.streamCorridor).fullHeightRadius = 0.5;
     w["isTicking"] = true;
     const view = w["meshView"];
     view.allowOpenLead = true;
@@ -752,7 +855,7 @@ describe("travel work charged between frames", () => {
 
   it("follows a retreat and reversal in one tick without repeating the worker pass", () => {
     const w = flight();
-    w.options.streamCorridor!.fullHeightRadius = 0.5;
+    required(w.options.streamCorridor).fullHeightRadius = 0.5;
     w["isTicking"] = true;
     const view = w["meshView"];
     view.allowOpenLead = true;
@@ -777,7 +880,7 @@ describe("travel work charged between frames", () => {
 
   it("reserves no extra time for a footprint change", () => {
     const w = flight();
-    w.options.streamCorridor!.fullHeightRadius = 0.5;
+    required(w.options.streamCorridor).fullHeightRadius = 0.5;
     w["isTicking"] = true;
     w["meshView"].allowOpenLead = true;
     w["setMeshFocus"](new Vector3(1, 1, 1));
@@ -812,7 +915,7 @@ describe("travel work charged between frames", () => {
   it("keeps the covering tile through a first upload after a long pause", () => {
     const world = flight();
     world.onMessage(load([1, 0]));
-    const timing = world.chunkPipeline.getTiming("1|0")!;
+    const timing = required(world.chunkPipeline.getTiming("1|0"));
     vi.spyOn(world.chunkPipeline, "getTiming").mockReturnValue({
       ...timing,
       loadedAt: performance.now() - 9000,
@@ -824,9 +927,9 @@ describe("travel work charged between frames", () => {
     expect(pending()).toBe(false);
     world.options.farTerrainSyncVisibility = true;
     expect(pending()).toBe(true);
-    world.options.streamCorridor!.betweenFrames = false;
+    required(world.options.streamCorridor).betweenFrames = false;
     expect(pending()).toBe(false);
-    world.options.streamCorridor!.betweenFrames = true;
+    required(world.options.streamCorridor).betweenFrames = true;
     expect(jobs.onJobComplete("1,0:0", generation)).toBe(true);
     expect(pending()).toBe(false);
     jobs.onVoxelChange(1, 0, 0);
@@ -847,7 +950,7 @@ describe("travel work charged between frames", () => {
     jobs.startJob("1,0:0");
     expect(world["isFarColumnPending"](1, 0)).toBe(false);
     expect(world["isFarColumnPending"](1, 1)).toBe(true);
-    world.options.streamCorridor!.betweenFrames = false;
+    required(world.options.streamCorridor).betweenFrames = false;
     expect(world["isFarColumnPending"](1, 0)).toBe(true);
   });
 
@@ -904,7 +1007,7 @@ describe("travel work charged between frames", () => {
 
   it("keeps the original queue without between-frame client meshing", () => {
     for (const w of [flight(false), flight()]) {
-      if (w.options.streamCorridor!.betweenFrames) {
+      if (required(w.options.streamCorridor).betweenFrames) {
         w.options.clientOnlyMeshing = false;
       }
       w["isTicking"] = true;

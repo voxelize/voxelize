@@ -22,6 +22,7 @@
     "bench:mesher": "cargo bench --bench mesher_bench",
     "bench:mesher:stress": "cargo run --release -p voxelize-mesher --example stress --",
     "bench:mesh-worker": "tsx scripts/bench-mesh-worker.mts",
+    "bench:light-worker": "tsx scripts/bench-light-worker.mts",
     "bench:lights": "cargo bench --bench lights_bench",
     "bench:gen": "cargo bench -p voxelize-gen --bench gen_bench",
     "bench:report": "open target/criterion/report/index.html",

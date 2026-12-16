@@ -1,8 +1,10 @@
 import type { Coords3 } from "../../types";
+import { LightUtils } from "../../utils/light-utils";
 
 import type { Block } from "./block";
 import { applyBlockOverrides, type BlockOverride } from "./block-overrides";
 import type { ProcessedUpdate, VoxelLightVolume } from "./lighting";
+import type { RawChunk } from "./raw-chunk";
 
 /**
  * Display overrides (`World.setDisplayBlockOverrides`): changes the client
@@ -100,46 +102,50 @@ export function dimsTorchlight(server: Block, drawn: Block): boolean {
  * never reaches it (a removal only takes light dimmer than where it
  * starts). Every voxel on the chunk's rim within the light's reach of the
  * block, with light in a colour, is a removal of that colour; the flood
- * that follows lights them again through the drawn block. `chunkMin` and
- * `chunkMax` are the chunk's first and last voxels (inclusive).
+ * that follows lights them again through the drawn block.
  */
 export function displayRimRemovals(
-  volume: VoxelLightVolume,
-  voxel: Coords3,
-  chunkMin: Coords3,
-  chunkMax: Coords3,
-  reach: number,
-): { red: Coords3[]; green: Coords3[]; blue: Coords3[] } {
-  const removals = {
+  chunk: RawChunk,
+  dimmers: readonly Coords3[],
+  removals = {
     red: [] as Coords3[],
     green: [] as Coords3[],
     blue: [] as Coords3[],
-  };
-  const [vx, vy, vz] = voxel;
-  const x0 = Math.max(chunkMin[0], vx - reach);
-  const x1 = Math.min(chunkMax[0], vx + reach);
-  const z0 = Math.max(chunkMin[2], vz - reach);
-  const z1 = Math.min(chunkMax[2], vz + reach);
-  const y0 = Math.max(0, vy - reach);
-  const y1 = Math.min(volume.options.maxHeight - 1, vy + reach);
-  if (x0 > x1 || z0 > z1) return removals;
-  const onRim = (x: number, z: number) =>
-    x === chunkMin[0] ||
-    x === chunkMax[0] ||
-    z === chunkMin[2] ||
-    z === chunkMax[2];
-  for (let x = x0; x <= x1; x++) {
-    for (let z = z0; z <= z1; z++) {
-      if (!onRim(x, z)) continue;
-      for (let y = y0; y <= y1; y++) {
-        if (volume.getTorchLightAt(x, y, z, "RED") > 0) {
-          removals.red.push([x, y, z]);
-        }
-        if (volume.getTorchLightAt(x, y, z, "GREEN") > 0) {
-          removals.green.push([x, y, z]);
-        }
-        if (volume.getTorchLightAt(x, y, z, "BLUE") > 0) {
-          removals.blue.push([x, y, z]);
+  },
+) {
+  const { size, maxHeight, maxLightLevel: reach } = chunk.options;
+  const [minX, , minZ] = chunk.min;
+  const maxX = minX + size - 1;
+  const maxZ = minZ + size - 1;
+  // Nearby blocks often cover the same rim. Mark visits before reading
+  // light, including dark cells. Each edge gets one row, corners on X.
+  const seen = dimmers.length > 1 ? new Uint8Array(4 * size * maxHeight) : null;
+  for (const [vx, vy, vz] of dimmers) {
+    const x0 = Math.max(minX, vx - reach);
+    const x1 = Math.min(maxX, vx + reach);
+    const z0 = Math.max(minZ, vz - reach);
+    const z1 = Math.min(maxZ, vz + reach);
+    const y0 = Math.max(0, vy - reach);
+    const y1 = Math.min(maxHeight - 1, vy + reach);
+    for (let x = x0; x <= x1; x++) {
+      for (let z = z0; z <= z1; z++) {
+        let column: number;
+        if (x === minX) column = z - minZ;
+        else if (x === maxX) column = size + z - minZ;
+        else if (z === minZ) column = 2 * size + x - minX;
+        else if (z === maxZ) column = 3 * size + x - minX;
+        else continue;
+        for (let y = y0; y <= y1; y++) {
+          if (seen) {
+            const index = column * maxHeight + y;
+            if (seen[index]) continue;
+            seen[index] = 1;
+          }
+          const light = chunk.getRawLight(x, y, z);
+          if (LightUtils.extractRedLight(light)) removals.red.push([x, y, z]);
+          if (LightUtils.extractGreenLight(light))
+            removals.green.push([x, y, z]);
+          if (LightUtils.extractBlueLight(light)) removals.blue.push([x, y, z]);
         }
       }
     }

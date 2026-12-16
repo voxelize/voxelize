@@ -127,10 +127,8 @@ export type LightWorkerResult = {
   jobId: string;
   modifiedChunks: LightWorkerModifiedChunk[];
   /**
-   * Chunks the job did not write light into but whose meshes read a voxel
-   * it did: a light set in a chunk's border column shades the faces of the
-   * chunk next door (and the diagonal one at a corner). They carry no
-   * lights to merge — only the y-range to remesh.
+   * Rows whose meshes sample a changed border in another chunk, including
+   * rows outside the range of this chunk's own light writes.
    */
   borderNeighbors: LightWorkerBorderNeighbor[];
   /**
@@ -151,6 +149,8 @@ export type LightWorkerBorderNeighbor = {
 };
 
 export type LightWorkerModifiedChunk = {
+  /** Attached on return. A replacement LOAD supersedes this result. */
+  snapshot?: object;
   coords: Coords2;
   lights: Uint32Array;
   minY: number;
@@ -272,7 +272,8 @@ export function floodLight(
     }
     const sourceRotation = getCachedRotation(vx, vy, vz);
     const sourceTransparency =
-      !isSunlight && BlockUtils.getBlockTorchLightLevel(sourceBlock, color) > 0
+      !isSunlight &&
+      BlockUtils.getBlockTorchLightLevelAt(sourceBlock, color, voxel, world) > 0
         ? [true, true, true, true, true, true]
         : BlockUtils.getBlockRotatedTransparency(sourceBlock, sourceRotation);
 
@@ -526,7 +527,6 @@ export function removeLightsBatch(
           });
 
       if (
-        !isSunlight &&
         emissionLevel === 0 &&
         !LightUtils.canEnterInto(nTransparency, ox, oy, oz)
       ) {
@@ -618,18 +618,106 @@ function isSameTransparency(a: boolean[], b: boolean[]): boolean {
   return true;
 }
 
+/**
+ * A lamp outside the loaded disc can still light its rim. The client lacks
+ * the old source and the obstructions in its chunk, so only a new snapshot
+ * can settle that edge. Look for new RGB in the packet or old RGB crossing
+ * a reachable border. Batch a whole packet before scanning each rim once.
+ */
+export function queueLightSpillRefresh(
+  updates: { vx: number; vy: number; vz: number; light?: number }[],
+  world: {
+    options: VoxelLightVolumeOptions;
+    getChunkByCoords(cx: number, cz: number): Chunk | undefined;
+  },
+  refresh: Set<string>,
+  inFlight: WeakSet<object>,
+) {
+  const { chunkSize: size, maxLightLevel, maxHeight } = world.options;
+  const reach = maxLightLevel - 1;
+  const borders = new Map<Chunk, { lo: number; hi: number }>();
+  for (const { vx, vy, vz, light = 0 } of updates) {
+    const level = Math.max(
+      LightUtils.extractRedLight(light),
+      LightUtils.extractGreenLight(light),
+      LightUtils.extractBlueLight(light),
+    );
+    for (
+      let x = Math.floor((vx - reach) / size);
+      x <= Math.floor((vx + reach) / size);
+      x++
+    ) {
+      for (
+        let z = Math.floor((vz - reach) / size);
+        z <= Math.floor((vz + reach) / size);
+        z++
+      ) {
+        const chunk = world.getChunkByCoords(x, z);
+        if (!chunk?.isReady || refresh.has(chunk.name)) continue;
+        const distance =
+          Math.max(0, chunk.min[0] - vx, vx - chunk.max[0] + 1) +
+          Math.max(0, chunk.min[2] - vz, vz - chunk.max[2] + 1);
+        if (distance > reach) continue;
+        // The previous snapshot may still be in transit with the lamp on.
+        if (level > distance || inFlight.has(chunk.voxelSnapshotId)) {
+          refresh.add(chunk.name);
+          continue;
+        }
+        const dy = reach - distance;
+        const range = borders.get(chunk);
+        if (range) {
+          range.lo = Math.min(range.lo, vy - dy);
+          range.hi = Math.max(range.hi, vy + dy);
+        } else borders.set(chunk, { lo: vy - dy, hi: vy + dy });
+      }
+    }
+  }
+  for (const [chunk, { lo, hi }] of borders) {
+    if (refresh.has(chunk.name)) continue;
+    const [x, , z] = chunk.min;
+    rim: for (let y = Math.max(0, lo); y <= Math.min(hi, maxHeight - 1); y++) {
+      for (let i = 0; i < size; i++) {
+        const light =
+          chunk.getRawLight(x, y, z + i) |
+          chunk.getRawLight(x + size - 1, y, z + i) |
+          chunk.getRawLight(x + i, y, z) |
+          chunk.getRawLight(x + i, y, z + size - 1);
+        if (light & 0xfff) {
+          refresh.add(chunk.name);
+          break rim;
+        }
+      }
+    }
+  }
+}
+
+// Each worker only merges light within its job's columns. Bound the
+// pending area once per colour so a faraway edit in the dark stays cheap,
+// without testing every edited voxel against every job. Sun shafts can
+// reach well below the job's seeds, so height does not bound the columns.
+function pendingColumns(jobs: readonly LightJob[], color: LightColor) {
+  let x0 = Infinity,
+    z0 = Infinity,
+    x1 = -Infinity,
+    z1 = -Infinity;
+  for (const job of jobs) {
+    if (job.color !== color) continue;
+    const { min, shape } = job.boundingBox;
+    x0 = Math.min(x0, min[0]);
+    z0 = Math.min(z0, min[2]);
+    x1 = Math.max(x1, min[0] + shape[0]);
+    z1 = Math.max(z1, min[2] + shape[2]);
+  }
+  return (x: number, z: number) => x >= x0 && x < x1 && z >= z0 && z < z1;
+}
+
 export function analyzeLightOperations(
   world: VoxelLightVolume,
   processedUpdates: ProcessedUpdate[],
+  pendingJobs: readonly LightJob[] = [],
 ): LightOperations {
   const { maxHeight, maxLightLevel } = world.options;
 
-  interface RemovedLightSource {
-    voxel: Coords3;
-    block: Block;
-  }
-
-  const removedLightSources: RemovedLightSource[] = [];
   const redRemoval: Coords3[] = [];
   const greenRemoval: Coords3[] = [];
   const blueRemoval: Coords3[] = [];
@@ -640,444 +728,93 @@ export function analyzeLightOperations(
   const blueFlood: LightNode[] = [];
   const sunFlood: LightNode[] = [];
 
-  for (const update of processedUpdates) {
-    const { voxel, oldBlock, newBlock, newRotation, oldStage } = update;
-    const [vx, vy, vz] = voxel;
-
-    let currentEmitsLight = oldBlock.isLight;
-    let currentRedLevel = oldBlock.redLightLevel;
-    let currentGreenLevel = oldBlock.greenLightLevel;
-    let currentBlueLevel = oldBlock.blueLightLevel;
-
-    if (oldBlock.dynamicPatterns) {
-      for (const pattern of oldBlock.dynamicPatterns) {
-        for (const part of BlockUtils.partsAtStage(pattern, oldStage)) {
-          const ruleMatched = BlockUtils.evaluateBlockRule(
-            part.rule,
-            [vx, vy, vz],
-            {
-              getVoxelAt: (x: number, y: number, z: number) => {
-                if (x === vx && y === vy && z === vz) return update.oldId;
-                return world.getVoxelAt(x, y, z);
-              },
-              getVoxelRotationAt: (x: number, y: number, z: number) => {
-                if (x === vx && y === vy && z === vz) return update.oldRotation;
-                return world.getVoxelRotationAt(x, y, z);
-              },
-              getVoxelStageAt: (x: number, y: number, z: number) => {
-                if (x === vx && y === vy && z === vz) return oldStage;
-                return world.getVoxelStageAt(x, y, z);
-              },
-            },
-          );
-
-          if (ruleMatched) {
-            if (typeof part.redLightLevel === "number") {
-              currentRedLevel = part.redLightLevel;
-            }
-            if (typeof part.greenLightLevel === "number") {
-              currentGreenLevel = part.greenLightLevel;
-            }
-            if (typeof part.blueLightLevel === "number") {
-              currentBlueLevel = part.blueLightLevel;
-            }
-            currentEmitsLight =
-              currentRedLevel > 0 ||
-              currentGreenLevel > 0 ||
-              currentBlueLevel > 0;
-            break;
-          }
-        }
-      }
-    }
-
-    let newEmitsLight = newBlock.isLight;
-    if (newBlock.dynamicPatterns && update.stage !== undefined) {
-      newEmitsLight = false;
-      for (const pattern of newBlock.dynamicPatterns) {
-        for (const part of BlockUtils.partsAtStage(pattern, update.stage || 0)) {
-          const ruleMatched = BlockUtils.evaluateBlockRule(
-            part.rule,
-            [vx, vy, vz],
-            {
-              getVoxelAt: (x: number, y: number, z: number) => {
-                if (x === vx && y === vy && z === vz) return update.newId;
-                return world.getVoxelAt(x, y, z);
-              },
-              getVoxelRotationAt: (x: number, y: number, z: number) => {
-                if (x === vx && y === vy && z === vz) return newRotation;
-                return world.getVoxelRotationAt(x, y, z);
-              },
-              getVoxelStageAt: (x: number, y: number, z: number) => {
-                if (x === vx && y === vy && z === vz) return update.stage || 0;
-                return world.getVoxelStageAt(x, y, z);
-              },
-            },
-          );
-
-          if (ruleMatched) {
-            const hasLight =
-              (part.redLightLevel || 0) > 0 ||
-              (part.greenLightLevel || 0) > 0 ||
-              (part.blueLightLevel || 0) > 0;
-            if (hasLight) {
-              newEmitsLight = true;
-              break;
-            }
-          }
-        }
-      }
-    }
-
-    if (currentEmitsLight && !newEmitsLight) {
-      const blockWithLevels = { ...oldBlock };
-      blockWithLevels.redLightLevel = currentRedLevel;
-      blockWithLevels.greenLightLevel = currentGreenLevel;
-      blockWithLevels.blueLightLevel = currentBlueLevel;
-
-      removedLightSources.push({
-        voxel: [vx, vy, vz],
-        block: blockWithLevels,
-      });
-    }
-  }
-
-  removedLightSources.forEach(({ voxel, block }) => {
-    const [vx, vy, vz] = voxel;
-
-    if (world.getSunlightAt(vx, vy, vz) > 0) {
+  // An earlier batch may still be lighting a cell that reads dark here.
+  // For those channels let the worker check for zero on its own snapshot.
+  const pendingSun = pendingColumns(pendingJobs, SUNLIGHT);
+  const pendingRed = pendingColumns(pendingJobs, RED_LIGHT);
+  const pendingGreen = pendingColumns(pendingJobs, GREEN_LIGHT);
+  const pendingBlue = pendingColumns(pendingJobs, BLUE_LIGHT);
+  const removeAt = (voxel: Coords3, changesSky: boolean) => {
+    const [x, y, z] = voxel;
+    if (changesSky && (pendingSun(x, z) || world.getSunlightAt(x, y, z)))
       sunlightRemoval.push(voxel);
-    }
-
-    if (block.redLightLevel > 0) redRemoval.push(voxel);
-    if (block.greenLightLevel > 0) greenRemoval.push(voxel);
-    if (block.blueLightLevel > 0) blueRemoval.push(voxel);
-  });
-
-  // A batch of a few hundred staged writes removed about as many sources:
-  // scanning the list for every update was quadratic in the batch.
-  const removedLightSourceKeys = new Set(
-    removedLightSources.map(({ voxel }) => ChunkUtils.getVoxelName(voxel)),
-  );
+    if (pendingRed(x, z) || world.getTorchLightAt(x, y, z, RED_LIGHT))
+      redRemoval.push(voxel);
+    if (pendingGreen(x, z) || world.getTorchLightAt(x, y, z, GREEN_LIGHT))
+      greenRemoval.push(voxel);
+    if (pendingBlue(x, z) || world.getTorchLightAt(x, y, z, BLUE_LIGHT))
+      blueRemoval.push(voxel);
+  };
 
   for (const update of processedUpdates) {
     const { voxel, oldBlock, newBlock, oldRotation, newRotation } = update;
-    const [vx, vy, vz] = voxel;
-
-    const isRemovedLightSource =
-      removedLightSourceKeys.size > 0 &&
-      removedLightSourceKeys.has(ChunkUtils.getVoxelName(voxel));
-
-    if (isRemovedLightSource && !oldBlock.isOpaque) {
-      continue;
-    }
+    const [, vy] = voxel;
 
     const currentTransparency = transparencyAsTurned(oldBlock, oldRotation);
     const updatedTransparency = transparencyAsTurned(newBlock, newRotation);
 
-    // Light only reads four things about a voxel: opacity, which faces let
-    // light through, attenuation, and emission. When none of those changed
-    // the field already holds what a removal + reflood would recompute, so
-    // skip both. A fluid changing level, or air becoming non-attenuating
-    // water, used to tear down the cell's whole sunlight column and flood
-    // it back to identical values — one BFS per cell per step, the dominant
-    // client cost of a spreading lake. Blocks with dynamic patterns may emit
-    // conditionally, so they keep the full analysis. Mirrors the server's
-    // `light_invariant` skip in `process_pending_updates`.
-    const lightInvariant =
+    // Emission and colour filters affect only torch light. Changing a
+    // transparent lamp in open sky used to remove and refill the entire
+    // column below it. Dynamic emission still needs the RGB analysis.
+    const changesSky =
+      oldBlock.isOpaque !== newBlock.isOpaque ||
+      oldBlock.lightAttenuation !== newBlock.lightAttenuation ||
+      !isSameTransparency(currentTransparency, updatedTransparency);
+    if (
+      !changesSky &&
       !oldBlock.isLight &&
       !newBlock.isLight &&
       !oldBlock.dynamicPatterns &&
       !newBlock.dynamicPatterns &&
-      oldBlock.isOpaque === newBlock.isOpaque &&
-      oldBlock.lightAttenuation === newBlock.lightAttenuation &&
-      isSameLightFilter(oldBlock.lightFilter, newBlock.lightFilter) &&
-      isSameTransparency(currentTransparency, updatedTransparency);
-    if (lightInvariant) {
+      isSameLightFilter(oldBlock.lightFilter, newBlock.lightFilter)
+    ) {
       continue;
     }
 
-    // A coloured filter takes torch light off like attenuation does (the
-    // server's `process_pending_updates` mirrors this).
-    if (
-      newBlock.isOpaque ||
-      newBlock.lightAttenuation > 0 ||
-      hasLightFilter(newBlock.lightFilter)
-    ) {
-      if (world.getSunlightAt(vx, vy, vz) > 0) {
-        sunlightRemoval.push(voxel);
-      }
-      if (world.getTorchLightAt(vx, vy, vz, "RED") > 0) {
-        redRemoval.push(voxel);
-      }
-      if (world.getTorchLightAt(vx, vy, vz, "GREEN") > 0) {
-        greenRemoval.push(voxel);
-      }
-      if (world.getTorchLightAt(vx, vy, vz, "BLUE") > 0) {
-        blueRemoval.push(voxel);
-      }
-    } else {
-      let removeCount = 0;
+    // Clear the cell whose optics changed. The removal front crosses its
+    // old field in every direction. Targeting the neighbour of a closing
+    // face directly can erase a surviving lamp, even in just one colour.
+    removeAt(voxel, changesSky);
 
-      const lightData = [
-        [SUNLIGHT, world.getSunlightAt(vx, vy, vz)],
-        [RED_LIGHT, world.getTorchLightAt(vx, vy, vz, "RED")],
-        [GREEN_LIGHT, world.getTorchLightAt(vx, vy, vz, "GREEN")],
-        [BLUE_LIGHT, world.getTorchLightAt(vx, vy, vz, "BLUE")],
-      ] as const;
-
-      for (const [ox, oy, oz] of VOXEL_NEIGHBORS) {
-        const nvy = vy + oy;
-        if (nvy < 0 || nvy >= maxHeight) {
-          continue;
-        }
-
-        const nvx = vx + ox;
-        const nvz = vz + oz;
-
-        const nBlock = world.getBlockAt(nvx, nvy, nvz);
-        if (!nBlock) {
-          continue;
-        }
-        // Only a block that can be turned reads its rotation: every other
-        // block's faces let light through as its definition says.
-        const nTransparency =
-          nBlock.rotatable || nBlock.yRotatable
-            ? BlockUtils.getBlockRotatedTransparency(
-                nBlock,
-                world.getVoxelRotationAt(nvx, nvy, nvz),
-              )
-            : nBlock.isTransparent;
-
-        if (
-          !(
-            LightUtils.canEnter(
-              currentTransparency,
-              nTransparency,
-              ox,
-              oy,
-              oz,
-            ) &&
-            !LightUtils.canEnter(updatedTransparency, nTransparency, ox, oy, oz)
-          )
-        ) {
-          continue;
-        }
-
-        for (const [color, sourceLevel] of lightData) {
-          const isSunlight = color === SUNLIGHT;
-
-          const nLevel = isSunlight
-            ? world.getSunlightAt(nvx, nvy, nvz)
-            : world.getTorchLightAt(nvx, nvy, nvz, color);
-
-          if (
-            nLevel < sourceLevel ||
-            (oy === -1 &&
-              isSunlight &&
-              nLevel === maxLightLevel &&
-              sourceLevel === maxLightLevel)
-          ) {
-            removeCount++;
-            if (isSunlight) {
-              sunlightRemoval.push([nvx, nvy, nvz]);
-            } else if (color === RED_LIGHT) {
-              redRemoval.push([nvx, nvy, nvz]);
-            } else if (color === GREEN_LIGHT) {
-              greenRemoval.push([nvx, nvy, nvz]);
-            } else if (color === BLUE_LIGHT) {
-              blueRemoval.push([nvx, nvy, nvz]);
-            }
-          }
-        }
-      }
-
-      if (removeCount === 0) {
-        if (world.getSunlightAt(vx, vy, vz) !== 0) {
-          sunlightRemoval.push(voxel);
-        }
-        if (world.getTorchLightAt(vx, vy, vz, "RED") !== 0) {
-          redRemoval.push(voxel);
-        }
-        if (world.getTorchLightAt(vx, vy, vz, "GREEN") !== 0) {
-          greenRemoval.push(voxel);
-        }
-        if (world.getTorchLightAt(vx, vy, vz, "BLUE") !== 0) {
-          blueRemoval.push(voxel);
-        }
-      }
+    if (newBlock.isLight || newBlock.dynamicPatterns) {
+      const emit = (color: LightColor, queue: LightNode[]) => {
+        const level = BlockUtils.getBlockTorchLightLevelAt(
+          newBlock,
+          color,
+          voxel,
+          world,
+        );
+        if (level > 0) queue.push({ voxel, level });
+      };
+      emit(RED_LIGHT, redFlood);
+      emit(GREEN_LIGHT, greenFlood);
+      emit(BLUE_LIGHT, blueFlood);
     }
 
+    // A fully blocked channel had no removal front to re-light it.
     if (
-      newBlock.isLight ||
-      (newBlock.dynamicPatterns && update.stage !== undefined)
+      !newBlock.isOpaque &&
+      (oldBlock.isOpaque ||
+        oldBlock.lightAttenuation > newBlock.lightAttenuation ||
+        oldBlock.lightFilter?.some(
+          (level, i) => level > (newBlock.lightFilter?.[i] ?? 0),
+        ) ||
+        updatedTransparency.some((open, i) => open && !currentTransparency[i]))
     ) {
-      let redLevel = newBlock.redLightLevel;
-      let greenLevel = newBlock.greenLightLevel;
-      let blueLevel = newBlock.blueLightLevel;
-
-      if (newBlock.dynamicPatterns && update.stage !== undefined) {
-        // A part guarded on another stage cannot match, so it is passed over
-        // without reading its rule (a wire carries one per stage).
-        const stage = world.getVoxelStageAt(vx, vy, vz);
-        for (const pattern of newBlock.dynamicPatterns) {
-          for (const part of BlockUtils.partsAtStage(pattern, stage)) {
-            const ruleMatched = BlockUtils.evaluateBlockRule(
-              part.rule,
-              [vx, vy, vz],
-              {
-                getVoxelAt: (x: number, y: number, z: number) =>
-                  world.getVoxelAt(x, y, z),
-                getVoxelRotationAt: (x: number, y: number, z: number) =>
-                  world.getVoxelRotationAt(x, y, z),
-                getVoxelStageAt: (x: number, y: number, z: number) =>
-                  world.getVoxelStageAt(x, y, z),
-              },
-            );
-
-            if (ruleMatched) {
-              if (typeof part.redLightLevel === "number")
-                redLevel = part.redLightLevel;
-              if (typeof part.greenLightLevel === "number")
-                greenLevel = part.greenLightLevel;
-              if (typeof part.blueLightLevel === "number")
-                blueLevel = part.blueLightLevel;
-              break;
-            }
-          }
-        }
-      }
-
-      if (redLevel > 0) {
-        redFlood.push({
-          voxel: voxel,
-          level: redLevel,
-        });
-      }
-
-      if (greenLevel > 0) {
-        greenFlood.push({
-          voxel: voxel,
-          level: greenLevel,
-        });
-      }
-
-      if (blueLevel > 0) {
-        blueFlood.push({
-          voxel: voxel,
-          level: blueLevel,
-        });
-      }
-    } else if (oldBlock.isOpaque && !newBlock.isOpaque) {
-      // The immediate seeds below read the neighbours' light as it stands on
-      // the main thread now. A neighbour opened by an earlier packet may be
-      // waiting on a flood that has not landed yet and read zero, and a cell
-      // seeded from nothing is never revisited — so the opened cell also
-      // carries a seed that the flood resolves against its own snapshot,
-      // where every earlier batch's light is already present.
-      const deferred = { level: LightUtils.LEVEL_FROM_NEIGHBORS };
-      sunFlood.push({ voxel: [vx, vy, vz], ...deferred });
-      if (!isRemovedLightSource) {
-        redFlood.push({ voxel: [vx, vy, vz], ...deferred });
-        greenFlood.push({ voxel: [vx, vy, vz], ...deferred });
-        blueFlood.push({ voxel: [vx, vy, vz], ...deferred });
-      }
-
-      for (const [ox, oy, oz] of VOXEL_NEIGHBORS) {
-        const nvy = vy + oy;
-
-        if (nvy < 0) {
-          continue;
-        }
-
-        if (nvy >= maxHeight) {
-          if (
-            LightUtils.canEnter(
-              [true, true, true, true, true, true],
-              updatedTransparency,
-              ox,
-              -1,
-              oz,
-            )
-          ) {
-            sunFlood.push({
-              voxel: [vx + ox, vy, vz + oz],
-              level: maxLightLevel,
-            });
-          }
-          continue;
-        }
-
-        const nvx = vx + ox;
-        const nvz = vz + oz;
-
-        const nBlock = world.getBlockAt(nvx, nvy, nvz);
-        if (!nBlock) {
-          continue;
-        }
-        const nRotation = world.getVoxelRotationAt(nvx, nvy, nvz);
-        const nTransparency = BlockUtils.getBlockRotatedTransparency(
-          nBlock,
-          nRotation,
-        );
-
-        if (
-          !LightUtils.canEnter(
-            currentTransparency,
-            nTransparency,
-            ox,
-            oy,
-            oz,
-          ) &&
-          LightUtils.canEnter(updatedTransparency, nTransparency, ox, oy, oz)
-        ) {
-          const level = LightUtils.beerLambertTransmit(
-            world.getSunlightAt(nvx, nvy, nvz),
-            newBlock.lightAttenuation,
-          );
-          if (level > 0) {
-            sunFlood.push({
-              voxel: [nvx, nvy, nvz],
-              level: level,
-            });
-          }
-
-          if (!isRemovedLightSource) {
-            const redLevel = LightUtils.beerLambertTransmit(
-              world.getTorchLightAt(nvx, nvy, nvz, "RED"),
-              newBlock.lightAttenuation,
-            );
-            if (redLevel > 0) {
-              redFlood.push({
-                voxel: [nvx, nvy, nvz],
-                level: redLevel,
-              });
-            }
-
-            const greenLevel = LightUtils.beerLambertTransmit(
-              world.getTorchLightAt(nvx, nvy, nvz, "GREEN"),
-              newBlock.lightAttenuation,
-            );
-            if (greenLevel > 0) {
-              greenFlood.push({
-                voxel: [nvx, nvy, nvz],
-                level: greenLevel,
-              });
-            }
-
-            const blueLevel = LightUtils.beerLambertTransmit(
-              world.getTorchLightAt(nvx, nvy, nvz, "BLUE"),
-              newBlock.lightAttenuation,
-            );
-            if (blueLevel > 0) {
-              blueFlood.push({
-                voxel: [nvx, nvy, nvz],
-                level: blueLevel,
-              });
-            }
-          }
-        }
-      }
+      // The same edit can remove the lamp beside this opening. Neighbours
+      // are only sources after removals have finished, never at analysis.
+      const opening = { voxel, level: LightUtils.LEVEL_FROM_NEIGHBORS };
+      if (changesSky) sunFlood.push(opening);
+      redFlood.push(opening);
+      greenFlood.push(opening);
+      blueFlood.push(opening);
+    }
+    if (
+      changesSky &&
+      vy === maxHeight - 1 &&
+      LightUtils.canEnterInto(updatedTransparency, 0, -1, 0)
+    ) {
+      sunFlood.push({ voxel, level: maxLightLevel });
     }
   }
 

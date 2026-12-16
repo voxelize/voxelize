@@ -1,12 +1,12 @@
 import { Coords2, Coords3 } from "../../../types";
 import { BlockUtils } from "../../../utils/block-utils";
-import { ChunkUtils } from "../../../utils/chunk-utils";
 import { LightColor, LightUtils } from "../../../utils/light-utils";
 import { Block, BlockRotation } from "../block";
 import type { LightNode } from "../index";
-import { unpackLightSeeds } from "../light-seeds";
+import { prepareLightFlood, unpackLightSeeds } from "../light-seeds";
 import { RawChunk } from "../raw-chunk";
 import { Registry } from "../registry";
+
 import type { LightJobOptions } from "./job-options";
 
 let registry: Registry;
@@ -39,40 +39,17 @@ const VOXEL_NEIGHBORS = [
 
 const ALL_TRANSPARENT = [true, true, true, true, true, true];
 
-interface VoxelAccess {
-  hasChunkAt(vx: number, vz: number): boolean;
-  getVoxelAt(vx: number, vy: number, vz: number): number;
-  getVoxelRotationAt(vx: number, vy: number, vz: number): BlockRotation;
-  getVoxelStageAt(vx: number, vy: number, vz: number): number;
-  getSunlightAt(vx: number, vy: number, vz: number): number;
-  getTorchLightAt(
-    vx: number,
-    vy: number,
-    vz: number,
-    color: LightColor,
-  ): number;
-  setSunlightAt(vx: number, vy: number, vz: number, level: number): void;
-  setTorchLightAt(
-    vx: number,
-    vy: number,
-    vz: number,
-    level: number,
-    color: LightColor,
-  ): void;
-}
-
 type ModifiedChunk = {
   chunk: RawChunk;
+  before?: Uint8Array;
   minY: number;
   maxY: number;
 };
 
 /**
- * A chunk whose light data this job did not touch but whose mesh reads a
- * voxel it did: the light in a border column belongs to one chunk while the
- * faces it shades can belong to the chunk next door (a wall's face is lit by
- * the air in front of it). Only the coordinates and the y-range travel back;
- * there are no lights to merge, the neighbour just needs remeshing.
+ * Rows whose meshes read light from a neighbouring chunk's border.
+ * A wall's face is lit by the air in front of it, even if the light
+ * inside the wall never changes.
  */
 type BorderNeighbor = {
   coords: Coords2;
@@ -81,22 +58,14 @@ type BorderNeighbor = {
 };
 
 /**
- * Exact map keys for chunk and voxel coordinates. These caches used to key
- * on a 32-bit XOR hash, and distinct cells share one: chunk (-1,-1) and
- * (1,1) hash alike, so a job around the origin wrote one chunk's light into
- * the other, and voxel collisions handed a flood the wrong block (stone
- * read as air). Unique while |cz| < 2^21 and |vx| < 2^19, far past any
- * world's extent, and y < 4096.
+ * Distinct chunk keys while |cz| < 2^21. An XOR hash maps (-1,-1) and
+ * (1,1) alike, which can put one chunk's light into the other.
  */
 function chunkKey(cx: number, cz: number): number {
   return cx * 4194304 + cz;
 }
 
-function voxelKey(vx: number, vy: number, vz: number): number {
-  return (vx * 4194304 + vz) * 4096 + vy;
-}
-
-class BoundedSpace implements VoxelAccess {
+class BoundedSpace {
   private modifiedChunks = new Map<number, ModifiedChunk>();
   private borderNeighbors = new Map<number, BorderNeighbor>();
 
@@ -107,6 +76,7 @@ class BoundedSpace implements VoxelAccess {
     private gridOffsetX: number,
     private gridOffsetZ: number,
     private chunkSize: number,
+    private removalColor: LightColor | undefined,
   ) {}
 
   private getChunkByCoords(cx: number, cz: number): RawChunk | null {
@@ -125,58 +95,69 @@ class BoundedSpace implements VoxelAccess {
     return this.chunkGrid[localX][localZ];
   }
 
-  /**
-   * Whether the chunk holding this column was sent with the job. A chunk
-   * that is not loaded or not ready arrives as null and reads as air with
-   * no light; a flood must stop at it rather than pass through that phantom
-   * air and come back into a loaded chunk where real terrain would have
-   * blocked it. The chunk brings its own light when it arrives.
-   */
-  hasChunkAt(vx: number, vz: number): boolean {
-    return (
-      this.getChunkByCoords(
-        Math.floor(vx / this.chunkSize),
-        Math.floor(vz / this.chunkSize),
-      ) !== null
+  // Presence, reads and writes must all pick the same chunk. Divide before
+  // flooring: 49 * (1 / 49) rounds below 1 and misses the first column.
+  chunkAt(vx: number, vz: number) {
+    return this.getChunkByCoords(
+      Math.floor(vx / this.chunkSize),
+      Math.floor(vz / this.chunkSize),
     );
   }
 
   private recordModifiedChunk(
-    cx: number,
-    cz: number,
+    chunk: RawChunk,
     vx: number,
     vy: number,
     vz: number,
   ): void {
-    const chunk = this.getChunkByCoords(cx, cz);
-    if (!chunk) {
-      return;
-    }
-
+    const [cx, cz] = chunk.coords;
     const key = chunkKey(cx, cz);
-    const existing = this.modifiedChunks.get(key);
-    if (!existing) {
-      this.modifiedChunks.set(key, { chunk, minY: vy, maxY: vy });
+    let change = this.modifiedChunks.get(key);
+    if (!change) {
+      change = { chunk, minY: vy, maxY: vy };
+      if (this.removalColor)
+        change.before = new Uint8Array(chunk.lights.data.length);
+      this.modifiedChunks.set(key, change);
     } else {
-      existing.minY = Math.min(existing.minY, vy);
-      existing.maxY = Math.max(existing.maxY, vy);
+      change.minY = Math.min(change.minY, vy);
+      change.maxY = Math.max(change.maxY, vy);
     }
 
-    // A border voxel shades faces in the adjacent chunk (and, through
-    // vertex light averaging, the diagonal one at a corner). Those meshes
-    // must rebuild even though no light value of theirs moved — the classic
-    // symptom is a torch lighting the floor of its own chunk while the wall
-    // next door, one chunk over, stays black until a reload.
-    const lx = vx - cx * this.chunkSize;
-    const lz = vz - cz * this.chunkSize;
-    const dxs = lx === 0 ? [-1] : lx === this.chunkSize - 1 ? [1] : [];
-    const dzs = lz === 0 ? [-1] : lz === this.chunkSize - 1 ? [1] : [];
-    if (dxs.length === 0 && dzs.length === 0) return;
-    for (const dx of [...dxs, 0]) {
-      for (const dz of [...dzs, 0]) {
-        if (dx === 0 && dz === 0) continue;
-        this.recordBorderNeighbor(cx + dx, cz + dz, vy);
-      }
+    const x = vx - chunk.min[0];
+    const z = vz - chunk.min[2];
+    // Pure floods only raise levels. A removal can clear and then restore a
+    // whole region. Remember the first value per cell for this job alone:
+    // other colours and other boxes can share this chunk in the same worker.
+    if (change.before && this.removalColor) {
+      const i = (x * chunk.options.maxHeight + vy) * this.chunkSize + z;
+      if (!change.before[i])
+        change.before[i] = 1 + levelOf(chunk.lights.data[i], this.removalColor);
+    } else {
+      this.recordBorders(cx, cz, x, vy, z);
+    }
+  }
+
+  private recordBorders(
+    cx: number,
+    cz: number,
+    x: number,
+    y: number,
+    z: number,
+  ) {
+    // At a corner vertex lighting also reads the diagonal. A one-cell
+    // chunk has neighbours on both sides of the same cell.
+    const last = this.chunkSize - 1;
+    if (x === 0) this.recordBorderNeighbor(cx - 1, cz, y);
+    if (x === last) this.recordBorderNeighbor(cx + 1, cz, y);
+    if (z === 0) {
+      this.recordBorderNeighbor(cx, cz - 1, y);
+      if (x === 0) this.recordBorderNeighbor(cx - 1, cz - 1, y);
+      if (x === last) this.recordBorderNeighbor(cx + 1, cz - 1, y);
+    }
+    if (z === last) {
+      this.recordBorderNeighbor(cx, cz + 1, y);
+      if (x === 0) this.recordBorderNeighbor(cx - 1, cz + 1, y);
+      if (x === last) this.recordBorderNeighbor(cx + 1, cz + 1, y);
     }
   }
 
@@ -191,27 +172,27 @@ class BoundedSpace implements VoxelAccess {
     existing.maxY = Math.max(existing.maxY, vy);
   }
 
+  getBlockAt(vx: number, vy: number, vz: number) {
+    return resolveBlockOrAir(this.getVoxelAt(vx, vy, vz));
+  }
+
   getVoxelAt(vx: number, vy: number, vz: number): number {
-    const [cx, cz] = ChunkUtils.mapVoxelToChunk([vx, vy, vz], this.chunkSize);
-    const chunk = this.getChunkByCoords(cx, cz);
+    const chunk = this.chunkAt(vx, vz);
     return chunk?.getVoxel(vx, vy, vz) ?? 0;
   }
 
   getVoxelRotationAt(vx: number, vy: number, vz: number): BlockRotation {
-    const [cx, cz] = ChunkUtils.mapVoxelToChunk([vx, vy, vz], this.chunkSize);
-    const chunk = this.getChunkByCoords(cx, cz);
+    const chunk = this.chunkAt(vx, vz);
     return chunk?.getVoxelRotation(vx, vy, vz) ?? new BlockRotation();
   }
 
   getVoxelStageAt(vx: number, vy: number, vz: number): number {
-    const [cx, cz] = ChunkUtils.mapVoxelToChunk([vx, vy, vz], this.chunkSize);
-    const chunk = this.getChunkByCoords(cx, cz);
+    const chunk = this.chunkAt(vx, vz);
     return chunk?.getVoxelStage(vx, vy, vz) ?? 0;
   }
 
   getSunlightAt(vx: number, vy: number, vz: number): number {
-    const [cx, cz] = ChunkUtils.mapVoxelToChunk([vx, vy, vz], this.chunkSize);
-    const chunk = this.getChunkByCoords(cx, cz);
+    const chunk = this.chunkAt(vx, vz);
     return chunk?.getSunlight(vx, vy, vz) ?? 0;
   }
 
@@ -221,17 +202,15 @@ class BoundedSpace implements VoxelAccess {
     vz: number,
     color: LightColor,
   ): number {
-    const [cx, cz] = ChunkUtils.mapVoxelToChunk([vx, vy, vz], this.chunkSize);
-    const chunk = this.getChunkByCoords(cx, cz);
+    const chunk = this.chunkAt(vx, vz);
     return chunk?.getTorchLight(vx, vy, vz, color) ?? 0;
   }
 
   setSunlightAt(vx: number, vy: number, vz: number, level: number): void {
-    const [cx, cz] = ChunkUtils.mapVoxelToChunk([vx, vy, vz], this.chunkSize);
-    const chunk = this.getChunkByCoords(cx, cz);
+    const chunk = this.chunkAt(vx, vz);
     if (chunk) {
+      this.recordModifiedChunk(chunk, vx, vy, vz);
       chunk.setSunlight(vx, vy, vz, level);
-      this.recordModifiedChunk(cx, cz, vx, vy, vz);
     }
   }
 
@@ -242,23 +221,55 @@ class BoundedSpace implements VoxelAccess {
     level: number,
     color: LightColor,
   ): void {
-    const [cx, cz] = ChunkUtils.mapVoxelToChunk([vx, vy, vz], this.chunkSize);
-    const chunk = this.getChunkByCoords(cx, cz);
+    const chunk = this.chunkAt(vx, vz);
     if (chunk) {
+      this.recordModifiedChunk(chunk, vx, vy, vz);
       chunk.setTorchLight(vx, vy, vz, level, color);
-      this.recordModifiedChunk(cx, cz, vx, vy, vz);
     }
   }
 
-  getModifiedChunks(): ModifiedChunk[] {
-    return Array.from(this.modifiedChunks.values());
-  }
-
-  /** Border-adjacent chunks to remesh, minus those already modified. */
-  getBorderNeighbors(): BorderNeighbor[] {
-    return Array.from(this.borderNeighbors.entries())
-      .filter(([key]) => !this.modifiedChunks.has(key))
-      .map(([, neighbor]) => neighbor);
+  /** Finalise this job before the next job can edit the same buffers. */
+  finish() {
+    const color = this.removalColor;
+    if (color) {
+      for (const [key, change] of this.modifiedChunks) {
+        const { before, chunk, minY, maxY } = change;
+        if (!before) continue;
+        const { size, maxHeight } = chunk.options;
+        const [cx, cz] = chunk.coords;
+        const lights = chunk.lights.data;
+        change.minY = maxHeight;
+        change.maxY = -1;
+        for (let x = 0; x < size; x++) {
+          for (let y = minY; y <= maxY; y++) {
+            const row = (x * maxHeight + y) * size;
+            for (let z = 0; z < size; z++) {
+              const i = row + z;
+              if (!before[i] || before[i] === 1 + levelOf(lights[i], color))
+                continue;
+              change.minY = Math.min(change.minY, y);
+              change.maxY = Math.max(change.maxY, y);
+              this.recordBorders(cx, cz, x, y, z);
+            }
+          }
+        }
+        if (change.maxY < 0) this.modifiedChunks.delete(key);
+      }
+    }
+    return {
+      modifiedChunks: Array.from(
+        this.modifiedChunks.values(),
+        ({ chunk, minY, maxY }) => ({
+          coords: chunk.coords,
+          lights: chunk.lights.data,
+          minY,
+          maxY,
+        }),
+      ),
+      // Keep border marks independent. A LOAD can replace the neighbour
+      // before merge, invalidating its own writes but not this edge.
+      borderNeighbors: Array.from(this.borderNeighbors.values()),
+    };
   }
 }
 
@@ -268,9 +279,30 @@ class BoundedSpace implements VoxelAccess {
 // (which kills the whole renderer).
 const QUEUE_COMPACT_INTERVAL = 8192;
 
-// Voxel-keyed caches are cleared once they reach this many entries; a
-// region-scale flood otherwise grows them without bound.
-const VOXEL_CACHE_LIMIT = 1 << 19;
+// Rotation is encoded in the voxel itself. Upright words use the block's
+// faces directly. Read the bits even on blocks marked non-rotatable to
+// preserve the interpretation of old saves and stateful blocks.
+function transparency(block: Block, raw: number) {
+  return (raw & 0x00ff0000) === 0
+    ? block.isTransparent
+    : BlockUtils.getBlockRotatedTransparency(
+        block,
+        BlockUtils.extractRotation(raw),
+      );
+}
+
+function levelOf(raw: number, color: LightColor) {
+  switch (color) {
+    case "SUNLIGHT":
+      return LightUtils.extractSunlight(raw);
+    case "RED":
+      return LightUtils.extractRedLight(raw);
+    case "GREEN":
+      return LightUtils.extractGreenLight(raw);
+    case "BLUE":
+      return LightUtils.extractBlueLight(raw);
+  }
+}
 
 // Hard ceiling on BFS work per wave, as a multiple of the job's box volume.
 // A healthy flood touches each voxel a handful of times; anything beyond
@@ -298,7 +330,7 @@ function nodeBudgetFor(min: Coords3 | undefined, max: Coords3 | undefined) {
  * frontier in a follow-up job instead of leaving it half-lit forever.
  */
 function floodLight(
-  space: VoxelAccess,
+  space: BoundedSpace,
   queue: LightNode[],
   color: LightColor,
   min: Coords3 | undefined,
@@ -307,40 +339,13 @@ function floodLight(
 ): LightNode[] {
   const { maxHeight, minChunk, maxChunk, maxLightLevel, chunkSize } = options;
 
-  const [startCX, startCZ] = minChunk;
-  const [endCX, endCZ] = maxChunk;
-
+  // Clip once to the intersection of the world and job, both half-open.
+  // Sunlight also travels down columns below the seed box.
+  const x0 = Math.max(minChunk[0] * chunkSize, min?.[0] ?? -Infinity);
+  const z0 = Math.max(minChunk[1] * chunkSize, min?.[2] ?? -Infinity);
+  const x1 = Math.min((maxChunk[0] + 1) * chunkSize, max?.[0] ?? Infinity);
+  const z1 = Math.min((maxChunk[1] + 1) * chunkSize, max?.[2] ?? Infinity);
   const isSunlight = color === "SUNLIGHT";
-
-  const blockCache = new Map<number, Block | null>();
-  const rotationCache = new Map<number, BlockRotation>();
-
-  const getCachedBlock = (vx: number, vy: number, vz: number): Block | null => {
-    const key = voxelKey(vx, vy, vz);
-    let block = blockCache.get(key);
-    if (block === undefined) {
-      const id = space.getVoxelAt(vx, vy, vz);
-      block = resolveBlockOrAir(id);
-      if (blockCache.size >= VOXEL_CACHE_LIMIT) blockCache.clear();
-      blockCache.set(key, block);
-    }
-    return block;
-  };
-
-  const getCachedRotation = (
-    vx: number,
-    vy: number,
-    vz: number,
-  ): BlockRotation => {
-    const key = voxelKey(vx, vy, vz);
-    let rotation = rotationCache.get(key);
-    if (!rotation) {
-      rotation = space.getVoxelRotationAt(vx, vy, vz);
-      if (rotationCache.size >= VOXEL_CACHE_LIMIT) rotationCache.clear();
-      rotationCache.set(key, rotation);
-    }
-    return rotation;
-  };
 
   const nodeBudget = nodeBudgetFor(min, max);
   let processedNodes = 0;
@@ -358,63 +363,36 @@ function floodLight(
     }
     const { voxel, level } = queue[head++];
 
-    if (level === 0) {
-      continue;
-    }
+    const directSun = isSunlight && level === maxLightLevel;
+    if (level === 0 || (level === 1 && !directSun)) continue;
 
     const [vx, vy, vz] = voxel;
-    const sourceBlock = getCachedBlock(vx, vy, vz);
-    if (!sourceBlock) {
-      continue;
-    }
-    const sourceRotation = getCachedRotation(vx, vy, vz);
+    const raw = space.chunkAt(vx, vz)?.getRawValue(vx, vy, vz) ?? 0;
+    const sourceBlock = resolveBlockOrAir(BlockUtils.extractID(raw));
+    if (!sourceBlock) continue;
     const sourceTransparency =
       !isSunlight &&
-      BlockUtils.getBlockTorchLightLevelAt(sourceBlock, color, voxel, {
-        getVoxelAt: (x, y, z) => space.getVoxelAt(x, y, z),
-        getVoxelRotationAt: (x, y, z) => space.getVoxelRotationAt(x, y, z),
-        getVoxelStageAt: (x, y, z) => space.getVoxelStageAt(x, y, z),
-      }) > 0
+      BlockUtils.getBlockTorchLightLevelAt(sourceBlock, color, voxel, space) > 0
         ? ALL_TRANSPARENT
-        : BlockUtils.getBlockRotatedTransparency(sourceBlock, sourceRotation);
+        : transparency(sourceBlock, raw);
 
     for (const [ox, oy, oz] of VOXEL_NEIGHBORS) {
       const nvy = vy + oy;
-
-      if (nvy < 0 || nvy >= maxHeight) {
-        continue;
-      }
-
+      if (nvy < 0 || nvy >= maxHeight) continue;
       const nvx = vx + ox;
       const nvz = vz + oz;
+      if (nvx < x0 || nvx >= x1 || nvz < z0 || nvz >= z1) continue;
 
-      const [ncx, ncz] = ChunkUtils.mapVoxelToChunk([nvx, nvy, nvz], chunkSize);
+      // A missing chunk is a hard stop. Elsewhere the field often already
+      // holds at least the most this step can give, even before filtering.
+      const chunk = space.chunkAt(nvx, nvz);
+      if (!chunk) continue;
+      const current = levelOf(chunk.getRawLight(nvx, nvy, nvz), color);
+      if (current >= (directSun && oy === -1 ? level : level - 1)) continue;
 
-      if (
-        ncx < startCX ||
-        ncx > endCX ||
-        ncz < startCZ ||
-        ncz > endCZ ||
-        (min && (nvx < min[0] || nvz < min[2])) ||
-        (max && (nvx >= max[0] || nvz >= max[2]))
-      ) {
-        continue;
-      }
-
-      if (!space.hasChunkAt(nvx, nvz)) {
-        continue;
-      }
-
-      const nextVoxel: Coords3 = [nvx, nvy, nvz];
-      const nBlock = getCachedBlock(nvx, nvy, nvz);
-      if (!nBlock) {
-        continue;
-      }
-      const nRotation = getCachedRotation(nvx, nvy, nvz);
-      const nTransparency = BlockUtils.getBlockRotatedTransparency(
-        nBlock,
-        nRotation,
-      );
+      const nextRaw = chunk.getRawValue(nvx, nvy, nvz);
+      const nBlock = resolveBlockOrAir(BlockUtils.extractID(nextRaw));
+      if (!nBlock) continue;
       const nextLevel = LightUtils.filteredLightLevel(
         LightUtils.floodLightNextLevel(
           isSunlight,
@@ -427,18 +405,17 @@ function floodLight(
         color,
       );
 
-      if (nextLevel <= 0) {
-        continue;
-      }
-
       if (
-        !LightUtils.canEnter(sourceTransparency, nTransparency, ox, oy, oz) ||
-        (isSunlight
-          ? space.getSunlightAt(nvx, nvy, nvz)
-          : space.getTorchLightAt(nvx, nvy, nvz, color)) >= nextLevel
-      ) {
+        current >= nextLevel ||
+        !LightUtils.canEnter(
+          sourceTransparency,
+          transparency(nBlock, nextRaw),
+          ox,
+          oy,
+          oz,
+        )
+      )
         continue;
-      }
 
       if (isSunlight) {
         space.setSunlightAt(nvx, nvy, nvz, nextLevel);
@@ -446,7 +423,7 @@ function floodLight(
         space.setTorchLightAt(nvx, nvy, nvz, nextLevel, color);
       }
 
-      queue.push({ voxel: nextVoxel, level: nextLevel });
+      queue.push({ voxel: [nvx, nvy, nvz], level: nextLevel });
     }
   }
 
@@ -472,7 +449,7 @@ function floodLight(
  * dropping them, which would leave stale light behind.
  */
 function removeLightsBatch(
-  space: VoxelAccess,
+  space: BoundedSpace,
   voxels: Coords3[],
   color: LightColor,
   min: Coords3 | undefined,
@@ -533,34 +510,24 @@ function removeLightsBatch(
       // only read once it holds light: most of a removal front's neighbours
       // are dark, and a dynamic emitter's level costs a pattern evaluation.
       // Mirrors the server's `Lights::remove_lights`.
-      const nl = isSunlight
-        ? space.getSunlightAt(nvx, nvy, nvz)
-        : space.getTorchLightAt(nvx, nvy, nvz, color);
+      const chunk = space.chunkAt(nvx, nvz);
+      if (!chunk) continue;
+      const nl = levelOf(chunk.getRawLight(nvx, nvy, nvz), color);
       if (nl === 0) continue;
 
-      const nBlockId = space.getVoxelAt(nvx, nvy, nvz);
-      const nBlock = resolveBlockOrAir(nBlockId);
+      const raw = chunk.getRawValue(nvx, nvy, nvz);
+      const nBlock = resolveBlockOrAir(BlockUtils.extractID(raw));
       if (!nBlock) continue;
-      const rotation = space.getVoxelRotationAt(nvx, nvy, nvz);
-      const nTransparency = BlockUtils.getBlockRotatedTransparency(
-        nBlock,
-        rotation,
-      );
       const nVoxel: Coords3 = [nvx, nvy, nvz];
       const dynamicTorchLightLevel = isSunlight
         ? 0
-        : BlockUtils.getBlockTorchLightLevelAt(nBlock, color, nVoxel, {
-            getVoxelAt: (x, y, z) => space.getVoxelAt(x, y, z),
-            getVoxelRotationAt: (x, y, z) => space.getVoxelRotationAt(x, y, z),
-            getVoxelStageAt: (x, y, z) => space.getVoxelStageAt(x, y, z),
-          });
+        : BlockUtils.getBlockTorchLightLevelAt(nBlock, color, nVoxel, space);
 
       if (
         dynamicTorchLightLevel === 0 &&
-        !LightUtils.canEnterInto(nTransparency, ox, oy, oz)
-      ) {
+        !LightUtils.canEnterInto(transparency(nBlock, raw), ox, oy, oz)
+      )
         continue;
-      }
 
       // A remaining emitter the front crosses shines again at its own level,
       // whichever branch it lands in below: one lit brighter by the removed
@@ -577,7 +544,7 @@ function removeLightsBatch(
           level === maxLightLevel &&
           nl === maxLightLevel)
       ) {
-        queue.push({ voxel: [nvx, nvy, nvz], level: nl });
+        queue.push({ voxel: nVoxel, level: nl });
         if (isSunlight) {
           space.setSunlightAt(nvx, nvy, nvz, 0);
         } else {
@@ -589,7 +556,7 @@ function removeLightsBatch(
         // chased every connected field of this colour back to its emitters,
         // far past the job box the result is merged through, and cut the
         // surviving light off in a straight line on the box edge.
-        fill.push({ voxel: [nvx, nvy, nvz], level: nl });
+        fill.push({ voxel: nVoxel, level: nl });
       }
     }
   }
@@ -648,7 +615,7 @@ function runLightJob(
   // (e.g. a long open sunlight shaft under a floating island) converges
   // over a few follow-up jobs instead of shipping with a permanently
   // half-lit hole.
-  const pendingFloods: LightNode[] = [];
+  let pendingFloods: LightNode[] = [];
   let pendingRemovals: LightNode[] = [];
 
   if (lightOps.removals.length > 0 || lightOps.pendingRemovals?.length) {
@@ -664,7 +631,12 @@ function runLightJob(
       );
     pendingRemovals = stillPendingRemovals;
 
-    if (fillQueue.length > 0) {
+    if (pendingRemovals.length) {
+      // An unfinished removal still has old light beyond its frontier.
+      // Carry both the boundary and unopened seeds to the last pass. There
+      // prepareLightFlood checks them against the surviving light.
+      pendingFloods = fillQueue.concat(lightOps.floods);
+    } else if (fillQueue.length > 0) {
       for (const node of fillQueue) {
         const [vx, vy, vz] = node.voxel;
         if (color === "SUNLIGHT") {
@@ -674,54 +646,31 @@ function runLightJob(
         }
       }
 
-      pendingFloods.push(
-        ...floodLight(space, fillQueue, color, min, maxCoords, options),
+      pendingFloods = floodLight(
+        space,
+        fillQueue,
+        color,
+        min,
+        maxCoords,
+        options,
       );
     }
   }
 
-  // A deferred seed names an opened cell and asks for its neighbours' light
-  // as it stands in this snapshot — which already carries every earlier
-  // batch's result, unlike the main thread at analysis time. A leftover
-  // flood node from a prior bailed-out job is already fully resolved (a
-  // concrete level, not a deferred lookup), so it passes through as-is.
-  const floods: LightNode[] = LightUtils.resolveDeferredSeeds(
-    space,
-    lightOps.floods,
-    color,
-    options.maxHeight,
-  );
-
-  if (floods.length > 0) {
-    // A seed only ever raises its cell. The removal's refill above may
-    // already have brought brighter light back into it — a dim lamp placed
-    // inside a torch's glow — and writing the seed over that left the
-    // lamp's own cell darker than the server's, which keeps the max too.
-    floods.forEach((node) => {
-      const [vx, vy, vz] = node.voxel;
-      if (color === "SUNLIGHT") {
-        if (space.getSunlightAt(vx, vy, vz) < node.level) {
-          space.setSunlightAt(vx, vy, vz, node.level);
-        }
-      } else if (space.getTorchLightAt(vx, vy, vz, color) < node.level) {
-        space.setTorchLightAt(vx, vy, vz, node.level, color);
-      }
-    });
-
-    pendingFloods.push(
-      ...floodLight(space, floods, color, min, maxCoords, options),
+  if (!pendingRemovals.length && lightOps.floods.length) {
+    const floods = prepareLightFlood(
+      space,
+      lightOps.floods,
+      color,
+      options.maxHeight,
     );
+    const tail = floodLight(space, floods, color, min, maxCoords, options);
+    if (tail.length) pendingFloods = pendingFloods.concat(tail);
   }
 
   return {
     jobId,
-    modifiedChunks: space.getModifiedChunks().map((chunk) => ({
-      coords: chunk.chunk.coords,
-      lights: chunk.chunk.lights.data,
-      minY: chunk.minY,
-      maxY: chunk.maxY,
-    })),
-    borderNeighbors: space.getBorderNeighbors(),
+    ...space.finish(),
     pendingFloods: pendingFloods.length > 0 ? pendingFloods : undefined,
     pendingRemovals: pendingRemovals.length > 0 ? pendingRemovals : undefined,
   };
@@ -798,6 +747,9 @@ onmessage = function (e) {
           gridOffsetX,
           gridOffsetZ,
           options.chunkSize,
+          job.lightOps.removals.length || job.lightOps.pendingRemovals?.length
+            ? job.color
+            : undefined,
         ),
         options,
       ),

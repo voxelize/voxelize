@@ -4,6 +4,7 @@ import { Coords3 } from "../../types";
 import { LightColor, LightUtils } from "../../utils";
 
 import { Block, BlockRotation } from "./block";
+import { accumulateLightSeeds } from "./light-seeds";
 import {
   analyzeLightOperations,
   buildLightJobs,
@@ -13,6 +14,7 @@ import {
   groupLightJobs,
   LightJob,
   LightOperations,
+  mergeLightOperations,
   VoxelLightVolume,
   VoxelLightVolumeOptions,
 } from "./lighting";
@@ -88,6 +90,24 @@ const foldOrFail = (
   }
   return folded;
 };
+
+it("appends pending edits in order without copying the backlog or spreading a large fill", () => {
+  const first = structuredClone(scattered);
+  const pending = accumulateLightSeeds(null, first);
+  const oldRed = pending.removals.red;
+  const second = structuredClone(scattered);
+  second.floods.blue[0].level = 4;
+  const expected = mergeLightOperations(first, second);
+  expect(accumulateLightSeeds(pending, second)).toEqual(expected);
+  expect(pending.removals.red).toBe(oldRed);
+  expect(second.removals.red).toEqual(scattered.removals.red);
+
+  const large = structuredClone(scattered);
+  large.removals.red = Array(150_000).fill([1, 2, 3]);
+  accumulateLightSeeds(pending, large);
+  expect(oldRed).toHaveLength(150_002);
+  expect(oldRed[150_001]).toEqual([1, 2, 3]);
+});
 
 describe("foldLightJobsBack", () => {
   it("gives back every seed the jobs were built from, per color", () => {
@@ -290,9 +310,7 @@ describe("groupLightJobs", () => {
     expect(reachableAt(2, 2)).toBe(true);
     expect(reachableAt(-1, 2)).toBe(false);
     expect(reachableAt(2, -1)).toBe(false);
-    expect(group.reachableCount).toBe(
-      group.reachable.filter(Boolean).length,
-    );
+    expect(group.reachableCount).toBe(group.reachable.filter(Boolean).length);
     expect(group.reachableCount).toBeLessThan(16);
   });
 

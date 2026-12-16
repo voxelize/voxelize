@@ -1868,9 +1868,19 @@ impl VoxelAccess for Chunks {
     /// Set the raw light level at a voxel coordinate. Returns false couldn't set.
     fn set_raw_light(&mut self, vx: i32, vy: i32, vz: i32, level: u32) -> bool {
         if let Some(chunk) = self.raw_chunk_by_voxel_mut(vx, vy, vz) {
-            chunk.set_raw_light(vx, vy, vz, level);
+            let written = chunk.set_raw_light(vx, vy, vz, level);
             chunk.write_epoch = chunk.write_epoch.wrapping_add(1);
-            self.add_updated_level_at(vx, vy, vz);
+            // The borrow already cached this chunk, and the write marked
+            // its levels (including both sides of a vertical seam). Only
+            // a horizontal border can affect another chunk's mesh.
+            if !written
+                || vx == chunk.min.0
+                || vx == chunk.max.0 - 1
+                || vz == chunk.min.2
+                || vz == chunk.max.2 - 1
+            {
+                self.add_updated_level_at(vx, vy, vz);
+            }
 
             return true;
         }
@@ -2224,6 +2234,45 @@ mod update_lane_tests {
         );
         chunk.status = ChunkStatus::Ready;
         chunks.map.insert(Vec2(cx, cz), chunk);
+    }
+
+    #[test]
+    fn light_writes_mark_every_mesh_that_samples_the_cell() {
+        for size in [1, 2, 3, 16] {
+            let mut chunks = Chunks::new(
+                &WorldConfig::new()
+                    .chunk_size(size)
+                    .max_height(16)
+                    .sub_chunks(2)
+                    .build(),
+            );
+            for cx in -2..=0 {
+                for cz in -2..=0 {
+                    insert_ready_chunk(&mut chunks, cx, cz);
+                }
+            }
+            let size = size as i32;
+            for x in -size..0 {
+                for z in -size..0 {
+                    chunks.clear_cache();
+                    for chunk in chunks.map.values_mut() {
+                        chunk.updated_levels.clear();
+                    }
+                    // On the vertical seam both levels read the cell,
+                    // including in every affected horizontal neighbour.
+                    let expected = chunks.voxel_affected_chunks(x, 8, z);
+                    let epoch = chunks.raw(&Vec2(-1, -1)).unwrap().write_epoch;
+                    assert!(chunks.set_raw_light(x, 8, z, 1));
+                    assert_eq!(chunks.raw(&Vec2(-1, -1)).unwrap().write_epoch, epoch + 1);
+                    for (coords, chunk) in &chunks.map {
+                        let touched = expected.contains(coords);
+                        assert_eq!(chunks.cache.contains(coords), touched);
+                        assert_eq!(chunk.updated_levels.contains(&0), touched);
+                        assert_eq!(chunk.updated_levels.contains(&1), touched);
+                    }
+                }
+            }
+        }
     }
 
     #[test]
