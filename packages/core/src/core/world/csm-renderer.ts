@@ -21,6 +21,7 @@ import {
 
 import { renderClearing } from "./clearing-render";
 import { boundsIntersectSphere } from "./dynamic-caster-bounds";
+import type { GpuTerrainBucket } from "./gpu-terrain-bucket";
 import { OuterShadowQueue, type ShadowRefresh } from "./outer-shadows";
 import {
   BorrowedCasterScene,
@@ -188,7 +189,10 @@ export interface CSMShadowLedger {
  * leave it out. Opaque casters stay in the depth pass.
  */
 export interface TranslucentCasterSource {
-  materialFor(object: Object3D, material: THREE.Material): THREE.Material | null;
+  materialFor(
+    object: Object3D,
+    material: THREE.Material,
+  ): THREE.Material | null;
   /**
    * The lattice pass (optional): the material each see-through caster
    * writes its face into the layer's lattice half with (which plane, which
@@ -313,6 +317,10 @@ export class CSMRenderer {
    * (`collectTranslucentCasters`); empty between frames.
    */
   private readonly translucentCasters: Object3D[] = [];
+  private readonly layerCasters = Array.from(
+    { length: NEAR_CASTER_CASCADES },
+    () => [] as Object3D[],
+  );
   private readonly renderedThisFrame: number[] = [];
   private hiddenEntities: VisibilitySnapshot[] = [];
   private activePoolsScratch: Group[] = [];
@@ -1105,7 +1113,7 @@ export class CSMRenderer {
       this.translucentSource &&
       this.renderedThisFrame.some((index) => index < NEAR_CASTER_CASCADES)
     ) {
-      this.renderTranslucentCasters(renderer, scene);
+      this.renderTranslucentCasters(renderer, scene, forced);
     }
     renderer.setRenderTarget(null);
   }
@@ -1238,7 +1246,11 @@ export class CSMRenderer {
     }
   }
 
-  private renderTranslucentCasters(renderer: Renderer, scene: Scene) {
+  private renderTranslucentCasters(
+    renderer: Renderer,
+    scene: Scene,
+    forced: boolean,
+  ) {
     const target = this.translucentTarget;
     const source = this.translucentSource;
     if (!target || !source) return;
@@ -1255,11 +1267,28 @@ export class CSMRenderer {
     const casters = this.translucentCasters;
     casters.length = 0;
     this.collectTranslucentCasters(scene.children, source, casters);
-    // With nothing see-through in the scene, the first pass's clear is the
-    // whole layer: all light through, no face in the lattice half.
-    const drawn = casters.length > 0 ? layers : 1;
+    // A GPU bucket stays in the scene even after its last section unloads.
+    // Check sparse buckets once per fitted camera and share the answer
+    // between the two halves. Keep unrelated descendants and warmup draws.
+    for (let index = 0; index < layers; index++) {
+      const { camera, matrix } = this.cascades[index];
+      const list = this.layerCasters[index];
+      for (const object of casters) {
+        const gpu: GpuTerrainBucket | undefined = object.userData.gpuTerrain;
+        if (
+          !forced &&
+          gpu?.hasDrawnSection &&
+          object.children.every(
+            (child) =>
+              child.userData.gpuTerrain === gpu && child.children.length === 0,
+          ) &&
+          !gpu.hasDrawnSection(camera, matrix, 128)
+        )
+          continue;
+        list.push(object);
+      }
+    }
     const sceneChildren = scene.children;
-    scene.children = casters;
     renderer.setRenderTarget(target);
     const clearColor = renderer.getClearColor(this.translucentScratchColor);
     const clearAlpha = renderer.getClearAlpha();
@@ -1272,7 +1301,17 @@ export class CSMRenderer {
       source.materialFor(object, material);
     // Only see-through casters draw, each with its transmittance material.
     renderer.setRenderObjectFunction(
-      (object, drawScene, drawCamera, geometry, material, group, lightsNode, clippingContext, passId) => {
+      (
+        object,
+        drawScene,
+        drawCamera,
+        geometry,
+        material,
+        group,
+        lightsNode,
+        clippingContext,
+        passId,
+      ) => {
         const caster = pick(object, material);
         if (!caster) return;
         renderer.renderObject(
@@ -1289,7 +1328,11 @@ export class CSMRenderer {
       },
     );
     try {
-      for (let index = 0; index < drawn; index++) {
+      for (let index = 0; index < layers; index++) {
+        // The first pass clears the entire atlas, even if no caster
+        // remains. A skipped region must never keep the last view's tint.
+        scene.children = this.layerCasters[index];
+        if (index > 0 && scene.children.length === 0) continue;
         target.viewport.set(index * size, 0, size, size);
         renderClearing(
           renderer,
@@ -1307,13 +1350,16 @@ export class CSMRenderer {
         source.beginLattice?.(this.latticeFrameState);
         pick = (object, material) =>
           latticeMaterialFor.call(source, object, material);
-        for (let index = 0; index < layers && casters.length > 0; index++) {
+        for (let index = 0; index < layers; index++) {
+          scene.children = this.layerCasters[index];
+          if (scene.children.length === 0) continue;
           target.viewport.set((layers + index) * size, 0, size, size);
           renderClearing(renderer, scene, this.cascades[index].camera, {});
         }
       }
     } finally {
       scene.children = sceneChildren;
+      for (const list of this.layerCasters) list.length = 0;
       casters.length = 0;
       target.viewport.set(0, 0, target.width, target.height);
       renderer.setRenderObjectFunction(previous);

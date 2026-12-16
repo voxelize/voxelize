@@ -10,13 +10,12 @@ import {
   type Renderer,
 } from "three/webgpu";
 
+import { ThreeUtils } from "../../utils";
 import {
   regenerateMipmaps,
   writeTextureImage,
   writeTextureTile,
 } from "../../utils/gpu-texture-writes";
-
-import { ThreeUtils } from "../../utils";
 
 import {
   type FaceAnimationFrame,
@@ -53,6 +52,11 @@ export type AtlasFilteringMode = "nearest" | "mip-aniso";
 /** The glancing-angle fix's anisotropy: enough to kill the streak without
  * paying for the GPU's full max (8 or 16 on most hardware). */
 const MIP_ANISO_LEVEL = 4;
+
+// Keep at most 32 strips of a 2048px atlas of 16px tiles, even when
+// several consumers walk it in different orders across loading frames.
+const MAX_READBACK_BYTES = 4 * 1024 * 1024;
+const READBACK_LIFETIME_MS = 1500;
 
 /**
  * The filter/mip/anisotropy settings for a mode, pulled out of
@@ -180,6 +184,24 @@ export class AtlasTexture extends CanvasTexture {
    */
   private texelClassCache = new Map<string, TexelClasses>();
 
+  // A pass over a registry (transmittance, icons, terrain) asks for thousands
+  // of tiny rectangles. A canvas read can flush the entire backing surface,
+  // even on a CPU canvas. Read occupied rows once across loading tasks.
+  // Clones share the canvas, so they share invalidation and the expiry too.
+  private readback = {
+    rows: new Map<number, Uint8ClampedArray>(),
+    pendingExpiry: false,
+  };
+
+  private invalidatePixelRows(top: number, height: number) {
+    const { rows } = this.readback;
+    if (!rows.size) return;
+    const inner = Math.max(1, Math.round(this.dimension * this.atlasRatio));
+    for (const y of rows.keys()) {
+      if (y < top + height && y + inner > top) rows.delete(y);
+    }
+  }
+
   private static rangeKey(range: UV) {
     return `${range.startU}|${range.startV}|${range.endU}|${range.endV}`;
   }
@@ -207,7 +229,7 @@ export class AtlasTexture extends CanvasTexture {
   /**
    * The RGBA8 pixels painted inside `range` (its texture, without the
    * margin around it), or null while nothing has been painted there. One
-   * small read of the atlas canvas.
+   * independent copy, even when multiple faces share a slot.
    */
   readRangePixels(range: UV): Uint8ClampedArray | null {
     if (!this.isRangePainted(range)) return null;
@@ -221,7 +243,39 @@ export class AtlasTexture extends CanvasTexture {
       (1 - range.endV - this.atlasOffset) * this.canvas.height +
         this.atlasMargin,
     );
-    return context.getImageData(x, y, size, size).data;
+    const { width } = this.canvas;
+    const stripBytes = width * size * 4;
+    if (
+      this.countPerSide === 1 ||
+      stripBytes > MAX_READBACK_BYTES ||
+      x < 0 ||
+      x + size > width
+    ) {
+      return context.getImageData(x, y, size, size).data;
+    }
+    const cache = this.readback;
+    const { rows } = cache;
+    let strip = rows.get(y);
+    if (!strip) {
+      if ((rows.size + 1) * stripBytes > MAX_READBACK_BYTES) rows.clear();
+      strip = context.getImageData(0, y, width, size).data;
+      rows.set(y, strip);
+      if (!cache.pendingExpiry) {
+        cache.pendingExpiry = true;
+        setTimeout(() => {
+          rows.clear();
+          cache.pendingExpiry = false;
+        }, READBACK_LIFETIME_MS);
+      }
+    }
+    const stride = width * 4;
+    const line = size * 4;
+    const pixels = new Uint8ClampedArray(size * line);
+    for (let row = 0; row < size; row++) {
+      const offset = row * stride + x * 4;
+      pixels.set(strip.subarray(offset, offset + line), row * line);
+    }
+    return pixels;
   }
 
   /**
@@ -350,7 +404,6 @@ export class AtlasTexture extends CanvasTexture {
     const context = this.canvas.getContext("2d");
     context.imageSmoothingEnabled = false;
 
-    this.makeCanvasPowerOfTwo(this.canvas);
     this.wrapS = ClampToEdgeWrapping;
     this.wrapT = ClampToEdgeWrapping;
     this.applyFiltering(filtering);
@@ -405,6 +458,7 @@ export class AtlasTexture extends CanvasTexture {
     this.paintedRangeKeys = source.paintedRangeKeys;
     this.fallbackRangeKeys = source.fallbackRangeKeys;
     this.texelClassCache = source.texelClassCache;
+    this.readback = source.readback;
     return this;
   }
 
@@ -455,6 +509,10 @@ export class AtlasTexture extends CanvasTexture {
     const rangeKey = AtlasTexture.rangeKey(range);
     this.paintedRangeKeys.add(rangeKey);
     this.fallbackRangeKeys.delete(rangeKey);
+    this.invalidatePixelRows(
+      (1 - endV - this.atlasOffset) * this.canvas.height,
+      this.dimension * this.atlasRatio + 2 * this.atlasMargin,
+    );
     if (range.startU === 0 && range.endU === 1) this.forgetTexelClasses();
     else this.forgetTexelClasses(range);
 
@@ -747,6 +805,7 @@ export class AtlasTexture extends CanvasTexture {
   ) {
     // Keep the CPU-side atlas canvas coherent so any later full upload
     // (context loss, needsUpdate from static texture edits) stays correct.
+    this.invalidatePixelRows(patch.y, patch.size);
     const context = this.canvas.getContext("2d");
     if (patch.baked) {
       context.putImageData(patch.baked.canvas, patch.x, patch.y);
@@ -805,28 +864,6 @@ export class AtlasTexture extends CanvasTexture {
     // a few blocks off would show a stuck frame while everything up close
     // animated. The chain is rebuilt only when one is in use.
     if (this.generateMipmaps) regenerateMipmaps(renderer, this);
-  }
-
-  private makeCanvasPowerOfTwo(canvas?: HTMLCanvasElement | undefined) {
-    let setCanvas = false;
-    if (!canvas) {
-      canvas = this.canvas;
-      setCanvas = true;
-    }
-    const oldWidth = canvas.width;
-    const oldHeight = canvas.height;
-    const newWidth = Math.pow(2, Math.round(Math.log(oldWidth) / Math.log(2)));
-    const newHeight = Math.pow(
-      2,
-      Math.round(Math.log(oldHeight) / Math.log(2)),
-    );
-    const newCanvas = document.createElement("canvas");
-    newCanvas.width = newWidth;
-    newCanvas.height = newHeight;
-    newCanvas.getContext("2d")?.drawImage(canvas, 0, 0, newWidth, newHeight);
-    if (setCanvas) {
-      this.canvas = newCanvas;
-    }
   }
 
   static makeUnknownImage(

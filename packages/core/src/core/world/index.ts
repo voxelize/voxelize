@@ -483,7 +483,13 @@ const GPU_TERRAIN_BUCKETS: ReadonlySet<string> = new Set([
   SHARED_TUFTS_MATERIAL_KEY,
 ]);
 
-type SectionArenas = Map<string, ChunkRegionArenas | GpuTerrainArenas>;
+class SectionArenas extends Map<string, ChunkRegionArenas | GpuTerrainArenas> {
+  // Shared by the slots that fade together, including through a remesh.
+  revealKey?: string;
+}
+
+type GroupedFace = { blockId: number; face: Block["faces"][0] };
+type TextureGroupFaces = { shared?: GroupedFace; own: GroupedFace[] };
 
 /**
  * Vertices a GPU terrain bucket starts with: about what a large world holds at a
@@ -1776,7 +1782,11 @@ export class World<T = any> extends Scene implements NetIntercept {
           compiles.push(arenas.bucket.compileCulls(renderer));
       }
     }
-    const prepare = (bucket: string, material: ChunkMaterial, named: boolean) => {
+    const prepare = (
+      bucket: string,
+      material: ChunkMaterial,
+      named: boolean,
+    ) => {
       if (this.arenaSets.has(bucket)) return;
       const voxel = Number(bucket);
       const block = Number.isInteger(voxel)
@@ -1891,13 +1901,24 @@ export class World<T = any> extends Scene implements NetIntercept {
    * the world draws its layers sorted) and a shadow cascade, each as the
    * target bound and the outputs laid over it (a cascade also with the
    * camera and scenes it draws in). A pipeline is built for the pass it
-   * draws in, so a warmup compiles each material for each of these.
+   * draws in. Pass the renderer and camera to let a warmup identify
+   * blended chunk meshes that need only the accumulation's color pipeline.
+   * Without a known view, warm both color passes.
+   *
+   * @example
+   * const passes = world.compilePasses(target, renderer, camera);
+   * const warmMain = !passes.blended?.coversBlendedChunks || !passes.isBlended(chunkMaterial);
    */
-  compilePasses(target: RenderTarget | null) {
+  compilePasses(
+    target: RenderTarget | null,
+    renderer?: Renderer,
+    camera?: Camera,
+  ) {
     const oit = this.orderIndependent;
     return {
       main: { target, mrt: null },
-      blended: oit && target ? oit.accumulationPass(target) : null,
+      blended:
+        oit && target ? oit.accumulationPass(target, renderer, camera) : null,
       shadow: {
         target: this.csmRenderer?.casterTarget ?? null,
         mrt: null,
@@ -4572,34 +4593,57 @@ export class World<T = any> extends Scene implements NetIntercept {
     groupName: string,
     source: string | Color | HTMLImageElement | Texture,
   ) {
+    await this.applyTextureGroups([{ groupName, source }]);
+  }
+
+  async applyTextureGroups(
+    data: {
+      groupName: string;
+      source: string | Color | HTMLImageElement | Texture;
+    }[],
+  ) {
+    if (data.length === 0) return [];
     this.checkIsRegistryLoaded("apply texture group");
 
-    const facesInGroup: { blockId: number; face: Block["faces"][0] }[] = [];
-
-    for (const [id, block] of this.registry.blocksById) {
+    // One registry walk for the whole batch, including sources that still
+    // need to load. Only the first shared face names the atlas draw. Keep
+    // every own-texture face, including each isolated face's default.
+    const groups = new Map<string, TextureGroupFaces>();
+    for (const { groupName } of data) groups.set(groupName, { own: [] });
+    for (const [blockId, block] of this.registry.blocksById) {
       for (const face of everyFaceOf(block)) {
-        if (face.textureGroup === groupName) {
-          facesInGroup.push({ blockId: id, face });
-        }
+        if (face.textureGroup == null) continue;
+        const group = groups.get(face.textureGroup);
+        if (!group) continue;
+        if (isOwnTextureFace(face)) group.own.push({ blockId, face });
+        else group.shared ??= { blockId, face };
       }
     }
 
-    if (facesInGroup.length === 0) {
+    // Paint in request order, including repeated groups. A URL waits only
+    // for its own image, so direct sources are still applied synchronously.
+    return Promise.all(
+      data.map(({ groupName, source }) =>
+        this.paintTextureGroup(groupName, source, groups.get(groupName)),
+      ),
+    );
+  }
+
+  private async paintTextureGroup(
+    groupName: string,
+    source: string | Color | HTMLImageElement | Texture,
+    group: TextureGroupFaces | undefined,
+  ) {
+    if (!group || (!group.shared && group.own.length === 0)) {
       console.warn(`No faces found with texture group "${groupName}"`);
       return;
     }
 
     if (typeof source === "string") {
-      const data = await this.loader.loadImage(source);
-      return this.applyTextureGroup(groupName, data);
+      source = await this.loader.loadImage(source);
     }
 
-    // Members sharing the atlas all read the group's one slot, so it takes a
-    // single draw; members that own a whole texture take a copy each.
-    const sharedEntry = facesInGroup.find(
-      ({ face }) => !isOwnTextureFace(face),
-    );
-
+    const { shared: sharedEntry, own } = group;
     if (sharedEntry) {
       const mat = this.getBlockFaceMaterial(
         sharedEntry.blockId,
@@ -4617,9 +4661,7 @@ export class World<T = any> extends Scene implements NetIntercept {
       }
     }
 
-    for (const { blockId, face } of facesInGroup) {
-      if (!isOwnTextureFace(face)) continue;
-
+    for (const { blockId, face } of own) {
       const ownMat = this.getBlockFaceMaterial(blockId, face.name);
       if (!ownMat) {
         console.warn(
@@ -4637,19 +4679,6 @@ export class World<T = any> extends Scene implements NetIntercept {
     }
 
     this.noteBlockTextureWritten();
-  }
-
-  async applyTextureGroups(
-    data: {
-      groupName: string;
-      source: string | Color | HTMLImageElement | Texture;
-    }[],
-  ) {
-    return Promise.all(
-      data.map(({ groupName, source }) =>
-        this.applyTextureGroup(groupName, source),
-      ),
-    );
   }
 
   /**
@@ -10572,7 +10601,7 @@ export class World<T = any> extends Scene implements NetIntercept {
           levels = [];
           this.sectionArenas.set(chunk, levels);
         }
-        levels[level] ??= new Map();
+        levels[level] ??= new SectionArenas();
         occupied = levels[level];
       }
       // Shared buckets keep their draw creation order. The others follow
@@ -11094,7 +11123,10 @@ export class World<T = any> extends Scene implements NetIntercept {
    */
   setSectionReveal(cx: number, cz: number, level: number, reveal: number) {
     const clamped = Math.min(1, Math.max(0, reveal));
-    const key = `${cx},${cz},${level}`;
+    const chunk = this.getChunkByCoords(cx, cz);
+    const occupied = chunk && this.sectionArenas?.get(chunk)?.[level];
+    const key = occupied?.revealKey ?? `${cx},${cz},${level}`;
+    if (occupied) occupied.revealKey = key;
     if (clamped >= 1) {
       this.sectionReveals.delete(key);
     } else {
@@ -11102,8 +11134,6 @@ export class World<T = any> extends Scene implements NetIntercept {
     }
 
     let isApplied = false;
-    const chunk = this.getChunkByCoords(cx, cz);
-    const occupied = chunk && this.sectionArenas?.get(chunk)?.[level];
     for (const arenas of (occupied ?? this.arenaSets).values()) {
       // One key for the lot: a fading section is set every frame, in
       // every bucket.

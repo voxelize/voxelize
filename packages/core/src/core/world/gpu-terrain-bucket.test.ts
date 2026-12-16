@@ -23,6 +23,11 @@ import {
 import { markShadowView } from "./shadow-casters";
 import { POSITION_BLOCK_BIAS } from "./vertex-quantization";
 
+function required<T>(value: T | null | undefined): T {
+  if (value == null) throw new Error("Missing test fixture");
+  return value;
+}
+
 const UNITS = 8;
 
 /** A section as `mergeSectionGeometries` lays one: a quad of `vertices / 4`. */
@@ -159,10 +164,12 @@ describe("GpuTerrainBucket", () => {
     const state = bucket as unknown as Internals;
     bucket.setSectionGeometry("a", section(8), 0, 0, 0);
     bucket.setSectionGeometry("b", section(8), 16, 32, 48);
-    const b = state.slots.get("b")!;
+    const b = required(state.slots.get("b"));
     expect(b.vertexStart).toBeGreaterThan(0);
     // Vertices land in the slot, tagged with its section.
-    expect(state.attributes.get("light")!.array[b.vertexStart]).toBe(7);
+    expect(required(state.attributes.get("light")).array[b.vertexStart]).toBe(
+      7,
+    );
     expect(state.sectionIds.array[b.vertexStart]).toBe(b.id);
     expect(state.sectionIds.array[b.vertexStart + 7]).toBe(b.id);
     // Indices point into the bucket's vertices.
@@ -200,7 +207,7 @@ describe("GpuTerrainBucket", () => {
     water.setAttribute("light", new BufferAttribute(new Int32Array(4), 1));
     water.setIndex(new BufferAttribute(new Uint32Array([0, 1, 2, 2, 1, 3]), 1));
     bucket.setSectionGeometry("w", water, 32, 64, 96);
-    const w = state.slots.get("w")!;
+    const w = required(state.slots.get("w"));
     const record = Array.from(
       state.records.array.slice(w.id * 8, w.id * 8 + 8),
     );
@@ -219,7 +226,7 @@ describe("GpuTerrainBucket", () => {
     bucket.setSectionReveal("a", 0.25);
     bucket.setSectionVisible("a", false);
     bucket.setSectionGeometry("a", section(8, 1), 0, 0, 0);
-    const a = state.slots.get("a")!;
+    const a = required(state.slots.get("a"));
     expect(state.records.array[a.id * 8 + 3]).toBe(0.25);
     // Live, not shown.
     expect(state.flags.array[a.id * 4 + 2]).toBe(2);
@@ -229,12 +236,12 @@ describe("GpuTerrainBucket", () => {
     const bucket = make();
     const state = bucket as unknown as Internals;
     bucket.setSectionGeometry("a", section(8), 0, 0, 0);
-    const a = state.slots.get("a")!;
+    const a = required(state.slots.get("a"));
     bucket.setSectionReveal("a", 0.5);
     bucket.clearSection("a");
     expect(state.flags.array[a.id * 4 + 2] & 2).toBe(0);
     bucket.setSectionGeometry("b", section(8), 0, 0, 0);
-    const b = state.slots.get("b")!;
+    const b = required(state.slots.get("b"));
     expect(b.id).toBe(a.id);
     expect(b.vertexStart).toBe(a.vertexStart);
     expect(state.records.array[b.id * 8 + 3]).toBe(1);
@@ -259,9 +266,11 @@ describe("GpuTerrainBucket", () => {
     expect(bucket.mesh.geometry.boundingSphere?.radius).toBe(Infinity);
     expect(bucket.mesh.geometry.boundingBox?.max.x).toBe(Infinity);
     for (let i = 0; i < 6; i++) {
-      const slot = state.slots.get(`s${i}`)!;
+      const slot = required(state.slots.get(`s${i}`));
       expect(state.sectionIds.array[slot.vertexStart]).toBe(slot.id);
-      expect(state.attributes.get("light")!.array[slot.vertexStart]).toBe(7);
+      expect(
+        required(state.attributes.get("light")).array[slot.vertexStart],
+      ).toBe(7);
       expect(state.sourceIndex.array[slot.indexStart]).toBe(slot.vertexStart);
     }
   });
@@ -281,14 +290,14 @@ describe("GpuTerrainBucket", () => {
     // No slot of its size (1024) was ever freed: the four hold it together.
     bucket.setSectionGeometry("large", section(900), 0, 16, 0);
     expect(bucket.stats.vertices).toBe(end);
-    const large = state.slots.get("large")!;
+    const large = required(state.slots.get("large"));
     expect(large.vertexStart).toBe(0);
     expect(large.indexStart).toBe(0);
     expect(state.sectionIds.array[0]).toBe(large.id);
     expect(state.sectionIds.array[899]).toBe(large.id);
     expect(state.sourceIndex.array[large.indexStart + 6]).toBe(4);
     // What stayed is as it was.
-    const keeper = state.slots.get("keeper")!;
+    const keeper = required(state.slots.get("keeper"));
     expect(keeper.id).not.toBe(large.id);
     expect(state.sectionIds.array[keeper.vertexStart]).toBe(keeper.id);
     expect(state.sourceIndex.array[keeper.indexStart]).toBe(keeper.vertexStart);
@@ -305,8 +314,8 @@ describe("GpuTerrainBucket", () => {
     bucket.setSectionGeometry("a", section(200), 0, 16, 0);
     bucket.setSectionGeometry("b", section(460), 0, 32, 0);
     expect(bucket.stats.vertices).toBe(end);
-    const a = state.slots.get("a")!;
-    const b = state.slots.get("b")!;
+    const a = required(state.slots.get("a"));
+    const b = required(state.slots.get("b"));
     expect([a.vertexStart, b.vertexStart]).toEqual([0, 256]);
     for (const slot of [a, b]) {
       expect(slot.indexStart).toBe(slot.vertexStart * 1.5);
@@ -333,7 +342,7 @@ describe("GpuTerrainBucket", () => {
     bucket.clearSection("b");
     expect(bucket.stats.vertices).toBe(0);
     bucket.setSectionGeometry("d", section(460), 0, 0, 0);
-    expect(state.slots.get("d")!.vertexStart).toBe(0);
+    expect(required(state.slots.get("d")).vertexStart).toBe(0);
     expect(bucket.stats.vertices).toBe(512);
   });
 
@@ -342,18 +351,18 @@ describe("GpuTerrainBucket", () => {
     const state = bucket as unknown as Internals;
     bucket.setSectionGeometry("edge", section(900), 0, 0, 0);
     bucket.setSectionGeometry("keeper", section(200), 16, 0, 0);
-    const before = { ...state.slots.get("edge")! };
+    const before = { ...required(state.slots.get("edge")) };
     expect(bucket.stats.vertices).toBe(1024 + 256);
 
     // A little smaller: the slot is kept whole.
     bucket.setSectionGeometry("edge", section(800), 0, 0, 0);
     bucket.setSectionGeometry("probe", section(200), 32, 0, 0);
-    expect(state.slots.get("probe")!.vertexStart).toBe(1024 + 256);
+    expect(required(state.slots.get("probe")).vertexStart).toBe(1024 + 256);
     bucket.clearSection("probe");
 
     // Less than half: it keeps a slot of 512 where it was, same id.
     bucket.setSectionGeometry("edge", section(400), 0, 0, 0);
-    const edge = state.slots.get("edge")!;
+    const edge = required(state.slots.get("edge"));
     expect(edge.id).toBe(before.id);
     expect(edge.vertexStart).toBe(before.vertexStart);
     expect(edge.indexStart).toBe(before.indexStart);
@@ -361,12 +370,12 @@ describe("GpuTerrainBucket", () => {
     // What it gave back holds the next sections, before the end moves on.
     bucket.setSectionGeometry("a", section(200), 32, 0, 0);
     bucket.setSectionGeometry("b", section(200), 48, 0, 0);
-    expect(state.slots.get("a")!.vertexStart).toBe(512);
-    expect(state.slots.get("b")!.vertexStart).toBe(768);
+    expect(required(state.slots.get("a")).vertexStart).toBe(512);
+    expect(required(state.slots.get("b")).vertexStart).toBe(768);
     expect(bucket.stats.vertices).toBe(1024 + 256);
     // And it moves when it outgrows what it kept.
     bucket.setSectionGeometry("edge", section(900), 0, 0, 0);
-    expect(state.slots.get("edge")!.vertexStart).toBe(1024 + 256);
+    expect(required(state.slots.get("edge")).vertexStart).toBe(1024 + 256);
   });
 
   it("pulls its end back when the section at its end shrinks", () => {
@@ -392,7 +401,7 @@ describe("GpuTerrainBucket", () => {
     );
     bucket.adoptLayout(tinted);
     const state = bucket as unknown as Internals;
-    const tint = state.attributes.get("biomeTint")!;
+    const tint = required(state.attributes.get("biomeTint"));
     bucket.setSectionGeometry("a", section(8), 0, 0, 0);
     expect(tint.updateRanges).toHaveLength(0);
     bucket.setSectionGeometry("a", tinted, 0, 0, 0);
@@ -417,7 +426,7 @@ describe("GpuTerrainBucket", () => {
       bucket.setSectionGeometry(key, section(n), 0, 0, 0);
       counts.set(key, n);
       for (const [name, size] of counts) {
-        const { id, vertexStart, indexStart } = state.slots.get(name)!;
+        const { id, vertexStart, indexStart } = required(state.slots.get(name));
         expect(vertexStart % 4).toBe(0);
         expect(indexStart).toBe(vertexStart * 1.5);
         expect(
@@ -435,11 +444,11 @@ describe("GpuTerrainBucket", () => {
     expect(bucket.stats.vertices).toBe(32);
     put("c", 16);
     put("b", 24); // growth moves it to a roomier slot
-    const start = state.slots.get("b")!.vertexStart;
+    const start = required(state.slots.get("b")).vertexStart;
     put("d", 20);
-    expect(state.slots.get("d")!.vertexStart).toBe(12);
+    expect(required(state.slots.get("d")).vertexStart).toBe(12);
     put("b", 36);
-    expect(state.slots.get("b")!.vertexStart).toBe(start);
+    expect(required(state.slots.get("b")).vertexStart).toBe(start);
     put("a", 1276);
     put("a", 180);
     put("e", 920);
@@ -457,7 +466,7 @@ describe("GpuTerrainBucket", () => {
     // small ones, then twice their size, then small again.
     const travel = (vertices: number, steps: number) => {
       for (let step = 0; step < steps; step++) {
-        if (live.length === 16) bucket.clearSection(live.shift()!);
+        if (live.length === 16) bucket.clearSection(required(live.shift()));
         const key = `s${next++}`;
         bucket.setSectionGeometry(key, section(vertices), next * 16, 0, 0);
         live.push(key);
@@ -504,7 +513,9 @@ describe("GpuTerrainBucket", () => {
     }
     expect(state.nextGrowth).not.toBeNull();
     expect(compiled).toHaveLength(2);
-    const ahead = state.nextGrowth!.views.get(state.views.main)!;
+    const ahead = required(
+      required(state.nextGrowth).views.get(state.views.main),
+    );
     // Its pipelines land.
     await new Promise((resolve) => setTimeout(resolve));
     // The grow takes it: no cull is built on the frame that dispatches it.
@@ -514,7 +525,7 @@ describe("GpuTerrainBucket", () => {
     expect(state.views.main.kernels).toBe(ahead.kernels);
     expect(state.views.main.packed).toBe(ahead.packed);
     for (let i = 0; i < 5; i++) {
-      const slot = state.slots.get(`s${i}`)!;
+      const slot = required(state.slots.get(`s${i}`));
       expect(state.sourceIndex.array[slot.indexStart]).toBe(slot.vertexStart);
     }
     // The ahead buffer is already on the GPU, so three uploads only its
@@ -528,7 +539,7 @@ describe("GpuTerrainBucket", () => {
     const covered = (index: number) =>
       ranges.some((r) => index >= r.start && index < r.start + r.count);
     for (let i = 0; i < 5; i++) {
-      const slot = state.slots.get(`s${i}`)!;
+      const slot = required(state.slots.get(`s${i}`));
       expect(covered(slot.indexStart)).toBe(true);
     }
   });
@@ -581,10 +592,14 @@ describe("GpuTerrainBucket", () => {
     for (let i = 0; i < 3; i++) {
       bucket.setSectionGeometry(`s${i}`, section(128), i * 16, 0, 0);
     }
-    const ahead = state.nextGrowth!;
+    const ahead = required(state.nextGrowth);
     onGpuAlone(ahead.sourceIndex, STORAGE, 3072);
-    onGpuAlone(ahead.views.get(state.views.main)!.packed, INDEX, 3072);
-    onGpuAlone(ahead.views.get(state.views.shadow)!.packed, INDEX, 3072);
+    onGpuAlone(required(ahead.views.get(state.views.main)).packed, INDEX, 3072);
+    onGpuAlone(
+      required(ahead.views.get(state.views.shadow)).packed,
+      INDEX,
+      3072,
+    );
 
     // The grow takes them: the indices get their array, the lists none.
     await new Promise((resolve) => setTimeout(resolve));
@@ -593,7 +608,7 @@ describe("GpuTerrainBucket", () => {
     expect(state.sourceIndex).toBe(ahead.sourceIndex);
     expect(state.sourceIndex.array).toHaveLength(3072);
     for (let i = 0; i < 5; i++) {
-      const slot = state.slots.get(`s${i}`)!;
+      const slot = required(state.slots.get(`s${i}`));
       expect(state.sourceIndex.array[slot.indexStart]).toBe(slot.vertexStart);
     }
     onGpuAlone(state.views.main.packed, INDEX, 3072);
@@ -642,11 +657,11 @@ describe("GpuTerrainBucket", () => {
     const state = bucket as unknown as Internals;
     bucket.setSectionGeometry("a", section(8), 0, 0, 0);
     bucket.setSectionGeometry("b", section(8), 0, 0, 0);
-    const a = state.slots.get("a")!;
+    const a = required(state.slots.get("a"));
     bucket.clearSection("a");
     // Too large for a's freed slot: a new range under a's id.
     bucket.setSectionGeometry("c", section(1024), 0, 0, 0);
-    const c = state.slots.get("c")!;
+    const c = required(state.slots.get("c"));
     expect(c.id).toBe(a.id);
     expect(c.vertexStart).not.toBe(a.vertexStart);
   });
@@ -667,9 +682,162 @@ describe("GpuTerrainBucket", () => {
     type Ranged = BufferAttribute & {
       updateRanges: { start: number; count: number }[];
     };
-    const VERTEX = 1;
-    const INDEX = 2;
-    const STORAGE = 3;
+    describe("compact upload page", () => {
+      const fixture = () => {
+        const uploads = new GpuTerrainCulls()["uploads"];
+        const storage = new Map<
+          BufferAttribute,
+          {
+            version: number;
+            buffer: { data: Uint8Array; size: number; usage: number };
+            _paddedItemSize?: number;
+          }
+        >();
+        const create = (bytes: number) => {
+          // An offset view catches copies made from the backing store's start.
+          const array = new Uint16Array(new ArrayBuffer(bytes + 8), 8);
+          const attribute = new BufferAttribute(array, 2);
+          const data = new Uint8Array(bytes).fill(0xff);
+          storage.set(attribute, {
+            version: 0,
+            buffer: { data, size: bytes, usage: 8 },
+          });
+          attribute.needsUpdate = true;
+          return attribute;
+        };
+        const get = (attribute: BufferAttribute) => {
+          const state = storage.get(attribute);
+          if (!state) throw new Error("Unknown test attribute");
+          return state;
+        };
+        const destroy = vi.fn();
+        type Page = { data: Uint8Array };
+        const createBuffer = vi.fn(({ size }: { size: number }) => {
+          const data = new Uint8Array(size);
+          return {
+            data,
+            destroy,
+            unmap: vi.fn(),
+            getMappedRange: () => data.buffer,
+          };
+        });
+        const submit = vi.fn((commands: Array<Array<() => void>>) =>
+          commands.flat().forEach((copy) => copy()),
+        );
+        const renderer = {
+          backend: {
+            isWebGPUBackend: true,
+            get,
+            device: {
+              createBuffer,
+              createCommandEncoder: () => {
+                const copies: Array<() => void> = [];
+                return {
+                  copyBufferToBuffer: (
+                    page: Page,
+                    from: number,
+                    to: Page,
+                    dest: number,
+                    size: number,
+                  ) =>
+                    copies.push(() =>
+                      to.data.set(page.data.subarray(from, from + size), dest),
+                    ),
+                  finish: () => copies,
+                };
+              },
+              queue: { submit },
+            },
+          },
+          _attributes: { get },
+        } as never;
+        return {
+          uploads,
+          renderer,
+          create,
+          get,
+          createBuffer,
+          submit,
+          destroy,
+        };
+      };
+
+      it("scatters exactly the changed bytes in one submission and keeps GPU-only gaps intact", () => {
+        const {
+          uploads,
+          renderer,
+          create,
+          get,
+          createBuffer,
+          submit,
+          destroy,
+        } = fixture();
+        const a = create(4096);
+        const b = create(2048);
+        a.array.fill(0x2424);
+        a.addUpdateRange(2, 256);
+        a.addUpdateRange(1024, 256);
+        b.array.fill(0x6767);
+        b.addUpdateRange(0, 1024);
+        uploads.add(a);
+        uploads.add(b);
+        uploads.flush(renderer);
+        expect(createBuffer).toHaveBeenCalledWith({
+          label: "terrain uploads",
+          size: 3072,
+          usage: 4,
+          mappedAtCreation: true,
+        });
+        expect(createBuffer.mock.results[0].value.unmap).toHaveBeenCalledOnce();
+        expect(submit).toHaveBeenCalledTimes(1);
+        const expected = new Uint8Array(4096).fill(255);
+        expected.fill(0x24, 4, 516);
+        expected.fill(0x24, 2048, 2560);
+        expect(get(a).buffer.data).toEqual(expected);
+        expect(get(b).buffer.data).toEqual(new Uint8Array(2048).fill(0x67));
+        expect(get(a).version).toBe(a.version);
+        expect(b.updateRanges).toHaveLength(0);
+        // The next edit can be in another pass of this same frame.
+        a.array.fill(0x3535);
+        a.addUpdateRange(512, 512);
+        a.needsUpdate = true;
+        uploads.add(a);
+        uploads.flush(renderer);
+        expect(get(a).buffer.data).toEqual(expected.fill(0x35, 1024, 2048));
+        expect(get(a).version).toBe(a.version);
+        expect(createBuffer).toHaveBeenCalledTimes(2);
+        expect(destroy).toHaveBeenCalledTimes(2);
+      });
+
+      it("leaves three all ranges for overflow, padding, unaligned and small edits", () => {
+        const { uploads, renderer, create, get, submit } = fixture();
+        const full = create(1024 * 1024);
+        full.addUpdateRange(0, full.array.length);
+        const overflow = create(4096);
+        overflow.addUpdateRange(0, 512);
+        overflow.addUpdateRange(600, 512);
+        uploads.add(full);
+        uploads.add(overflow);
+        uploads.flush(renderer);
+        expect(full.updateRanges).toHaveLength(0);
+        expect(overflow.updateRanges).toHaveLength(2);
+        expect(get(overflow).version).toBe(0);
+        const padded = create(4096);
+        get(padded)._paddedItemSize = 4;
+        padded.addUpdateRange(0, 1024);
+        const odd = create(4096);
+        odd.addUpdateRange(1, 1024);
+        const small = create(4096);
+        small.addUpdateRange(0, 8);
+        for (const attribute of [padded, odd, small]) uploads.add(attribute);
+        uploads.flush(renderer);
+        expect(submit).toHaveBeenCalledOnce();
+        for (const attribute of [padded, odd, small]) {
+          expect(get(attribute).version).toBe(0);
+          expect(attribute.updateRanges).toHaveLength(1);
+        }
+      });
+    });
 
     /**
      * A stand-in for three on WebGPU: buffers as plain records, three's
@@ -723,7 +891,7 @@ describe("GpuTerrainBucket", () => {
             };
             copiedIn.add(record.buffer);
           }
-        } else if (versions.get(attribute)! < attribute.version) {
+        } else if (required(versions.get(attribute)) < attribute.version) {
           events.push({
             kind: "upload",
             attribute,
@@ -863,7 +1031,8 @@ describe("GpuTerrainBucket", () => {
         bucket.setSectionGeometry("a", section(8), 0, 0, 0);
         put();
         const { attributes } = bucket as unknown as State;
-        const ranges = (key: string) => attributes.get(key)!.updateRanges;
+        const ranges = (key: string) =>
+          required(attributes.get(key)).updateRanges;
         for (const attr of attributes.values()) attr.clearUpdateRanges();
         mesh.getAttribute("light").array[2] = 42;
         mesh.getAttribute("lightTwist").array[13] = 11;
@@ -881,7 +1050,7 @@ describe("GpuTerrainBucket", () => {
         mesh.getAttribute("position").array[6]++;
         put();
         expect(ranges("position")).toHaveLength(1);
-        expect(attributes.get("position")!.array[38]).toBe(1);
+        expect(required(attributes.get("position")).array[38]).toBe(1);
         bucket.clearSection("b");
         for (const attr of attributes.values()) attr.clearUpdateRanges();
         put();
@@ -911,7 +1080,7 @@ describe("GpuTerrainBucket", () => {
         bucket.setSectionGeometry("a", section(8), 0, 0, 0);
         put(512);
         expect(cull()).not.toBeNull();
-        const { vertexStart, indexStart, id } = state.slots.get("b")!;
+        const { vertexStart, indexStart, id } = required(state.slots.get("b"));
         const { sourceIndex, attributes, flags } = state;
         for (const a of [sourceIndex, flags, ...attributes.values()])
           a.clearUpdateRanges();
@@ -935,7 +1104,7 @@ describe("GpuTerrainBucket", () => {
         expect(sourceIndex.updateRanges).toEqual([
           { start: indexStart, count: 192 },
         ]);
-        expect(attributes.get("light")!.updateRanges).toEqual([
+        expect(required(attributes.get("light")).updateRanges).toEqual([
           { start: vertexStart, count: 128 },
         ]);
         expect(flags.array[id * 4 + 1]).toBe(192);
@@ -957,15 +1126,15 @@ describe("GpuTerrainBucket", () => {
         bucket.setSectionGeometry("b", mesh, 16, 0, 0);
       bucket.setSectionGeometry("a", section(8), 0, 0, 0);
       put(section(16));
-      const { vertexStart, indexStart, id } = state.slots.get("b")!;
+      const { vertexStart, indexStart, id } = required(state.slots.get("b"));
       const { sourceIndex, flags } = state;
       sourceIndex.clearUpdateRanges();
       const first = section(16);
-      first.getIndex()!.array.set([1, 0], 0);
+      required(first.getIndex()).array.set([1, 0], 0);
       put(first);
       const smaller = section(8);
-      smaller.getIndex()!.array.set([1, 0], 0);
-      smaller.getIndex()!.array.set([7, 5], 10);
+      required(smaller.getIndex()).array.set([1, 0], 0);
+      required(smaller.getIndex()).array.set([7, 5], 10);
       put(smaller);
       put(smaller);
       bucket.prepareCull(
@@ -979,7 +1148,7 @@ describe("GpuTerrainBucket", () => {
       ]);
       for (let i = 0; i < 12; i++) {
         expect(sourceIndex.array[indexStart + i]).toBe(
-          vertexStart + smaller.getIndex()!.array[i],
+          vertexStart + required(smaller.getIndex()).array[i],
         );
       }
       expect(flags.array[id * 4 + 3]).toBe(3);
@@ -1001,7 +1170,7 @@ describe("GpuTerrainBucket", () => {
       mesh.setAttribute("uv", new BufferAttribute(values, 2));
       const put = () => bucket.setSectionGeometry("a", mesh, 0, 0, 0);
       put();
-      const uv = (bucket as unknown as State).attributes.get("uv")!;
+      const uv = required((bucket as unknown as State).attributes.get("uv"));
       uv.clearUpdateRanges();
       put();
       expect(uv.updateRanges).toEqual([]);
@@ -1037,10 +1206,10 @@ describe("GpuTerrainBucket", () => {
         bucket.setSectionReveal("b", 0.25);
         bucket.setSectionVisible("b", false);
         expect(cull()).toHaveLength(dispatches);
-        const { vertexStart, indexStart, id } = state.slots.get("b")!;
+        const { vertexStart, indexStart, id } = required(state.slots.get("b"));
         const stamp = () => state.flags.array[id * 4 + 3];
         const indices = state.sourceIndex;
-        const light = state.attributes.get("light")!;
+        const light = required(state.attributes.get("light"));
         for (const attr of [indices, state.records, state.flags, light])
           attr.clearUpdateRanges();
 
@@ -1070,12 +1239,14 @@ describe("GpuTerrainBucket", () => {
         expect(stamp()).toBe(1);
 
         state.records.clearUpdateRanges();
-        moved.getIndex()!.array.set([7, 5], 10);
+        required(moved.getIndex()).array.set([7, 5], 10);
         put(moved);
         expect(cull()).toHaveLength(dispatches);
         expect(state.records.updateRanges).toHaveLength(0);
         expect(state.flags.updateRanges).toHaveLength(1);
-        expect(indices.updateRanges).toEqual([{ start: indexStart, count: 12 }]);
+        expect(indices.updateRanges).toEqual([
+          { start: indexStart, count: 12 },
+        ]);
         expect(indices.array[indexStart + 10]).toBe(vertexStart + 7);
         expect(indices.array[indexStart + 11]).toBe(vertexStart + 5);
         expect(stamp()).toBe(2);
@@ -1102,7 +1273,7 @@ describe("GpuTerrainBucket", () => {
       indices.clearUpdateRanges();
       // The old GPU list still contains nonzero triangles. The new
       // degenerate list agrees with the CPU array by coincidence.
-      first.getIndex()!.array.fill(0);
+      required(first.getIndex()).array.fill(0);
       bucket.setSectionGeometry("a", first, 0, 0, 0);
       expect(indices.updateRanges).toEqual([{ start: 0, count: 768 }]);
       expect(state.flags.array[3]).toBe(2);
@@ -1127,13 +1298,13 @@ describe("GpuTerrainBucket", () => {
       bucket.setSectionGeometry("b", section(768), 16, 0, 0);
       draw(bucket, update);
       const { sourceIndex, attributes } = bucket as unknown as State;
-      const light = attributes.get("light")!;
+      const light = required(attributes.get("light"));
       expect(sourceIndex.array[1]).toBe(0);
       expect(light.array[0]).toBe(0);
       sourceIndex.clearUpdateRanges();
       light.clearUpdateRanges();
       const smaller = section(128);
-      smaller.getIndex()!.array.fill(0);
+      required(smaller.getIndex()).array.fill(0);
       smaller.getAttribute("light").array.fill(0);
       bucket.setSectionGeometry("a", smaller, 0, 0, 0);
       expect(sourceIndex.updateRanges).toEqual([{ start: 0, count: 192 }]);
@@ -1171,7 +1342,7 @@ describe("GpuTerrainBucket", () => {
       }
       bucket.prepareCull(renderer, new PerspectiveCamera(), new Matrix4());
       const state = bucket as unknown as State;
-      const last = state.slots.get("4")!;
+      const last = required(state.slots.get("4"));
       expect(state.sourceIndex.updateRanges).toEqual([
         { start: 0, count: last.indexStart + 192 },
       ]);
@@ -1204,8 +1375,8 @@ describe("GpuTerrainBucket", () => {
       bucket.setSectionGeometry("1", section(8), 16, 0, 0);
       bucket.prepareCull(renderer, new PerspectiveCamera(), new Matrix4());
       const state = bucket as unknown as State;
-      const light = state.attributes.get("light")!;
-      const held = state.slots.get("2")!;
+      const light = required(state.attributes.get("light"));
+      const held = required(state.slots.get("2"));
       // The array has zeroes where the GPU still has live geometry.
       expect(light.array[held.vertexStart]).toBe(0);
       expect(state.sectionIds.array[held.vertexStart]).toBe(0);
@@ -1266,7 +1437,7 @@ describe("GpuTerrainBucket", () => {
       const { renderer, backend, copiedIn } = gpu();
       await bucket.compileCulls(renderer);
       const packed = (bucket as unknown as State).views.main.packed;
-      const buffer = backend.get(packed).buffer!;
+      const buffer = required(backend.get(packed).buffer);
       // Its full length, as an index a cull can also write (index, storage,
       // copy source and target).
       expect(buffer.size).toBe(1536 * 4);
@@ -1284,12 +1455,12 @@ describe("GpuTerrainBucket", () => {
       for (let i = 0; i < 3; i++) {
         bucket.setSectionGeometry(`s${i}`, section(128), i * 16, 0, 0);
       }
-      const ahead = state.nextGrowth!.sourceIndex;
-      expect(copiedIn.has(backend.get(ahead).buffer!)).toBe(false);
+      const ahead = required(state.nextGrowth).sourceIndex;
+      expect(copiedIn.has(required(backend.get(ahead).buffer))).toBe(false);
       draw(bucket, update);
       await new Promise((resolve) => setTimeout(resolve));
-      const light = state.attributes.get("light")!;
-      const heldBytes = backend.get(light).buffer!.size;
+      const light = required(state.attributes.get("light"));
+      const heldBytes = required(backend.get(light).buffer).size;
       // The last section the old buffers fit, still waiting for its upload
       // when the next one grows the bucket.
       bucket.setSectionGeometry("s3", section(128), 48, 0, 0);
@@ -1312,10 +1483,10 @@ describe("GpuTerrainBucket", () => {
       // made ahead).
       const copies = events.filter((event) => event.kind === "copy");
       expect(copies).toHaveLength(7);
-      const grown = state.attributes.get("light")!;
-      const lightCopy = copies.find(
-        (copy) => copy.target === backend.get(grown).buffer,
-      )!;
+      const grown = required(state.attributes.get("light"));
+      const lightCopy = required(
+        copies.find((copy) => copy.target === backend.get(grown).buffer),
+      );
       expect(lightCopy.size).toBe(heldBytes);
       expect(lightCopy.target.size).toBe(heldBytes * 2);
       expect(copiedIn.has(lightCopy.target)).toBe(false);
@@ -1326,8 +1497,8 @@ describe("GpuTerrainBucket", () => {
 
       // The arrays hold only what is still to upload: the section written
       // after the grow, and nothing of the sections the copy carried.
-      const s0 = state.slots.get("s0")!;
-      const s4 = state.slots.get("s4")!;
+      const s0 = required(state.slots.get("s0"));
+      const s4 = required(state.slots.get("s4"));
       expect(grown.array[s0.vertexStart]).toBe(0);
       expect(grown.array[s4.vertexStart]).toBe(7);
       expect(state.sourceIndex.array[s0.indexStart + 1]).toBe(0);
@@ -1345,7 +1516,7 @@ describe("GpuTerrainBucket", () => {
       expect(
         events.every((event) => event.kind === "upload" && event.ranges.length),
       ).toBe(true);
-      expect(copiedIn.has(backend.get(grown).buffer!)).toBe(false);
+      expect(copiedIn.has(required(backend.get(grown).buffer))).toBe(false);
     });
 
     it("copies the array where an attribute has no buffer to carry", async () => {
@@ -1358,7 +1529,7 @@ describe("GpuTerrainBucket", () => {
         bucket.setSectionGeometry(`s${i}`, section(128), i * 16, 0, 0);
       }
       expect(bucket.stats.vertexCapacity).toBe(2048);
-      const light = state.attributes.get("light")!;
+      const light = required(state.attributes.get("light"));
       expect(backend.get(light).buffer).toBeUndefined();
       expect(
         events.some(
@@ -1367,7 +1538,7 @@ describe("GpuTerrainBucket", () => {
         ),
       ).toBe(false);
       for (let i = 0; i < 6; i++) {
-        const slot = state.slots.get(`s${i}`)!;
+        const slot = required(state.slots.get(`s${i}`));
         expect(light.array[slot.vertexStart]).toBe(7);
         expect(state.sectionIds.array[slot.vertexStart]).toBe(slot.id);
         expect(state.sourceIndex.array[slot.indexStart]).toBe(slot.vertexStart);
@@ -1409,7 +1580,13 @@ describe("GpuTerrainBucket", () => {
         position.setXYZ(2, 0, 32 * UNITS, 0);
         position.setXYZ(3, 0, 32 * UNITS, 8 * UNITS);
         for (let x = -16; x <= 16; x += 2)
-          bucket.setSectionGeometry(String(x), wall, bias + x, bias - 16, bias - 16);
+          bucket.setSectionGeometry(
+            String(x),
+            wall,
+            bias + x,
+            bias - 16,
+            bias - 16,
+          );
         expect(bucket.countDrawnTriangles(camera, viewOf(camera))).toBe(
           tight ? 2 : 34,
         );
@@ -1460,9 +1637,10 @@ describe("GpuTerrainBucket", () => {
         camera.updateMatrixWorld();
         const projection = viewOf(camera);
         frustum.setFromProjectionMatrix(projection, camera.coordinateSystem);
-        box.min.copy(camera.position).add(
-          new Vector3(55 * Math.cos(i), (i % 57) - 29, 40 * Math.sin(i)),
-        ).floor();
+        box.min
+          .copy(camera.position)
+          .add(new Vector3(55 * Math.cos(i), (i % 57) - 29, 40 * Math.sin(i)))
+          .floor();
         const size = new Vector3((i % 128) / UNITS, 32, (i % 33) / UNITS);
         box.max.addVectors(box.min, size);
         corners.setXYZ(0, 0, 0, 0);
@@ -1508,7 +1686,9 @@ describe("GpuTerrainBucket", () => {
         const camera = new PerspectiveCamera();
         bucket.setSectionGeometry("face", section(4), 0, 0, 0);
         const { renderer } = recorder();
-        return emitKernel(bucket.prepareCull(renderer, camera, viewOf(camera))![0]);
+        return emitKernel(
+          required(bucket.prepareCull(renderer, camera, viewOf(camera)))[0],
+        );
       };
       expect(emit(false)).not.toContain(">>");
       const code = emit(true);
@@ -1529,20 +1709,20 @@ describe("GpuTerrainBucket", () => {
       bucket.setSectionGeometry("a", section(16), 0, 0, 0);
       const { renderer } = recorder();
       const camera = new PerspectiveCamera();
-      const shaders = bucket
-        .prepareCull(renderer, camera, viewOf(camera))!
-        .map(emitKernel);
+      const shaders = required(
+        bucket.prepareCull(renderer, camera, viewOf(camera)),
+      ).map(emitKernel);
       expect(shaders).toHaveLength(3);
       const [cull, decide, pack] = shaders;
       // STATE[4..6] are work, shown and append. Only the cull and the
       // one-thread decision may access these atomic counters.
       for (const index of [4, 5, 6]) {
         const counter = String.raw`\([^;\n]*\[\s*${index}u?\s*\]`;
-        expect(cull).toMatch(new RegExp("atomicAdd" + counter));
-        expect(decide).toMatch(new RegExp("atomicLoad" + counter));
-        const reset = decide.search(new RegExp("atomicStore" + counter));
+        expect(cull).toMatch(new RegExp(`atomicAdd${counter}`));
+        expect(decide).toMatch(new RegExp(`atomicLoad${counter}`));
+        const reset = decide.search(new RegExp(`atomicStore${counter}`));
         expect(reset).toBeGreaterThan(decide.lastIndexOf("atomicLoad("));
-        expect(pack).not.toMatch(new RegExp("atomic\\w+" + counter));
+        expect(pack).not.toMatch(new RegExp(`atomic\\w+${counter}`));
       }
     });
 
@@ -1574,8 +1754,12 @@ describe("GpuTerrainBucket", () => {
         for (const key of ["a", "b"]) {
           bucket.setSectionGeometry(key, section(768), 0, 0, 0);
           await Promise.resolve();
-          expect(bucket.prepareCull(renderer, eye, viewOf(eye))).toHaveLength(main);
-          expect(bucket.prepareCull(renderer, sun, viewOf(sun))).toHaveLength(shadow);
+          expect(bucket.prepareCull(renderer, eye, viewOf(eye))).toHaveLength(
+            main,
+          );
+          expect(bucket.prepareCull(renderer, sun, viewOf(sun))).toHaveLength(
+            shadow,
+          );
         }
         expect(bucket.stats.vertexCapacity).toBeGreaterThan(1024);
         expect(compiled.length).toBeGreaterThan(1);
@@ -2018,8 +2202,7 @@ describe("GpuTerrainBucket", () => {
           const wall = section(16);
           for (let i = 0; i < 64; i++) {
             const distance = 12 + i * 3;
-            const x =
-              (i % 2 ? -1 : 1) * distance * 0.866 + ((i % 17) - 8) * 3;
+            const x = (i % 2 ? -1 : 1) * distance * 0.866 + ((i % 17) - 8) * 3;
             bucket.setSectionGeometry(
               String(i),
               wall,
@@ -2418,7 +2601,9 @@ describe("GpuTerrainBucket", () => {
           camera.position.x = i / 8;
           camera.updateMatrixWorld();
           culls.cullFor(renderer, camera, undefined, 128, true);
-          expect(bucket.hasDrawnSection(camera, viewOf(camera), 128)).toBe(true);
+          expect(bucket.hasDrawnSection(camera, viewOf(camera), 128)).toBe(
+            true,
+          );
           bucket.cullFor(renderer, camera);
         }
         expect(submissions).toHaveLength(1);

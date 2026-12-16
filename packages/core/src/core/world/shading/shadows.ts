@@ -13,6 +13,7 @@ import {
   If,
   length,
   Loop,
+  mat3,
   max,
   min,
   mix,
@@ -22,6 +23,7 @@ import {
   vec3,
   vec4,
 } from "three/tsl";
+import type { Node } from "three/webgpu";
 
 import type { ShaderLightingUniforms, TextureInput } from "./chunk-uniforms";
 import { clipDepthTo01, ndcToTargetUv } from "./conventions";
@@ -34,8 +36,6 @@ import {
   LATTICE_LUMA,
   LATTICE_PLANE_STRIDE,
 } from "./translucent-lattice";
-import type { Node } from "three/webgpu";
-
 import type {
   FloatNode,
   Mat4Node,
@@ -144,12 +144,34 @@ function sampleCascade(
     // shader stays small enough to build and compile quickly. Tent weights
     // (3 - |x|)(3 - |y|) sum to 81 over the 5x5.
     const sum = float(0).toVar();
-    namedLoop({ start: int(-2), end: int(2), type: "int", condition: "<=", name: "pcfX" }, ({ pcfX }) => {
-      namedLoop({ start: int(-2), end: int(2), type: "int", condition: "<=", name: "pcfY" }, ({ pcfY }) => {
-        const weight = float(int(3).sub(abs(pcfX)).mul(int(3).sub(abs(pcfY))));
-        sum.addAssign(tapAt(vec2(float(pcfX), float(pcfY))).mul(weight));
-      });
-    });
+    namedLoop(
+      {
+        start: int(-2),
+        end: int(2),
+        type: "int",
+        condition: "<=",
+        name: "pcfX",
+      },
+      ({ pcfX }) => {
+        namedLoop(
+          {
+            start: int(-2),
+            end: int(2),
+            type: "int",
+            condition: "<=",
+            name: "pcfY",
+          },
+          ({ pcfY }) => {
+            const weight = float(
+              int(3)
+                .sub(abs(pcfX))
+                .mul(int(3).sub(abs(pcfY))),
+            );
+            sum.addAssign(tapAt(vec2(float(pcfX), float(pcfY))).mul(weight));
+          },
+        );
+      },
+    );
     shadow = sum.div(81);
   } else {
     shadow = tap(0, 0)
@@ -212,59 +234,59 @@ export function sunShadow(u: ShaderLightingUniforms) {
           visibility.assign(unlit);
         })
         .Else(() => {
-        const slopeBias = max(
-          u.shadowSlopeBiasScale.mul(ndotl.oneMinus()),
-          u.shadowSlopeBiasMin,
-        );
-        const topFace = smoothstep(0.5, 0.95, normal.y);
-        const sideFace = smoothstep(
-          0.5,
-          0.95,
-          max(abs(normal.x), abs(normal.z)),
-        );
-        const receiverScale = mix(
-          mix(1, u.shadowSideFaceBiasScale, sideFace),
-          u.shadowTopFaceBiasScale,
-          topFace,
-        );
-        const bias = (scale: number) =>
-          u.shadowBias.add(slopeBias.mul(scale)).mul(receiverScale);
-        const soft = !options.isFast;
-        const cascade = (index: number, scale: number, isSoft: boolean) =>
-          sampleCascade(
-            [u.shadowMap0, u.shadowMap1, u.shadowMap2][index],
-            cascades[index],
-            bias(scale),
-            isSoft,
+          const slopeBias = max(
+            u.shadowSlopeBiasScale.mul(ndotl.oneMinus()),
+            u.shadowSlopeBiasMin,
           );
-        // Each band hands over to the next over its last tenth.
-        const handover = (split: FloatNode) => {
-          const start = split.mul(1 - CASCADE_BLEND);
-          return viewDepth.sub(start).div(split.sub(start)).max(0);
-        };
+          const topFace = smoothstep(0.5, 0.95, normal.y);
+          const sideFace = smoothstep(
+            0.5,
+            0.95,
+            max(abs(normal.x), abs(normal.z)),
+          );
+          const receiverScale = mix(
+            mix(1, u.shadowSideFaceBiasScale, sideFace),
+            u.shadowTopFaceBiasScale,
+            topFace,
+          );
+          const bias = (scale: number) =>
+            u.shadowBias.add(slopeBias.mul(scale)).mul(receiverScale);
+          const soft = !options.isFast;
+          const cascade = (index: number, scale: number, isSoft: boolean) =>
+            sampleCascade(
+              [u.shadowMap0, u.shadowMap1, u.shadowMap2][index],
+              cascades[index],
+              bias(scale),
+              isSoft,
+            );
+          // Each band hands over to the next over its last tenth.
+          const handover = (split: FloatNode) => {
+            const start = split.mul(1 - CASCADE_BLEND);
+            return viewDepth.sub(start).div(split.sub(start)).max(0);
+          };
 
-        If(viewDepth.lessThan(u.cascadeSplit0), () => {
-          const t = handover(u.cascadeSplit0);
-          const shadow0 = cascade(0, 1, soft).toVar();
-          If(t.greaterThan(0), () => {
-            shadow0.assign(mix(shadow0, cascade(1, 1.5, soft), t));
-          });
-          visibility.assign(mix(1, shadow0, u.shadowStrength));
-        })
-          .ElseIf(viewDepth.lessThan(u.cascadeSplit1), () => {
-            const t = handover(u.cascadeSplit1);
-            const shadow1 = cascade(1, 1.5, soft).toVar();
+          If(viewDepth.lessThan(u.cascadeSplit0), () => {
+            const t = handover(u.cascadeSplit0);
+            const shadow0 = cascade(0, 1, soft).toVar();
             If(t.greaterThan(0), () => {
-              shadow1.assign(mix(shadow1, cascade(2, 2, false), t));
+              shadow0.assign(mix(shadow0, cascade(1, 1.5, soft), t));
             });
-            visibility.assign(mix(1, shadow1, u.shadowStrength));
+            visibility.assign(mix(1, shadow0, u.shadowStrength));
           })
-          .ElseIf(viewDepth.lessThan(u.cascadeSplit2), () => {
-            const t = handover(u.cascadeSplit2);
-            const shadow2 = mix(cascade(2, 2, false), 1, t);
-            visibility.assign(mix(1, shadow2, u.shadowStrength));
-          });
-      });
+            .ElseIf(viewDepth.lessThan(u.cascadeSplit1), () => {
+              const t = handover(u.cascadeSplit1);
+              const shadow1 = cascade(1, 1.5, soft).toVar();
+              If(t.greaterThan(0), () => {
+                shadow1.assign(mix(shadow1, cascade(2, 2, false), t));
+              });
+              visibility.assign(mix(1, shadow1, u.shadowStrength));
+            })
+            .ElseIf(viewDepth.lessThan(u.cascadeSplit2), () => {
+              const t = handover(u.cascadeSplit2);
+              const shadow2 = mix(cascade(2, 2, false), 1, t);
+              visibility.assign(mix(1, shadow2, u.shadowStrength));
+            });
+        });
       return visibility;
     })() as FloatNode;
   };
@@ -366,7 +388,11 @@ export function sunTransmittance(u: ShaderLightingUniforms) {
           const texel = vec2(layers, 1).div(size);
           const sum = vec3(0).toVar();
           for (const [x, y] of TRANSLUCENT_TAPS) {
-            const at = clamp(uv.add(texel.mul(vec2(x, y))), texel, vec2(1).sub(texel));
+            const at = clamp(
+              uv.add(texel.mul(vec2(x, y))),
+              texel,
+              vec2(1).sub(texel),
+            );
             const atlasUv = vec2(at.x.add(layer).div(layers), at.y);
             // Level 0, explicitly: these reads sit in branches on the
             // fragment (its cascade, whether it is lit), where an implicit
@@ -380,7 +406,11 @@ export function sunTransmittance(u: ShaderLightingUniforms) {
             .and(uv.x.lessThanEqual(1))
             .and(uv.y.greaterThanEqual(0))
             .and(uv.y.lessThanEqual(1));
-          const light = select(inside, sum.div(TRANSLUCENT_TAPS.length), vec3(1)).toVar();
+          const light = select(
+            inside,
+            sum.div(TRANSLUCENT_TAPS.length),
+            vec3(1),
+          ).toVar();
           if (lattice) {
             const isTinted = inside.and(
               min(light.x, min(light.y, light.z)).lessThan(0.9999),
@@ -416,6 +446,79 @@ export function sunTransmittance(u: ShaderLightingUniforms) {
 }
 
 /**
+ * One candidate for a sun ray crossing. Columns carry the crossing, face
+ * normal and (score, atlas row, unused). An explicit layout lets three
+ * build this function once across the four taps, both cascades and all
+ * receiver programs. Keep every world input and the texture load outside.
+ */
+const latticeTap = /*@__PURE__*/ Fn(
+  ([face, texelAt, position, uv, at, rows, origin, sunward, axisU, axisV]: [
+    Vec4Node,
+    Vec2Node,
+    Vec3Node,
+    Vec2Node,
+    Vec2Node,
+    FloatNode,
+    Vec3Node,
+    Vec3Node,
+    Vec3Node,
+    Vec3Node,
+  ]) => {
+    const packed = floor(face.z.add(0.5));
+    const code = floor(packed.div(LATTICE_PLANE_STRIDE));
+    const row = packed.sub(code.mul(LATTICE_PLANE_STRIDE));
+    const axisIndex = floor(code.sub(1).mul(0.5));
+    const sign = float(1).sub(code.sub(1).sub(axisIndex.mul(2)).mul(2));
+    const mask = vec3(
+      select(axisIndex.lessThan(0.5), 1, 0),
+      select(axisIndex.greaterThan(0.5).and(axisIndex.lessThan(1.5)), 1, 0),
+      select(axisIndex.greaterThan(1.5), 1, 0),
+    );
+    const faceNormal = mask.mul(sign);
+    const plane = face.x.add(dot(mask, origin));
+    const toward = dot(mask, sunward);
+    const isFace = code
+      .greaterThan(0.5)
+      .and(code.lessThan(6.5))
+      .and(abs(toward).greaterThan(0.02));
+    const safeToward = select(abs(toward).greaterThan(0.02), toward, float(1));
+    const along = plane.sub(dot(mask, position)).div(safeToward);
+    const crossing = position.add(sunward.mul(along));
+    // Where the sun ray through this texel's centre crossed the face: its
+    // block, in the plane, is the face's.
+    const centre = texelAt.add(0.5).div(rows);
+    const centrePoint = position
+      .add(axisU.mul(centre.x.sub(uv.x)))
+      .add(axisV.mul(centre.y.sub(uv.y)));
+    const centreAlong = plane.sub(dot(mask, centrePoint)).div(safeToward);
+    const centreCrossing = centrePoint.add(sunward.mul(centreAlong));
+    const isSameBlock = dot(
+      abs(floor(crossing).sub(floor(centreCrossing))),
+      vec3(1).sub(mask),
+    ).lessThan(0.5);
+    const score = select(
+      isFace.and(along.greaterThan(LATTICE_BEHIND_BLOCKS)),
+      select(isSameBlock, float(3), float(1)),
+      float(0),
+    ).sub(length(at.sub(texelAt.add(0.5))).mul(0.1));
+    return mat3(crossing, faceNormal, vec3(score, row, 0));
+  },
+  {
+    face: "vec4",
+    texelAt: "vec2",
+    position: "vec3",
+    uv: "vec2",
+    at: "vec2",
+    rows: "float",
+    origin: "vec3",
+    sunward: "vec3",
+    axisU: "vec3",
+    axisV: "vec3",
+    return: "mat3",
+  },
+);
+
+/**
  * How much of a face's mean light a receiver at `position` (cascade uv
  * `uv`) takes through that face's own texel: the texel's transmittance's
  * luminance over the face's mean's, 1 where no face of the lattice half
@@ -434,13 +537,21 @@ function latticeFactor(
 ): FloatNode {
   return Fn(() => {
     const atlas = u.translucentShadowAtlas;
-    const sunward = cascade === 0 ? u.translucentLatticeSunward0 : u.translucentLatticeSunward1;
-    const axisU = cascade === 0 ? u.translucentLatticeAxisU0 : u.translucentLatticeAxisU1;
-    const axisV = cascade === 0 ? u.translucentLatticeAxisV0 : u.translucentLatticeAxisV1;
+    const sunward =
+      cascade === 0
+        ? u.translucentLatticeSunward0
+        : u.translucentLatticeSunward1;
+    const axisU =
+      cascade === 0 ? u.translucentLatticeAxisU0 : u.translucentLatticeAxisU1;
+    const axisV =
+      cascade === 0 ? u.translucentLatticeAxisV0 : u.translucentLatticeAxisV1;
     const origin = u.translucentLatticeOrigin;
     // The lattice halves follow the light halves: cascade i's sits at
     // region layers / 2 + i.
-    const firstColumn = u.translucentShadowLayers.mul(0.5).add(cascade).mul(rows);
+    const firstColumn = u.translucentShadowLayers
+      .mul(0.5)
+      .add(cascade)
+      .mul(rows);
     const at = uv.mul(rows);
     const base = floor(at.sub(0.5));
     const best = float(-1).toVar();
@@ -452,48 +563,24 @@ function latticeFactor(
       const face = atlas.load(
         ivec2(int(texelAt.x.add(firstColumn)), int(texelAt.y)),
       ) as unknown as Vec4Node;
-      const packed = floor(face.z.add(0.5));
-      const code = floor(packed.div(LATTICE_PLANE_STRIDE));
-      const row = packed.sub(code.mul(LATTICE_PLANE_STRIDE));
-      const axisIndex = floor(code.sub(1).mul(0.5));
-      const sign = float(1).sub(code.sub(1).sub(axisIndex.mul(2)).mul(2));
-      const mask = vec3(
-        select(axisIndex.lessThan(0.5), 1, 0),
-        select(axisIndex.greaterThan(0.5).and(axisIndex.lessThan(1.5)), 1, 0),
-        select(axisIndex.greaterThan(1.5), 1, 0),
-      );
-      const faceNormal = mask.mul(sign);
-      const plane = face.x.add(dot(mask, origin));
-      const toward = dot(mask, sunward);
-      const isFace = code
-        .greaterThan(0.5)
-        .and(code.lessThan(6.5))
-        .and(abs(toward).greaterThan(0.02));
-      const safeToward = select(abs(toward).greaterThan(0.02), toward, float(1));
-      const along = plane.sub(dot(mask, position)).div(safeToward);
-      const crossing = position.add(sunward.mul(along));
-      // Where the sun ray through this texel's centre crossed the face: its
-      // block, in the plane, is the face's.
-      const centre = texelAt.add(0.5).div(rows);
-      const centrePoint = position
-        .add(axisU.mul(centre.x.sub(uv.x)))
-        .add(axisV.mul(centre.y.sub(uv.y)));
-      const centreAlong = plane.sub(dot(mask, centrePoint)).div(safeToward);
-      const centreCrossing = centrePoint.add(sunward.mul(centreAlong));
-      const isSameBlock = dot(
-        abs(floor(crossing).sub(floor(centreCrossing))),
-        vec3(1).sub(mask),
-      ).lessThan(0.5);
-      const score = select(
-        isFace.and(along.greaterThan(LATTICE_BEHIND_BLOCKS)),
-        select(isSameBlock, float(3), float(1)),
-        float(0),
-      ).sub(length(at.sub(texelAt.add(0.5))).mul(0.1));
+      const tap = latticeTap(
+        face,
+        texelAt,
+        position,
+        uv,
+        at,
+        rows,
+        origin,
+        sunward,
+        axisU,
+        axisV,
+      ).toVar() as unknown as { element(i: number): Vec3Node };
+      const score = tap.element(2).x;
       If(score.greaterThan(best), () => {
         best.assign(score);
-        bestCell.assign(vec3(floor(face.y.add(0.5)), row, face.w));
-        bestCrossing.assign(crossing);
-        bestNormal.assign(faceNormal);
+        bestCell.assign(vec3(floor(face.y.add(0.5)), tap.element(2).y, face.w));
+        bestCrossing.assign(tap.element(0));
+        bestNormal.assign(tap.element(1));
       });
     }
     const factor = float(1).toVar();
@@ -519,7 +606,9 @@ function latticeFactor(
       const towardFace = dot(bestNormal, sunward);
       const onFace = (step: Vec3Node) =>
         length(step.sub(sunward.mul(dot(bestNormal, step).div(towardFace))));
-      const atlasPixels = vec2(lattice.atlas.size(int(0)) as unknown as UVec2Node).x;
+      const atlasPixels = vec2(
+        lattice.atlas.size(int(0)) as unknown as UVec2Node,
+      ).x;
       const texelsPerBlock = atlasPixels.div(lattice.atlasCells).mul(0.5);
       const perPixel = max(
         onFace(lattice.footprintX),

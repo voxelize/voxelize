@@ -4,9 +4,6 @@ import {
   cameraPosition,
   clamp,
   Continue,
-  cross,
-  dFdx,
-  dFdy,
   distance,
   dot,
   exp,
@@ -20,7 +17,6 @@ import {
   max,
   min,
   mix,
-  normalize,
   sqrt,
   vec2,
   vec3,
@@ -34,12 +30,188 @@ import {
 import { WATER_VIEW_EXTINCTION } from "../water-optics";
 
 import { screenFaceNormal } from "./conventions";
-import type { FloatNode, IntNode, Vec3Node } from "./types";
+import type { FloatNode, IntNode, Vec2Node, Vec3Node, Vec4Node } from "./types";
 
 const EXTINCTION = vec3(
   WATER_VIEW_EXTINCTION.red,
   WATER_VIEW_EXTINCTION.green,
   WATER_VIEW_EXTINCTION.blue,
+);
+
+/**
+ * The stretch `[s, e]` of the view ray inside a cone's front nappe,
+ * clipped to `[0, maxT]` and to the cone's reach along its axis; `e <= s`
+ * when the ray misses it. The front nappe is convex, so the inside is one
+ * interval of a quadratic in t.
+ *
+ * Three caches segment and scatterSegment once per backend thanks to their
+ * explicit layouts. Reading the cone buffer in the caller keeps both
+ * functions independent of the world that builds them first.
+ */
+const segment = /*@__PURE__*/ Fn(
+  ([cam, rayDir, maxT, origin, d, shape]: [
+    Vec3Node,
+    Vec3Node,
+    FloatNode,
+    Vec3Node,
+    Vec3Node,
+    Vec3Node,
+  ]) => {
+    const result = vec2(0).toVar();
+    const v = cam.sub(origin);
+    const cos2 = shape.x.mul(shape.x);
+    const rd = dot(rayDir, d);
+    const vd = dot(v, d);
+    const lo = float(0).toVar();
+    const hi = float(maxT).toVar();
+    const isMissed = float(0).toVar();
+    // The axial slab 0 <= dot(P - O, D) <= range.
+    If(abs(rd).greaterThan(1e-5), () => {
+      const t0 = vd.negate().div(rd);
+      const t1 = shape.z.sub(vd).div(rd);
+      lo.assign(max(lo, min(t0, t1)));
+      hi.assign(min(hi, max(t0, t1)));
+    }).ElseIf(vd.lessThan(0).or(vd.greaterThan(shape.z)), () => {
+      isMissed.assign(1);
+    });
+    If(isMissed.lessThan(0.5).and(hi.greaterThan(lo)), () => {
+      const a = rd.mul(rd).sub(cos2);
+      const b = rd
+        .mul(vd)
+        .sub(cos2.mul(dot(rayDir, v)))
+        .mul(2);
+      const c = vd.mul(vd).sub(cos2.mul(dot(v, v)));
+      const disc = b.mul(b).sub(a.mul(c).mul(4));
+      If(abs(a).lessThan(1e-6), () => {
+        // Parallel to the surface: one crossing; keep the side inside.
+        const mid = lo.add(hi).mul(0.5);
+        If(abs(b).lessThan(1e-6), () => {
+          If(b.mul(mid).add(c).greaterThanEqual(0), () => {
+            result.assign(vec2(lo, hi));
+          });
+        }).Else(() => {
+          const tc = c.negate().div(b);
+          result.assign(
+            b
+              .greaterThan(0)
+              .select(vec2(max(lo, tc), hi), vec2(lo, min(hi, tc))),
+          );
+        });
+      })
+        .ElseIf(disc.lessThan(0), () => {
+          If(a.greaterThan(0), () => {
+            result.assign(vec2(lo, hi));
+          });
+        })
+        .Else(() => {
+          const sq = sqrt(disc);
+          const r1 = b.negate().sub(sq).div(a.mul(2));
+          const r2 = b.negate().add(sq).div(a.mul(2));
+          const t1 = min(r1, r2);
+          const t2 = max(r1, r2);
+          If(a.lessThan(0), () => {
+            result.assign(vec2(max(lo, t1), min(hi, t2)));
+          }).Else(() => {
+            // Outside between the roots: inside is the slab before t1 or
+            // after t2; it holds the front nappe only, so one is empty.
+            const before = vec2(lo, min(hi, t1));
+            const after = vec2(max(lo, t2), hi);
+            result.assign(
+              before.y
+                .sub(before.x)
+                .greaterThanEqual(after.y.sub(after.x))
+                .select(before, after),
+            );
+          });
+        });
+    });
+    return result;
+  },
+  {
+    cam: "vec3",
+    rayDir: "vec3",
+    maxT: "float",
+    origin: "vec3",
+    d: "vec3",
+    shape: "vec3",
+    return: "vec2",
+  },
+);
+
+/**
+ * One cone's scattered term in the voxel-native look: underwater, the
+ * brightest channel capped at `scatterCeiling` (a submerged beam glows
+ * murky instead of whiting out); the other channels keep their ratio to
+ * it, so water's red-first extinction still tints the shaft.
+ */
+const styled = (scatter: Vec3Node, submersion: FloatNode): Vec3Node => {
+  const top = LIGHT_CONES.scatterCeiling;
+  const peak = max(max(scatter.x, scatter.y), scatter.z);
+  const level = min(peak.div(top), 1);
+  const capped = scatter.mul(level.mul(top).div(max(peak, 1e-8)));
+  return submersion
+    .greaterThan(0)
+    .and(peak.greaterThan(0))
+    .select(mix(scatter, capped, submersion), scatter);
+};
+
+/** The beam's four taps on its clipped interval, in distance order. */
+const scatterSegment = /*@__PURE__*/ Fn(
+  ([cam, rayDir, seg, origin, axis, shape, strength]: [
+    Vec3Node,
+    Vec3Node,
+    Vec2Node,
+    Vec4Node,
+    Vec3Node,
+    Vec3Node,
+    FloatNode,
+  ]) => {
+    const submersion = origin.w;
+    const step = seg.y.sub(seg.x).div(LIGHT_CONES.scatterSamples);
+    // The texel grid the samples snap to underwater; dry air stays smooth.
+    const snap = submersion
+      .greaterThan(0.5)
+      .select(float(LIGHT_CONES.scatterTexelsPerBlock), float(0));
+    const snapInv = float(1).div(max(snap, 1e-3));
+    const snapOffset = snapInv.mul(0.5).sub(origin.xyz);
+    const sum = vec3(0).toVar();
+    for (let k = 0; k < LIGHT_CONES.scatterSamples; k++) {
+      const t = seg.x.add(step.mul(k + 0.5));
+      const samplePoint = cam.add(rayDir.mul(t));
+      const toSample = snap
+        .greaterThan(0)
+        .select(
+          floor(samplePoint.mul(snap)).mul(snapInv).add(snapOffset),
+          samplePoint.sub(origin.xyz),
+        );
+      const axial = length(toSample);
+      If(axial.greaterThanEqual(1e-3).and(axial.lessThan(shape.z)), () => {
+        const angular = clamp(
+          dot(toSample.div(axial), axis).sub(shape.x).mul(shape.y),
+          0,
+          1,
+        );
+        const n = axial.div(shape.z);
+        const fall = n.mul(n).oneMinus();
+        sum.addAssign(
+          exp(EXTINCTION.negate().mul(axial.add(t)).mul(submersion)).mul(
+            angular.mul(angular).mul(fall.mul(fall)),
+          ),
+        );
+      });
+    }
+    return styled(sum.mul(strength.mul(step)), submersion);
+  },
+  {
+    cam: "vec3",
+    rayDir: "vec3",
+    seg: "vec2",
+    origin: "vec4",
+    axis: "vec3",
+    shape: "vec3",
+    strength: "float",
+    return: "vec3",
+  },
 );
 
 /**
@@ -93,105 +265,6 @@ export function lightConeShading(u: LightConeUniforms) {
   });
 
   /**
-   * The stretch `[s, e]` of the view ray inside cone `i`'s front nappe,
-   * clipped to `[0, maxT]` and to the cone's reach along its axis; `e <= s`
-   * when the ray misses it. The front nappe is convex, so the inside is one
-   * interval of a quadratic in t.
-   */
-  const segment = (
-    i: IntNode,
-    cam: Vec3Node,
-    rayDir: Vec3Node,
-    maxT: FloatNode,
-  ) => {
-    const result = vec2(0).toVar();
-    const v = cam.sub(slot(i, 0).xyz);
-    const d = slot(i, 1).xyz;
-    const shape = slot(i, 3);
-    const cos2 = shape.x.mul(shape.x);
-    const rd = dot(rayDir, d);
-    const vd = dot(v, d);
-    const lo = float(0).toVar();
-    const hi = float(maxT).toVar();
-    const isMissed = float(0).toVar();
-    // The axial slab 0 <= dot(P - O, D) <= range.
-    If(abs(rd).greaterThan(1e-5), () => {
-      const t0 = vd.negate().div(rd);
-      const t1 = shape.z.sub(vd).div(rd);
-      lo.assign(max(lo, min(t0, t1)));
-      hi.assign(min(hi, max(t0, t1)));
-    }).ElseIf(vd.lessThan(0).or(vd.greaterThan(shape.z)), () => {
-      isMissed.assign(1);
-    });
-    If(isMissed.lessThan(0.5).and(hi.greaterThan(lo)), () => {
-      const a = rd.mul(rd).sub(cos2);
-      const b = rd.mul(vd).sub(cos2.mul(dot(rayDir, v))).mul(2);
-      const c = vd.mul(vd).sub(cos2.mul(dot(v, v)));
-      const disc = b.mul(b).sub(a.mul(c).mul(4));
-      If(abs(a).lessThan(1e-6), () => {
-        // Parallel to the surface: one crossing; keep the side inside.
-        const mid = lo.add(hi).mul(0.5);
-        If(abs(b).lessThan(1e-6), () => {
-          If(b.mul(mid).add(c).greaterThanEqual(0), () => {
-            result.assign(vec2(lo, hi));
-          });
-        }).Else(() => {
-          const tc = c.negate().div(b);
-          result.assign(
-            b
-              .greaterThan(0)
-              .select(vec2(max(lo, tc), hi), vec2(lo, min(hi, tc))),
-          );
-        });
-      })
-        .ElseIf(disc.lessThan(0), () => {
-          If(a.greaterThan(0), () => {
-            result.assign(vec2(lo, hi));
-          });
-        })
-        .Else(() => {
-          const sq = sqrt(disc);
-          const r1 = b.negate().sub(sq).div(a.mul(2));
-          const r2 = b.negate().add(sq).div(a.mul(2));
-          const t1 = min(r1, r2);
-          const t2 = max(r1, r2);
-          If(a.lessThan(0), () => {
-            result.assign(vec2(max(lo, t1), min(hi, t2)));
-          }).Else(() => {
-            // Outside between the roots: inside is the slab before t1 or
-            // after t2; it holds the front nappe only, so one is empty.
-            const before = vec2(lo, min(hi, t1));
-            const after = vec2(max(lo, t2), hi);
-            result.assign(
-              before.y
-                .sub(before.x)
-                .greaterThanEqual(after.y.sub(after.x))
-                .select(before, after),
-            );
-          });
-        });
-    });
-    return result;
-  };
-
-  /**
-   * One cone's scattered term in the voxel-native look: underwater, the
-   * brightest channel capped at `scatterCeiling` (a submerged beam glows
-   * murky instead of whiting out); the other channels keep their ratio to
-   * it, so water's red-first extinction still tints the shaft.
-   */
-  const styled = (scatter: Vec3Node, submersion: FloatNode): Vec3Node => {
-    const top = LIGHT_CONES.scatterCeiling;
-    const peak = max(max(scatter.x, scatter.y), scatter.z);
-    const level = min(peak.div(top), 1);
-    const capped = scatter.mul(level.mul(top).div(max(peak, 1e-8)));
-    return submersion
-      .greaterThan(0)
-      .and(peak.greaterThan(0))
-      .select(mix(scatter, capped, submersion), scatter);
-  };
-
-  /**
    * The light the beams scatter toward the eye along the view ray up to
    * `fragDist`: `scatterSamples` taps spread over the stretch inside each
    * cone (found exactly, so none land outside it), snapped to the block
@@ -214,47 +287,15 @@ export function lightConeShading(u: LightConeUniforms) {
         If(strength.lessThanEqual(0).or(maxT.lessThanEqual(0)), () => {
           Continue();
         });
-        const seg = segment(i, cam, rayDir, maxT);
+        const axis = slot(i, 1).xyz;
+        const seg = segment(cam, rayDir, maxT, origin.xyz, axis, shape.xyz);
         If(seg.y.lessThanEqual(seg.x), () => {
           Continue();
         });
-        const step = seg.y.sub(seg.x).div(LIGHT_CONES.scatterSamples);
-        // The texel grid the samples snap to underwater; dry air stays smooth.
-        const snap = submersion
-          .greaterThan(0.5)
-          .select(float(LIGHT_CONES.scatterTexelsPerBlock), float(0));
-        const snapInv = float(1).div(max(snap, 1e-3));
-        const snapOffset = snapInv.mul(0.5).sub(origin.xyz);
-        const sum = vec3(0).toVar();
-        for (let k = 0; k < LIGHT_CONES.scatterSamples; k++) {
-          const t = seg.x.add(step.mul(k + 0.5));
-          const samplePoint = cam.add(rayDir.mul(t));
-          const toSample = snap
-            .greaterThan(0)
-            .select(
-              floor(samplePoint.mul(snap)).mul(snapInv).add(snapOffset),
-              samplePoint.sub(origin.xyz),
-            );
-          const axial = length(toSample);
-          If(axial.greaterThanEqual(1e-3).and(axial.lessThan(shape.z)), () => {
-            const angular = clamp(
-              dot(toSample.div(axial), slot(i, 1).xyz)
-                .sub(shape.x)
-                .mul(shape.y),
-              0,
-              1,
-            );
-            const n = axial.div(shape.z);
-            const fall = n.mul(n).oneMinus();
-            sum.addAssign(
-              exp(EXTINCTION.negate().mul(axial.add(t)).mul(submersion)).mul(
-                angular.mul(angular).mul(fall.mul(fall)),
-              ),
-            );
-          });
-        }
         total.addAssign(
-          slot(i, 2).xyz.mul(styled(sum.mul(strength.mul(step)), submersion)),
+          slot(i, 2).xyz.mul(
+            scatterSegment(cam, rayDir, seg, origin, axis, shape.xyz, strength),
+          ),
         );
       });
       return total;

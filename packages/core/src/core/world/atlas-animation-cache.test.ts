@@ -66,6 +66,7 @@ function scene(count = 2) {
 }
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -156,5 +157,56 @@ describe("a byte budget for image sequences", () => {
     expect(atlas.version).toBeGreaterThan(version);
     expect(putImageData).toHaveBeenCalledTimes(2);
     expect(writeTexture).not.toHaveBeenCalled();
+  });
+});
+
+describe("atlas tile readback", () => {
+  it("shares a strip for sibling slots only for this pass, and gives each reader its own RGBA pixels", async () => {
+    const { atlas, getImageData } = scene();
+    vi.useFakeTimers();
+    expect(atlas.readRangePixels(first)).toBeNull();
+    atlas.drawImageToRange(first, a);
+    atlas.drawImageToRange(second, b);
+    const clone = atlas.clone();
+    const expected = (x: number) =>
+      Uint8ClampedArray.from(
+        [24, 25, 84, 85].flatMap((a) => [32, 48, 67, a + x]),
+      );
+    // The fake canvas emits two rows of eight pixels.
+    getImageData.mockImplementation(() => ({
+      data: Uint8ClampedArray.from(
+        [24, 84].flatMap((alpha) =>
+          Array.from({ length: 8 }, (_, x) => [32, 48, 67, alpha + x]).flat(),
+        ),
+      ),
+    }));
+    const tile = atlas.readRangePixels(first);
+    expect(tile).toEqual(expected(1));
+    tile?.fill(0);
+    expect(clone.readRangePixels(first)).toEqual(expected(1));
+    expect(atlas.readRangePixels(second)).toEqual(expected(5));
+    expect(getImageData).toHaveBeenCalledTimes(1);
+    expect(getImageData).toHaveBeenCalledWith(0, 1, 8, 2);
+    clone.drawImageToRange(first, b);
+    atlas.readRangePixels(first);
+    expect(getImageData).toHaveBeenCalledTimes(2);
+    await Promise.resolve();
+    atlas.drawImageToRange({ ...second, startV: 0.125, endV: 0.375 }, b);
+    atlas.readRangePixels(second);
+    expect(getImageData).toHaveBeenCalledTimes(2);
+    vi.runOnlyPendingTimers();
+    atlas.readRangePixels(second);
+    expect(getImageData).toHaveBeenCalledTimes(3);
+  });
+
+  it("discards a strip when an animated tile changes", () => {
+    const { atlas, getImageData } = scene();
+    atlas.registerAnimation(first, loop, 0, 256);
+    const clone = atlas.clone();
+    clone.readRangePixels(first);
+    atlas.tickAnimations(0.11);
+    getImageData.mockClear();
+    clone.readRangePixels(first);
+    expect(getImageData).toHaveBeenCalledTimes(1);
   });
 });

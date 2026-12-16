@@ -79,13 +79,20 @@ can spend more time checking than it saves.
 
 ## Warming Shaders
 
-Each blended material is wrapped with an encoder the first time the world sees it, which changes its program. Adopt materials before a warmup compiles them, and compile the texel forks it returns:
+Adopt chunk materials before compiling them and include the texel forks. Pass the same target, renderer and camera you use in `renderFrame` to select the color passes for each chunk.
 
 ```ts title="Shader Warmup"
-const forks = world.adoptOrderIndependentMaterials(materialsToWarm);
-for (const fork of forks) warmScene.add(new THREE.Mesh(warmGeometry, fork));
-await renderer.compileAsync(warmScene, camera);
+const materials = [...world.chunkRenderer.materials.values()];
+const forks = world.adoptOrderIndependentMaterials(materials);
+const passes = world.compilePasses(composer.sceneTarget, renderer, camera);
+const plan = [...materials, ...forks].map((material) => {
+  const blended = passes.blended && passes.isBlended(material) ? passes.blended : null;
+  const main = blended?.coversBlendedChunks ? null : passes.main;
+  return { material, main, blended };
+});
 ```
+
+For each non-null pass, bind its `target` and `mrt` before compiling. Keep depth and shadow passes separate. If a second view draws the same chunk, include its passes too. Run `window.__bench__.chunkWarmupPasses()` in the demo to see the plan by bucket.
 
 ## What Takes Part
 

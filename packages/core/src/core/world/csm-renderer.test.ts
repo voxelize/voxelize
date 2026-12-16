@@ -23,6 +23,11 @@ import {
   markNeverCaster,
 } from "./shadow-casters";
 
+function required<T>(value: T | null): T {
+  if (value === null) throw new Error("Missing shadow resource");
+  return value;
+}
+
 const SUN = new Vector3(-0.4, -1, 0.3).normalize();
 
 type DrawCounter = { count: number; renderer: WebGPURenderer };
@@ -148,7 +153,10 @@ describe("CSMRenderer redraw policy", () => {
     const BLOCKS_PER_FRAME = 4.3 / 60;
     for (let frame = 1; frame <= FRAMES; frame++) {
       const position = new Vector3(frame * BLOCKS_PER_FRAME, 40, 0);
-      const camera = makeCamera(position, position.clone().setX(position.x + 10));
+      const camera = makeCamera(
+        position,
+        position.clone().setX(position.x + 10),
+      );
       csm.update(camera, SUN, position, 1, 1 / 60);
       csm.render(counter.renderer, scene);
     }
@@ -259,13 +267,13 @@ describe("CSMRenderer outer shadow refresh", () => {
       chargeCsmNear: () => {},
       requestCsmFar: () => granted,
     });
-    const previous = csm.getCascadeMatrix(1)!.clone();
+    const previous = required(csm.getCascadeMatrix(1)).clone();
     expect(draw(4, 1)).toEqual([1, 0, 0]);
     expect(draw(8, 2)).toEqual([2, 0, 0]);
-    expect(csm.getCascadeMatrix(1)!.equals(previous)).toBe(true);
+    expect(required(csm.getCascadeMatrix(1)).equals(previous)).toBe(true);
     granted = true;
     expect(draw(12, 2)).toEqual([2, 1, 0]);
-    expect(csm.getCascadeMatrix(1)!.equals(previous)).toBe(false);
+    expect(required(csm.getCascadeMatrix(1)).equals(previous)).toBe(false);
     expect(draw(43, 3)).toEqual([3, 1, 0]);
     expect(draw(44, 3)).toEqual([3, 2, 0]);
     expect(draw(80, 3)).toEqual([3, 2, 1]);
@@ -330,14 +338,19 @@ describe("CSMRenderer texel snapping", () => {
     // Let the accepted light direction settle before measuring, so only the
     // player's movement moves the fit.
     drain(csm, scene, counter);
-    const size = (csm.getShadowMap(0)!.image as { width: number }).width;
+    const size = (required(csm.getShadowMap(0)).image as { width: number })
+      .width;
     const point = new Vector3(3.7, 40, -2.1);
 
     const texel = (x: number): [number, number] => {
       const position = new Vector3(x, 40, 0);
-      csm.update(makeCamera(position, new Vector3(x + 10, 40, 0)), SUN, position);
+      csm.update(
+        makeCamera(position, new Vector3(x + 10, 40, 0)),
+        SUN,
+        position,
+      );
       csm.render(counter.renderer, scene);
-      const ndc = point.clone().applyMatrix4(csm.getCascadeMatrix(0)!);
+      const ndc = point.clone().applyMatrix4(required(csm.getCascadeMatrix(0)));
       return [(ndc.x * 0.5 + 0.5) * size, (ndc.y * 0.5 + 0.5) * size];
     };
 
@@ -648,12 +661,18 @@ describe("CSMRenderer cascade depth range", () => {
 
     // The surface over a 100-block shaft, along the sun ray to the player:
     // it shades the shaft's floor, so it has to draw into the near map.
-    const surface = player.clone().addScaledVector(towardSun, 100 / towardSun.y);
+    const surface = player
+      .clone()
+      .addScaledVector(towardSun, 100 / towardSun.y);
     for (let i = 0; i < 3; i++) {
-      const ndc = surface.clone().applyMatrix4(csm.getCascadeMatrix(i)!);
+      const ndc = surface
+        .clone()
+        .applyMatrix4(required(csm.getCascadeMatrix(i)));
       expect(ndc.z).toBeGreaterThan(-1);
       expect(ndc.z).toBeLessThan(1);
-      const receiver = player.clone().applyMatrix4(csm.getCascadeMatrix(i)!);
+      const receiver = player
+        .clone()
+        .applyMatrix4(required(csm.getCascadeMatrix(i)));
       expect(receiver.z).toBeGreaterThan(-1);
       expect(receiver.z).toBeLessThan(1);
     }
@@ -893,7 +912,12 @@ describe("BorrowedCasterScene", () => {
       },
     } as unknown as WebGPURenderer;
     const caster = new Mesh(new BoxGeometry(), new MeshBasicNodeMaterial());
-    new BorrowedCasterScene().render(renderer, new PerspectiveCamera(), [caster], null);
+    new BorrowedCasterScene().render(
+      renderer,
+      new PerspectiveCamera(),
+      [caster],
+      null,
+    );
     expect(seen).toEqual([false]);
     expect(renderer.autoClear).toBe(true);
   });
@@ -950,7 +974,13 @@ describe("CSMRenderer translucent caster layer", () => {
       setRenderObjectFunction: (fn: ((...args: unknown[]) => void) | null) => {
         renderObjectFunction = fn;
       },
-      renderObject: (object: Object3D, _s: unknown, _c: unknown, _g: unknown, material: Material) => {
+      renderObject: (
+        object: Object3D,
+        _s: unknown,
+        _c: unknown,
+        _g: unknown,
+        material: Material,
+      ) => {
         draws.push({
           target: target?.texture.name ?? "screen",
           object: object.name,
@@ -959,14 +989,25 @@ describe("CSMRenderer translucent caster layer", () => {
       },
       render: (scene: Scene) => {
         const name = target?.texture.name ?? "screen";
-        if (!renderObjectFunction) {
+        const renderObject = renderObjectFunction;
+        if (!renderObject) {
           draws.push({ target: name, object: "scene", material: "depth" });
           return;
         }
         scene.traverse((object) => {
           const mesh = object as Mesh;
           if (!mesh.isMesh || !mesh.visible) return;
-          renderObjectFunction!(object, scene, null, mesh.geometry, mesh.material, null, null, null, "default");
+          renderObject(
+            object,
+            scene,
+            null,
+            mesh.geometry,
+            mesh.material,
+            null,
+            null,
+            null,
+            "default",
+          );
         });
       },
     };
@@ -1013,9 +1054,15 @@ describe("CSMRenderer translucent caster layer", () => {
     }
     const layer = draws.filter((d) => d.target.startsWith("csm-translucent"));
     expect(layer.length).toBeGreaterThan(0);
-    expect(layer.every((d) => d.object === "glass" && d.material === "transmittance")).toBe(true);
+    expect(
+      layer.every(
+        (d) => d.object === "glass" && d.material === "transmittance",
+      ),
+    ).toBe(true);
     // One layer, both near cascades into it.
-    expect(new Set(layer.map((d) => d.target))).toEqual(new Set(["csm-translucent"]));
+    expect(new Set(layer.map((d) => d.target))).toEqual(
+      new Set(["csm-translucent"]),
+    );
 
     // A still frame redraws nothing, the layer included.
     draws.length = 0;
@@ -1083,6 +1130,43 @@ describe("CSMRenderer translucent caster layer", () => {
     ]);
   });
 
+  it("tests GPU casters per cascade, shares the list with the lattice and clears a vacated atlas", () => {
+    const csm = new CSMRenderer();
+    const scene = new Scene();
+    const glass = pane("glass");
+    const hasDrawnSection = vi.fn(
+      (_camera: unknown, matrix: Matrix4) => matrix === csm.getCascadeMatrix(1),
+    );
+    glass.userData.gpuTerrain = { hasDrawnSection };
+    scene.add(glass);
+    csm.setTranslucentCasters({
+      materialFor: () => glass.material,
+      latticeMaterialFor: () => glass.material,
+    });
+    const { renderer } = makeLayerRenderer();
+    const walked = walksOfLayer(renderer);
+    const camera = makeCamera(new Vector3(0, 40, 0), new Vector3(10, 40, 0));
+    const draw = () => {
+      walked.length = 0;
+      csm.markAllCascadesDirty();
+      csm.update(camera, SUN, camera.position);
+      csm.render(renderer, scene);
+      expect(scene.children).toEqual([glass]);
+    };
+    draw();
+    expect(hasDrawnSection).toHaveBeenCalledTimes(2);
+    expect(walked).toEqual([[], ["glass"], ["glass"]]);
+    hasDrawnSection.mockReturnValue(false);
+    draw();
+    expect(walked).toEqual([[]]);
+    csm.forceRender();
+    draw();
+    expect(walked).toEqual([["glass"], ["glass"], ["glass"], ["glass"]]);
+    glass.add(pane("independent child"));
+    draw();
+    expect(walked).toEqual([["glass"], ["glass"], ["glass"], ["glass"]]);
+  });
+
   it("clears the layer in one pass when nothing see-through is in the scene", () => {
     const csm = new CSMRenderer();
     const scene = new Scene();
@@ -1104,7 +1188,10 @@ describe("CSMRenderer translucent caster layer", () => {
   });
 
   it("draws the lattice half after the light half, each near cascade into its own region, the frame handed over first", () => {
-    const csm = new CSMRenderer({ shadowMapSize: 1024, farShadowMapSize: 1024 });
+    const csm = new CSMRenderer({
+      shadowMapSize: 1024,
+      farShadowMapSize: 1024,
+    });
     const scene = new Scene();
     const glass = pane("glass");
     scene.add(glass, pane("stone"));
@@ -1112,7 +1199,12 @@ describe("CSMRenderer translucent caster layer", () => {
     transmittance.name = "transmittance";
     const lattice = new MeshBasicNodeMaterial();
     lattice.name = "lattice";
-    const frames: { origin: Vector3; sunward: Vector3[]; axisU: Vector3[]; axisV: Vector3[] }[] = [];
+    const frames: {
+      origin: Vector3;
+      sunward: Vector3[];
+      axisU: Vector3[];
+      axisV: Vector3[];
+    }[] = [];
     const { draws, renderer } = makeLayerRenderer();
     const order: string[] = [];
     csm.setTranslucentCasters({
@@ -1129,7 +1221,7 @@ describe("CSMRenderer translucent caster layer", () => {
       },
     });
     // Two light regions, then two lattice regions, one texture.
-    const layer = csm.getTranslucentMap()!;
+    const layer = required(csm.getTranslucentMap());
     expect(layer.layers).toBe(4);
     expect(layer.hasLattice).toBe(true);
     const image = layer.atlas.image as { width: number; height: number };
@@ -1146,7 +1238,11 @@ describe("CSMRenderer translucent caster layer", () => {
     const firstLattice = layerDraws.findIndex((d) => d.material === "lattice");
     expect(firstLattice).toBeGreaterThan(0);
     // Each layer draw: the light half's casters, then the lattice half's.
-    expect(layerDraws.slice(0, firstLattice).every((d) => d.material === "transmittance")).toBe(true);
+    expect(
+      layerDraws
+        .slice(0, firstLattice)
+        .every((d) => d.material === "transmittance"),
+    ).toBe(true);
     expect(frames.length).toBeGreaterThan(0);
 
     // The frame describes the cascades the lattice was drawn with: a step
@@ -1155,7 +1251,7 @@ describe("CSMRenderer translucent caster layer", () => {
     const frame = frames[frames.length - 1];
     expect(frame.origin.toArray()).toEqual([3, 40, -2]);
     for (const index of [0, 1]) {
-      const matrix = csm.getCascadeMatrix(index)!;
+      const matrix = required(csm.getCascadeMatrix(index));
       const uvOf = (p: Vector3) => {
         const ndc = p.clone().applyMatrix4(matrix);
         return [ndc.x * 0.5 + 0.5, -ndc.y * 0.5 + 0.5];
@@ -1164,7 +1260,9 @@ describe("CSMRenderer translucent caster layer", () => {
       const [u0, v0] = uvOf(point);
       const [u1, v1] = uvOf(point.clone().add(frame.axisU[index]));
       const [u2, v2] = uvOf(point.clone().add(frame.axisV[index]));
-      const [u3, v3] = uvOf(point.clone().addScaledVector(frame.sunward[index], 7));
+      const [u3, v3] = uvOf(
+        point.clone().addScaledVector(frame.sunward[index], 7),
+      );
       expect(u1 - u0).toBeCloseTo(1, 6);
       expect(v1 - v0).toBeCloseTo(0, 6);
       expect(u2 - u0).toBeCloseTo(0, 6);
@@ -1172,7 +1270,9 @@ describe("CSMRenderer translucent caster layer", () => {
       expect(u3 - u0).toBeCloseTo(0, 6);
       expect(v3 - v0).toBeCloseTo(0, 6);
       // Toward the sun (the cascades' light direction points at it).
-      expect(frame.sunward[index].dot(SUN.clone().normalize())).toBeGreaterThan(0.999);
+      expect(frame.sunward[index].dot(SUN.clone().normalize())).toBeGreaterThan(
+        0.999,
+      );
     }
   });
 
@@ -1186,13 +1286,19 @@ describe("CSMRenderer translucent caster layer", () => {
       csm.update(start, SUN, start.position);
       csm.render(renderer, scene);
     }
-    const layerSize = (csm.getTranslucentMap()!.atlas.image as { height: number }).height;
+    const layerSize = (
+      required(csm.getTranslucentMap()).atlas.image as { height: number }
+    ).height;
     const point = new Vector3(3.7, 40, -2.1);
     const texel = (x: number): [number, number] => {
       const position = new Vector3(x, 40, 0);
-      csm.update(makeCamera(position, new Vector3(x + 10, 40, 0)), SUN, position);
+      csm.update(
+        makeCamera(position, new Vector3(x + 10, 40, 0)),
+        SUN,
+        position,
+      );
       csm.render(renderer, scene);
-      const ndc = point.clone().applyMatrix4(csm.getCascadeMatrix(0)!);
+      const ndc = point.clone().applyMatrix4(required(csm.getCascadeMatrix(0)));
       return [(ndc.x * 0.5 + 0.5) * layerSize, (ndc.y * 0.5 + 0.5) * layerSize];
     };
     const base = texel(0);
@@ -1201,8 +1307,12 @@ describe("CSMRenderer translucent caster layer", () => {
     // texel and re-sampled every pane edge in it.
     for (let step = 1; step <= 12; step++) {
       const [tx, ty] = texel(step * 0.13);
-      expect(Math.abs(tx - base[0] - Math.round(tx - base[0]))).toBeLessThan(1e-3);
-      expect(Math.abs(ty - base[1] - Math.round(ty - base[1]))).toBeLessThan(1e-3);
+      expect(Math.abs(tx - base[0] - Math.round(tx - base[0]))).toBeLessThan(
+        1e-3,
+      );
+      expect(Math.abs(ty - base[1] - Math.round(ty - base[1]))).toBeLessThan(
+        1e-3,
+      );
     }
   });
 
@@ -1227,7 +1337,7 @@ describe("CSMRenderer translucent caster layer", () => {
     // row places no sample) and the lattice frame.
     const snapshot = () => ({
       rows: [0, 1].flatMap((i) => {
-        const e = csm.getCascadeMatrix(i)!.elements;
+        const e = required(csm.getCascadeMatrix(i)).elements;
         return [e[0], e[4], e[8], e[12], e[1], e[5], e[9], e[13]];
       }),
       frame: [
@@ -1255,12 +1365,18 @@ describe("CSMRenderer translucent caster layer", () => {
       csm.update(makeCamera(nudged, new Vector3(-640, 93, 79.5)), SUN, nudged);
       csm.render(renderer, scene);
     }
-    expect(csm.getDebugState().cascadeDrawCounts[0]).toBeGreaterThan(drawsBefore[0]);
+    expect(csm.getDebugState().cascadeDrawCounts[0]).toBeGreaterThan(
+      drawsBefore[0],
+    );
     const after = snapshot();
     // A millionth of a texel (the layer is 1024 texels across 2 in ndc):
     // the same samples, rasterised again.
-    after.rows.forEach((value, i) => expect(value).toBeCloseTo(first.rows[i], 9));
-    after.frame.forEach((value, i) => expect(value).toBeCloseTo(first.frame[i], 9));
+    after.rows.forEach((value, i) =>
+      expect(value).toBeCloseTo(first.rows[i], 9),
+    );
+    after.frame.forEach((value, i) =>
+      expect(value).toBeCloseTo(first.frame[i], 9),
+    );
   });
 
   it("moves a coloured pool with the shadows: a slow sun redraws the near cascades and the layer in the same frames", () => {

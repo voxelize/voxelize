@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { forwardDraws } from "./forward-draws";
 import {
   ChunkMaterial,
   type ChunkShadingInputs,
@@ -47,6 +48,16 @@ describe("chunk material sides", () => {
     material.forceSinglePass = true;
     expect(material.forceSinglePass).toBe(true);
     expect(Object.keys(material)).not.toContain("forceSinglePass");
+  });
+
+  it("keeps forwarded draw hooks live without splitting a shader graph", () => {
+    const material = new ChunkMaterial(world, { kind: "opaque" });
+    const fork = material.fork();
+    forwardDraws(fork, material);
+    expect(fork.onBeforeRender).not.toBe(material.onBeforeRender);
+    expect(fork.clone).not.toBe(material.clone);
+    expect(Object.keys(fork)).toEqual(Object.keys(material));
+    expect(fork.customProgramCacheKey()).toBe(material.customProgramCacheKey());
   });
 
   it("carries forceSinglePass to a fork", () => {

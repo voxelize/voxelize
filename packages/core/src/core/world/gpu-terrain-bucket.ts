@@ -91,6 +91,9 @@ type GpuBuffer = {
   readonly size: number;
   readonly usage: number;
   readonly label: string;
+  destroy(): void;
+  getMappedRange(): ArrayBuffer;
+  unmap(): void;
 };
 
 /**
@@ -105,6 +108,7 @@ type GpuBackend = {
       label: string;
       size: number;
       usage: number;
+      mappedAtCreation?: boolean;
     }): GpuBuffer;
     createCommandEncoder(): {
       copyBufferToBuffer(
@@ -128,6 +132,7 @@ type GpuBackend = {
 /** three's own record of which attributes have a GPU buffer, and how new. */
 type RendererAttributes = {
   update(attribute: BufferAttribute, type: number): void;
+  get?(attribute: BufferAttribute): { version?: number };
 };
 
 const attributesOf = (renderer: Renderer) =>
@@ -179,6 +184,110 @@ function bufferUsageOf(type: number, attribute: BufferAttribute): number {
 
 /** A buffer's size is a multiple of four bytes. */
 const alignedBytes = (bytes: number) => Math.ceil(bytes / 4) * 4;
+
+// A page holds the usual frame of terrain edits with room for an
+// oversized section. Leave excess edits on three's normal upload path.
+const UPLOAD_PAGE_BYTES = 1024 * 1024;
+
+/**
+ * On WebGPU each write to a busy vertex channel can block the render
+ * thread for several milliseconds. Pack the edited spans of all buckets
+ * into one mapped page, then scatter them before the first cull. A
+ * single large queue.writeBuffer to the page can still stall for the
+ * whole batch. Mapping at creation never waits for an earlier draw.
+ */
+class TerrainUploads {
+  private readonly pending: BufferAttribute[] = [];
+  private readonly targets: GpuBuffer[] = [];
+
+  add(attribute: BufferAttribute) {
+    if (attribute.updateRanges.length) this.pending.push(attribute);
+  }
+
+  flush(renderer: Renderer) {
+    const pending = this.pending;
+    if (!pending.length) return;
+    const gpu = gpuBackendOf(renderer);
+    const attributes = attributesOf(renderer);
+    if (!gpu || !attributes?.get) {
+      pending.length = 0;
+      return;
+    }
+    const { device } = gpu;
+    let used = 0;
+    let kept = 0;
+    for (const attribute of pending) {
+      // Creation, byte widening and any padded layout belong to three.
+      const { buffer, _paddedItemSize } = gpu.get(attribute);
+      const { array, updateRanges } = attribute;
+      if (
+        !buffer ||
+        _paddedItemSize !== undefined ||
+        buffer.size !== array.byteLength ||
+        !(buffer.usage & BUFFER_USAGE.COPY_DST)
+      )
+        continue;
+      const state = attributes.get(attribute);
+      if (state.version === undefined || state.version >= attribute.version)
+        continue;
+      const stride = array.BYTES_PER_ELEMENT;
+      let total = 0;
+      for (const { start, count } of updateRanges) {
+        if (((start * stride) | (count * stride)) & 3) {
+          total = 0;
+          break;
+        }
+        total += count * stride;
+      }
+      // Avoid the extra submission for tiny edits. Never take half an
+      // attribute: a fallback must still see its entire list of ranges.
+      if (total < 1024 || used + total > UPLOAD_PAGE_BYTES) continue;
+      used += total;
+      this.targets[kept] = buffer;
+      pending[kept++] = attribute;
+    }
+    if (used) {
+      const page = device.createBuffer({
+        label: "terrain uploads",
+        size: used,
+        usage: BUFFER_USAGE.COPY_SRC,
+        mappedAtCreation: true,
+      });
+      const bytes = new Uint8Array(page.getMappedRange());
+      const encoder = device.createCommandEncoder();
+      let cursor = 0;
+      for (let i = 0; i < kept; i++) {
+        const attribute = pending[i];
+        const buffer = this.targets[i];
+        const { array, updateRanges } = attribute;
+        const stride = array.BYTES_PER_ELEMENT;
+        for (const { start, count } of updateRanges) {
+          const offset = start * stride;
+          const length = count * stride;
+          bytes.set(
+            new Uint8Array(array.buffer, array.byteOffset + offset, length),
+            cursor,
+          );
+          encoder.copyBufferToBuffer(page, cursor, buffer, offset, length);
+          cursor += length;
+        }
+      }
+      page.unmap();
+      device.queue.submit([encoder.finish()]);
+      // A destroyed buffer still serves commands already submitted.
+      page.destroy();
+      this.targets.length = 0;
+      // Only submitted versions are current. A later in-frame edit
+      // increments the version again and can upload normally.
+      for (let i = 0; i < kept; i++) {
+        const attribute = pending[i];
+        attributes.get(attribute).version = attribute.version;
+        attribute.clearUpdateRanges();
+      }
+    }
+    pending.length = 0;
+  }
+}
 
 /**
  * The array of an attribute whose data is on the GPU alone (see
@@ -544,7 +653,8 @@ function carryOnGpu(renderer: Renderer, gpu: GpuBackend, carried: Carried[]) {
   for (const { from, to, type } of carried) {
     attributes.update(from, type);
     const held = gpu.get(from);
-    const source = held.buffer!;
+    const source = held.buffer;
+    if (!source) throw new Error("Missing GPU buffer during terrain growth");
     const next = gpu.get(to);
     next.buffer ??= gpu.device.createBuffer({
       label: source.label,
@@ -1002,7 +1112,7 @@ export class GpuTerrainBucket {
     this.hasPendingUploads = true;
   }
 
-  private mergePendingUploads() {
+  private mergePendingUploads(uploads?: TerrainUploads) {
     if (
       !this.hasPendingUploads ||
       !(this.options.mergeUploadRanges || this.options.compact)
@@ -1018,6 +1128,11 @@ export class GpuTerrainBucket {
     mergeRanges(this.sourceIndex);
     mergeRanges(this.records, METADATA_GAP_WORDS);
     mergeRanges(this.flags, METADATA_GAP_WORDS);
+    if (uploads && this.options.compact) {
+      for (const attribute of this.attributes.values()) uploads.add(attribute);
+      if (this.sectionIds) uploads.add(this.sectionIds);
+      uploads.add(this.sourceIndex);
+    }
   }
 
   setSectionGeometry(
@@ -1105,7 +1220,8 @@ export class GpuTerrainBucket {
           }
         } else {
           // An already merged input belongs to the caller. Tag only our copy.
-          const xyz = source!.array as Uint16Array;
+          if (!source) throw new Error("Missing terrain position data");
+          const xyz = source.array as Uint16Array;
           for (let i = 0; i < length; i += POSITION_STRIDE) {
             if (
               !changed &&
@@ -1137,7 +1253,8 @@ export class GpuTerrainBucket {
               ? part.uvs
               : name === "light"
                 ? part.lights
-                : part.lightTwist!;
+                : part.lightTwist;
+          if (!data) throw new Error(`Missing terrain channel ${name}`);
           if (patch) patch.put(target.array, at, data);
           else target.array.set(data, at);
           at += data.length;
@@ -1242,7 +1359,8 @@ export class GpuTerrainBucket {
         : undefined;
     if (!compact || compact.boundingBox !== compact.packedBox)
       setSectionBounds(geometry);
-    const box = geometry.boundingBox!;
+    const box = geometry.boundingBox;
+    if (!box) throw new Error("Missing terrain bounds");
     const half = (compact?.halfSize ?? new Vector3())
       .subVectors(box.max, box.min)
       .multiplyScalar(0.5 / units);
@@ -1428,12 +1546,13 @@ export class GpuTerrainBucket {
     prepassLimit = 0,
     includeOpaque = false,
     reuseSweep = false,
+    uploads?: TerrainUploads,
   ): CullKernel[] | null {
     this.options.beforeDraw?.();
     this.renderer = renderer;
     if (this.nextId === 0) return null;
     // Reveal-only writes still reach the draw when the cull is reused.
-    this.mergePendingUploads();
+    this.mergePendingUploads(uploads);
     const view = this.viewFor(camera);
     // A cull still compiling ahead is not dispatched (see `aheadOf`): the
     // view keeps the list it has, none yet for a bucket made in a load or in
@@ -1758,8 +1877,12 @@ export class GpuTerrainBucket {
         const { x, y, z } = _sphere.center;
         pad +=
           GPU_PLANE_EPSILON *
-          (1 + Math.abs(x) + Math.abs(y) + Math.abs(z) +
-            (box ? 3 * 255 / EXTENT_UNITS : Math.abs(bound)) + margin);
+          (1 +
+            Math.abs(x) +
+            Math.abs(y) +
+            Math.abs(z) +
+            (box ? (3 * 255) / EXTENT_UNITS : Math.abs(bound)) +
+            margin);
       }
       if (box) {
         const { x, y, z } = _sphere.center;
@@ -1830,7 +1953,8 @@ export class GpuTerrainBucket {
     const isForced = view.isRepackForced;
     const tight = this.options.tightBounds;
     const checkRoom =
-      tight || (view === this.views.main && (this.options.cullPadding ?? 0) > 0);
+      tight ||
+      (view === this.views.main && (this.options.cullPadding ?? 0) > 0);
     // One section appears at most once. Its slice of the source buffer
     // reserves all its indices, so a whole pack fits and the append sum is
     // at most room. Limit the shortcut to sizes where listed + append
@@ -2368,6 +2492,7 @@ export class GpuTerrainBucket {
  */
 export class GpuTerrainCulls {
   private readonly buckets = new Set<GpuTerrainBucket>();
+  private readonly uploads = new TerrainUploads();
 
   // The sweep is only a hint about siblings. A requester always runs
   // prepareCull for itself, including material changes, queued reveals,
@@ -2441,7 +2566,16 @@ export class GpuTerrainCulls {
       this.sweep?.equals(_matrix) &&
       this.buckets.has(requester)
     ) {
-      const own = requester.prepareCull(renderer, camera, _matrix);
+      const own = requester.prepareCull(
+        renderer,
+        camera,
+        _matrix,
+        0,
+        false,
+        false,
+        this.uploads,
+      );
+      this.uploads.flush(renderer);
       if (own) renderer.compute(own as unknown as ComputeNode[]);
       return;
     }
@@ -2461,9 +2595,11 @@ export class GpuTerrainCulls {
         requester ? 0 : prepassLimit,
         includeOpaque,
         this.sweep !== undefined,
+        this.uploads,
       );
       if (prepared) kernels.push(...prepared);
     }
+    this.uploads.flush(renderer);
     if (kernels.length > 0)
       renderer.compute(kernels as unknown as ComputeNode[]);
     kernels.length = 0;

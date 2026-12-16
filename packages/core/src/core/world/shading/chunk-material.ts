@@ -21,14 +21,12 @@ import {
   If,
   instancedMesh,
   length,
-  log2,
   mat3,
   materialAlphaTest,
   max,
   min,
   mix,
   normalize,
-  positionGeometry,
   positionLocal,
   refract,
   screenCoordinate,
@@ -73,6 +71,12 @@ import {
   WATER_OPTICS as W,
   WATER_SURFACE_SCATTER_COLOR,
 } from "../water-optics";
+import {
+  causticLightNode,
+  refractedTiltPerSlope,
+  rippleFieldNode,
+  type WaveMapNode,
+} from "../water-waves";
 
 import {
   acesFitNode,
@@ -108,7 +112,6 @@ import {
 } from "./glass";
 import { lightConeShading } from "./light-cones";
 import { type LocalLightInputs, localLightShading } from "./local-lights";
-import { simplexNoise3Node } from "./noise";
 import { shadeSkyTint } from "./shade-tint";
 import { type SunLatticeInputs, sunShadow, sunTransmittance } from "./shadows";
 import { skyFog } from "./sky-fog";
@@ -127,12 +130,6 @@ import {
 } from "./types";
 import { materialTexture, perDrawInputs, placeholderTexture } from "./uniforms";
 import { waterCausticWeb } from "./water-caustics";
-import {
-  causticLightNode,
-  refractedTiltPerSlope,
-  rippleFieldNode,
-  type WaveMapNode,
-} from "../water-waves";
 import {
   waterBodyLightNode,
   waterLightNormalNode,
@@ -686,6 +683,17 @@ export class ChunkMaterial extends NodeMaterial {
       writable: true,
       value: false,
     });
+    // A display or texel fork forwards draws to its source, even when
+    // cloned. The hooks run on the CPU. Otherwise three appends their
+    // function source to the graph key and rebuilds an identical shader.
+    for (const method of ["onBeforeRender", "clone"] as const) {
+      Object.defineProperty(this, method, {
+        configurable: true,
+        enumerable: false,
+        writable: true,
+        value: this[method],
+      });
+    }
     // The material's own vertex stage is `setupPosition`; this is only for
     // the depth passes that override it (see `casterPositionNode`).
     Object.defineProperty(this, "positionNode", {
@@ -1340,7 +1348,8 @@ export class ChunkMaterial extends NodeMaterial {
     // A translucent caster lights nothing: its output is what it lets
     // through (`setupOutput`).
     if (this.variant.transmittance) return vec3(0);
-    const state = this._fragmentState!;
+    const state = this._fragmentState;
+    if (!state) throw new Error("Prepare the chunk fragment before lighting");
     const { v } = state;
     const { chunk: c, lighting: l, cones } = this.shading;
     const { kind, sway, hooks } = this.chunkOptions;
@@ -1568,9 +1577,7 @@ export class ChunkMaterial extends NodeMaterial {
         const shade = c.cameraSubmersion.mul(max(v.isWaterExposed, v.isFluid));
         // The light reaching the face, absorbed over the depth that absorbs
         // (`absorbingDepth`): bright and its own colour in the shallows.
-        const absorbing = depth
-          .mul(depth)
-          .div(depth.add(W.shallowClearDepth));
+        const absorbing = depth.mul(depth).div(depth.add(W.shallowClearDepth));
         downTransmit.assign(
           mix(vec3(1), exp(DOWNWELLING.negate().mul(absorbing)), shade),
         );
@@ -1967,7 +1974,9 @@ export class ChunkMaterial extends NodeMaterial {
       );
     }
     if (this.variant.transmittance && this.variant.castsLattice) {
-      return this._fragmentState!.latticeFace ?? vec4(0, 0, 0, 1);
+      if (!this._fragmentState)
+        throw new Error("Missing lattice fragment state");
+      return this._fragmentState.latticeFace ?? vec4(0, 0, 0, 1);
     }
     if (this.variant.transmittance) {
       // The light this face lets through, and its depth in the cascade.
@@ -1982,8 +1991,10 @@ export class ChunkMaterial extends NodeMaterial {
         : glassTransmittance(diffuseColor.rgb, diffuseColor.a);
       return vec4(sqrt(through), fragmentDepth);
     }
-    const state = this._fragmentState!;
-    const lighting = this._lightingState!;
+    const state = this._fragmentState;
+    const lighting = this._lightingState;
+    if (!state || !lighting)
+      throw new Error("Prepare chunk lighting before output");
     const { v } = state;
     const { chunk: c, lighting: l, cones } = this.shading;
     const sky = skyFog({ ...c, directSunlight: l.directSunlight });
@@ -2076,11 +2087,7 @@ export class ChunkMaterial extends NodeMaterial {
           albedo: diffuseColor.rgb,
           alpha: diffuseColor.a,
           lit: select(isDebugView, color, airless),
-          haze: select(
-            isDebugView,
-            float(0),
-            sky.air(v.worldPosition, reveal),
-          ),
+          haze: select(isDebugView, float(0), sky.air(v.worldPosition, reveal)),
           shadow: lighting.shadow,
           sunExposure: lighting.sunExposure,
           opticsA: materialValue("glassOpticsA", "vec4"),

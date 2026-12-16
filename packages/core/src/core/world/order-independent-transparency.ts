@@ -64,8 +64,8 @@ import {
   OIT_PHASE_IDLE,
   separatorBiasOf,
 } from "./oit-covering";
-import { perspectiveDepthToViewZ } from "./shading/conventions";
 import type { ChunkMaterial } from "./shading/chunk-material";
+import { perspectiveDepthToViewZ } from "./shading/conventions";
 import { GLASS_LAYER_ALPHA_BASE } from "./shading/transmittance-blending";
 import type { Vec4Node } from "./shading/types";
 import { passUniform, textureSlot } from "./shading/uniforms";
@@ -202,7 +202,6 @@ export const OIT_AFTER_RENDER_ORDER = 999_999.5;
 
 /** Set `material.userData[ORDER_INDEPENDENT_KEY] = false` to keep a material out. */
 export const ORDER_INDEPENDENT_KEY = "orderIndependent";
-
 
 /** How a blended material's colour reaches the accumulation. */
 export type BlendedKind = "straight" | "premultiplied";
@@ -757,9 +756,24 @@ export class OrderIndependentTransparency {
    * Where the accumulation draws for a scene drawn into `target`: its
    * targets and the outputs it lays over every material. For a warmup that
    * builds the blended pipelines before their first frame.
+   * `coversBlendedChunks` is true only for a known view that draws blended
+   * chunk meshes exclusively into this pass.
+   *
+   * @example
+   * const pass = oit.accumulationPass(target, renderer, camera);
+   * const needsMainPass = !pass.coversBlendedChunks;
    */
-  accumulationPass(target: RenderTarget) {
-    return { target: this.accumulationFor(target), mrt: this.encoder };
+  accumulationPass(target: RenderTarget, renderer?: Renderer, camera?: Camera) {
+    return {
+      target: this.accumulationFor(target),
+      mrt: this.encoder,
+      coversBlendedChunks:
+        !!renderer &&
+        !!camera &&
+        !(camera as { isArrayCamera?: boolean }).isArrayCamera &&
+        !renderer.xr?.isPresenting &&
+        !skipReasonOf(renderer, target, camera),
+    };
   }
 
   private isInScene(object: Object3D) {
@@ -875,7 +889,6 @@ export class OrderIndependentTransparency {
     this.uniforms.phase.value = phase;
     renderGroup.needsUpdate = true;
   }
-
 
   /** One accumulation pass of the kept blended draws. */
   private accumulate(

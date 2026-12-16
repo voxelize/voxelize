@@ -329,6 +329,16 @@ the first draw, small edits update only the affected rows.
 Keep the default 32-bit tables for a WebGL fallback. See the example
 client and the glass and light page.
 
+## Warm chunk shaders for the current view
+
+Call `world.compilePasses(composer.sceneTarget, renderer, camera)` with
+the view used by `world.renderFrame`. If `passes.blended?.coversBlendedChunks`
+and `passes.isBlended(material)` are both true, a chunk stand-in only needs
+the accumulation color pass. Keep the main color pass for any other view
+that draws that material. Warm the depth and shadow draws separately.
+The demo's `window.__bench__.chunkWarmupPasses()` lists both color passes
+by bucket. Compare it with `?transparency=sorted`.
+
 ## Skip empty water passes
 
 For worlds with long views away from water, set `cullGpuWater: true` in

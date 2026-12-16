@@ -7,10 +7,10 @@ import { MemoryPressureOptions } from "./memory-pressure";
 import type { OrderIndependentTransparencyOptions } from "./order-independent-transparency";
 import type { ShadowRefresh } from "./outer-shadows";
 import type { WorldRenderEffects } from "./render-effects";
-import type { WaterSettingsInput } from "./water-settings";
 import { SkyOptions } from "./sky";
 import type { StreamCorridorOptions } from "./stream-corridor";
 import type { VolumetricCloudsOptions } from "./volumetric-clouds";
+import type { WaterSettingsInput } from "./water-settings";
 
 /**
  * The client-side options to create a world. These are client-side only and can be customized to specific use.
@@ -791,7 +791,8 @@ export type WorldClientOptions = {
    * change or fade skips unrelated draws. The index lasts until eviction.
    * The GPU merge writes triangle indices at their final vertex offsets.
    * Complete worker UV and light arrays also go straight to the slot.
-   * Both paths save an intermediate copy without splitting uploads.
+   * On WebGPU, batch up to 1 MiB of aligned edits to resident geometry
+   * in one mapped upload per cull. Other edits use ordinary updates.
    * Default false. Does not change how individual meshes are drawn.
    *
    * @example

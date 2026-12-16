@@ -1,3 +1,4 @@
+import { renderGroup, vec4 } from "three/tsl";
 import {
   AdditiveBlending,
   type Camera,
@@ -22,7 +23,6 @@ import {
   SrcAlphaFactor,
   type Texture,
 } from "three/webgpu";
-import { renderGroup, vec4 } from "three/tsl";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -45,7 +45,11 @@ import {
 const blended = (
   options: ConstructorParameters<typeof MeshBasicNodeMaterial>[0] = {},
 ) =>
-  new MeshBasicNodeMaterial({ transparent: true, depthWrite: false, ...options });
+  new MeshBasicNodeMaterial({
+    transparent: true,
+    depthWrite: false,
+    ...options,
+  });
 
 describe("blendedKindOf", () => {
   it("accumulates normal blending, straight or premultiplied", () => {
@@ -126,7 +130,13 @@ function fakeRenderer(oit: () => OrderIndependentTransparency) {
     getClearAlpha: () => 1,
     setClearColor: () => undefined,
     clear: () => undefined,
-    renderObject: (object: Object3D, _scene: Scene, _camera: Camera, _geometry: unknown, material: Material) => {
+    renderObject: (
+      object: Object3D,
+      _scene: Scene,
+      _camera: Camera,
+      _geometry: unknown,
+      material: Material,
+    ) => {
       draws.push({
         object,
         material,
@@ -146,9 +156,7 @@ function fakeRenderer(oit: () => OrderIndependentTransparency) {
           material.transparent && material.side === DoubleSide ? 2 : 1;
         for (let i = 0; i < passes; i++) {
           const call = (renderObjectFunction ??
-            renderer.renderObject) as unknown as (
-            ...args: unknown[]
-          ) => void;
+            renderer.renderObject) as unknown as (...args: unknown[]) => void;
           call.call(
             renderer,
             mesh,
@@ -292,6 +300,29 @@ describe("OrderIndependentTransparency adoption", () => {
 });
 
 describe("OrderIndependentTransparency render", () => {
+  it("only lets warmup skip the main chunk pipeline for a known accumulation view", () => {
+    const { oit, camera, fake } = harness();
+    const target = sceneTarget();
+    const pass = () => oit.accumulationPass(target, fake.renderer, camera);
+    expect(oit.accumulationPass(target).coversBlendedChunks).toBe(false);
+    expect(pass().coversBlendedChunks).toBe(true);
+    Object.assign(camera, { isArrayCamera: true });
+    expect(pass().coversBlendedChunks).toBe(false);
+    Object.assign(camera, { isArrayCamera: false });
+    Object.assign(fake.renderer, { reversedDepthBuffer: true });
+    expect(pass().coversBlendedChunks).toBe(false);
+    Object.assign(fake.renderer, {
+      reversedDepthBuffer: false,
+      logarithmicDepthBuffer: true,
+    });
+    expect(pass().coversBlendedChunks).toBe(false);
+    Object.assign(fake.renderer, {
+      logarithmicDepthBuffer: false,
+      xr: { isPresenting: true },
+    });
+    expect(pass().coversBlendedChunks).toBe(false);
+  });
+
   it("skips empty terrain before cutouts and both replays, then draws it on re-entry", () => {
     const { oit, scene, camera, fake, item } = harness(
       new DepthTexture(64, 32),
@@ -340,7 +371,9 @@ describe("OrderIndependentTransparency render", () => {
         false,
         true,
       );
-      Object.assign(fake.renderer, { coordinateSystem: camera.coordinateSystem });
+      Object.assign(fake.renderer, {
+        coordinateSystem: camera.coordinateSystem,
+      });
       const target = sceneTarget();
       const solid = item(new MeshBasicNodeMaterial());
       const prop = item(new MeshBasicNodeMaterial());
@@ -455,9 +488,8 @@ describe("OrderIndependentTransparency render", () => {
     expect(fake.mrt()).toBeNull();
     expect(fake.renderer.autoClear).toBe(true);
     expect(fake.renderer.getRenderTarget()).toBe(target);
-    const kept = (
-      oit as unknown as { blended: { object: Object3D }[] }
-    ).blended;
+    const kept = (oit as unknown as { blended: { object: Object3D }[] })
+      .blended;
     expect(kept.length).toBeGreaterThan(0);
     expect(kept.some((draw) => draw.object === glass)).toBe(false);
   });
@@ -518,9 +550,9 @@ describe("OrderIndependentTransparency render", () => {
         throw new Error("layer failed");
       return draw.apply(fake.renderer, args);
     };
-    expect(() => oit.render(fake.renderer, scene, camera, sceneTarget())).toThrow(
-      "layer failed",
-    );
+    expect(() =>
+      oit.render(fake.renderer, scene, camera, sceneTarget()),
+    ).toThrow("layer failed");
     expect(pane.material.forceSinglePass).toBe(false);
   });
 
@@ -619,6 +651,9 @@ describe("OrderIndependentTransparency render", () => {
     cases.push(["not-perspective", sceneTarget(), new OrthographicCamera()]);
     for (const [reason, target, camera] of cases) {
       const { oit, scene, fake, glass } = populated();
+      expect(
+        oit.accumulationPass(target, fake.renderer, camera).coversBlendedChunks,
+      ).toBe(false);
       oit.render(fake.renderer, scene, camera, target);
       oit.render(fake.renderer, scene, camera, target);
       expect(oit.stats.skipped).toEqual({ [reason]: 2 });
@@ -801,13 +836,16 @@ describe("OrderIndependentTransparency glass layer", () => {
     paneB.visible = false;
     for (const child of scene.children) {
       const mesh = child as Mesh;
-      if (mesh.material === paneA || mesh.material === paneB) mesh.visible = false;
+      if (mesh.material === paneA || mesh.material === paneB)
+        mesh.visible = false;
     }
     const camera = new PerspectiveCamera(70, 2, 0.5, 400);
     oit.render(fake.renderer, scene, camera, sceneTarget());
     expect(
       fake.draws.some(
-        (draw) => (draw.target as RenderTarget | null)?.texture?.name === "glass-transmittance",
+        (draw) =>
+          (draw.target as RenderTarget | null)?.texture?.name ===
+          "glass-transmittance",
       ),
     ).toBe(false);
     expect(layers).toEqual([null]);
@@ -903,7 +941,9 @@ describe("OrderIndependentTransparency volume pass", () => {
       new PerspectiveCamera(70, 2, 0.5, 400),
       sceneTarget(),
     );
-    expect(fake.draws.filter((draw) => draw.material === thicknessFork)).toHaveLength(1);
+    expect(
+      fake.draws.filter((draw) => draw.material === thicknessFork),
+    ).toHaveLength(1);
     expect(drawn).toEqual([true]);
     expect(layers).toHaveLength(1);
     expect(layers[0]).not.toBeNull();

@@ -82,7 +82,6 @@ for (let y = 0; y < 32; y++) {
   }
 }
 
-
 // Set true to fly through meshed billows at y=256. Nearby faces clear
 // the view while banks beyond 42 blocks keep their full silhouette.
 const flyThroughClouds = false;
@@ -118,7 +117,6 @@ const world = new VOXELIZE.World({
   ],
   // Prepare fixed image sequences while the atlas loads.
   blockAnimationCacheBytes: 1024 * 1024,
-  farTerrainDistance: 384,
   // For a sampler with inland lakes and no global sea.
   farTerrainSea: false,
   // Pack flat rows together when a tile carries floating land.
@@ -882,6 +880,16 @@ const frameStats = () => {
 };
 
 (window as Window & { __bench__?: object }).__bench__ = {
+  entityMessages: () => entityMessageCount,
+  // Inspect which color passes to warm for each chunk material.
+  chunkWarmupPasses: () => {
+    const passes = world.compilePasses(composer.sceneTarget, renderer, camera);
+    return Array.from(world.chunkRenderer.materials, ([bucket, material]) => {
+      const blended = !!passes.blended && passes.isBlended(material);
+      const main = !blended || !passes.blended?.coversBlendedChunks;
+      return { bucket, main, blended };
+    });
+  },
   runScene: (scene: string, block: string, origin: number[], count: number) =>
     method.call("bench-lights", { scene, block, origin, count }),
   stats: () => ({
@@ -1635,9 +1643,6 @@ class Drop extends VOXELIZE.Entity<{
     }
     return originalOnMessage(message, ...rest);
   };
-  (
-    window as Window & { __bench__?: Record<string, unknown> }
-  ).__bench__!.entityMessages = () => entityMessageCount;
 }
 
 inputs.on("namespace", (namespace) => {
