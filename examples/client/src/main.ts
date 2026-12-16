@@ -126,6 +126,8 @@ const world = new VOXELIZE.World({
   batchDisplayRims: true,
   // Spread GPU writes across draws, scaling the allowance on slow arrivals.
   meshApplyBudgetBytes: 512 * 1024,
+  // Check whether the next section fits before attaching it.
+  preflightMeshUploads: true,
   meshApplyCatchUpMs: 80,
   // Keep the full forward reach and mesh the next steps underfoot first.
   // Also enables farTerrain.options.deferIdleWork and mergeUploadRanges

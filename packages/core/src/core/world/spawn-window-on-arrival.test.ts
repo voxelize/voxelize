@@ -400,7 +400,7 @@ describe("travel work charged between frames", () => {
     return world;
   }
 
-  function dispatch(w: World, x: number, z: number, level: number) {
+  function dispatch(w: World, x: number, z: number, level: number, outputBytes = 0) {
     const key = `${x},${z}:${level}`;
     w.meshPipeline.onVoxelChange(x, z, level);
     const generation = w.meshPipeline.startJob(key);
@@ -408,6 +408,7 @@ describe("travel work charged between frames", () => {
       w["settleMeshJob"](key, x, z, level, generation, false, {
         geometries: [],
         connectivity: 0,
+        outputBytes,
       });
   }
 
@@ -656,6 +657,65 @@ describe("travel work charged between frames", () => {
     world["drainPendingMeshResults"]();
     expect(world.meshApplyStats.bytes).toBe(11210);
     expect(world["pendingFreshMeshResults"]).toHaveLength(0);
+  });
+
+  function uploadFlight() {
+    vi.spyOn(performance, "now").mockReturnValue(0);
+    const world = flight();
+    world["isTicking"] = true;
+    world["streamPacer"].startFrame(8);
+    world.options.meshApplyBudgetBytes = 500;
+    world["scheduleMeshResultDrain"] = vi.fn();
+    const sizes = new Map<number, number>();
+    const seen: number[] = [];
+    world["applyMeshResult"] = vi.fn((_x: number, z: number) => {
+      seen.push(z);
+      world.meshApplyStats.bytes += sizes.get(z)!;
+    });
+    const enqueue = (z: number, bytes: number) => {
+      sizes.set(z, bytes);
+      dispatch(world, 0, z, 2, bytes)();
+    };
+    return { world, seen, enqueue };
+  }
+
+  it("checks the next decoded size on request and admits oversized first uploads", () => {
+    for (const enabled of [false, true]) {
+      const { world, seen, enqueue } = uploadFlight();
+      if (enabled) world.options.preflightMeshUploads = true;
+      enqueue(4, 200);
+      enqueue(5, 320);
+      enqueue(6, 180);
+      enqueue(7, 0);
+      enqueue(8, 900);
+      world["drainPendingMeshResults"]();
+      expect(seen).toEqual(enabled ? [4] : [4, 5]);
+      expect(world["freshAppliesInARow"]).toBe(seen.length);
+      world["drainPendingMeshResults"]();
+      expect(seen).toEqual(enabled ? [4, 5, 6] : [4, 5, 6, 7, 8]);
+      // An empty result consumes no bytes, so the next one still lands.
+      world["drainPendingMeshResults"]();
+      expect(seen).toEqual([4, 5, 6, 7, 8]);
+      expect(world.meshApplyStats.bytes).toBe(1600);
+    }
+  });
+
+  it("keeps the travel lead immediate and never holds a displaced upload twice", () => {
+    const { world, seen, enqueue } = uploadFlight();
+    world.options.preflightMeshUploads = true;
+    world.options.streamCorridor!.prioritizeUploads = true;
+    enqueue(4, 300);
+    enqueue(5, 350);
+    world["drainPendingMeshResults"]();
+    expect(seen).toEqual([4]);
+    // A nearer reply now outranks the waiting section.
+    enqueue(0, 300);
+    world["drainPendingMeshResults"]();
+    expect(seen).toEqual([4, 0, 5]);
+    enqueue(-1, 300);
+    enqueue(1, 300);
+    world["drainPendingMeshResults"]();
+    expect(seen).toEqual([4, 0, 5, -1, 1]);
   });
 
   it("can finish the moving footprint before distant uploads without starving rebuilds", () => {

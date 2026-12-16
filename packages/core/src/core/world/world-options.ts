@@ -978,7 +978,8 @@ export type WorldClientOptions = {
    * writes than the next draw can absorb. Uses {@link World.meshApplyStats}
    * bytes, which need not equal the driver's final upload size.
    *
-   * Finish the section that crosses this limit, even if it is the first.
+   * By default, finish the section that crosses this limit. See
+   * {@link preflightMeshUploads} to check the next result before applying it.
    * Frames borrowing extra time for fresh terrain scale the allowance by
    * elapsed frame time at the same 60 Hz reference rate as chunk requests.
    * Urgent edits, immediate arrivals and initial loading bypass the limit.
@@ -988,6 +989,20 @@ export type WorldClientOptions = {
    * const world = new World({ meshApplyBudgetMs: 1, meshApplyBudgetBytes: 512 * 1024 });
    */
   meshApplyBudgetBytes?: number;
+
+  /**
+   * Check the next queued section's decoded size against the unused
+   * {@link meshApplyBudgetBytes} allowance. Once a nonempty section lands,
+   * stop before a result that would exceed the allowance. A section can
+   * wait for bytes only once. The first nonempty result and fresh uploads
+   * in the prioritized travel lead always proceed, even when oversized.
+   * Can delay distant terrain and rebuilds. Defaults to false and has
+   * no effect without a positive byte budget.
+   *
+   * @example
+   * new World({ meshApplyBudgetBytes: 512 * 1024, preflightMeshUploads: true });
+   */
+  preflightMeshUploads?: boolean;
 
   /**
    * Minimum duration in milliseconds of an isolated long frame before

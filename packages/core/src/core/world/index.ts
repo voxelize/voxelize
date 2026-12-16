@@ -518,6 +518,8 @@ type PendingMeshResult = {
   geometries: GeometryProtocol[];
   connectivity: number;
   generation: number;
+  outputBytes?: number;
+  waitedForBytes?: boolean;
 };
 /** A mesh dispatch window (`maxMeshesPerUpdate` sections), about a frame. */
 const MESH_DISPATCH_WINDOW_MS = 16;
@@ -3348,13 +3350,12 @@ export class World<T = any> extends Scene implements NetIntercept {
   ): Promise<{
     geometries: GeometryProtocol[];
     connectivity: number;
+    outputBytes: number;
   } | null> {
-    const result = await this.dispatchMeshWorkerMeasured(cx, cz, level, {
+    return this.dispatchMeshWorkerMeasured(cx, cz, level, {
       isRecordingStats: true,
       isPriority,
     });
-    if (!result) return null;
-    return { geometries: result.geometries, connectivity: result.connectivity };
   }
 
   private async dispatchMeshWorkerMeasured(
@@ -12235,7 +12236,11 @@ export class World<T = any> extends Scene implements NetIntercept {
     level: number,
     generation: number,
     isPriority: boolean,
-    result: { geometries: GeometryProtocol[]; connectivity: number } | null,
+    result: {
+      geometries: GeometryProtocol[];
+      connectivity: number;
+      outputBytes?: number;
+    } | null,
   ) {
     if (!result) {
       // dispatchMeshWorker answers null when the chunk is mid-load/update or
@@ -12290,6 +12295,7 @@ export class World<T = any> extends Scene implements NetIntercept {
         level,
         geometries: result.geometries,
         connectivity: result.connectivity,
+        outputBytes: result.outputBytes,
         generation,
       });
       this.scheduleMeshResultDrain();
@@ -12374,6 +12380,29 @@ export class World<T = any> extends Scene implements NetIntercept {
     };
   })();
 
+  // Peek before spending a turn in either queue. A newly arrived lead can
+  // pass a waiting result when we re-rank, so only hold each result once.
+  private deferMeshUpload(
+    next: PendingMeshResult,
+    fresh: boolean,
+    remaining: number,
+  ) {
+    // The dispatch already measured these buffers. A stale result needs to
+    // release its reservation and never uses any of the byte allowance.
+    if (next.waitedForBytes || (next.outputBytes ?? 0) <= remaining)
+      return false;
+    const { cx, cz, level, generation } = next;
+    const key = MeshPipeline.makeKey(cx, cz, level);
+    if (!this.meshPipeline.isCurrentGeneration(key, generation)) return false;
+    if (fresh && this.options.streamCorridor?.prioritizeUploads) {
+      const [x, z] = this.streamDestination ?? this.centerChunk;
+      if (firstMeshLeadRank(level, cx - x, cz - z, this.meshView) < 0)
+        return false;
+    }
+    next.waitedForBytes = true;
+    return true;
+  }
+
   /**
    * Apply queued mesh results under the per-frame time budget. At least one
    * result lands per frame — an oversized single apply cannot be refused —
@@ -12394,14 +12423,17 @@ export class World<T = any> extends Scene implements NetIntercept {
     // The clock measures attachment, while the corresponding GPU writes
     // happen later. Count only accepted geometry, reusing the existing tally.
     const bytes = this.options.meshApplyBudgetBytes;
+    const initialBytes = this.meshApplyStats.bytes;
     let stopAtBytes = Infinity;
     if (bytes && bytes > 0) {
       // Slow arrivals can spend the bytes of the missed frames, like
       // requests. Unlimited catch-up can swamp the draw after a pause.
       const allowance =
         budgetMs > configuredMs ? this.streamPacer.requestLimit(bytes) : bytes;
-      stopAtBytes = this.meshApplyStats.bytes + allowance;
+      stopAtBytes = initialBytes + allowance;
     }
+    const preflight =
+      this.options.preflightMeshUploads && Number.isFinite(stopAtBytes);
     const start = performance.now();
 
     if (fresh.length > 1) {
@@ -12414,8 +12446,19 @@ export class World<T = any> extends Scene implements NetIntercept {
         fresh.length > 0 &&
         (rebuilt.length === 0 ||
           this.freshAppliesInARow < FRESH_APPLIES_PER_REBUILD);
+      const queue = isTakingFresh ? fresh : rebuilt;
+      if (
+        preflight &&
+        this.meshApplyStats.bytes > initialBytes &&
+        this.deferMeshUpload(
+          queue[0],
+          isTakingFresh,
+          stopAtBytes - this.meshApplyStats.bytes,
+        )
+      )
+        break;
       this.freshAppliesInARow = isTakingFresh ? this.freshAppliesInARow + 1 : 0;
-      const result = isTakingFresh ? fresh.shift() : rebuilt.shift();
+      const result = queue.shift();
       if (!result) break;
       this.applyMeshResult(
         result.cx,
