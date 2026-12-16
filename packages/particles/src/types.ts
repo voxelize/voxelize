@@ -218,6 +218,13 @@ export interface ParticleConfig {
    */
   isLit?: boolean;
   /**
+   * Light at a luminous emitter that the voxel grid cannot see. For
+   * lit particles, take the brighter of this and the sampled light per
+   * channel, in linear space, before applying the palette and fade.
+   * Omit for voxel lighting alone. Does not create a scene light.
+   */
+  sourceLight?: ColorRepresentation;
+  /**
    * Keep this look out of a post-process bloom. Its layer's mesh joins
    * {@link ParticleSystemOptions.bloomExemptLayer} and is flagged
    * `userData.isBloomExempt`, so a selective bloom can mask it out: pixel

@@ -69,3 +69,18 @@ of render lists and transparency sorting. The system controls mesh
 visibility in this mode. Each update wakes the air and water draws
 independently when they have particles to show. Call
 `system.setCullEmptyDraws(false)` before warming shaders again.
+
+## Lighting at an emitter
+
+A luminous tool or moving fixture may be too small to appear in the
+block light grid. A lit look can account for the light at its source.
+
+```ts
+const spray = { ...drops, isLit: true, sourceLight: 0x408bc9 };
+```
+
+The brighter of the emitter and voxel samples wins per channel in
+linear space. Both the palette and fade colours take this tint.
+One burst still uses one voxel sample. The option creates no lights,
+materials or extra layers. Leave it unset for ordinary voxel lighting.
+Unlit looks ignore it.
