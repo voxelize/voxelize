@@ -895,6 +895,10 @@ export class CSMRenderer {
     this.isHidingNonCasters = false;
   }
 
+  /**
+   * Draw pending cascades. `outerShadowSlackMs` gives each scheduled outer
+   * map up to one extra interval on this call. Defaults to zero.
+   */
   render(
     renderer: Renderer,
     scene: Scene,
@@ -902,6 +906,7 @@ export class CSMRenderer {
     maxEntityShadowDistance = ENTITY_SHADOW_DISTANCE,
     instancePools?: Group[],
     poolBounds?: readonly (Box3 | null)[],
+    outerShadowSlackMs = 0,
   ) {
     // A fit's matrix is what receivers sample the map with, so the scratch
     // camera projects as the renderer draws the cascades. three sets a
@@ -979,6 +984,7 @@ export class CSMRenderer {
       this.lastCameraPosition,
       now,
       forced,
+      outerShadowSlackMs,
     );
     const anyNeedsRender =
       next === undefined

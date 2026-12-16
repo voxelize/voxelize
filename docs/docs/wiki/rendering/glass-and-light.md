@@ -369,6 +369,22 @@ Use positive finite milliseconds and blocks. Missing or invalid entries wait
 zero milliseconds. Omit the option or pass an empty list for the original
 schedule. Longer waits may show lagging shadows on moving objects.
 
+When simulation takes more of a frame than usual, give the outer maps extra
+time on that call. For example, record `frameStart = performance.now()` before
+updating the world and allow another 8 ms after a busy update.
+
+```ts
+world.renderShadowMaps(renderer, entities, instancePools, {
+  outerShadowSlackMs: performance.now() - frameStart > 4 ? 8 : 0,
+});
+```
+
+The example intervals become 40 and 80 ms for this call. Each map accepts at
+most one extra interval. Repeated requests still measure from the last draw,
+so a 32 ms interval becomes eligible by 64 ms even under continuous load.
+Omitted, nonfinite and negative values add zero. The nearest map, first draws,
+travel limits, explicit invalidations and forced frames keep their usual timing.
+
 ### Reusing static window shadows
 
 With translucent shadows enabled, a near camera draws both the colour

@@ -2013,11 +2013,12 @@ const MAX_FRAME_SECONDS = 0.1;
 
 const animate = (timestamp?: number) => {
   requestAnimationFrame(animate);
+  const frameStart = performance.now();
   const frameSeconds =
     lastFrameAt > 0
-      ? Math.min((performance.now() - lastFrameAt) / 1000, MAX_FRAME_SECONDS)
+      ? Math.min((frameStart - lastFrameAt) / 1000, MAX_FRAME_SECONDS)
       : 0;
-  recordFrame(performance.now());
+  recordFrame(frameStart);
   // Every engine timer steps by the refresh this frame is drawn for, so a
   // callback that starts late (a collection, a timer) does not stutter.
   VOXELIZE.setFrameTime(timestamp ?? null);
@@ -2028,7 +2029,11 @@ const animate = (timestamp?: number) => {
     world.updateShaderLighting(camera, controls.object.position);
     if (lensFlare) world.getCelestialLight(lensFlare.light);
     if (godRays) world.getCelestialLight(godRays.light);
-    world.renderShadowMaps(renderer, collectShadowCasters());
+    // On busy frames give distant maps another 8 ms. Moving far enough
+    // still wakes them immediately.
+    world.renderShadowMaps(renderer, collectShadowCasters(), undefined, {
+      outerShadowSlackMs: performance.now() - frameStart > 4 ? 8 : 0,
+    });
   }
   composer.render(frameSeconds);
   VOXELIZE.setFrameTime(null);

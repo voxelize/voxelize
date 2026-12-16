@@ -46,7 +46,16 @@ export class OuterShadowQueue {
     for (const map of this.maps) map.urgent = true;
   }
 
-  next(pending: readonly boolean[], eye: Vector3, now: number, force: boolean) {
+  next(
+    pending: readonly boolean[],
+    eye: Vector3,
+    now: number,
+    force: boolean,
+    slackMs = 0,
+  ) {
+    // Extend eligibility only for this call. A busy frame never changes
+    // the anchor, and even continuous pressure can add at most one interval.
+    const slack = Number.isFinite(slackMs) && slackMs > 0 ? slackMs : 0;
     let pick = -1,
       oldest = Infinity;
     for (let i = 1; i < pending.length; i++) {
@@ -56,7 +65,7 @@ export class OuterShadowQueue {
       if (
         !force &&
         !map.urgent &&
-        now - map.at < map.interval &&
+        now - map.at < map.interval + Math.min(slack, map.interval) &&
         eye.distanceToSquared(map.anchor) < map.travelSq
       )
         continue;

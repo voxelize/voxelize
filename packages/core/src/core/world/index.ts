@@ -10129,6 +10129,15 @@ export class World<T = any> extends Scene implements NetIntercept {
     );
   }
 
+  /**
+   * Refresh directional and local shadows before drawing the scene.
+   * @example
+   * // For a world configured with outerShadowRefresh, allow a little
+   * // more time between distant updates on a busy frame.
+   * world.renderShadowMaps(renderer, entities, instancePools, {
+   *   outerShadowSlackMs: performance.now() - frameStart > 4 ? 8 : 0,
+   * });
+   */
   renderShadowMaps(
     renderer: Renderer,
     entities?: Object3D[],
@@ -10140,6 +10149,13 @@ export class World<T = any> extends Scene implements NetIntercept {
        * to link programs ahead of play (see `CSMRenderer.forceRender`).
        */
       force?: boolean;
+      /**
+       * Extra milliseconds on this call for each configured `outerShadowRefresh`
+       * interval, capped at that interval. Time still runs from the last
+       * actual draw. Travel, invalidation and forced draws bypass the wait.
+       * Defaults to zero. Negative and nonfinite values add no time.
+       */
+      outerShadowSlackMs?: number;
     } = {},
   ) {
     if (!this.csmRenderer) return;
@@ -10181,6 +10197,7 @@ export class World<T = any> extends Scene implements NetIntercept {
         ENTITY_SHADOW_DISTANCE,
         instancePools,
         poolBounds,
+        options.outerShadowSlackMs,
       );
 
       this.localLights.renderShadows(

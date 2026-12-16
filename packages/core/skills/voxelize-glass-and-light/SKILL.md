@@ -30,6 +30,7 @@ sources:
   - packages/core/src/core/world/shading/glass.ts
   - packages/core/src/core/world/shading/shadows.ts
   - packages/core/src/core/world/csm-renderer.ts
+  - packages/core/src/core/world/outer-shadows.ts
   - packages/core/src/core/world/oit-covering.ts
   - packages/core/src/core/world/block-overrides.ts
   - packages/core/src/core/world/shading/foliage.ts
@@ -310,6 +311,13 @@ draw makes a pending map eligible. Oldest eligible goes first. Check
 cascade draw counts during a long pan and inspect moving shadows at the
 first split. Reduce the interval if a silhouette lags. Omit for the default
 schedule. The nearest map keeps its usual rate.
+
+On a busy frame, try
+`world.renderShadowMaps(renderer, entities, instancePools, { outerShadowSlackMs: 8 })`.
+This adds up to 8 ms to each configured interval for this call only. The cap is
+one extra interval per map, measured from the last actual draw. Travel limits,
+explicit invalidations and forced draws bypass the wait. Omit for zero slack.
+See `examples/client/src/main.ts` for a choice based on elapsed frame time.
 
 ## Skip zero-share block handles
 

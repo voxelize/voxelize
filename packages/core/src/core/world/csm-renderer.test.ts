@@ -54,13 +54,18 @@ const makeCamera = (position: Vector3, lookAt: Vector3) => {
   return camera;
 };
 
-const drain = (csm: CSMRenderer, scene: Scene, counter: DrawCounter) => {
+const drain = (
+  csm: CSMRenderer,
+  scene: Scene,
+  counter: DrawCounter,
+  slackMs = 0,
+) => {
   // One far cascade lands per frame, so a fresh renderer needs a few frames
   // before every map has been drawn once and the flags are quiet.
   const camera = makeCamera(new Vector3(0, 40, 0), new Vector3(10, 40, 0));
   for (let i = 0; i < 8; i++) {
     csm.update(camera, SUN, camera.position);
-    csm.render(counter.renderer, scene);
+    csm.render(counter.renderer, scene, [], 32, [], undefined, slackMs);
   }
 };
 
@@ -226,7 +231,7 @@ describe("CSMRenderer outer shadow refresh", () => {
     vi.restoreAllMocks();
   });
 
-  const fixture = (enabled = true) => {
+  const fixture = (enabled = true, initialSlackMs = 0) => {
     let now = 1000;
     vi.spyOn(performance, "now").mockImplementation(() => now);
     const csm = new CSMRenderer({
@@ -239,14 +244,14 @@ describe("CSMRenderer outer shadow refresh", () => {
     });
     const counter = makeRenderer();
     const scene = new Scene();
-    drain(csm, scene, counter);
+    drain(csm, scene, counter, initialSlackMs);
     const initial = csm.getDebugState().cascadeDrawCounts;
     expect(initial.every((count) => count > 0)).toBe(true);
-    const draw = (ms: number, x = 0, sun = SUN) => {
+    const draw = (ms: number, x = 0, sun = SUN, slackMs = initialSlackMs) => {
       now = 1000 + ms;
       const p = new Vector3(x, 40, 0);
       csm.update(makeCamera(p, new Vector3(x + 10, 40, 0)), sun, p);
-      csm.render(counter.renderer, scene);
+      csm.render(counter.renderer, scene, [], 32, [], undefined, slackMs);
       return csm
         .getDebugState()
         .cascadeDrawCounts.map((n, i) => n - initial[i]);
@@ -273,16 +278,58 @@ describe("CSMRenderer outer shadow refresh", () => {
     expect(draw(80, 3)).toEqual([3, 2, 1]);
   });
 
-  it("shares the one outer slot during sustained motion and remeshing", () => {
+  it("adds slack only on the requesting frame and keeps the original anchor", () => {
     const { csm, draw } = fixture();
-    for (let i = 1; i <= 8; i++) {
-      csm.markAllCascadesForRender("terrain");
-      const counts = draw(i * 8, i * 6);
-      expect(counts[0]).toBe(i);
-      expect(counts[1] + counts[2]).toBe(i);
-      expect(Math.abs(counts[1] - counts[2])).toBeLessThanOrEqual(1);
-    }
+    csm.markAllCascadesForRender("terrain");
+    expect(draw(32, 0, SUN, 12)).toEqual([1, 0, 0]);
+    expect(draw(43, 0, SUN, 12)).toEqual([1, 0, 0]);
+    expect(draw(44, 0, SUN, 12)).toEqual([1, 1, 0]);
+    csm.markAllCascadesForRender("terrain");
+    expect(draw(76, 0, SUN, 12)).toEqual([2, 1, 0]);
+    expect(draw(77)).toEqual([2, 2, 0]);
+    expect(draw(80)).toEqual([2, 2, 1]);
   });
+
+  it("bounds continuous slack independently for each scheduled map", () => {
+    const { csm, draw } = fixture(true, 1000);
+    csm.markAllCascadesForRender("terrain");
+    expect(draw(63)).toEqual([1, 0, 0]);
+    expect(draw(64)).toEqual([1, 1, 0]);
+    expect(draw(159)).toEqual([1, 1, 0]);
+    expect(draw(160)).toEqual([1, 1, 1]);
+  });
+
+  it.each([-1, NaN, Infinity, -Infinity, 0])(
+    "keeps the normal interval for slack %s",
+    (slack) => {
+      const { csm, draw } = fixture();
+      csm.markAllCascadesForRender("terrain");
+      expect(draw(31, 0, SUN, slack)).toEqual([1, 0, 0]);
+      expect(draw(32, 0, SUN, slack)).toEqual([1, 1, 0]);
+    },
+  );
+
+  it("does not introduce pacing on an unconfigured renderer", () => {
+    const { csm, draw } = fixture(false);
+    csm.markAllCascadesForRender("terrain");
+    expect(draw(1, 0, SUN, 12)).toEqual([1, 1, 0]);
+    expect(draw(2, 0, SUN, 12)).toEqual([1, 1, 1]);
+  });
+
+  it.each([0, 12])(
+    "alternates outer grants at the travel limit with %s ms slack",
+    (slack) => {
+      const { csm, draw } = fixture(true, slack);
+      for (let i = 1; i <= 8; i++) {
+        csm.markAllCascadesForRender("terrain");
+        expect(draw(i * 8, i * 5)).toEqual([
+          i,
+          Math.ceil(i / 2),
+          Math.floor(i / 2),
+        ]);
+      }
+    },
+  );
 
   it("coalesces terrain and finishes both pending maps after stopping", () => {
     const { csm, draw } = fixture();
@@ -296,7 +343,7 @@ describe("CSMRenderer outer shadow refresh", () => {
   });
 
   it("bypasses the wait for warmup, explicit marks and a settled sun", () => {
-    const { csm, draw } = fixture();
+    const { csm, draw } = fixture(true, 12);
     csm.markAllCascadesForRender("terrain");
     csm.forceRender();
     const warm = draw(1);
