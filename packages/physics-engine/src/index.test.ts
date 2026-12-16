@@ -1,7 +1,7 @@
 import { AABB } from "@voxelize/aabb";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-import { Engine, RigidBody } from ".";
+import { Engine, RigidBody, sweep } from ".";
 
 const BODY_WIDTH = 0.8;
 const BODY_HEIGHT = 1.55;
@@ -263,6 +263,48 @@ function simulatePlateauApproach({
 }
 
 describe("Engine", () => {
+  it("resolves contact and checks sleep without cloning either box", () => {
+    const floor = fullBlock(0, 0, 0);
+    const engine = createWorldEngine((x, y, z) =>
+      x === 0 && y === 0 && z === 0 ? [floor] : [],
+    );
+    const body = engine.addBody({ aabb: fullBlock(0, 1, 0) });
+    const floorCopies = vi.spyOn(floor, "clone");
+    const bodyCopies = vi.spyOn(body.aabb, "clone");
+    engine.iterateBody(body, DELTA_TIME, false);
+    expect(body.resting[1]).toBe(-1);
+    body.sleepFrameCount = 0;
+    expect(engine.isBodyAsleep(body, DELTA_TIME, false)).toBe(true);
+    expect(bodyCopies).not.toHaveBeenCalled();
+    expect(floorCopies).not.toHaveBeenCalled();
+  });
+
+  it("keeps a separate public sweep snapshot for each contact", () => {
+    const floor = fullBlock(0, 0, 0);
+    const wall = fullBlock(2, 1, 0);
+    const contacts: AABB[] = [];
+    sweep(
+      (x, y, z) => {
+        if (x === 0 && y === 0 && z === 0) return [floor];
+        if (x === 2 && y === 1 && z === 0) return [wall];
+        return [];
+      },
+      fullBlock(0, 1, 0),
+      [2, -0.25, 0],
+      (_, axis, _dir, remaining, _voxel, obstacle) => {
+        if (obstacle) contacts.push(obstacle);
+        remaining[axis] = 0;
+        return false;
+      },
+    );
+    floor.translate([10, 10, 10]);
+    wall.translate([10, 10, 10]);
+    expect(contacts.map((box) => [box.minX, box.minY])).toEqual([
+      [0, 0],
+      [2, 1],
+    ]);
+  });
+
   it("limits the integrated velocity of one body before its sweep", () => {
     const engine = createWorldEngine(() => []);
     engine.options.airDrag = 0.5;

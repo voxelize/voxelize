@@ -249,11 +249,12 @@ describe("ambient chunk sweeps", () => {
     const packed = Object.assign(a, {
       getChunkByCoords(cx: number, cz: number) {
         if (a.unloaded) return undefined;
-        const key = cx + "," + cz;
+        const key = `${cx},${cz}`;
         // Padded, non-contiguous x runs. Only five y levels are
         // backed by voxels. Both ends of the sweep extend past them.
-        if (!columns.has(key)) {
-          const voxels = new Uint32Array(7 + 16 * 85);
+        let voxels = columns.get(key);
+        if (!voxels) {
+          voxels = new Uint32Array(7 + 16 * 85);
           for (const [x, y, z] of sites) {
             if (Math.floor(x / 16) !== cx || Math.floor(z / 16) !== cz)
               continue;
@@ -266,7 +267,7 @@ describe("ambient chunk sweeps", () => {
         return {
           min: [cx * 16, 60, cz * 16],
           voxels: {
-            data: columns.get(key)!,
+            data: voxels,
             offset: 7,
             stride: [85, 17, 1],
             shape: [16, 5, 16],
@@ -321,6 +322,25 @@ describe("ambient chunk sweeps", () => {
     world.getChunkByCoords = () => (world.unloaded ? undefined : chunk);
     return world;
   }
+
+  it("skips untracked voxel rows without hiding a site that shares a row bit", () => {
+    const world = fakeWorld();
+    const scheduler = makeScheduler(world, [], { radiusXZ: 16, radiusY: 0 });
+    const center = new Vector3(0, 60, 15);
+    const reads = vi.spyOn(scheduler["byKey"], "get");
+    scheduler.update(center, 1);
+    expect(reads).not.toHaveBeenCalled();
+
+    // Two rows 32 apart share a bit. Remove one via a block edit and
+    // replace the other silently before the next range check.
+    world.set(0, 60, -1, EMITTER_ID);
+    world.set(0, 60, 31, EMITTER_ID);
+    expect(scheduler.sites).toHaveLength(2);
+    world.set(0, 60, -1, 0);
+    world.voxels.set("0,60,31", COVER_ID);
+    scheduler.update(center, 1);
+    expect(scheduler.sites).toHaveLength(0);
+  });
 
   it("filters single-id packed rows without probing the map and still retires replaced sites", () => {
     const data = new Uint32Array(16 * 2 * 16).fill(0x71200000 | COVER_ID);

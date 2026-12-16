@@ -356,8 +356,6 @@ export class Engine {
   };
 
   iterateBody = (body: RigidBody, dt: number, noGravity: boolean) => {
-    const oldResting = [...body.resting];
-
     // treat bodies with <= mass as static
     if (body.mass <= 0) {
       body.velocity = [0, 0, 0];
@@ -369,6 +367,7 @@ export class Engine {
     // skip bodies if static or no velocity/forces/impulses
     const localNoGrav = noGravity || body.gravityMultiplier === 0;
     if (this.isBodyAsleep(body, dt, localNoGrav)) return;
+    const oldResting = [...body.resting];
     body.sleepFrameCount--;
 
     // check if under water, if so apply buoyancy and drag forces
@@ -438,8 +437,10 @@ export class Engine {
     body.forces = [0, 0, 0];
     body.impulses = [0, 0, 0];
 
-    // cache old position for use in autostepping
-    const tmpBox: AABB = body.aabb.clone();
+    // Particles and other bodies without stepping or edge protection
+    // never need a copy of the pre-move box.
+    const tmpBox =
+      body.stepHeight > 0 || body.isCliffHanging ? body.aabb.clone() : null;
 
     // sweeps aabb along dx and accounts for collisions
     let slide = this.resolveCollisions(
@@ -450,7 +451,7 @@ export class Engine {
       body.velocity,
     );
 
-    if (body.stepHeight > 0) {
+    if (tmpBox && body.stepHeight > 0) {
       const step = this.tryAutoStepping(body, tmpBox.clone(), dx);
       if (step !== undefined) slide = step;
     }
@@ -475,7 +476,7 @@ export class Engine {
       }
     }
 
-    this.tryCliffHanging(body, tmpBox, dx);
+    if (tmpBox) this.tryCliffHanging(body, tmpBox, dx);
 
     const mag = Math.sqrt(impacts[0] ** 2 + impacts[1] ** 2 + impacts[2] ** 2);
     if (mag > 0.001) {
@@ -994,9 +995,9 @@ export class Engine {
   isSweepClear = (box: AABB, vector: number[]): boolean => {
     let clear = true;
 
-    sweep(
+    sweepWithNormal(
       this.getVoxel,
-      box.clone(),
+      box,
       vector,
       () => {
         clear = false;
@@ -1264,7 +1265,6 @@ export class Engine {
     // otherwise check body is resting against something
     // i.e. sweep along by distance d = 1/2 g*t^2
     // and check there's still a collision
-    let isResting = false;
     const gMult = 0.5 * dt * dt * body.gravityMultiplier;
     const sleepVec = [
       this.options.gravity[0] * gMult,
@@ -1272,18 +1272,7 @@ export class Engine {
       this.options.gravity[2] * gMult,
     ];
 
-    sweep(
-      this.getVoxel,
-      body.aabb,
-      sleepVec,
-      function () {
-        isResting = true;
-        return true;
-      },
-      false,
-    );
-
-    return isResting;
+    return !this.isSweepClear(body.aabb, sleepVec);
   };
 
   teleport = (body: RigidBody, position: number[], duration: number) => {

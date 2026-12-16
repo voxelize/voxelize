@@ -233,7 +233,22 @@ export function sweep(
     translate,
     maxIterations,
     extras,
+    true,
   );
+}
+
+// Voxel boxes are only ours until the next lookup. The public sweep hands
+// its callback a snapshot, but resolving motion only needs the contact.
+function snapshotBox(against: AABB, previous?: AABB): AABB {
+  if (!previous || against.slab) return against.clone();
+  previous.minX = against.minX;
+  previous.minY = against.minY;
+  previous.minZ = against.minZ;
+  previous.maxX = against.maxX;
+  previous.maxY = against.maxY;
+  previous.maxZ = against.maxZ;
+  previous.slab = undefined;
+  return previous;
 }
 
 /** Internal variant. Public callbacks retain their axis and direction. */
@@ -255,6 +270,7 @@ export function sweepWithNormal(
   translate = true,
   maxIterations = 100,
   extras: AABB[] = [],
+  captureBox = false,
 ) {
   if (maxIterations <= 0) return;
 
@@ -269,39 +285,17 @@ export function sweepWithNormal(
   const maxY = Math.floor(vy > 0 ? box.maxY + vy : box.maxY) + 1;
   const maxZ = Math.floor(vz > 0 ? box.maxZ + vz : box.maxZ) + 1;
 
-  let voxel: number[] = [];
-  // Its own, since a sweep runs again for what is left over: the nearest
-  // hit so far, copied out of `sweepAABB`'s shared answer.
-  const closest: Hit = { h: 1, nx: 0, ny: 0, nz: 0, depth: 0 };
-  // The box `closest` was found against: the box the sweep actually collided
-  // with, for a callback that wants more than the voxel it stands in. A copy,
-  // since a voxel's boxes are only the sweep's to read until it asks about
-  // the next voxel.
-  let hitBox: AABB | null = null;
-  const take = (collision: Hit, against: AABB) => {
-    closest.h = collision.h;
-    closest.nx = collision.nx;
-    closest.ny = collision.ny;
-    closest.nz = collision.nz;
-    closest.depth = collision.depth;
-    if (!hitBox || against.slab) {
-      hitBox = against.clone();
-      return;
-    }
-    hitBox.minX = against.minX;
-    hitBox.minY = against.minY;
-    hitBox.minZ = against.minZ;
-    hitBox.maxX = against.maxX;
-    hitBox.maxY = against.maxY;
-    hitBox.maxZ = against.maxZ;
-    hitBox.slab = undefined;
-  };
+  // Copy out of sweepAABB's shared answer only on a hit. Each sweep
+  // retains its own result even when a voxel lookup runs another sweep.
+  let closest = miss;
+  let voxel: number[] | undefined;
+  let hitBox: AABB | undefined;
 
   for (const e of extras) {
     const collision = sweepAABB(box, e, velocity);
     if (comesFirst(collision, closest, mag)) {
-      take(collision, e);
-      voxel = [];
+      closest = { ...collision };
+      if (captureBox) hitBox = snapshotBox(e, hitBox);
     }
   }
 
@@ -310,12 +304,14 @@ export function sweepWithNormal(
       for (let vy = minY; vy <= maxY; vy++) {
         const AABBs = getVoxels(vx, vy, vz);
 
-        for (const aabb of AABBs) {
+        for (let i = 0; i < AABBs.length; i++) {
+          const aabb = AABBs[i];
           const collision = sweepAABB(box, aabb, velocity);
 
           // Check if this collision is closer than the closest so far.
           if (comesFirst(collision, closest, mag)) {
-            take(collision, aabb);
+            closest = { ...collision };
+            if (captureBox) hitBox = snapshotBox(aabb, hitBox);
             voxel = [vx, vy, vz];
           }
         }
@@ -363,8 +359,8 @@ export function sweepWithNormal(
       axis,
       dir,
       leftover,
-      voxel,
-      hitBox ?? undefined,
+      voxel ?? [],
+      hitBox,
       closest.nx,
       closest.nz,
       padding,
@@ -383,6 +379,7 @@ export function sweepWithNormal(
       translate,
       maxIterations - 1,
       extras,
+      captureBox,
     );
   }
 }

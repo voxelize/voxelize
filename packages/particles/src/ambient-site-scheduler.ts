@@ -282,9 +282,10 @@ function voxelKey(x: number, y: number, z: number): number {
 }
 
 export class AmbientSiteScheduler<TSource> {
-  // Lazy, conservative row filter for packed sweeps. A collision only
-  // causes an extra lookup. Never skip a row that can lose a live site.
-  private siteRows?: Uint32Array;
+  // Conservative row filter for all sweep modes. Additions mark the row
+  // immediately. Rebuild on range checks, since two sites can share a bit
+  // and removing one must never hide the other.
+  private readonly siteRows = new Uint32Array(128);
   /** Tracked sites, sorted by seed: the order ranks are read in. */
   readonly sites: AmbientSite<TSource>[] = [];
   readonly stats = { sites: 0, emitted: 0, swept: 0 };
@@ -359,6 +360,7 @@ export class AmbientSiteScheduler<TSource> {
     this.stopListening = null;
     this.sites.length = 0;
     this.byKey.clear();
+    this.siteRows.fill(0);
     this.stats.sites = 0;
   }
 
@@ -475,6 +477,7 @@ export class AmbientSiteScheduler<TSource> {
     const { centerX, centerY, centerZ } = this;
     let emitting = 0;
     let write = 0;
+    this.siteRows.fill(0);
     for (let read = 0; read < this.sites.length; read += 1) {
       const site = this.sites[read];
       const dx = site.x + 0.5 - centerX;
@@ -489,6 +492,7 @@ export class AmbientSiteScheduler<TSource> {
         continue;
       }
       this.sites[write] = site;
+      this.siteRows[site.y & 127] |= 1 << (site.z & 31);
       write += 1;
       site.distanceSq = dx * dx + dy * dy + dz * dz;
       const isInReach =
@@ -670,12 +674,7 @@ export class AmbientSiteScheduler<TSource> {
         `Ambient chunk sweeps need a positive integer chunkSize, got ${size}. Use setAmbientSweepMode(world, "voxels") for unchunked worlds.`,
       );
     }
-    const rows = packed ? (this.siteRows ??= new Uint32Array(128)) : undefined;
     const single = this.singleSourceId;
-    if (rows) {
-      rows.fill(0);
-      for (const site of this.sites) rows[site.y & 127] |= 1 << (site.z & 31);
-    }
     let remaining = Math.ceil(count);
     while (remaining > 0) {
       const i = this.sweepIndex;
@@ -691,10 +690,10 @@ export class AmbientSiteScheduler<TSource> {
       const steps = end - x;
       this.sweepIndex = (i + steps) % volume;
       remaining -= steps;
-      const tracked = rows ? rows[y & 127] & (1 << (z & 31)) : this.sites.length;
+      const tracked = this.siteRows[y & 127] & (1 << (z & 31));
       if (!chunk && !tracked) continue;
       if (
-        rows &&
+        packed &&
         chunk?.voxels?.data instanceof Uint32Array &&
         chunk.voxels.shape &&
         chunk.voxels.stride &&
@@ -744,9 +743,13 @@ export class AmbientSiteScheduler<TSource> {
     z: number,
     id = this.world.getVoxelAt(x, y, z),
   ): void {
+    const source = id === 0 ? undefined : this.sources.get(id);
+    // The 53-bit voxel key gets boxed on a Map lookup. Most probes are
+    // ordinary blocks on rows where there's no previous site to retire.
+    if (source === undefined && !(this.siteRows[y & 127] & (1 << (z & 31))))
+      return;
     const key = voxelKey(x, y, z);
     const tracked = this.byKey.get(key);
-    const source = id === 0 ? undefined : this.sources.get(id);
     let isSite = source !== undefined;
     if (isSite && this.options.isSite) {
       const context = this.scratchContext;
@@ -816,6 +819,7 @@ export class AmbientSiteScheduler<TSource> {
       else hi = mid;
     }
     this.sites.splice(lo, 0, site);
+    this.siteRows[y & 127] |= 1 << (z & 31);
     this.byKey.set(key, site);
     this.stats.sites = this.sites.length;
     this.isRangeDirty = true;
