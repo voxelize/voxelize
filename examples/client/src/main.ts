@@ -1776,7 +1776,13 @@ entities.setClass("sheep", Sheep);
 // variant), and each family registers its entity class for its type.
 const roster = new VOXELIZE.InstancedEntityRoster();
 world.add(roster);
-critters.install({ entities, roster, world, lightAt: lightShined.lightAt });
+const critterPool = critters.install({
+  entities,
+  roster,
+  world,
+  lightAt: lightShined.lightAt,
+});
+critterPool.sleepEmptyVariants = true;
 
 world.add(entities);
 
