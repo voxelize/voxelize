@@ -66,7 +66,12 @@ impl ChunkVoxels<'_> {
     fn index(&self, vx: i32, vy: i32, vz: i32) -> usize {
         let (lx, lz) = (vx - self.min.0, vz - self.min.2);
         assert!(
-            lx >= 0 && lx < self.size && lz >= 0 && lz < self.size && vy >= 0 && vy < self.max_height,
+            lx >= 0
+                && lx < self.size
+                && lz >= 0
+                && lz < self.size
+                && vy >= 0
+                && vy < self.max_height,
             "voxel ({vx}, {vy}, {vz}) is outside the chunk being rewritten"
         );
         lx as usize * self.stride[0] + vy as usize * self.stride[1] + lz as usize * self.stride[2]
@@ -248,9 +253,100 @@ pub enum UpdateLane {
     Active,
 }
 
+/// Immutable terrain from an authored save. Decode once before serving, then
+/// clone on demand. Instances share the initial voxel and height arrays by
+/// Arc until the first edit. Live meshes, entities and work queues are local.
+/// The source is never opened for writing, even if corrupt. No path survives
+/// in the snapshot. Missing coordinates use the world's fallback pipeline.
+#[derive(Clone)]
+pub struct WorldTemplate {
+    chunks: Arc<HashMap<Vec2<i32>, Chunk>>,
+    shape: [usize; 3],
+}
+
+impl WorldTemplate {
+    fn shape(config: &WorldConfig) -> [usize; 3] {
+        [config.chunk_size, config.max_height, config.sub_chunks]
+    }
+
+    pub fn open(
+        directory: impl AsRef<std::path::Path>,
+        config: &WorldConfig,
+        registry: &Registry,
+    ) -> std::io::Result<Self> {
+        use std::io::{Error, ErrorKind};
+        let folder = directory.as_ref().join("chunks");
+        let reader = Chunks {
+            config: config.clone(),
+            ..Default::default()
+        };
+        let mut chunks = HashMap::new();
+        for entry in fs::read_dir(&folder)? {
+            let path = entry?.path();
+            if path.extension().and_then(|s| s.to_str()) != Some("json") {
+                continue;
+            }
+            let invalid = |reason: &str| {
+                Error::new(
+                    ErrorKind::InvalidData,
+                    format!("{}: {reason}", path.display()),
+                )
+            };
+            let (x, z) = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .and_then(|name| name.split_once(['|', '_']))
+                .and_then(|(x, z)| Some((x.parse::<i32>().ok()?, z.parse::<i32>().ok()?)))
+                .ok_or_else(|| invalid("expected chunk coordinates"))?;
+            let coords = Vec2(x, z);
+            if !reader.is_within_world(&coords) {
+                return Err(invalid("outside template bounds"));
+            }
+            let chunk = reader
+                .decode_chunk(&coords, registry, File::open(&path)?, &path)
+                .map_err(|reason| invalid(&reason))?;
+            if chunks.insert(coords, chunk).is_some() {
+                return Err(invalid("duplicate coordinates"));
+            }
+        }
+        if chunks.is_empty() {
+            return Err(Error::new(
+                ErrorKind::InvalidData,
+                format!("{}: empty template", folder.display()),
+            ));
+        }
+        Ok(Self {
+            chunks: Arc::new(chunks),
+            shape: Self::shape(config),
+        })
+    }
+
+    pub fn chunks(&self) -> impl Iterator<Item = &Chunk> {
+        self.chunks.values()
+    }
+
+    /// Attach before any preload or tick, to a fresh, non-saving world.
+    pub fn mount(&self, chunks: &mut Chunks) -> Result<(), &'static str> {
+        if chunks.config.saving || !chunks.map.is_empty() || chunks.template.is_some() {
+            return Err("a template needs an empty, in-memory world");
+        }
+        if Self::shape(&chunks.config) != self.shape
+            || !self
+                .chunks
+                .keys()
+                .all(|coords| chunks.is_within_world(coords))
+        {
+            return Err("template shape or bounds mismatch");
+        }
+        chunks.template = Some(self.clone());
+        Ok(())
+    }
+}
+
 /// A manager for all chunks in the Voxelize world.
 #[derive(Default)]
 pub struct Chunks {
+    template: Option<WorldTemplate>,
     discard_on_load: Option<fn(u32) -> bool>,
     /// A map of all the chunks, coords -> Chunk.
     pub map: HashMap<Vec2<i32>, Chunk>,
@@ -557,6 +653,12 @@ impl Chunks {
     }
 
     pub fn test_load(&self, coords: &Vec2<i32>) -> bool {
+        if let Some(template) = &self.template {
+            return template.chunks.contains_key(coords);
+        }
+        if self.folder.is_none() {
+            return false;
+        }
         let path = self.get_chunk_file_path(&ChunkUtils::get_chunk_name(coords.0, coords.1));
         let meta = match fs::metadata(&path) {
             Ok(meta) => meta,
@@ -586,6 +688,11 @@ impl Chunks {
     // Try to load the data of a chunk, returns whether successful or not.
     // On corrupt/empty/invalid saves, removes the file so the chunk can regenerate.
     pub fn try_load(&self, coords: &Vec2<i32>, registry: &Registry) -> Option<Chunk> {
+        if let Some(template) = &self.template {
+            let mut chunk = template.chunks.get(coords)?.clone();
+            chunk.waterlogging_rules = self.waterlogging_rules.clone();
+            return Some(chunk);
+        }
         if !self.config.saving {
             return None;
         }
@@ -605,15 +712,23 @@ impl Chunks {
             Ok(file) => file,
             Err(_) => return None,
         };
-        let chunk_data = BufReader::new(file);
+        self.decode_chunk(coords, registry, file, &path)
+            .map_err(|err| {
+                self.remove_corrupt_chunk_file(&path, &err);
+            })
+            .ok()
+    }
 
-        let data: ChunkFileData = match serde_json::from_reader(chunk_data) {
-            Ok(data) => data,
-            Err(err) => {
-                self.remove_corrupt_chunk_file(&path, &format!("invalid JSON ({err})"));
-                return None;
-            }
-        };
+    // Pure decoder. The writable save loader owns its repair policy.
+    fn decode_chunk(
+        &self,
+        coords: &Vec2<i32>,
+        registry: &Registry,
+        file: File,
+        path: &std::path::Path,
+    ) -> Result<Chunk, String> {
+        let data: ChunkFileData = serde_json::from_reader(BufReader::new(file))
+            .map_err(|err| format!("invalid JSON ({err})"))?;
 
         let decode_base64 = |base: &str| -> Result<Vec<u32>, String> {
             if base.is_empty() {
@@ -643,41 +758,21 @@ impl Chunks {
         // Sequential: the height map is a few KB, so splitting it off saved
         // nothing, and from the world thread a `rayon::join` waited on the
         // global pool.
-        let voxels_result = decode_base64(&data.voxels);
-        let height_map_result = decode_base64(&data.height_map);
-
-        let mut voxels = match voxels_result {
-            Ok(voxels) => voxels,
-            Err(err) => {
-                self.remove_corrupt_chunk_file(&path, &format!("voxels: {err}"));
-                return None;
-            }
-        };
-        let height_map = match height_map_result {
-            Ok(height_map) => height_map,
-            Err(err) => {
-                self.remove_corrupt_chunk_file(&path, &format!("height_map: {err}"));
-                return None;
-            }
-        };
-
+        let mut voxels = decode_base64(&data.voxels).map_err(|err| format!("voxels: {err}"))?;
+        let height_map =
+            decode_base64(&data.height_map).map_err(|err| format!("height_map: {err}"))?;
         let size = self.config.chunk_size;
         let max_height = self.config.max_height;
         let expected_voxels = size * max_height * size;
         let expected_height_map = size * size;
-
         if voxels.is_empty() || voxels.len() != expected_voxels {
-            self.remove_corrupt_chunk_file(
-                &path,
-                &format!(
-                    "voxels length {} does not match chunk_size={} max_height={} (expected {})",
-                    voxels.len(),
-                    size,
-                    max_height,
-                    expected_voxels
-                ),
-            );
-            return None;
+            return Err(format!(
+                "voxels length {} does not match chunk_size={} max_height={} (expected {})",
+                voxels.len(),
+                size,
+                max_height,
+                expected_voxels
+            ));
         }
 
         let mut chunk = Chunk::new(
@@ -721,7 +816,7 @@ impl Chunks {
             chunk.is_save_dirty = true;
         }
 
-        Some(chunk)
+        Ok(chunk)
     }
 
     pub fn save(&self, coords: &Vec2<i32>) -> bool {
@@ -818,7 +913,10 @@ impl Chunks {
             self.saves_in_flight.remove(coords);
         }
         if *is_written && self.map.contains_key(coords) {
-            let persisted = self.persisted_epochs.entry(coords.to_owned()).or_insert(*epoch);
+            let persisted = self
+                .persisted_epochs
+                .entry(coords.to_owned())
+                .or_insert(*epoch);
             *persisted = (*persisted).max(*epoch);
         }
     }

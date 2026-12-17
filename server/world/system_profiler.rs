@@ -109,6 +109,20 @@ pub struct WorldTimingContext {
     timings: Arc<Mutex<SystemTimings>>,
 }
 
+impl Drop for WorldTimingContext {
+    fn drop(&mut self) {
+        if Arc::strong_count(&self.world_name) != 1 {
+            return;
+        }
+        let mut map = WORLD_TIMINGS.write().unwrap_or_else(|e| e.into_inner());
+        if map.get(self.world_name.as_str()).is_some_and(|timings| {
+            Arc::ptr_eq(timings, &self.timings) && Arc::strong_count(timings) == 2
+        }) {
+            map.remove(self.world_name.as_str());
+        }
+    }
+}
+
 impl WorldTimingContext {
     pub fn new(world_name: &str) -> Self {
         Self {
