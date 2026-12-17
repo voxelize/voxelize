@@ -17,6 +17,7 @@ sources:
   - packages/core/src/core/entities.ts
   - packages/core/src/libs/instancing/mesh-reach.ts
   - packages/core/src/libs/effects/light-shined.ts
+  - packages/particles/src/types.ts
   - examples/client/src/main.ts
 ---
 
@@ -148,6 +149,14 @@ Derive it from the entity id (or anything else every client shares) so every pla
 - **Never.** An entity that must move every frame wherever it is (a carried light, a projectile) sets `offscreenUpdateInterval = 1`.
 
 A body bigger than its sphere is posed at a quarter of the frame rate while its far end is on screen: it reads as a stutter in a wing or a tail at the edge of the view.
+
+## Hiding prompts for a recording
+
+Give a pooled prompt from `@voxelize/particles` the same camera layer as a name tag.
+Use `{ ...look, cameraLayer: SCENE_OVERLAY_LAYER }` for both prewarm and emission.
+Enable that layer on the viewing camera before warmup as in `examples/client/src/main.ts`.
+Disable it while filming and restore its previous state afterwards.
+Leave physical effects on the default layer so a spark still flies when the prompt disappears.
 
 ## Verify
 

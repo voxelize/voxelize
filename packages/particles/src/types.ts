@@ -233,6 +233,22 @@ export interface ParticleConfig {
    */
   isBloomExempt?: boolean;
   /**
+   * Three.js camera layer for this pool (integer 0–31, default 0).
+   * Applies to both sides of a water split. If bloom exemption also
+   * selects a channel, keep that channel out of the viewing camera.
+   * Enable the layer on the camera used for shader warmup.
+   *
+   * @example
+   * ```ts
+   * const hint = { ...spark, cameraLayer: 7 };
+   * camera.layers.enable(7);
+   * particles.prewarm(hint);
+   * particles.burst(hint, { position, count: 1, speed: { min: 0, max: 0 } });
+   * camera.layers.disable(7); // hide even the hints already in flight
+   * ```
+   */
+  cameraLayer?: number;
+  /**
    * A layer group of the config's own. Configs share a layer (one draw call,
    * one capacity) only when their groups match too, so a feature that
    * bursts hundreds of particles at once can take its own pool instead of

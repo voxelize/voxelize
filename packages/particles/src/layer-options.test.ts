@@ -147,6 +147,51 @@ describe("bloom-exempt particle layers", () => {
   });
 });
 
+describe("camera layers", () => {
+  it("lets a camera hide live effects above and below water independently of the world", () => {
+    const { world } = stubWorld(1);
+    const system = new ParticleSystem(world, { maxFlashLights: 0 });
+    const lens = new PerspectiveCamera();
+    system.prewarm(CUBE);
+    const n = layerMeshes(system).length;
+    system.prewarm({ ...CUBE, cameraLayer: 0 });
+    expect(layerMeshes(system)).toHaveLength(n);
+    const hint = { ...CUBE, cameraLayer: 7 };
+    lens.layers.enable(7);
+    system.prewarm(hint);
+    const views = layerMeshes(system).slice(n);
+    expect(views).toHaveLength(2);
+    system.update(1, lens);
+    for (const y of [0, 2]) {
+      system.burst(hint, { position: { ...at, y }, count: 1, speed: still });
+    }
+    system.update(0, lens);
+    expect(layerMeshes(system)).toHaveLength(n + 2);
+    for (const mesh of views) {
+      expect((mesh as InstancedMesh).count).toBe(1);
+      expect(mesh.layers.test(lens.layers)).toBe(true);
+    }
+    lens.layers.disable(7);
+    for (const mesh of views) expect(mesh.layers.test(lens.layers)).toBe(false);
+    expect(layerMeshes(system)[0].layers.test(lens.layers)).toBe(true);
+    system.dispose();
+  });
+
+  it("keeps the bloom channel on a cutout and rejects aliases outside 0–31", () => {
+    const { world } = stubWorld();
+    const system = new ParticleSystem(world, { maxFlashLights: 0 });
+    system.prewarm({ ...CUBE, cameraLayer: 31, isCutout: true, isBloomExempt: true });
+    const [mesh] = system.getBloomExemptMeshes();
+    expect(mesh.layers.isEnabled(31)).toBe(true);
+    expect(mesh.layers.isEnabled(0)).toBe(false);
+    expect(mesh.layers.isEnabled(PARTICLE_BLOOM_EXEMPT_LAYER)).toBe(true);
+    for (const cameraLayer of [-1, 32, NaN, 0.5]) {
+      expect(() => system.prewarm({ ...CUBE, cameraLayer })).toThrow(/cameraLayer/);
+    }
+    system.dispose();
+  });
+});
+
 describe("layer groups", () => {
   it("give a feature its own capacity, so a big burst cannot starve others", () => {
     const { world } = stubWorld();
