@@ -168,6 +168,26 @@ describe("LightShined packed samples", () => {
 });
 
 describe("LightShined sampling cadence", () => {
+  it("only visits the 64 active roots after retiring 1024", () => {
+    const { world, counter } = makeWorld();
+    const shined = new LightShined(world, { sampleIntervalFrames: 1 });
+    let visits = 0;
+    for (let i = 0; i < 1088; i++) {
+      const root = makeShinedObject(shined);
+      Object.defineProperty(root, "visible", {
+        get() {
+          visits++;
+          return true;
+        },
+      });
+      if (i >= 64) shined.setSuspended(root, true);
+    }
+    shined.update();
+    expect(visits).toBe(64);
+    expect(counter.raycasts).toBe(64);
+    shined.dispose();
+  });
+
   it("samples a stationary object on its interval, not every frame", () => {
     const { counter, world } = makeWorld();
     const shined = new LightShined(world, { sampleIntervalFrames: 4 });
@@ -352,6 +372,36 @@ describe("LightShined at rest", () => {
     const dark = shined.lightAt(new Vector3()).clone();
     expect(dark.r).toBeLessThan(bright.r);
     expect(lights()[0].value.equals(dark)).toBe(true);
+  });
+
+  it("resumes off phase at the live override without waking settled neighbours", () => {
+    const light = { red: 0, green: 0, blue: 0, sunlight: 15 };
+    const { world, counter } = makeWorld({ light });
+    const shined = new LightShined(world, { sampleIntervalFrames: 60 });
+    const { box, lights } = litBox(shined);
+    const neighbour = litBox(shined);
+    const origin = new Vector3(0.9, 2, 3);
+    shined.setPositionOverride(box, origin);
+    shined.update();
+    const initial = lights()[0].value.clone();
+    const walks = vi.spyOn(neighbour.box, "traverse");
+    const read = vi.spyOn(world, "getLightValuesAt");
+    shined.setSuspended(box, true);
+    shined.setSuspended(box, true);
+    light.sunlight = 0;
+    origin.x += 0.2; // Cross a voxel boundary below the movement threshold.
+    shined.update();
+    expect(counter.raycasts).toBe(2);
+    expect(lights()[0].value.equals(initial)).toBe(true);
+    shined.setSuspended(box, false);
+    shined.setSuspended(box, false);
+    shined.update();
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledWith(1, 2, 3);
+    const dark = shined.lightAt(origin).clone();
+    expect(dark.r).toBeLessThan(initial.r);
+    expect(lights()[0].value.equals(dark)).toBe(true);
+    expect(walks).not.toHaveBeenCalled();
   });
 
   it("walks every resting root once more when the shined set changes", () => {
@@ -614,6 +664,32 @@ describe("LightShined shared materials", () => {
     shined.remove(second);
     expect(disposed).toBe(2);
   });
+
+  it.each(["remove", "dispose"] as const)(
+    "keeps a suspended root hooked with its own materials until %s",
+    (operation) => {
+      const shined = new LightShined(makeWorld().world);
+      const material = new MeshBasicNodeMaterial();
+      const { first, second, secondMesh } = twoRootsSharing(material);
+      shined.add(first);
+      shined.add(second);
+      const copy = secondMesh.material as MeshBasicNodeMaterial;
+      const release = vi.spyOn(copy, "dispose");
+      shined.setSuspended(second, true);
+      const late = new Mesh(new BoxGeometry(), material);
+      second.add(late);
+      expect(late.material).toBe(copy);
+      expect(release).not.toHaveBeenCalled();
+      if (operation === "remove") shined.remove(second);
+      else shined.dispose();
+      expect(release).toHaveBeenCalledTimes(1);
+      shined.setSuspended(second, false);
+      expect(shined.list.has(second)).toBe(false);
+      const after = new Mesh(new BoxGeometry(), new MeshBasicNodeMaterial());
+      second.add(after);
+      expect(isLit(after.material)).toBe(false);
+    },
+  );
 
   it("keeps sharing inside the owning root's own subtree", () => {
     const { world } = makeWorld();
