@@ -21,6 +21,7 @@ pub struct SystemSample {
 #[derive(Default)]
 pub struct SystemTimings {
     samples: HashMap<String, VecDeque<f64>>,
+    registrations: usize,
 }
 
 impl SystemTimings {
@@ -104,37 +105,50 @@ pub fn record_timing(world_name: &str, system_name: &str, duration_ms: f64) {
 #[derive(Clone)]
 pub struct WorldTimingContext {
     pub world_name: Arc<String>,
-    /// This world's timings, resolved once so a system's timer does not go
-    /// through the global map on every drop.
+    registration: Arc<Registration>,
+}
+
+// Readers, in-flight timers and clones of the public name can outlive a
+// world. Only actual registrations keep a slot in the global table.
+struct Registration {
+    name: Arc<String>,
     timings: Arc<Mutex<SystemTimings>>,
 }
 
-impl Drop for WorldTimingContext {
+impl Drop for Registration {
     fn drop(&mut self) {
-        if Arc::strong_count(&self.world_name) != 1 {
-            return;
-        }
         let mut map = WORLD_TIMINGS.write().unwrap_or_else(|e| e.into_inner());
-        if map.get(self.world_name.as_str()).is_some_and(|timings| {
-            Arc::ptr_eq(timings, &self.timings) && Arc::strong_count(timings) == 2
-        }) {
-            map.remove(self.world_name.as_str());
+        let mut data = self.timings.lock().unwrap_or_else(|e| e.into_inner());
+        data.registrations -= 1;
+        if data.registrations == 0
+            && map
+                .get(self.name.as_str())
+                .is_some_and(|slot| Arc::ptr_eq(slot, &self.timings))
+        {
+            map.remove(self.name.as_str());
         }
     }
 }
 
 impl WorldTimingContext {
     pub fn new(world_name: &str) -> Self {
+        let mut map = WORLD_TIMINGS.write().unwrap_or_else(|e| e.into_inner());
+        let timings = map.entry(world_name.to_owned()).or_default().clone();
+        timings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .registrations += 1;
+        let name = Arc::new(world_name.to_owned());
         Self {
-            world_name: Arc::new(world_name.to_string()),
-            timings: world_timings(world_name),
+            world_name: name.clone(),
+            registration: Arc::new(Registration { name, timings }),
         }
     }
 
     pub fn timer(&self, name: &'static str) -> WorldSystemTimer {
         WorldSystemTimer {
             name,
-            timings: self.timings.clone(),
+            timings: self.registration.timings.clone(),
             start: Instant::now(),
         }
     }

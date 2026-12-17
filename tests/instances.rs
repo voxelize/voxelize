@@ -43,6 +43,29 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn retired_instance_timers_cannot_keep_or_repopulate_a_registration() {
+    let id = "timing-retirement";
+    let context = WorldTimingContext::new(id);
+    let retained_name = context.world_name.clone();
+    let duplicate = WorldTimingContext::new(id);
+    let last = context.clone();
+    let in_flight = context.timer("old");
+    drop(context);
+    drop(duplicate);
+    assert!(get_all_world_names().contains(&retained_name));
+    drop(last);
+    assert!(!get_all_world_names().contains(&retained_name));
+    let replacement = WorldTimingContext::new(id);
+    drop(in_flight);
+    drop(replacement.timer("new"));
+    let summary = get_timing_summary_for_world(id);
+    assert!(summary.contains_key("new"));
+    assert!(!summary.contains_key("old"));
+    drop(replacement);
+    assert!(!get_all_world_names().contains(&retained_name));
+}
+
+#[test]
 fn instances_share_only_immutable_arrays_and_do_not_repair_the_source() {
     let fixture = Fixture::new();
     let server = Server::new().debug(false).build();
