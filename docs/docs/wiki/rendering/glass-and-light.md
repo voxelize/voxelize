@@ -662,6 +662,24 @@ replaced voxel data can still take the full local path. Compare main-thread
 chunk application and local light time as well as network decode latency on
 the same route before adopting it.
 
+For sparse display overrides such as filtered glass, the same worker can
+also locate the voxels that need relighting on arrival.
+
+```ts
+const world = new VOXELIZE.World({
+  indexedBlockScans: true,
+  indexedDisplayScans: true,
+});
+```
+
+Each flag works independently and defaults to off. With both enabled the
+worker reads each word once. Both lists share a transfer budget of 32 KiB
+or one eighth of the column bytes, whichever is smaller. If the display
+list overflows, a complete light and collider list still gets through.
+Without display overrides there is no extra work. A replaced snapshot or
+an edit before the arrival relight triggers a full local scan. Make edits
+through world or chunk setters so these writes are visible to the index.
+
 ## Ordering edits when a loaded column is replaced
 
 ```ts

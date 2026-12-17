@@ -34,6 +34,7 @@ vi.mock("../../libs/workers/interval-worker?worker&inline", () => ({
 }));
 
 import type { Block } from "./block";
+import * as display from "./display-blocks";
 
 import { World } from "./index";
 
@@ -337,6 +338,82 @@ describe("ordered chunk reloads", () => {
     const read = () => [world.getVoxelAt(0, 0, 0), world.getVoxelAt(1, 0, 0)];
     return { world, drain, reload, meshOnly, edit, read };
   }
+
+  function displayReceiver() {
+    const receiverState = receiver();
+    const { world } = receiverState;
+    world.options.indexedDisplayScans = true;
+    expect(world.getVoxelScanIndex()).toBeUndefined();
+    const ids = new Uint8Array(1 << 16);
+    ids[3] = 1;
+    world["displayBlocks"] = {
+      ids,
+      serverBlocks: new Map([[3, world.registry.blocksById.get(3)!]]),
+      unknown: [],
+    };
+    const index = world.getVoxelScanIndex()!;
+    expect([...index.displayIds!]).toEqual([3]);
+    expect([...index.ids]).toEqual([]);
+    const scan = vi.spyOn(display, "findDisplayVoxels");
+    const found = () => {
+      const column = world.getChunkByCoords(0, 0)!;
+      expect(column.pendingDisplayOffsets).toBeUndefined();
+      return world["displayVoxelsByChunk"].get(column.name);
+    };
+    return { ...receiverState, index, scan, found };
+  }
+
+  it("only applies a display hint to the matching registry and column", () => {
+    const { world, drain, index, scan, found } = displayReceiver();
+    const lights = vi.spyOn(world.localLights, "handleChunkLoaded");
+    const offsets = Uint32Array.of(4);
+    for (const mode of ["valid", "old", "replaced", "missing"]) {
+      const message = load([0, 0]);
+      const data = message.chunks![0];
+      data.voxels[4] = 3;
+      Object.assign(data, {
+        voxelScan: {
+          offsets: new Uint32Array(),
+          revision: mode === "old" ? index.revision - 1 : index.revision,
+          voxels: mode === "replaced" ? data.voxels.slice() : data.voxels,
+          displayOffsets: mode === "valid" ? offsets : new Uint32Array(),
+        },
+      });
+      if (mode === "missing") {
+        Object.assign(data, { voxelScan: undefined });
+      }
+      world.onMessage(message);
+      drain();
+      expect(scan.mock.calls[scan.mock.calls.length - 1][5]).toBe(
+        mode === "valid" ? offsets : undefined,
+      );
+      expect(
+        lights.mock.calls[lights.mock.calls.length - 1][3],
+      ).toBeUndefined();
+      expect(found()).toEqual([[1, 0, 0]]);
+    }
+    world.options.indexedBlockScans = true;
+    expect(world.getVoxelScanIndex()?.revision).not.toBe(index.revision);
+  });
+
+  it("rescans after a held write adds a display block before relighting", () => {
+    const { world, drain, edit, index, scan, found } = displayReceiver();
+    const message = load([0, 0]);
+    const data = message.chunks![0];
+    Object.assign(data, {
+      voxelScan: {
+        offsets: new Uint32Array(),
+        revision: index.revision,
+        voxels: data.voxels,
+        displayOffsets: new Uint32Array(),
+      },
+    });
+    world.onMessage(message);
+    edit(3);
+    drain();
+    expect(scan.mock.calls[0][5]).toBeUndefined();
+    expect(found()).toEqual([[0, 0, 0]]);
+  });
 
   function sliceWrites(world: World) {
     world.options.maxImmediateServerUpdates = 1;

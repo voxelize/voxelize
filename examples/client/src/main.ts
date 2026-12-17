@@ -101,6 +101,8 @@ const world = new VOXELIZE.World({
   tightGpuTerrainBounds: true,
   // Locate lights and wide colliders while decoding new columns.
   indexedBlockScans: true,
+  // Find display overrides in the same pass for arrival relighting.
+  indexedDisplayScans: true,
   // Group small surfaces of each section in bounded worker transfers.
   compactMeshTransfers: "paged",
   // Stream adjacent sections in a single upload per vertex channel.
@@ -1805,7 +1807,13 @@ entities.setClass("sheep", Sheep);
 // variant), and each family registers its entity class for its type.
 const roster = new VOXELIZE.InstancedEntityRoster();
 world.add(roster);
-critters.install({ entities, roster, world, lightAt: lightShined.lightAt });
+const critterPool = critters.install({
+  entities,
+  roster,
+  world,
+  lightAt: lightShined.lightAt,
+});
+critterPool.sleepEmptyVariants = true;
 
 world.add(entities);
 

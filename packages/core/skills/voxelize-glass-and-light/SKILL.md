@@ -221,6 +221,13 @@ chunk and light work on the same route. The default is off. Dense columns,
 synchronous packets and partial data can still scan locally. Player edits
 and changing light profiles keep working.
 
+For sparse display overrides, try `new World({ indexedDisplayScans: true })`.
+It defaults to off and can share the worker pass with `indexedBlockScans`.
+The display list only uses the remaining transfer budget. Keep writes in
+chunk callbacks on world or chunk setters so an early edit can invalidate
+the list before arrival relighting. Compare display relight and decode time
+along the same route.
+
 If full snapshots and edits arrive in order, use
 `new World({ orderedChunkReloads: true })` to keep edits that arrive while
 a replacement column waits for its frame. Each voxel snapshot must already

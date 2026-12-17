@@ -57,7 +57,8 @@ export function applyDisplayBlockOverrides(
 /**
  * Every voxel of a chunk's voxel data (`RawChunk.voxels`, laid out
  * [size][maxHeight][size]) whose block a display override changed, in world
- * coordinates.
+ * coordinates. If available, `offsets` must be a complete list of candidates
+ * in storage order for the current words and overrides.
  */
 export function findDisplayVoxels(
   voxels: ArrayLike<number>,

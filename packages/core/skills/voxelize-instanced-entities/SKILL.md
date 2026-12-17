@@ -67,7 +67,13 @@ Conventions (getting these wrong is the usual bug):
 ```ts
 const roster = new VOXELIZE.InstancedEntityRoster();
 world.add(roster);
-critters.install({ entities, roster, world, lightAt: lightShined.lightAt });
+const critterPool = critters.install({
+  entities,
+  roster,
+  world,
+  lightAt: lightShined.lightAt,
+});
+critterPool.sleepEmptyVariants = true;
 
 // before letting the player in: bake every variant now, not on first sight
 await roster.warm({ budgetMs: 40 });
@@ -78,6 +84,13 @@ roster.update(deltaTime, renderer);
 world.updateShaderLighting(camera, playerPosition); // also lights every entity's shadow
 world.renderShadowMaps(renderer, [...otherCasters, ...roster.listShadowCasterPools()]);
 ```
+
+For families with many baked variants, set `SkinnedInstancePool.sleepEmptyVariants`
+to `true` to skip frame updates for variants with no allocated slots. Each variant
+still gets its initial upload and the final reset after the last slot is freed.
+Allocating a slot wakes the variant immediately. Hidden occupants keep their
+slots. The default is `false`, and you can change it between frames.
+
 
 `lightAt` is what lights each instance like the block it stands on (`LightShined.lightAt`). Leave it out and instances render at full white. A pool holds 128 instances per variant by default (`maxPerVariant`); past that `allocate` returns -1 and warns once.
 

@@ -858,6 +858,17 @@ export type WorldClientOptions = {
   indexedBlockScans?: boolean;
 
   /**
+   * Locate display override voxels in decode workers, sharing a pass with
+   * `indexedBlockScans` when both are on. Off by default. Only active with
+   * display overrides. If the hint is unavailable or edited before relighting,
+   * the column is scanned locally. Use chunk setters for edits during arrival.
+   *
+   * @example
+   * const world = new World({ indexedDisplayScans: true });
+   */
+  indexedDisplayScans?: boolean;
+
+  /**
    * Keep server block edits in delivery order across replacement loads.
    * For an ordered connection where a complete voxel snapshot includes all
    * earlier writes. New edits wait for the replacement data before being

@@ -185,6 +185,23 @@ export class SkinnedInstancePool<
   readonly config: SkinnedFamilyConfig<TVariant, THREE.Texture>;
 
   private variantPools: Map<string, VariantPool> = new Map();
+  private scheduled?: Set<VariantPool>;
+
+  /**
+   * Skip empty variants between their last bone upload and the next
+   * allocation. Off by default. Baking and final slot resets still get
+   * their normal upload, including when the page returns from hiding.
+   * A slot with a hidden instance remains active.
+   */
+  get sleepEmptyVariants(): boolean {
+    return this.scheduled !== undefined;
+  }
+
+  set sleepEmptyVariants(enabled: boolean) {
+    if (enabled === this.sleepEmptyVariants) return;
+    this.scheduled = enabled ? new Set(this.variantPools.values()) : undefined;
+  }
+
   private globalSlotToVariant: Map<
     number,
     { key: string; localIndex: number }
@@ -403,6 +420,7 @@ export class SkinnedInstancePool<
     };
 
     this.variantPools.set(key, pool);
+    this.scheduled?.add(pool);
     this.add(mesh);
 
     return pool;
@@ -435,6 +453,7 @@ export class SkinnedInstancePool<
     };
 
     pool.slots.set(localIndex, slot);
+    if (pool.slots.size === 1) this.scheduled?.add(pool);
 
     pool.instanceBoneOffsetAttr.setX(
       localIndex,
@@ -637,19 +656,30 @@ export class SkinnedInstancePool<
   }
 
   update(_deltaTime: number, renderer: THREE.Renderer): void {
-    if (this.hasHitEffects) this.updateHitEffects();
-    for (const pool of this.variantPools.values()) {
+    const scheduled = this.scheduled;
+    if (scheduled?.size === 0) return;
+    if (this.hasHitEffects) this.updateHitEffects(scheduled);
+    for (const pool of scheduled ?? this.variantPools.values()) {
       pool.boneManager.upload(renderer);
+      // A hidden tab keeps its dirty rows. Flush the reset before retiring
+      // this variant, even if its last occupant left while hidden.
+      if (
+        scheduled &&
+        pool.slots.size === 0 &&
+        (typeof document === "undefined" || !document.hidden)
+      ) {
+        scheduled.delete(pool);
+      }
     }
   }
 
   // Walking the slots of every warmed variant created a map iterator per
   // variant and an entry pair per body, even in frames without a single hit.
-  private updateHitEffects(): void {
+  private updateHitEffects(scheduled?: Set<VariantPool>): void {
     const now = performance.now();
     this.hasHitEffects = false;
 
-    for (const pool of this.variantPools.values()) {
+    for (const pool of scheduled ?? this.variantPools.values()) {
       for (const slot of pool.slots.values()) {
         if (slot.hitEffect > 0) {
           const elapsed = now - slot.hitEffectDecayStart;
@@ -706,6 +736,7 @@ export class SkinnedInstancePool<
       if (this.textureSource.isPoolOwned) pool.texture.dispose();
     }
     this.variantPools.clear();
+    this.scheduled?.clear();
     this.globalSlotToVariant.clear();
     this.hasHitEffects = false;
   }
