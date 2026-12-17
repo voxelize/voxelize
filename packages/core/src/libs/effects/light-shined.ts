@@ -183,7 +183,15 @@ export type LightShinedOptions = {
    * Off by default so custom World.getLightValuesAt implementations run.
    */
   packedSamples?: boolean;
+  /**
+   * Use packed voxel reads on shadow rays. Off by default. Enable when
+   * the chunk words supply block identity, without custom getBlockAt or
+   * getVoxel lookups. Ray distance, shapes and lighting stay the same.
+   */
+  packedShadowRays?: boolean;
 };
+
+const PACKED_RAY = { packed: true } as const;
 
 const defaultOptions: LightShinedOptions = {
   lerpFactor: 0.1,
@@ -192,6 +200,7 @@ const defaultOptions: LightShinedOptions = {
   resampleDistance: 0.5,
   skipDetached: false,
   packedSamples: false,
+  packedShadowRays: false,
 };
 
 type LightSample = {
@@ -885,6 +894,7 @@ export class LightShined {
       pos.toArray() as [number, number, number],
       dir,
       maxDist,
+      this.options.packedShadowRays ? PACKED_RAY : undefined,
     );
 
     if (hit) {
