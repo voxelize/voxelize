@@ -3058,17 +3058,22 @@ export class World<T = any> extends Scene implements NetIntercept {
         `farTerrainFadeMs must be a finite, nonnegative duration in milliseconds, got ${fade}.`,
       );
     }
-    const padding = options.gpuTerrainCullPadding ?? 0;
     const bytes = options.blockAnimationCacheBytes ?? 0;
     if (!Number.isSafeInteger(bytes) || bytes < 0) {
       throw new RangeError(
         "blockAnimationCacheBytes must be a nonnegative integer.",
       );
     }
-    if (!Number.isFinite(padding) || padding < 0) {
-      throw new RangeError(
-        `gpuTerrainCullPadding must be a finite, nonnegative distance in blocks, got ${padding}.`,
-      );
+    for (const name of [
+      "gpuTerrainCullPadding",
+      "gpuTerrainShadowCullPadding",
+    ] as const) {
+      const padding = options[name] ?? 0;
+      if (!Number.isFinite(padding) || padding < 0) {
+        throw new RangeError(
+          `${name} must be a finite, nonnegative distance in blocks, got ${padding}.`,
+        );
+      }
     }
 
     // Material hooks (lazy face animation, display copies following their
@@ -11357,6 +11362,7 @@ export class World<T = any> extends Scene implements NetIntercept {
         positionUnits: this.chunkPositionUnits,
         culls: this.gpuTerrainCulls,
         cullPadding: this.options.gpuTerrainCullPadding,
+        shadowCullPadding: this.options.gpuTerrainShadowCullPadding,
         reuseSmallTurns: this.options.reuseGpuTerrainTurns,
         reuseBindings: this.options.reuseGpuTerrainBindings,
         reuseVertices: this.options.reuseGpuTerrainVertices,

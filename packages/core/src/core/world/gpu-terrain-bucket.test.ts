@@ -2626,6 +2626,70 @@ describe("GpuTerrainBucket", () => {
       expect(submissions).toHaveLength(4);
     });
 
+    it("holds the shadow's original padded edges while the main view stays exact", () => {
+      const bucket = new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
+        vertexCapacity: 32,
+        sectionCapacity: 8,
+        positionUnits: UNITS,
+        shadowCullPadding: 0.125,
+      });
+      const { renderer, submissions } = recorder();
+      const main = new OrthographicCamera(-1, 1, 1, -1, 0.1, 10);
+      const sun = markShadowView(main.clone());
+      const bias = POSITION_BLOCK_BIAS;
+      for (const x of [1.11, 1.18])
+        bucket.setSectionGeometry(String(x), section(4), bias + x, bias, bias - 4);
+      const draw = (camera: OrthographicCamera, x: number, triangles: number) => {
+        camera.position.x = x;
+        camera.updateMatrixWorld();
+        bucket.cullFor(renderer, camera);
+        const view = viewOf(camera);
+        expect(bucket.countDrawnTriangles(camera, view)).toBe(triangles);
+        // Skip whole shadow draws if every triangle is in the clipped fringe.
+        expect(bucket.hasDrawnSection(camera, view)).toBe(x >= 0.11);
+      };
+      draw(sun, 0, 2);
+      draw(main, 0, 0);
+      draw(main, 0.12, 2);
+      // A freshly padded view would keep neither section on the left
+      // drift and both on the right. The actual list still has one.
+      draw(sun, -0.11, 2);
+      draw(sun, 0.08, 2);
+      draw(sun, 0.12, 2);
+      expect(submissions).toHaveLength(3);
+      draw(sun, 0.16, 4);
+      draw(main, 0.12, 2);
+      expect(submissions).toHaveLength(4);
+      bucket.dispose();
+    });
+
+    it("rechecks a padded shadow list on a cascade switch or remesh", () => {
+      const bucket = new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
+        vertexCapacity: 32,
+        sectionCapacity: 8,
+        positionUnits: UNITS,
+        tightBounds: true,
+        shadowCullPadding: 0.5,
+      });
+      const { renderer, submissions } = recorder();
+      const near = markShadowView(new OrthographicCamera(-1, 1, 1, -1, 0.1, 10));
+      const far = markShadowView(near.clone());
+      const bias = POSITION_BLOCK_BIAS;
+      const put = (x: number) =>
+        bucket.setSectionGeometry("wall", section(4), bias + x, bias, bias - 4);
+      put(1.35);
+      bucket.cullFor(renderer, near);
+      bucket.cullFor(renderer, far);
+      bucket.cullFor(renderer, far);
+      expect(submissions).toHaveLength(2);
+      expect(bucket.countDrawnTriangles(far, viewOf(far))).toBe(2);
+      put(2);
+      bucket.cullFor(renderer, far);
+      expect(submissions).toHaveLength(3);
+      expect(bucket.countDrawnTriangles(far, viewOf(far))).toBe(0);
+      bucket.dispose();
+    });
+
     it("repacks whole only for another camera's list or new buffers", () => {
       const bucket = make();
       const forced = () =>
@@ -2691,6 +2755,95 @@ describe("GpuTerrainBucket", () => {
       expect(geometry.index).toBe(mainList);
       // And the main view's list still holds the main view: nothing to cull.
       expect(bucket.prepareCull(renderer, camera, viewOf(camera))).toBeNull();
+    });
+
+    it("shares frustum uploads only across matching margins without sharing history", () => {
+      const { renderer, submissions } = recorder();
+      const camera = new PerspectiveCamera(65, 1, 0.1, 100);
+      const culls = new GpuTerrainCulls({ reuseSweep: true });
+      type History = {
+        packedPlanes: Vector4[];
+        planes: { array: Float32Array | Vector4[] };
+      };
+      const packed = (planes: Vector4[]) =>
+        new Float32Array(planes.flatMap((p) => p.toArray()));
+      const uploaded = ({ planes }: History) =>
+        planes.array instanceof Float32Array
+          ? planes.array
+          : packed(planes.array);
+      function add(owner: GpuTerrainCulls, cullPadding = 2) {
+        const options = {
+          vertexCapacity: 512,
+          sectionCapacity: 4,
+          positionUnits: UNITS,
+          culls: owner,
+          cullPadding,
+        };
+        const bucket = new GpuTerrainBucket(
+          new MeshBasicNodeMaterial(),
+          options,
+        );
+        bucket.setSectionGeometry("s", section(4), 0, 0, -5);
+        const { views } = bucket as unknown as {
+          views: { main: History; shadow: History };
+        };
+        return { bucket, views, main: views.main, options };
+      }
+      const a = add(culls);
+      const b = add(culls);
+      const exact = add(culls, 0);
+      const other = add(new GpuTerrainCulls({ reuseSweep: true }));
+      const legacy = new GpuTerrainCulls();
+      expect(add(legacy).main.planes).not.toBe(add(legacy).main.planes);
+      expect(a.main.planes).toBe(b.main.planes);
+      expect(a.main.planes.array).toBeInstanceOf(Float32Array);
+      expect(a.main.planes).not.toBe(exact.main.planes);
+      expect(a.main.planes).not.toBe(other.main.planes);
+      expect(a.main.packedPlanes).not.toBe(b.main.packedPlanes);
+
+      culls.cullFor(renderer, camera);
+      const start = b.main.packedPlanes.map((p) => p.clone());
+      expect(uploaded(a.main)).toEqual(packed(start));
+      expect(uploaded(a.main)[3] - uploaded(exact.main)[3]).toBeCloseTo(2);
+      // B remains inside its last packed margin while A gets new data.
+      camera.position.x = 0.25;
+      camera.updateMatrixWorld();
+      a.bucket.setSectionGeometry("s", section(4), 1, 0, -5);
+      culls.cullFor(renderer, camera);
+      expect(uploaded(a.main)).toEqual(packed(a.main.packedPlanes));
+      expect(uploaded(a.main)).not.toEqual(packed(start));
+      expect(b.main.packedPlanes).toEqual(start);
+      expect(submissions.map((s) => s.length)).toEqual([12, 8]);
+
+      const shadow = markShadowView(
+        new OrthographicCamera(-1, 1, 1, -1, 0.1, 10),
+      );
+      const exactMain = exact.main.packedPlanes.map((p) => p.clone());
+      culls.cullFor(renderer, shadow);
+      expect(a.views.shadow.planes).toBe(exact.main.planes);
+      expect(uploaded(a.views.shadow)).not.toEqual(packed(exactMain));
+      expect(exact.main.packedPlanes).toEqual(exactMain);
+      expect(b.main.packedPlanes).toEqual(start);
+      camera.rotation.y = Math.PI / 2;
+      camera.updateMatrixWorld();
+      culls.cullFor(renderer, camera);
+      expect(uploaded(a.main)).toEqual(packed(b.main.packedPlanes));
+      expect(uploaded(a.main)).not.toEqual(packed(start));
+      expect(uploaded(exact.main)).toEqual(packed(exact.main.packedPlanes));
+
+      // A live margin change keeps the larger margin out of B, even
+      // with both dispatches queued for the exact same matrix.
+      a.options.cullPadding = 5;
+      b.bucket.setSectionGeometry("s", section(4), 2, 0, -5);
+      culls.cullFor(renderer, camera);
+      expect(a.main.planes).not.toBe(b.main.planes);
+      expect(uploaded(a.main)[3] - uploaded(b.main)[3]).toBeCloseTo(3);
+      const own = a.main.planes;
+      a.options.cullPadding = 2;
+      a.bucket.setSectionGeometry("s", section(4), 0, 0, -5);
+      culls.cullFor(renderer, camera);
+      expect(a.main.planes).toBe(own);
+      expect(uploaded(a.main)).toEqual(uploaded(b.main));
     });
 
     it("limits same-view preparation to the requesting bucket only by opt-in", () => {
