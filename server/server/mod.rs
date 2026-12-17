@@ -1102,7 +1102,7 @@ impl Server {
 
         // Reject before replacing any session or leaving the current world.
         if self.world_entries.get(&json.world).and_then(|entry| entry.roster.as_ref())
-            .is_some_and(|roster| !roster.contains(id)) {
+            .is_some_and(|roster| !roster.allows(id, &identity)) {
             return Some("This session is not on the world roster.".to_owned());
         }
 
