@@ -104,8 +104,14 @@ export class Chunk extends RawChunk {
   /** @internal Valid only until the arrival batch relights or a voxel changes. */
   pendingDisplayScan?: VoxelScan;
 
+  /** @internal Decode hint for the upcoming arrival relight only. */
+  pendingDisplayOffsets?: Uint32Array;
+
   override setRawValue(vx: number, vy: number, vz: number, val: number) {
+    // A held edit or init callback can add a display voxel outside the
+    // candidate list before the relight, even with the same snapshot ID.
     this.pendingDisplayScan = undefined;
+    this.pendingDisplayOffsets = undefined;
     return super.setRawValue(vx, vy, vz, val);
   }
 
@@ -146,6 +152,7 @@ export class Chunk extends RawChunk {
       this.pendingDisplayScan = undefined;
       this.voxels.data = voxels;
       this.snapshotId = undefined;
+      this.pendingDisplayOffsets = undefined;
     }
 
     return idChanged;
@@ -172,6 +179,7 @@ export class Chunk extends RawChunk {
     ChunkSharedPool.getInstance().releaseChunk(this.name);
     this.snapshotId = undefined;
     this.pendingDisplayScan = undefined;
+    this.pendingDisplayOffsets = undefined;
     this.voxels.data = new Uint32Array(0);
     this.lights.data = new Uint32Array(0);
     this.biomeTints = undefined;

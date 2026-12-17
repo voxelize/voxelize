@@ -92,6 +92,25 @@ describe("display overrides", () => {
     expect(found.map(key).sort()).toEqual(placed.map(key).sort());
     for (const [x, y, z] of found) expect(chunk.getVoxel(x, y, z)).toBe(7);
 
+    // A complete sparse hint skips every other word, even in a tall column.
+    let reads = 0;
+    const words = new Proxy(chunk.voxels.data, {
+      get(target, name) {
+        if (name !== "length") reads++;
+        return Reflect.get(target, name);
+      },
+    });
+    const indexed = (offsets: Uint32Array) =>
+      findDisplayVoxels(words, 16, 32, chunk.min, ids, offsets);
+    expect(indexed(new Uint32Array())).toEqual([]);
+    expect(reads).toBe(0);
+    const sparseOffsets = Uint32Array.from(
+      found,
+      ([x, y, z]) => ((x + 32) * 32 + y) * 16 + z - 48,
+    );
+    expect(indexed(sparseOffsets)).toEqual(found);
+    expect(reads).toBe(found.length);
+
     // A worker list can include other colliders or emitters too.
     const offsets = Uint32Array.from(chunk.voxels.data.keys()).filter(
       (i) => chunk.voxels.data[i] !== 0,

@@ -52,7 +52,13 @@ export const critters = VOXELIZE.defineSkinnedFamily({
 ```ts title="main.ts"
 const roster = new VOXELIZE.InstancedEntityRoster();
 world.add(roster);
-critters.install({ entities, roster, world, lightAt: lightShined.lightAt });
+const critterPool = critters.install({
+  entities,
+  roster,
+  world,
+  lightAt: lightShined.lightAt,
+});
+critterPool.sleepEmptyVariants = true;
 
 await roster.warm({ budgetMs: 40 }); // before the player is let in
 
@@ -61,6 +67,13 @@ roster.update(deltaTime, renderer);
 world.updateShaderLighting(camera, playerPosition); // also lights the instances' shadows
 world.renderShadowMaps(renderer, roster.listShadowCasterPools());
 ```
+
+For families with many baked variants, set `SkinnedInstancePool.sleepEmptyVariants`
+to `true` to skip frame updates for variants with no allocated slots. Each variant
+still gets its initial upload and the final reset after the last slot is freed.
+Allocating a slot wakes the variant immediately. Hidden occupants keep their
+slots. The default is `false`, and you can change it between frames.
+
 
 ## Spawn it from the server
 

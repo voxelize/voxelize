@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import * as THREE from "three/webgpu";
 import { describe, it, vi } from "vitest";
 
+import { BoneTextureManager } from "./bone-texture-manager";
 import { defineSkinnedFamily } from "./define-skinned-family";
 import { InstancedEntity } from "./instanced-entity";
 import {
@@ -68,6 +69,95 @@ describe("buildSkinnedPartsGeometry", () => {
 });
 
 describe("SkinnedInstancePool", () => {
+  it("rests only empty variants after the initial and final upload", () => {
+    const pool = new SkinnedInstancePool(testConfig(), 2);
+    const upload = vi.spyOn(BoneTextureManager.prototype, "upload");
+    const tick = (expected: number) => {
+      upload.mockClear();
+      pool.update(1 / 120, {} as THREE.Renderer);
+      assert.equal(upload.mock.calls.length, expected);
+    };
+    try {
+      assert.equal(pool.sleepEmptyVariants, false);
+      pool.warmNextVariant();
+      tick(1);
+      tick(1);
+      pool.sleepEmptyVariants = true;
+      tick(1);
+      tick(0);
+      for (let i = 0; i < 3; i++) assert.ok(pool.warmNextVariant());
+      tick(3);
+      tick(0);
+      const first = pool.allocate("a");
+      const second = pool.allocate("a");
+      const third = pool.allocate("b", true);
+      pool.markHit(first);
+      tick(2);
+      const mesh = pool.listVariantMeshes().get("a")!;
+      const hit = mesh.geometry.getAttribute("instanceHitEffect");
+      assert.ok(hit.getX(0) > 0);
+      pool.free(first);
+      pool.free(third);
+      tick(2);
+      tick(1);
+      assert.equal(hit.getX(0), 0);
+      pool.free(second);
+      tick(1);
+      tick(0);
+      const next = pool.allocate("a");
+      pool.setBoneMatrix(next, 0, new THREE.Matrix4().makeTranslation(1, 2, 3));
+      tick(1);
+      pool.sleepEmptyVariants = false;
+      tick(4);
+    } finally {
+      upload.mockRestore();
+      pool.dispose();
+    }
+  });
+
+  it("flushes a final reset after a hidden tab wakes", () => {
+    const pool = new SkinnedInstancePool(testConfig(), 1);
+    const old = Object.getOwnPropertyDescriptor(globalThis, "document");
+    const tab = { hidden: false };
+    const writes: Uint16Array[] = [];
+    const renderer = {
+      backend: {
+        isWebGPUBackend: true,
+        get: () => ({ texture: {} }),
+        device: {
+          queue: {
+            writeTexture: (_: unknown, data: Uint16Array) =>
+              writes.push(data.slice()),
+          },
+        },
+      },
+    } as unknown as THREE.Renderer;
+    try {
+      Object.defineProperty(globalThis, "document", {
+        value: tab,
+        configurable: true,
+      });
+      pool.sleepEmptyVariants = true;
+      const slot = pool.allocate("a");
+      pool.setBoneMatrix(slot, 0, new THREE.Matrix4().makeTranslation(2, 0, 0));
+      pool.update(0, renderer);
+      tab.hidden = true;
+      pool.free(slot);
+      pool.update(0, renderer);
+      assert.equal(writes.length, 1);
+      assert.notEqual(writes[0][12], 0);
+      tab.hidden = false;
+      pool.update(0, renderer);
+      pool.update(0, renderer);
+      assert.equal(writes.length, 2);
+      assert.equal(writes[1][12], 0);
+    } finally {
+      if (old) Object.defineProperty(globalThis, "document", old);
+      else Reflect.deleteProperty(globalThis, "document");
+      pool.dispose();
+    }
+  });
+
   it("allocates per variant, reuses freed slots, and refuses unknowns", () => {
     const pool = new SkinnedInstancePool(testConfig(), 2);
     const first = pool.allocate("a");
