@@ -2,7 +2,7 @@ import { protocol } from "@voxelize/protocol";
 import * as fflate from "fflate";
 import * as lz4 from "lz4js";
 
-import type { VoxelScan, VoxelScanIndex } from "../intercept";
+import type { VoxelScanIndex } from "../intercept";
 
 import { scanVoxelOffsets } from "./voxel-scan";
 
@@ -388,16 +388,15 @@ export function decodeMessage(
         );
         chunk.voxels = voxels;
         if (voxelScanIndex && message.type === "LOAD") {
-          const offsets = scanVoxelOffsets(voxels, voxelScanIndex);
-          if (offsets) {
+          const scan = scanVoxelOffsets(voxels, voxelScanIndex);
+          if (scan) {
             // Structured clone preserves both references to this single
             // voxel view. It lets a merged payload reject a stale hint.
-            chunk.voxelScan = {
-              revision: voxelScanIndex.revision,
-              offsets,
-              voxels,
-            } satisfies VoxelScan;
-            transferables.push(offsets.buffer as ArrayBuffer);
+            chunk.voxelScan = scan;
+            transferables.push(scan.offsets.buffer as ArrayBuffer);
+            if (scan.displayOffsets) {
+              transferables.push(scan.displayOffsets.buffer as ArrayBuffer);
+            }
           }
         }
       }

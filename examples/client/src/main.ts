@@ -97,6 +97,8 @@ const world = new VOXELIZE.World({
   tightGpuTerrainBounds: true,
   // Locate lights and wide colliders while decoding new columns.
   indexedBlockScans: true,
+  // Find display overrides in the same pass for arrival relighting.
+  indexedDisplayScans: true,
   // Group small surfaces of each section in bounded worker transfers.
   compactMeshTransfers: "paged",
   // Stream adjacent sections in a single upload per vertex channel.

@@ -57,7 +57,8 @@ export function applyDisplayBlockOverrides(
 /**
  * Every voxel of a chunk's voxel data (`RawChunk.voxels`, laid out
  * [size][maxHeight][size]) whose block a display override changed, in world
- * coordinates.
+ * coordinates. If available, `offsets` must be a complete list of candidates
+ * in storage order for the current words and overrides.
  */
 export function findDisplayVoxels(
   voxels: ArrayLike<number>,
@@ -65,10 +66,13 @@ export function findDisplayVoxels(
   maxHeight: number,
   min: Coords3,
   ids: Uint8Array,
+  offsets?: Uint32Array,
 ): Coords3[] {
   const found: Coords3[] = [];
   const column = size * maxHeight;
-  for (let index = 0; index < voxels.length; index++) {
+  const length = offsets?.length ?? voxels.length;
+  for (let i = 0; i < length; i++) {
+    const index = offsets ? offsets[i] : i;
     if (ids[voxels[index] & ID_MASK] === 0) continue;
     const x = Math.floor(index / column);
     const rest = index - x * column;

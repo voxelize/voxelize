@@ -3,6 +3,7 @@ import { MessageProtocol } from "@voxelize/protocol";
 /** @internal Immutable registry snapshot shared by a world's decode jobs. */
 export type VoxelScanIndex = {
   readonly ids: Uint16Array;
+  readonly displayIds?: Uint16Array;
   readonly revision: number;
   readonly volume: number;
 };
@@ -12,6 +13,7 @@ export interface VoxelScan {
   readonly revision: number;
   readonly voxels: Uint32Array;
   readonly offsets: Uint32Array;
+  readonly displayOffsets?: Uint32Array;
 }
 
 /**

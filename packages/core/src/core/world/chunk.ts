@@ -100,6 +100,16 @@ export class Chunk extends RawChunk {
 
   private snapshotId?: object;
 
+  /** @internal Decode hint for the upcoming arrival relight only. */
+  pendingDisplayOffsets?: Uint32Array;
+
+  override setRawValue(vx: number, vy: number, vz: number, val: number) {
+    // A held edit or init callback can add a display voxel outside the
+    // candidate list before the relight, even with the same snapshot ID.
+    if (this.pendingDisplayOffsets) this.pendingDisplayOffsets = undefined;
+    return super.setRawValue(vx, vy, vz, val);
+  }
+
   /**
    * Identity of this column's last complete voxel payload, created on
    * demand. Compare by reference or use as a weak key. A new payload
@@ -136,6 +146,7 @@ export class Chunk extends RawChunk {
     if (voxels && voxels.byteLength) {
       this.voxels.data = voxels;
       this.snapshotId = undefined;
+      this.pendingDisplayOffsets = undefined;
     }
 
     return idChanged;
@@ -161,6 +172,7 @@ export class Chunk extends RawChunk {
     this.meshes.clear();
     ChunkSharedPool.getInstance().releaseChunk(this.name);
     this.snapshotId = undefined;
+    this.pendingDisplayOffsets = undefined;
     this.voxels.data = new Uint32Array(0);
     this.lights.data = new Uint32Array(0);
     this.biomeTints = undefined;

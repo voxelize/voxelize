@@ -1148,21 +1148,35 @@ export class World<T = any> extends Scene implements NetIntercept {
   private wideBlocks: WideBlocks;
 
   private voxelScanIndex?: VoxelScanIndex;
+  private indexesBlockScans = false;
 
   /** @internal A read-only snapshot for the network's decode workers. */
   getVoxelScanIndex(): VoxelScanIndex | undefined {
-    if (!this.options.indexedBlockScans || !this.isInitialized) return;
+    if (!this.isInitialized) return;
+    const blocks = !!this.options.indexedBlockScans;
+    const display = this.options.indexedDisplayScans ? this.displayBlocks : null;
+    if (!blocks && !display) return;
     const { chunkSize, maxHeight } = this.options;
     const volume = chunkSize * chunkSize * maxHeight;
-    if (this.voxelScanIndex?.volume !== volume) {
+    if (
+      this.voxelScanIndex?.volume !== volume ||
+      this.indexesBlockScans !== blocks ||
+      !!this.voxelScanIndex.displayIds !== !!display
+    ) {
       const ids: number[] = [];
-      for (const [id, block] of this.registry.blocksById) {
-        if (id > 0 && id <= 0xffff && (block.isLight || isWideBlock(block))) {
-          ids.push(id);
+      if (blocks) {
+        for (const [id, block] of this.registry.blocksById) {
+          if (id > 0 && id <= 0xffff && (block.isLight || isWideBlock(block))) {
+            ids.push(id);
+          }
         }
       }
+      this.indexesBlockScans = blocks;
       this.voxelScanIndex = {
         ids: new Uint16Array(ids),
+        displayIds: display
+          ? Uint16Array.from(display.serverBlocks.keys())
+          : undefined,
         revision: nextScanRevision++,
         volume,
       };
@@ -8990,11 +9004,17 @@ export class World<T = any> extends Scene implements NetIntercept {
       // packet may have replaced them. Trust only the exact decoded array.
       const scan = item.data.voxelScan;
       const index = scan && this.getVoxelScanIndex();
-      const offsets =
+      const verified =
         scan && index && scan.revision === index.revision &&
         scan.voxels === item.data.voxels && scan.voxels.length === index.volume
-          ? scan.offsets
+          ? scan
           : undefined;
+      const offsets = this.options.indexedBlockScans
+        ? verified?.offsets
+        : undefined;
+      if (index?.displayIds) {
+        chunk.pendingDisplayOffsets = verified?.displayOffsets;
+      }
       this.localLights.handleChunkLoaded(x, z, chunk, offsets);
       this.wideBlocks.handleChunkLoaded(x, z, chunk, offsets);
 
@@ -9097,7 +9117,9 @@ export class World<T = any> extends Scene implements NetIntercept {
         maxHeight,
         chunk.min,
         displayBlocks.ids,
+        chunk.pendingDisplayOffsets,
       );
+      chunk.pendingDisplayOffsets = undefined;
       this.displayVoxelsByChunk.set(chunk.name, own);
       own.forEach(take);
     }
