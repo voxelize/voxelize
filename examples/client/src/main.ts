@@ -106,6 +106,8 @@ const world = new VOXELIZE.World({
   // Stream adjacent sections in a single upload per vertex channel.
   compactGpuTerrain: true,
   reuseGpuTerrainVertices: true,
+  // Upload one source index word per standard terrain quad.
+  packGpuTerrainQuads: true,
   // Keep the section id beside XYZ in rigid quantized vertices.
   packGpuSectionIds: true,
   // Diffuse nights. The moon keeps its light but casts no sharp shadows.
@@ -123,8 +125,12 @@ const world = new VOXELIZE.World({
   farTerrainMergeSkyFaces: true,
   // Switch distant tile detail in one frame during a flight.
   farTerrainFadeMs: 0,
+  // Rebuild the far side of a border edit when its column arrives.
+  deferUnloadedRemesh: true,
   // Spread GPU writes across draws, scaling the allowance on slow arrivals.
   meshApplyBudgetBytes: 512 * 1024,
+  // Check whether the next section fits before attaching it.
+  preflightMeshUploads: true,
   meshApplyCatchUpMs: 80,
   // Keep the full forward reach and mesh the next steps underfoot first.
   // Also enables farTerrain.options.deferIdleWork and mergeUploadRanges
@@ -181,6 +187,7 @@ const world = new VOXELIZE.World({
   localLights: {
     maxRegisteredLights: 12288,
     compactGrid: true,
+    stableLightRows: true,
     cacheStaticLightCells: true,
     skipZeroShareBlocks: true,
   },
@@ -2037,13 +2044,15 @@ composer.setSize(
 /** The longest step a frame is drawn with: a tab back from the background does not jump. */
 const MAX_FRAME_SECONDS = 0.1;
 
+const briefShadowGrace = { intervalMs: 12, maxTravel: 0.4 };
 const animate = (timestamp?: number) => {
   requestAnimationFrame(animate);
+  const frameStart = performance.now();
   const frameSeconds =
     lastFrameAt > 0
-      ? Math.min((performance.now() - lastFrameAt) / 1000, MAX_FRAME_SECONDS)
+      ? Math.min((frameStart - lastFrameAt) / 1000, MAX_FRAME_SECONDS)
       : 0;
-  recordFrame(performance.now());
+  recordFrame(frameStart);
   // Every engine timer steps by the refresh this frame is drawn for, so a
   // callback that starts late (a collection, a timer) does not stutter.
   VOXELIZE.setFrameTime(timestamp ?? null);
@@ -2054,7 +2063,13 @@ const animate = (timestamp?: number) => {
     world.updateShaderLighting(camera, controls.object.position);
     if (lensFlare) world.getCelestialLight(lensFlare.light);
     if (godRays) world.getCelestialLight(godRays.light);
-    world.renderShadowMaps(renderer, collectShadowCasters());
+    // On busy frames give distant maps another 8 ms. Moving far enough
+    // still wakes them immediately.
+    const busy = performance.now() - frameStart > 4;
+    world.renderShadowMaps(renderer, collectShadowCasters(), undefined, {
+      outerShadowSlackMs: busy ? 8 : 0,
+      nearShadowGrace: busy ? briefShadowGrace : undefined,
+    });
   }
   composer.render(frameSeconds);
   VOXELIZE.setFrameTime(null);

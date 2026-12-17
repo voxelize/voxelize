@@ -304,8 +304,8 @@ export class LocalLightAirlight {
     let size = 0;
     // The selection only: lights still fading out of the clustered layer
     // are leaving, and fade out of the air with it.
-    for (let row = 0; row < grid.selectedCount; row++) {
-      const i = grid.packedIndices[row];
+    for (let rank = 0; rank < grid.selectedCount; rank++) {
+      const i = grid.selectedIndices[rank];
       const dx = positions[i * 3] - cameraX;
       const dy = positions[i * 3 + 1] - cameraY;
       const dz = positions[i * 3 + 2] - cameraZ;

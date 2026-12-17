@@ -143,6 +143,37 @@ function spawned(system: ParticleSystem): number[][] {
   return rows;
 }
 
+describe("light at a moving source", () => {
+  it("retains bright voxel channels with one sample per lit burst", () => {
+    const world = fakeWorld();
+    let reads = 0;
+    world.getLightValuesAt = () => {
+      reads++;
+      return { sunlight: 0, red: 15, green: 0, blue: 0 };
+    };
+    const system = new ParticleSystem(world, {
+      capacityPerLayer: 32,
+      maxFlashLights: 0,
+    });
+    const look = { ...SCATTERED, palette: ["#ffffff"], isLit: true };
+    const at = {
+      position: { x: 1, y: 2, z: 3 },
+      count: 2,
+      speed: { min: 0, max: 1 },
+    };
+    system.burst({ ...look, sourceLight: 0x00ff00 }, at);
+    system.burst(look, at);
+    system.burst({ ...look, sourceLight: 0x00ff00, isLit: false }, at);
+    expect(reads).toBe(2);
+    expect(spawned(system).map((p) => p.slice(8, 11))).toEqual([
+      [1, 1, 0], [1, 1, 0],
+      [1, 0, 0], [1, 0, 0],
+      [1, 1, 1], [1, 1, 1],
+    ]);
+    system.dispose();
+  });
+});
+
 describe("seeded particle spawns", () => {
   const burst = (system: ParticleSystem, seed: number) =>
     system.burst(SCATTERED, {

@@ -62,6 +62,59 @@ export type WorldClientOptions = {
   outerShadowRefresh?: readonly ShadowRefresh[];
 
   /**
+   * Draw each near shadow camera's light and lattice passes consecutively.
+   * Only sweep terrain in the caster list. With reuseGpuTerrainSweep
+   * both passes share one terrain visibility sweep.
+   * Does not change the atlas layout or shadow refresh cadence.
+   * Defaults to false. Only applies when translucent shadows are enabled.
+   *
+   * @example
+   * new World({ pairTranslucentPasses: true, reuseGpuTerrainSweep: true });
+   */
+  pairTranslucentPasses?: boolean;
+
+  /**
+   * For static translucent casters, retain the tint and lattice of the
+   * second shadow camera while only the first camera redraws. This trades
+   * two full caster passes for two viewport clears. With pairTranslucentPasses
+   * one draw clears both the first camera's cells. The outer tint follows
+   * the opaque map's refresh schedule, including after terrain streams in.
+   * A partial update keeps the last full draw's lattice origin for up to
+   * two blocks of motion on each axis, then refreshes both layers.
+   * Call invalidateShadowMaps() for immediate material or shape changes.
+   * Off by default. Only affects translucent sunlight.
+   *
+   * @example
+   * new World({ retainOuterTransmittance: true });
+   */
+  retainOuterTransmittance?: boolean;
+
+  /**
+   * Before drawing translucent sunlight, skip a GPU terrain bucket with
+   * no sections in this cascade. Limit the CPU visibility check to
+   * buckets with at most this many sections. Larger buckets always use
+   * their usual GPU cull. Forced warmup visits every caster.
+   *
+   * Off by default. Use with pairTranslucentPasses to share the check
+   * between the transmission and lattice regions.
+   * @example
+   * new World({ translucentShadowSectionLimit: 64, pairTranslucentPasses: true });
+   */
+  translucentShadowSectionLimit?: number;
+
+  /**
+   * Before a directional depth pass, test small GPU terrain groups
+   * against that cascade. Skip the indirect draw and cull dispatch if
+   * every visible section misses. Larger groups keep the GPU path.
+   * The limit is per group. Zero (default) disables the CPU test.
+   * Forced warmup visits all materials.
+   *
+   * @example
+   * new World({ opaqueShadowSectionLimit: 64 });
+   */
+  opaqueShadowSectionLimit?: number;
+
+  /**
    * Cast directional shadows from the moon below the horizon handoff.
    * Defaults to true. Set false for nights with diffuse illumination:
    * the sun still fades at dusk, then the cascades sleep until dawn.
@@ -347,6 +400,25 @@ export type WorldClientOptions = {
    * Defaults to `true`.
    */
   clientOnlyMeshing: boolean;
+
+  /**
+   * When an edit or a light flood reaches beyond the loaded columns, let
+   * the arriving column request its own meshes. Avoids retrying sections
+   * that have no voxel data, including the one above the world ceiling.
+   * Loaded neighbours still rebuild immediately. Off by default. Only
+   * applies with {@link clientOnlyMeshing}.
+   * @example
+   * const world = new World({ deferUnloadedRemesh: true });
+   */
+  deferUnloadedRemesh?: boolean;
+
+  /**
+   * Has no effect. An arriving column always reads each affected rim
+   * voxel once, however many display overrides filter the same
+   * torchlight next to it.
+   * @deprecated Rim reads are always batched; remove this option.
+   */
+  batchDisplayRims?: boolean;
 
   /**
    * The minimum light level even when sunlight and torch light levels are at zero. Defaults to `0.04`.
@@ -813,6 +885,18 @@ export type WorldClientOptions = {
   packGpuSectionIds?: boolean;
 
   /**
+   * Upload one source word per ordinary terrain quad. The GPU expands
+   * the original six indices when packing a section for drawing. A
+   * section with custom triangles falls back intact. Trades encoding
+   * and compute work for less upload traffic during streaming. Keeps
+   * the same buffer capacity. Off by default. Requires GPU terrain.
+   *
+   * @example
+   * const world = new World({ packGpuTerrainQuads: true });
+   */
+  packGpuTerrainQuads?: boolean;
+
+  /**
    * Reuse unchanged draw bindings on GPU terrain buckets. Camera
    * culling, indirect draws and shared uniforms still run. Graphs with
    * custom per-object work or extra storage keep the usual refresh.
@@ -825,11 +909,11 @@ export type WorldClientOptions = {
 
   /**
    * Compare vertex and index data on in-place GPU terrain remeshes,
-   * including the retained prefix when a section shrinks. A change in
+   * including the retained prefix when a section shrinks or grows. A change in
    * winding can upload only the affected index span. Trades CPU work for
-   * fewer GPU queue writes. New slots, growing channels and replacements
-   * after arena growth use full writes. Off by default. Requires
-   * compactGpuTerrain.
+   * smaller GPU uploads. Growth always writes the newly live suffix. New
+   * slots and replacements after arena growth use full writes. Off by
+   * default. Requires compactGpuTerrain.
    *
    * @example
    * const world = new World({ compactGpuTerrain: true, reuseGpuTerrainVertices: true });
@@ -897,11 +981,13 @@ export type WorldClientOptions = {
   indexedChunkLookups?: boolean;
 
   /**
-   * Static opaque blocks with a block-wide `customizeMaterial` shader to
+   * Opaque blocks with a block-wide `customizeMaterial` shader to
    * batch on the GPU. Each named material gets its own buffers and one
    * indirect draw per pass across all its sections. Choose frequently
    * repeated blocks. Names match the registry case-insensitively.
    *
+   * Includes static blocks and mesh-time patterns, even when a pattern
+   * has block entity data. Stage changes must remesh the section.
    * Defaults to none. Shared materials already batch. Displaced, animated
    * and per-face materials keep their usual path, as does a world with
    * `regionArenas: null`. Set the shader before the first meshes arrive.
@@ -982,7 +1068,8 @@ export type WorldClientOptions = {
    * writes than the next draw can absorb. Uses {@link World.meshApplyStats}
    * bytes, which need not equal the driver's final upload size.
    *
-   * Finish the section that crosses this limit, even if it is the first.
+   * By default, finish the section that crosses this limit. See
+   * {@link preflightMeshUploads} to check the next result before applying it.
    * Frames borrowing extra time for fresh terrain scale the allowance by
    * elapsed frame time at the same 60 Hz reference rate as chunk requests.
    * Urgent edits, immediate arrivals and initial loading bypass the limit.
@@ -992,6 +1079,22 @@ export type WorldClientOptions = {
    * const world = new World({ meshApplyBudgetMs: 1, meshApplyBudgetBytes: 512 * 1024 });
    */
   meshApplyBudgetBytes?: number;
+
+  /**
+   * Check the next queued section's decoded size against the unused
+   * {@link meshApplyBudgetBytes} allowance. Once a nonempty section lands,
+   * stop before a result that would exceed the allowance. A section can
+   * wait for bytes only once, even across a border hold. Expired border
+   * swaps use the same queue without renewing the hold.
+   * The first nonempty result and fresh uploads
+   * in the prioritized travel lead always proceed, even when oversized.
+   * Can delay distant terrain and rebuilds. Defaults to false and has
+   * no effect without a positive byte budget.
+   *
+   * @example
+   * new World({ meshApplyBudgetBytes: 512 * 1024, preflightMeshUploads: true });
+   */
+  preflightMeshUploads?: boolean;
 
   /**
    * Minimum duration in milliseconds of an isolated long frame before

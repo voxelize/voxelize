@@ -230,7 +230,7 @@ export class ParticleSystem {
 
   burst(config: ParticleConfig, options: BurstOptions): void {
     // One light sample for the whole burst: it leaves from one point.
-    const light = config.isLit ? this.lightAt(options.position) : null;
+    const light = config.isLit ? this.lightAt(options.position, config) : null;
     for (let i = 0; i < options.count; i += 1) {
       this.spawnOne(config, options.position, options, light);
     }
@@ -265,7 +265,7 @@ export class ParticleSystem {
     config: ParticleConfig,
     position: { x: number; y: number; z: number },
     motion: SpawnMotion,
-    light: Color | null = config.isLit ? this.lightAt(position) : null,
+    light: Color | null = config.isLit ? this.lightAt(position, config) : null,
   ): void {
     const layer = this.resolveLayer(config, false);
     if (layer.alive >= layer.capacity) return;
@@ -460,14 +460,24 @@ export class ParticleSystem {
     return layer;
   }
 
-  private lightAt(position: { x: number; y: number; z: number }): Color {
-    return computeVoxelLightColor(
+  private lightAt(
+    position: { x: number; y: number; z: number },
+    config: ParticleConfig,
+  ): Color {
+    const light = computeVoxelLightColor(
       this.world,
       Math.floor(position.x),
       Math.floor(position.y),
       Math.floor(position.z),
       this.scratchLight,
     );
+    if (config.sourceLight !== undefined) {
+      const source = this.scratchColor.set(config.sourceLight);
+      light.r = Math.max(light.r, source.r);
+      light.g = Math.max(light.g, source.g);
+      light.b = Math.max(light.b, source.b);
+    }
+    return light;
   }
 
   private pickDirection(motion: SpawnMotion, random: () => number): Vector3 {

@@ -503,7 +503,7 @@ describe("travel work charged between frames", () => {
     return world;
   }
 
-  function dispatch(w: World, x: number, z: number, level: number) {
+  function dispatch(w: World, x: number, z: number, level: number, outputBytes = 0) {
     const key = `${x},${z}:${level}`;
     w.meshPipeline.onVoxelChange(x, z, level);
     const generation = w.meshPipeline.startJob(key);
@@ -511,6 +511,7 @@ describe("travel work charged between frames", () => {
       w["settleMeshJob"](key, x, z, level, generation, false, {
         geometries: [],
         connectivity: 0,
+        outputBytes,
       });
   }
 
@@ -759,6 +760,342 @@ describe("travel work charged between frames", () => {
     world["drainPendingMeshResults"]();
     expect(world.meshApplyStats.bytes).toBe(11210);
     expect(world["pendingFreshMeshResults"]).toHaveLength(0);
+  });
+
+  it("ranks a turn only when a regular worker can take the new footprint", () => {
+    vi.spyOn(performance, "now").mockReturnValue(20);
+    const w = joiningWorld(true);
+    w["streamPacer"].startFrame(8);
+    w.options.meshJobsInFlight = 1;
+    w.options.maxMeshesPerUpdate = 1;
+    const regular = { options: { maxWorker: 1 }, workingCount: 1, queue: [] };
+    Object.assign(w, {
+      meshWorkerPool: regular,
+      urgentMeshWorkerPool: { ...regular, workingCount: 0 },
+    });
+    w["isSectionMeshable"] = () => true;
+    w["scheduleDirtyChunkProcessing"] = vi.fn();
+    const send = vi.fn(() => new Promise<null>(() => {}));
+    w["dispatchMeshWorker"] = send;
+    const pick = vi.spyOn(w.meshPipeline, "nearestDirtyKeys");
+    w.meshPipeline.onVoxelChange(1, 0, 2);
+    w.meshPipeline.onVoxelChange(0, 1, 2);
+    w["meshView"].level = 2;
+    w["meshView"].travel = { x: 1, z: 0 };
+    w["processDirtyChunks"]();
+    expect(pick).not.toHaveBeenCalled();
+    expect(w["scheduleDirtyChunkProcessing"]).toHaveBeenCalledTimes(1);
+    regular.workingCount = 0;
+    w["meshDispatchesInWindow"] = 1;
+    w["processDirtyChunks"]();
+    expect(pick).not.toHaveBeenCalled();
+    expect(w["scheduleDirtyChunkProcessing"]).toHaveBeenCalledTimes(2);
+    w["meshDispatchWindowAt"] = -Infinity;
+    w["meshView"].travel = { x: 0, z: 1 };
+    w["meshView"].footprint = { x: 0, z: 1 };
+    w["refillMeshWorkers"]();
+    expect(pick).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledWith(0, 1, 2, false);
+  });
+
+  it("retries a picked section when a box took the last worker", () => {
+    const now = vi.spyOn(performance, "now");
+    for (const lane of ["cached", "long", "urgent"]) {
+      now.mockReturnValue(20);
+      const w = joiningWorld(true);
+      const urgent = lane === "urgent";
+      w["streamPacer"].startFrame(lane === "long" ? 41 : 8);
+      w.options.meshJobsInFlight = 1;
+      const free = { options: { maxWorker: 1 }, workingCount: 0, queue: [] };
+      const busy = { ...free, workingCount: 1 };
+      Object.assign(w, {
+        meshWorkerPool: urgent ? free : busy,
+        urgentMeshWorkerPool: urgent ? busy : free,
+      });
+      w["isSectionMeshable"] = () => true;
+      w["isLightWorkPending"] = () => false;
+      const send = vi.fn(() => new Promise<null>(() => {}));
+      w["dispatchMeshWorker"] = send;
+      w.meshPipeline.onVoxelChange(1, 0, 0, urgent);
+      if (lane === "cached") {
+        w["meshCandidates"] = ["1,0:0"];
+        w["meshCandidatesAt"] = 20;
+      }
+      const frames: FrameRequestCallback[] = [];
+      vi.stubGlobal("requestAnimationFrame", (f: FrameRequestCallback) =>
+        frames.push(f),
+      );
+      w["processDirtyChunks"]();
+      w["processDirtyChunks"]();
+      expect(send).not.toHaveBeenCalled();
+      expect(frames).toHaveLength(1);
+
+      // No arrival, movement, edit or worker callback wakes this section.
+      busy.workingCount = 0;
+      now.mockReturnValue(28);
+      frames.shift()!(28);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(send).toHaveBeenCalledWith(1, 0, 0, urgent);
+    }
+  });
+
+  it("retires saturated retries, uploads and late replies on disposal", () => {
+    const w = joiningWorld(true);
+    w["isTicking"] = true;
+    w["streamPacer"].startFrame(8);
+    w.options.meshJobsInFlight = 1;
+    w["isSectionMeshable"] = () => true;
+    const send = vi.fn(() => new Promise<null>(() => {}));
+    w["dispatchMeshWorker"] = send;
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal("requestAnimationFrame", (f: FrameRequestCallback) =>
+      frames.push(f),
+    );
+    // Occupy the single slot until terminate() drops its waiting job.
+    w["meshWorkerPool"].addJob({ message: {}, resolve: () => {} });
+    w.meshPipeline.onVoxelChange(1, 0, 0);
+    w["processDirtyChunks"]();
+    expect(frames).toHaveLength(1);
+    dispatch(w, 0, 1, 0, 220)();
+    w.meshPipeline.markFreshFromServer(0, 2, 0);
+    dispatch(w, 0, 2, 0, 320)();
+    const reply = dispatch(w, 0, 3, 0, 420);
+    expect(w["pendingFreshMeshResults"]).toHaveLength(1);
+    expect(w["pendingMeshResults"]).toHaveLength(1);
+
+    w.dispose();
+    for (const frame of frames.splice(0)) frame(32);
+    reply();
+    expect(send).not.toHaveBeenCalled();
+    expect(w.meshApplyStats.bytes).toBe(0);
+    expect(w["pendingFreshMeshResults"]).toHaveLength(0);
+    expect(w["pendingMeshResults"]).toHaveLength(0);
+    expect(frames).toHaveLength(0);
+  });
+
+  it("charges released borders at their decoded size and drops stale holds immediately", () => {
+    vi.spyOn(performance, "now").mockReturnValue(0);
+    for (const mode of ["off", "on", "stale", "waited"]) {
+      const w = flight();
+      w["isTicking"] = true;
+      w["streamPacer"].startFrame(8);
+      w.options.meshApplyBudgetBytes = 500;
+      w.options.borderSwapHoldMs = 100;
+      w.options.preflightMeshUploads = mode !== "off";
+      w["scheduleMeshResultDrain"] = vi.fn();
+      w["scheduleDirtyChunkProcessing"] = vi.fn();
+      w["buildChunkMeshTimed"] = vi.fn();
+      w["estimateGeometryProtocolBytes"] = vi.fn(() => 0);
+      w["hasUndrawnNeighbor"] = () => true;
+      w.meshPipeline.markFreshFromServer(0, 5, 2);
+      if (mode === "waited") {
+        dispatch(w, 0, 3, 2, 200)();
+        w["hasUndrawnNeighbor"] = (_x, z) => z === 5;
+      }
+      dispatch(w, 0, 5, 2, 320)();
+      w["drainPendingMeshResults"]();
+      if (mode === "waited") {
+        expect(w["pendingMeshResults"][0].waitedForBytes).toBe(true);
+        w["drainPendingMeshResults"]();
+      }
+      const before = mode === "waited" ? 200 : 0;
+      expect(w.meshApplyStats.bytes).toBe(before);
+      expect(w["pendingMeshResults"]).toHaveLength(0);
+      w["hasUndrawnNeighbor"] = () => false;
+      if (mode === "stale") w.meshPipeline.onVoxelChange(0, 5, 2);
+      w["releaseBorderSwaps"](0, 6);
+      expect(w["pendingMeshResults"][0].outputBytes).toBe(320);
+      dispatch(w, 0, 4, 2, 200)();
+      w["drainPendingMeshResults"]();
+      expect(w.meshApplyStats.bytes - before).toBe(
+        mode === "off" || mode === "waited" ? 520 : 200,
+      );
+      expect(w["pendingMeshResults"]).toHaveLength(mode === "on" ? 1 : 0);
+      w["drainPendingMeshResults"]();
+      expect(w.meshApplyStats.bytes - before).toBe(mode === "stale" ? 200 : 520);
+      expect(w.meshPipeline.shouldStartJob("0,5:2")).toBe(mode === "stale");
+      expect(w["estimateGeometryProtocolBytes"]).not.toHaveBeenCalled();
+    }
+  });
+
+  it("paces expired borders without renewing their hold on a missing column", () => {
+    const now = vi.spyOn(performance, "now");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    for (const enabled of [true, false]) {
+      now.mockReturnValue(0);
+      const w = flight();
+      w["isTicking"] = true;
+      w["streamPacer"].startFrame(8);
+      w.options.meshApplyBudgetBytes = 512 * 1024;
+      w.options.borderSwapHoldMs = 100;
+      w.options.preflightMeshUploads = enabled;
+      w["scheduleMeshResultDrain"] = vi.fn();
+      w["scheduleDirtyChunkProcessing"] = vi.fn();
+      w["buildChunkMeshTimed"] = vi.fn();
+      w["hasUndrawnNeighbor"] = () => true;
+      const bytes = 300 * 1024;
+      for (const z of [3, 4, 5]) {
+        w.meshPipeline.markFreshFromServer(0, z, 2);
+        dispatch(w, 0, z, 2, bytes)();
+      }
+      w["drainPendingMeshResults"]();
+      expect(w["borderSwapHold"].size).toBe(3);
+      w.meshPipeline.onVoxelChange(0, 4, 2);
+      // A suspended tab also crosses the job watchdog's deadline.
+      now.mockReturnValue(32_000);
+      w["sweepStuckMeshJobs"]();
+      expect(w.meshPipeline.shouldStartJob("0,4:2")).toBe(!enabled);
+      expect(w.meshApplyStats.bytes).toBe(enabled ? 0 : bytes * 2);
+      w["drainPendingMeshResults"]();
+      expect(w.meshApplyStats.bytes).toBe(enabled ? bytes : bytes * 2);
+      w["drainPendingMeshResults"]();
+      expect(w.meshApplyStats.bytes).toBe(bytes * 2);
+      expect(w.meshPipeline.shouldStartJob("0,4:2")).toBe(true);
+      expect(w["pendingMeshResults"]).toHaveLength(0);
+      expect(w["borderSwapHold"].size).toBe(0);
+    }
+    expect(warn).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps one budgeted border deadline across successive neighbours", () => {
+    const now = vi.spyOn(performance, "now").mockReturnValue(0);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const w = flight();
+    w["isTicking"] = true;
+    w["streamPacer"].startFrame(8);
+    w.options.meshApplyBudgetBytes = 500;
+    w.options.preflightMeshUploads = true;
+    w.options.borderSwapHoldMs = 20_000;
+    w["scheduleMeshResultDrain"] = vi.fn();
+    w["scheduleDirtyChunkProcessing"] = vi.fn();
+    w["buildChunkMeshTimed"] = vi.fn();
+    w["hasUndrawnNeighbor"] = () => true;
+    w.meshPipeline.markFreshFromServer(0, 5, 2);
+    dispatch(w, 0, 5, 2, 320)();
+    w["drainPendingMeshResults"]();
+
+    // One neighbour draws, but another is still missing. Restarting the
+    // clock here would let the 30 s watchdog reclaim a live reservation.
+    now.mockReturnValue(15_000);
+    w["releaseBorderSwaps"](0, 6);
+    w["drainPendingMeshResults"]();
+    expect(w["borderSwapHold"].size).toBe(1);
+    now.mockReturnValue(31_000);
+    w["sweepStuckMeshJobs"]();
+    expect(w["borderSwapHold"].size).toBe(0);
+    expect(w["pendingMeshResults"]).toHaveLength(1);
+    expect(w.meshPipeline.shouldStartJob("0,5:2")).toBe(false);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(w.meshApplyStats.bytes).toBe(0);
+    w["drainPendingMeshResults"]();
+    expect(w.meshApplyStats.bytes).toBe(320);
+    expect(w.meshPipeline.dirtyCount).toBe(0);
+  });
+
+  function uploadFlight() {
+    vi.spyOn(performance, "now").mockReturnValue(0);
+    const world = flight();
+    world["isTicking"] = true;
+    world["streamPacer"].startFrame(8);
+    world.options.meshApplyBudgetBytes = 500;
+    world["scheduleMeshResultDrain"] = vi.fn();
+    const sizes = new Map<number, number>();
+    const seen: number[] = [];
+    world["applyMeshResult"] = vi.fn((_x: number, z: number) => {
+      seen.push(z);
+      world.meshApplyStats.bytes += sizes.get(z)!;
+    });
+    const enqueue = (z: number, bytes: number) => {
+      sizes.set(z, bytes);
+      dispatch(world, 0, z, 2, bytes)();
+    };
+    return { world, seen, enqueue };
+  }
+
+  it("checks the next decoded size on request and admits oversized first uploads", () => {
+    for (const enabled of [false, true]) {
+      const { world, seen, enqueue } = uploadFlight();
+      if (enabled) world.options.preflightMeshUploads = true;
+      enqueue(4, 200);
+      enqueue(5, 320);
+      enqueue(6, 180);
+      enqueue(7, 0);
+      enqueue(8, 900);
+      world["drainPendingMeshResults"]();
+      expect(seen).toEqual(enabled ? [4] : [4, 5]);
+      expect(world["freshAppliesInARow"]).toBe(seen.length);
+      world["drainPendingMeshResults"]();
+      expect(seen).toEqual(enabled ? [4, 5, 6] : [4, 5, 6, 7, 8]);
+      // An empty result consumes no bytes, so the next one still lands.
+      world["drainPendingMeshResults"]();
+      expect(seen).toEqual([4, 5, 6, 7, 8]);
+      expect(world.meshApplyStats.bytes).toBe(1600);
+    }
+  });
+
+  it("keeps the travel lead immediate and never holds a displaced upload twice", () => {
+    const { world, seen, enqueue } = uploadFlight();
+    world.options.preflightMeshUploads = true;
+    world.options.streamCorridor!.prioritizeUploads = true;
+    enqueue(4, 300);
+    enqueue(5, 350);
+    world["drainPendingMeshResults"]();
+    expect(seen).toEqual([4]);
+    // A nearer reply now outranks the waiting section.
+    enqueue(0, 300);
+    world["drainPendingMeshResults"]();
+    expect(seen).toEqual([4, 0, 5]);
+    enqueue(-1, 300);
+    enqueue(1, 300);
+    world["drainPendingMeshResults"]();
+    expect(seen).toEqual([4, 0, 5, -1, 1]);
+  });
+
+  it("can finish the moving footprint before distant uploads without starving rebuilds", () => {
+    vi.spyOn(performance, "now").mockReturnValue(0);
+    for (const prioritizeUploads of [undefined, true]) {
+      const world = flight();
+      world["isTicking"] = true;
+      world["streamPacer"].startFrame(8);
+      world.options.meshApplyBudgetBytes = 500;
+      if (prioritizeUploads) {
+        world.options.streamCorridor!.prioritizeUploads = true;
+      }
+      world["scheduleMeshResultDrain"] = vi.fn();
+      const seen: number[][] = [];
+      world["applyMeshResult"] = vi.fn((x: number, z: number, level: number) => {
+        seen.push([x, z, level]);
+        world.meshApplyStats.bytes += 500;
+      });
+      const distant = [[7, 5, 1], [5, 5, 2]];
+      const lead = [2, 0, 1];
+      const roof = [1, -1, 6];
+      const floor = [1, -1, 1];
+      const center = [0, 0, 2];
+      const finished = [...distant, lead, roof, floor, center];
+      for (const [x, z, level] of finished) dispatch(world, x, z, level)();
+      world["pendingMeshResults"].push({
+        cx: -3,
+        cz: 0,
+        level: 1,
+        geometries: [],
+        connectivity: 0,
+        generation: 2,
+      });
+      // The corner came into view after the workers replied.
+      world["meshView"].footprint = { x: 1, z: -1 };
+      expect(seen).toHaveLength(0);
+      for (let i = 1; i <= 7; ++i) {
+        world["drainPendingMeshResults"]();
+        expect(seen).toHaveLength(i);
+      }
+      const order = prioritizeUploads
+        ? [center, floor, roof, lead, ...distant]
+        : finished;
+      order.splice(3, 0, [-3, 0, 1]);
+      expect(seen).toEqual(order);
+    }
   });
 
   it("leaves the ordinary time budget alone without a positive byte cap", () => {

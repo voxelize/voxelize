@@ -606,10 +606,11 @@ function inFootprint(dx: number, dz: number, view: MeshView) {
  * mesh. At speed, finish the eye and floor sections in a short strip
  * ahead first. Negative ranks put these before even the other levels of
  * the current column. Bound the strip to two (on long strides three) steps ahead, one
- * either side. No extra worker slots, and the edit lane always goes first.
+ * either side. Zero outside the strip so upload order there stays stable.
+ * @internal Shared by dispatch and the optional first-upload queue.
  */
-function firstMeshDistanceSq(
-  state: MeshState,
+export function firstMeshLeadRank(
+  level: number,
   dx: number,
   dz: number,
   view: MeshView,
@@ -619,13 +620,13 @@ function firstMeshDistanceSq(
   // under the viewer first, then finish those same columns before moving
   // down the path. A footprint reaches at most one diagonal (d² = 2).
   if (inFootprint(dx, dz, view)) {
-    const eye = state.level === view.level || state.level + 1 === view.level;
+    const eye = level === view.level || level + 1 === view.level;
     return distanceSq - (eye ? 17 : 14);
   }
-  if (inMeshLead(state.level, dx, dz, view)) {
+  if (inMeshLead(level, dx, dz, view)) {
     return distanceSq - (view.thirdColumn ? 11 : 6);
   }
-  return distanceSq * meshViewWeight(dx, dz, view);
+  return 0;
 }
 
 /** @internal Keep admission and worker priority on the same short strip. */
@@ -864,6 +865,16 @@ export class MeshPipeline {
     return this.states.get(key)?.generation === generation;
   }
 
+  /** @internal A timed-out border now waits in the upload queue. Give
+   * that reservation its own watchdog interval, even after a long pause.
+   * Never revive removed columns or a job that was already released. */
+  resumeBorderUpload(key: string, generation: number, nowMs: number) {
+    const state = this.states.get(key);
+    if (state?.inFlightGenerations.has(generation)) {
+      state.inFlightStartedAt.set(generation, nowMs);
+    }
+  }
+
   onJobComplete(key: string, jobGeneration: number): boolean {
     const state = this.states.get(key);
     if (!state) return false;
@@ -1066,10 +1077,11 @@ export class MeshPipeline {
       const distances = isFresh ? freshDistances : rebuiltDistances;
       const dx = state.cx - centerX;
       const dz = state.cz - centerZ;
-      const distance =
+      const lead =
         isFresh && (view?.travel || view?.arrival)
-          ? firstMeshDistanceSq(state, dx, dz, view)
-          : (dx * dx + dz * dz) * meshViewWeight(dx, dz, view);
+          ? firstMeshLeadRank(state.level, dx, dz, view)
+          : 0;
+      const distance = lead || (dx * dx + dz * dz) * meshViewWeight(dx, dz, view);
       if (keys.length >= limit && distance >= distances[limit - 1]) continue;
       if (!this.shouldStartJob(key)) continue;
       if (isReady) {
