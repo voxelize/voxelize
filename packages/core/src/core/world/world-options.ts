@@ -861,8 +861,10 @@ export type WorldClientOptions = {
    * Avoid rechecking sibling GPU terrain buckets for each draw in a
    * prepared view. A new frame, camera or view matrix, a changed section
    * or a bucket entering or leaving the group forces a fresh sweep.
-   * Every draw still prepares its own bucket. Useful with many materials
-   * or transparency passes. Off by default.
+   * The first two distinct margins each share one read-only storage
+   * binding per sweep for their six planes. Every draw still checks its
+   * own list. Useful with many materials or transparency passes.
+   * Off by default.
    * @example
    * const world = new World({ reuseGpuTerrainSweep: true });
    */
