@@ -204,9 +204,34 @@ pub fn decrement_inbound(world: &str) {
         return;
     };
     if let Ok(mut depths) = depths.lock() {
-        let depth = depths.entry(world.to_owned()).or_default();
-        *depth = depth.saturating_sub(1);
+        release_inbound(&mut depths, world);
     }
+}
+
+// A zero counter would retain every short-lived world name for the
+// lifetime of the server. An absent counter already reads as zero.
+fn release_inbound(depths: &mut HashMap<String, usize>, world: &str) {
+    if let Some(depth) = depths.get_mut(world) {
+        if *depth > 1 {
+            *depth -= 1;
+        } else {
+            depths.remove(world);
+        }
+    }
+}
+
+#[test]
+fn inbound_tracking_forgets_drained_worlds() {
+    let mut depths = HashMap::from([("busy".into(), 3)]);
+    for n in 0..1000 {
+        let name = format!("transient-{n}");
+        depths.insert(name.clone(), 2);
+        release_inbound(&mut depths, &name);
+        assert_eq!(depths[&name], 1);
+        release_inbound(&mut depths, &name);
+        release_inbound(&mut depths, &name);
+    }
+    assert_eq!(depths, HashMap::from([("busy".into(), 3)]));
 }
 
 pub fn inbound_depth(world: &str) -> usize {
