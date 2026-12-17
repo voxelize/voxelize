@@ -222,6 +222,9 @@ describe("gpuTerrainCullPadding", () => {
       expect(() => new World({ gpuTerrainCullPadding })).toThrow(
         /gpuTerrainCullPadding/,
       );
+      expect(
+        () => new World({ gpuTerrainShadowCullPadding: gpuTerrainCullPadding }),
+      ).toThrow(/gpuTerrainShadowCullPadding/);
     }
   });
 });
@@ -684,6 +687,7 @@ describe("gpuOpaqueBlocks", () => {
     const world = new World({
       gpuOpaqueBlocks: ["Stone"],
       gpuTerrainCullPadding: 0.125,
+      gpuTerrainShadowCullPadding: 0.25,
     });
     world.onMessage(init(registry(), SHORT) as never);
     await world.initialize();
@@ -698,6 +702,7 @@ describe("gpuOpaqueBlocks", () => {
     const arenas = world["arenaSets"].get("1");
     if (!(arenas instanceof GpuTerrainArenas)) throw new Error("no GPU draw");
     expect(arenas.bucket["options"].cullPadding).toBe(0.125);
+    expect(arenas.bucket["options"].shadowCullPadding).toBe(0.25);
     const fork = arenas.bucket.mesh.material as ChunkMaterial;
     expect(fork).not.toBe(base);
     expect(fork.chunkOptions.hooks).toBe(base.chunkOptions.hooks);

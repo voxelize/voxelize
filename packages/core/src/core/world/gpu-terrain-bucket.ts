@@ -873,10 +873,12 @@ export type GpuTerrainBucketOptions = {
   culls?: GpuTerrainCulls;
   /** Extra distance in blocks for main views. Zero keeps exact culling. */
   cullPadding?: number;
+  /** Independent margin in blocks for shadow views. Defaults to zero. */
+  shadowCullPadding?: number;
   /**
-   * Reuse a padded main view through small turns when the old planes
+   * Reuse a padded view through small turns when the old planes
    * provably cover the new view across all live bounds. Off by default.
-   * Requires positive `cullPadding`. Shadow culls are unaffected.
+   * Each camera needs a positive margin to take part.
    */
   reuseSmallTurns?: boolean;
   /** Cull a rigid section by its axis-aligned bounds. Off by default. */
@@ -1004,7 +1006,10 @@ export class GpuTerrainBucket {
     private readonly options: GpuTerrainBucketOptions,
   ) {
     const { vertexCapacity, sectionCapacity } = options;
-    if (options.reuseSmallTurns && (options.cullPadding ?? 0) > 0) {
+    if (
+      options.reuseSmallTurns &&
+      ((options.cullPadding ?? 0) > 0 || (options.shadowCullPadding ?? 0) > 0)
+    ) {
       this.turnBounds = new TurnBounds(!!options.tightBounds);
     }
     this.vertexCapacity = vertexCapacity;
@@ -1556,7 +1561,9 @@ export class GpuTerrainBucket {
     this.mergePendingUploads();
     const view = this.viewFor(camera);
     const padding =
-      view === this.views.main ? this.options.cullPadding ?? 0 : 0;
+      view === this.views.main
+        ? this.options.cullPadding ?? 0
+        : this.options.shadowCullPadding ?? 0;
     if (view.sharedPadding !== undefined && view.sharedPadding !== padding) {
       // A mutable margin could otherwise change a sibling's GPU planes
       // after its CPU history was stored. Use a private node from here on
@@ -1662,10 +1669,7 @@ export class GpuTerrainBucket {
   compileCulls(renderer: Renderer): Promise<void> {
     this.renderer = renderer;
     const culls: CullKernels[] = [];
-    for (const view of [
-      this.views.main,
-      (this.views.shadow ??= this.makeView()),
-    ]) {
+    for (const view of [this.views.main, this.shadowView()]) {
       this.makePackedIndexed(renderer, view);
       culls.push((view.kernels ??= this.buildCull(view)));
     }
@@ -1741,7 +1745,11 @@ export class GpuTerrainBucket {
   /** The view `camera` draws: the shadow views' list, or the main one. */
   private viewFor(camera: Camera): CullView {
     if (!isShadowView(camera)) return this.views.main;
-    return (this.views.shadow ??= this.makeView());
+    return this.shadowView();
+  }
+
+  private shadowView() {
+    return (this.views.shadow ??= this.makeView(this.options.shadowCullPadding));
   }
 
   /** The geometry draws `view`'s packed list. */
@@ -1861,11 +1869,19 @@ export class GpuTerrainBucket {
       camera.coordinateSystem,
       (camera as { reversedDepth?: boolean }).reversedDepth,
     );
-    // Include the extra sections the packed list sends through clipping.
-    const padding = this.options.cullPadding ?? 0;
-    if (padding > 0 && !isShadowView(camera)) {
-      const { culled, packedPlanes: packed } = this.views.main;
+    // A shadow pass can still skip an entire bucket outside the exact
+    // clip volume. Only its triangle tally includes the padded fringe.
+    const shadow = isShadowView(camera);
+    if (shadow && firstOnly) return this.intersectingIndices(true);
+    const padding = shadow
+      ? this.options.shadowCullPadding ?? 0
+      : this.options.cullPadding ?? 0;
+    if (padding > 0) {
+      const view = shadow ? this.views.shadow : this.views.main;
+      if (!view) return this.intersectingIndices(firstOnly, padding);
+      const { culled, packedPlanes: packed } = view;
       const reuse =
+        culled.padding === padding &&
         this.sameViewSource(culled, camera) &&
         coversView(packed, _frustum, this.turnBounds);
       for (let p = 0; p < 6; p++) {
@@ -1979,7 +1995,9 @@ export class GpuTerrainBucket {
     const checkRoom =
       tight ||
       supportsQuads ||
-      (view === this.views.main && (this.options.cullPadding ?? 0) > 0);
+      (view === this.views.main
+        ? (this.options.cullPadding ?? 0) > 0
+        : (this.options.shadowCullPadding ?? 0) > 0);
     // One section appears at most once. Its slice of the source buffer
     // reserves all its indices, so a whole pack fits and the append sum is
     // at most room. Limit the shortcut to sizes where listed + append
