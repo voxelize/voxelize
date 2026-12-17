@@ -74,6 +74,7 @@ const critterPool = critters.install({
   lightAt: lightShined.lightAt,
 });
 critterPool.sleepEmptyVariants = true;
+critterPool.managesInstanceVisibility = true;
 
 // before letting the player in: bake every variant now, not on first sight
 await roster.warm({ budgetMs: 40 });
@@ -90,6 +91,13 @@ to `true` to skip frame updates for variants with no allocated slots. Each varia
 still gets its initial upload and the final reset after the last slot is freed.
 Allocating a slot wakes the variant immediately. Hidden occupants keep their
 slots. The default is `false`, and you can change it between frames.
+
+With `managesInstanceVisibility = true` the pool hides empty meshes and the
+empty group on slot changes. The roster can skip checking every baked count
+on every frame. Leave the default `false` if you set visibility yourself or
+attach other objects to the pool. Turning it off shows the group and hands
+the meshes back to the next roster update. This works independently of
+`sleepEmptyVariants`.
 
 
 `lightAt` is what lights each instance like the block it stands on (`LightShined.lightAt`). Leave it out and instances render at full white. A pool holds 128 instances per variant by default (`maxPerVariant`); past that `allocate` returns -1 and warns once.

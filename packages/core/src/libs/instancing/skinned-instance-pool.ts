@@ -202,6 +202,28 @@ export class SkinnedInstancePool<
     this.scheduled = enabled ? new Set(this.variantPools.values()) : undefined;
   }
 
+  private ownsVisibility = false;
+
+  /**
+   * Update visibility on bake, allocate and free, including the whole group
+   * when the last slot leaves. Off by default. This lets a roster skip
+   * traversing warmed meshes every frame. Keep unrelated children outside
+   * this pool and let it own the visible flags. Disabling restores the
+   * default visible group and meshes until the next roster update.
+   */
+  get managesInstanceVisibility(): boolean {
+    return this.ownsVisibility;
+  }
+
+  set managesInstanceVisibility(enabled: boolean) {
+    if (enabled === this.ownsVisibility) return;
+    this.ownsVisibility = enabled;
+    this.visible = !enabled || this.globalSlotToVariant.size > 0;
+    for (const { mesh } of this.variantPools.values()) {
+      mesh.visible = !enabled || mesh.count > 0;
+    }
+  }
+
   private globalSlotToVariant: Map<
     number,
     { key: string; localIndex: number }
@@ -329,6 +351,7 @@ export class SkinnedInstancePool<
     mesh.name = `${config.family}:${key}`;
     mesh.frustumCulled = false;
     mesh.count = 0;
+    if (this.ownsVisibility) mesh.visible = false;
 
     const depthMaterial = new InstancedSkinnedDepthMaterial(
       boneManager.getTexture(),
@@ -453,7 +476,13 @@ export class SkinnedInstancePool<
     };
 
     pool.slots.set(localIndex, slot);
-    if (pool.slots.size === 1) this.scheduled?.add(pool);
+    if (pool.slots.size === 1) {
+      this.scheduled?.add(pool);
+      if (this.ownsVisibility) {
+        pool.mesh.visible = true;
+        this.visible = true;
+      }
+    }
 
     pool.instanceBoneOffsetAttr.setX(
       localIndex,
@@ -499,6 +528,10 @@ export class SkinnedInstancePool<
 
     this.updateMeshCount(pool);
     this.globalSlotToVariant.delete(globalSlot);
+    if (this.ownsVisibility && pool.slots.size === 0) {
+      pool.mesh.visible = false;
+      this.visible = this.globalSlotToVariant.size > 0;
+    }
   }
 
   private warnFull(key: string): void {
