@@ -1030,11 +1030,17 @@ describe("GpuTerrainBucket", () => {
     });
 
     it("shortens a visible list without rewriting its prefix and initializes a regrown tail", () => {
-      for (const packSectionIds of [false, true]) {
+      for (const [packSectionIds, packQuadIndices] of [
+        [false, false],
+        [true, false],
+        [false, true],
+        [true, true],
+      ]) {
         const bucket = new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
           compact: true,
           reuseVertices: true,
           packSectionIds,
+          packQuadIndices,
           vertexCapacity: 1024,
           sectionCapacity: 64,
           positionUnits: UNITS,
@@ -1070,16 +1076,63 @@ describe("GpuTerrainBucket", () => {
         // Old bytes still match by coincidence beyond the live prefix.
         // A longer list must initialize those words again.
         put(128);
+        const divisor = packQuadIndices ? 6 : 1;
         expect(sourceIndex.updateRanges).toEqual([
-          { start: indexStart, count: 192 },
+          { start: indexStart + 120 / divisor, count: 72 / divisor },
         ]);
-        expect(attributes.get("light")!.updateRanges).toEqual([
-          { start: vertexStart, count: 128 },
-        ]);
+        for (const a of attributes.values()) {
+          expect(a.updateRanges).toEqual([
+            { start: (vertexStart + 80) * a.itemSize, count: 48 * a.itemSize },
+          ]);
+        }
         expect(flags.array[id * 4 + 1]).toBe(192);
         expect(flags.array[id * 4 + 3]).toBe(3);
+
+        put(80);
+        for (const a of [sourceIndex, flags, ...attributes.values()])
+          a.clearUpdateRanges();
+        const edited = section(128);
+        edited.getAttribute("light").array[11] = 31;
+        edited.getIndex()!.array.set([4, 5, 7, 7, 6, 4], 6);
+        bucket.setSectionGeometry("b", edited, 16, 0, 0);
+        const light = attributes.get("light")!;
+        expect(light.array[vertexStart + 11]).toBe(31);
+        expect(light.updateRanges).toEqual([
+          { start: vertexStart + 11, count: 117 },
+        ]);
+        const first = packQuadIndices ? 1 : 8;
+        expect(sourceIndex.updateRanges).toEqual([
+          { start: indexStart + first, count: 192 / divisor - first },
+        ]);
         bucket.dispose();
       }
+    });
+
+    it("starts a regrown channel on the containing word after a triangle", () => {
+      const bucket = quadBucket(true);
+      const { attributes, sourceIndex } = bucket as unknown as State;
+      const put = (n: number) => {
+        const mesh = new BufferGeometry();
+        mesh.setAttribute(
+          "normal",
+          new BufferAttribute(new Int8Array(n * 3), 3, true),
+        );
+        mesh.setAttribute(
+          "position",
+          new BufferAttribute(new Uint16Array(n * 4), 4),
+        );
+        mesh.setIndex(n === 3 ? [0, 1, 2] : [0, 1, 2, 2, 1, 3]);
+        bucket.setSectionGeometry("b", mesh, 0, 0, 0);
+      };
+      put(3);
+      const normals = attributes.get("normal")!;
+      normals.clearUpdateRanges();
+      sourceIndex.clearUpdateRanges();
+      put(4);
+      expect(normals.updateRanges).toEqual([{ start: 8, count: 4 }]);
+      // Switching from ordinary indices to a quad replaces the whole word.
+      expect(sourceIndex.updateRanges).toEqual([{ start: 0, count: 1 }]);
+      bucket.dispose();
     });
 
     it("keeps pending winding edits through a shorter replacement", () => {

@@ -846,11 +846,11 @@ export type WorldClientOptions = {
 
   /**
    * Compare vertex and index data on in-place GPU terrain remeshes,
-   * including the retained prefix when a section shrinks. A change in
+   * including the retained prefix when a section shrinks or grows. A change in
    * winding can upload only the affected index span. Trades CPU work for
-   * fewer GPU queue writes. New slots, growing channels and replacements
-   * after arena growth use full writes. Off by default. Requires
-   * compactGpuTerrain.
+   * smaller GPU uploads. Growth always writes the newly live suffix. New
+   * slots and replacements after arena growth use full writes. Off by
+   * default. Requires compactGpuTerrain.
    *
    * @example
    * const world = new World({ compactGpuTerrain: true, reuseGpuTerrainVertices: true });

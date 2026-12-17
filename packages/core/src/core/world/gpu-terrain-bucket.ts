@@ -1081,14 +1081,14 @@ export class GpuTerrainBucket {
     const direct =
       "parts" in index && index.directChannels ? index.parts : undefined;
     // Only the previous live prefix in this layout is known on the CPU.
-    // A shrink retains that prefix, even after returning the tail to the
-    // allocator. A grow can carry the old buffers on the GPU alone.
+    // Regrowth in the same slot retains that prefix. Arena growth can
+    // carry the old buffers on the GPU alone and invalidates it.
+    const previousVertices = slot.vertexCount;
     const compare =
       this.options.compact &&
       this.options.reuseVertices &&
       !isFresh &&
-      slot.indexLayout === this.layout &&
-      slot.vertexCount >= vertexCount;
+      slot.indexLayout === this.layout;
     slot.vertexCount = vertexCount;
     for (const name of SECTION_ATTRIBUTES) {
       const target = this.attributes.get(name);
@@ -1102,6 +1102,15 @@ export class GpuTerrainBucket {
       const length = vertexCount * target.itemSize;
       const patch = compare ? this.patch : undefined;
       patch?.reset();
+      if (patch && previousVertices < vertexCount) {
+        // Seed the patch even if stale CPU bytes happen to match. The
+        // next write merges any earlier edits with this mandatory tail.
+        // A custom three-component channel can end inside a word.
+        const retained = previousVertices * target.itemSize;
+        const bytes = target.array.BYTES_PER_ELEMENT;
+        const pad = ((retained * bytes) & 3) / bytes;
+        patch.include(start + retained - pad, start + length);
+      }
       if (name === "position" && !this.sectionIds) {
         const out = target.array as Uint16Array;
         if (deferred) {
@@ -1128,8 +1137,7 @@ export class GpuTerrainBucket {
               out[start + i + 3] === slot.id
             )
               i += POSITION_STRIDE;
-            if (i === length) continue;
-            patch.include(start + i, start + length);
+            if (i < length) patch.include(start + i, start + length);
           }
           for (; i < length; i += POSITION_STRIDE) {
             out[start + i] = xyz[i];
@@ -1194,15 +1202,21 @@ export class GpuTerrainBucket {
       !!quads !== (flags[flagAt] >= QUAD_BIT);
     const sourceCount = quads ? index.count / 6 : index.count;
     const countChanged = slot.indexCount !== index.count;
-    const indexPatch =
-      compare && !formatChanged && index.count <= slot.indexCount
-        ? this.patch : undefined;
+    const indexPatch = compare && !formatChanged ? this.patch : undefined;
     indexPatch?.reset();
     let writeIndex =
       !this.options.compact ||
       !!formatChanged ||
       (countChanged && !indexPatch) ||
       slot.indexLayout !== this.layout;
+    if (indexPatch && index.count > slot.indexCount) {
+      const previous = quads ? slot.indexCount / 6 : slot.indexCount;
+      indexPatch.include(
+        slot.indexStart + previous,
+        slot.indexStart + sourceCount,
+      );
+      writeIndex = true;
+    }
     if (quads) {
       writeIndex = writeIndices(
         quads, sourceCount, indices, slot.indexStart, 0, writeIndex, indexPatch,

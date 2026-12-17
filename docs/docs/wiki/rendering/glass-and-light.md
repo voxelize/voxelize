@@ -241,8 +241,13 @@ it computes the section bounds.
 A new neighbour can hide faces at the end of a section. When the shorter
 index list matches the old prefix, the renderer updates the draw count
 and invalidates the previous cull without uploading indices. The retained
-vertices can also stay on the GPU. Growing channels, new slots and the first
-replacement after arena growth still get full writes.
+vertices can also stay on the GPU. If the next edit adds faces in that slot,
+the upload always includes the newly visible tail. For example, growing
+from 80 to 128 vertices with a matching prefix writes 48 vertices. With
+quad packing, their 72 indices use 12 source words. An earlier change in
+the same channel extends its upload to include that edit. New slots,
+changes of index format and the first replacement after arena growth
+still initialize the relevant buffers in full.
 
 The comparison costs CPU time. Check both section build time and queue
 writes on a representative edit or lighting workload. This option defaults
