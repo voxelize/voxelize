@@ -1,3 +1,4 @@
+import { AABB } from "@voxelize/aabb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { SilentWorker } = vi.hoisted(() => {
@@ -42,6 +43,9 @@ import {
   type Material,
 } from "three";
 
+import { BlockUtils } from "../../utils/block-utils";
+
+import { BlockRotation, PY_ROTATION } from "./block";
 import { Chunk } from "./chunk";
 import {
   isChunkMaterial,
@@ -347,6 +351,82 @@ function stoneSection(world: World) {
   };
   return { chunk, quad };
 }
+
+describe("packed voxel rays", () => {
+  it("reads one word per ordinary cell, including the first rotation lookup", async () => {
+    const world = new World({});
+    world.onMessage(init(registry(), SHORT) as never);
+    await world.initialize();
+    const { chunk } = stoneSection(world);
+    chunk.voxels.data = new Uint32Array(16 * 16 * SHORT.maxHeight);
+    const read = vi.spyOn(chunk, "getRawValue");
+    const custom = vi.spyOn(world, "getBlockAt");
+    const cast = (packed: boolean) =>
+      world.raycastVoxels([4.5, 1.5, 4.5], [0, 1, 0], 64, { packed });
+    expect(cast(true)).toBeNull();
+    expect(read).toHaveBeenCalledTimes(65);
+    expect(custom).not.toHaveBeenCalled();
+    chunk.setRawValue(
+      4,
+      41,
+      4,
+      BlockUtils.insertRotation(1, BlockRotation.encode(PY_ROTATION, 4)),
+    );
+    read.mockClear();
+    const first = cast(true);
+    expect(read).toHaveBeenCalledTimes(41);
+    expect(first?.voxel).toEqual([4, 41, 4]);
+    expect(cast(false)).toEqual(first);
+    expect(custom).toHaveBeenCalledTimes(41);
+    chunk.setRawValue(4, 41, 4, 0);
+    expect(cast(true)).toBeNull();
+  });
+
+  it("respects overrides in empty voxels, block filters and missing columns", async () => {
+    const world = new World({});
+    world.onMessage(init(registry(), SHORT) as never);
+    await world.initialize();
+    const { chunk } = stoneSection(world);
+    chunk.voxels.data = new Uint32Array(16 * 16 * SHORT.maxHeight);
+    chunk.setRawValue(2, 5, 3, 2);
+    chunk.setRawValue(8, 5, 3, 1);
+    const cast = (
+      packed: boolean,
+      ignoreSeeThrough = false,
+      ignoreList: number[] = [],
+    ) =>
+      world.raycastVoxels([-3.5, 5.5, 3.5], [1, 0, 0], 32, {
+        packed,
+        ignoreSeeThrough,
+        ignoreList,
+      });
+    expect(cast(true)?.voxel).toEqual([2, 5, 3]);
+    expect(cast(true, true)?.voxel).toEqual([8, 5, 3]);
+    expect(cast(true, false, [1, 2])).toBeNull();
+    world.setAABBOverride([1, 5, 3], [new AABB(1.75, 5, 3, 2, 6, 4)]);
+    expect(cast(true)?.point).toEqual([1.75, 5.5, 3.5]);
+    expect(cast(true)).toEqual(cast(false));
+    world.removeAABBOverride([1, 5, 3]);
+    expect(cast(true, true)).toEqual(cast(false, true));
+    expect(cast(true, false, [2])).toEqual(cast(false, false, [2]));
+
+    // A dynamic block with no static boxes still has to run its callback.
+    const pane = world.getBlockById(2);
+    pane.isDynamic = true;
+    pane.aabbs = [];
+    let closed = true;
+    world.customizeBlockDynamic(2, () => ({
+      aabbs: closed ? [new AABB(0.5, 0, 0, 1, 1, 1)] : [],
+      faces: pane.faces,
+      isTransparent: pane.isTransparent,
+    }));
+    expect(cast(true)?.point).toEqual([2.5, 5.5, 3.5]);
+    expect(cast(true)).toEqual(cast(false));
+    closed = false;
+    expect(cast(true)?.voxel).toEqual([8, 5, 3]);
+    expect(cast(true)).toEqual(cast(false));
+  });
+});
 
 describe("reuseSectionVisibility", () => {
   it("protects an extra draw between the first upload and the next camera vote", async () => {

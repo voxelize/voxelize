@@ -111,6 +111,20 @@ const makeShinedObject = (shined: LightShined) => {
 };
 
 describe("LightShined packed samples", () => {
+  it("requests packed shadow rays independently of the light sampler", () => {
+    const { world } = makeWorld();
+    const cast = vi.spyOn(world, "raycastVoxels");
+    const position = new Vector3(2, 4, 7);
+    const ordinary = new LightShined(world);
+    const packed = new LightShined(world, { packedShadowRays: true });
+    const color = ordinary.lightAt(position).clone();
+    expect(packed.lightAt(position).toArray()).toEqual(color.toArray());
+    expect(cast.mock.calls.map((args) => args[3]?.packed)).toEqual([
+      undefined,
+      true,
+    ]);
+  });
+
   it("uses one live word even across edits, negative seams and a column leaving", () => {
     const chunk = new RawChunk("swatch", [-1, -1], {
       size: 2,

@@ -5819,6 +5819,9 @@ export class World<T = any> extends Scene implements NetIntercept {
    * @param options.ignorePassables Whether or not to ignore passable blocks. Defaults to `false`.
    * @param options.ignoreSeeThrough Whether or not to ignore see through blocks. Defaults to `false`.
    * @param options.ignoreList A list of blocks to ignore. Defaults to `[]`.
+   * @param options.packed Read each voxel's ID and rotation from the same
+   * chunk word. Preserves shape overrides and dynamic blocks. Leave off
+   * (the default) if a custom getBlockAt or getVoxel supplies the block.
    * @returns
    */
   raycastVoxels = (
@@ -5830,6 +5833,7 @@ export class World<T = any> extends Scene implements NetIntercept {
       ignorePassables?: boolean;
       ignoreSeeThrough?: boolean;
       ignoreList?: number[];
+      packed?: boolean;
     } = {},
   ) => {
     this.checkIsInitialized("raycast voxels", false);
@@ -5841,7 +5845,10 @@ export class World<T = any> extends Scene implements NetIntercept {
       ...options,
     };
 
-    const ignoreList = new Set(options.ignoreList || []);
+    const ignoreList = options.ignoreList?.length
+      ? new Set(options.ignoreList)
+      : null;
+    const packed = options.packed;
 
     // The ray reads each voxel's boxes and moves on, so a skipped voxel
     // answers with one shared list and a plain block with boxes that the
@@ -5849,7 +5856,15 @@ export class World<T = any> extends Scene implements NetIntercept {
     // box for every voxel it crossed.
     return raycast(
       (wx, wy, wz) => {
-        const block = this.getBlockAt(wx, wy, wz);
+        // The traversal visits integer cells. A long ray through empty
+        // space used to resolve the column and read its word twice per
+        // step, once for the block and once to place its turned boxes.
+        const column = packed ? this.getChunkByPosition(wx, wy, wz) : null;
+        if (packed && !column) return NO_COLLISION_BOXES;
+        const word = column?.getRawValue(wx, wy, wz) ?? 0;
+        const block = column
+          ? this.getBlockById(BlockUtils.extractID(word))
+          : this.getBlockAt(wx, wy, wz);
 
         if (!block) {
           return NO_COLLISION_BOXES;
@@ -5866,7 +5881,7 @@ export class World<T = any> extends Scene implements NetIntercept {
           dynamicPatterns,
         } = block;
 
-        if (ignoreList.has(id)) {
+        if (ignoreList?.has(id)) {
           return NO_COLLISION_BOXES;
         }
 
@@ -5898,18 +5913,23 @@ export class World<T = any> extends Scene implements NetIntercept {
 
         const isPlain =
           !isDynamic && !(dynamicPatterns && dynamicPatterns.length > 0);
-        const chunk = isPlain ? this.getChunkByPosition(vx, vy, vz) : null;
+        // An override can give even an empty cell boxes, so check it first.
+        if (column && isPlain && !aabbs.length) return NO_COLLISION_BOXES;
+        const chunk = isPlain
+          ? column ?? this.getChunkByPosition(vx, vy, vz)
+          : null;
         if (chunk) {
           return this.placeTurnedBoxes(
             block,
             aabbs,
             chunk,
-            chunk.getRawValue(vx, vy, vz),
+            column ? word : chunk.getRawValue(vx, vy, vz),
             vx,
             vy,
             vz,
             this.raycastBoxes,
             this.raycastList,
+            packed,
           );
         }
 
@@ -6158,6 +6178,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     vz: number,
     pool: AABB[],
     list: AABB[],
+    packedRotation = false,
   ): AABB[] {
     // The voxel's rotation bits name its turned boxes; the rotation itself
     // is only made the first time a block is met turned that way.
@@ -6168,7 +6189,9 @@ export class World<T = any> extends Scene implements NetIntercept {
     }
     let turned = byRotation.get(rotationBits);
     if (!turned) {
-      const rotation = this.voxelRotationOf(block, chunk, vx, vy, vz);
+      const rotation = packedRotation
+        ? rotationInWord(block, raw)
+        : this.voxelRotationOf(block, chunk, vx, vy, vz);
       turned = aabbs.map((aabb) => rotation.rotateAABB(aabb));
       byRotation.set(rotationBits, turned);
     }
