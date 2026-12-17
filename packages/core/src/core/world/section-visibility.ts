@@ -98,7 +98,7 @@ type SectionNode = {
    * — it may still cast shadows, so shadow-safe chunks keep it drawn.
    */
   reachedGen: number;
-  /** Generation stamp: reached, inside the frustum, and inside the fog. */
+  /** For a tested section, the view generation if visible, its negative if culled. */
   visibleGen: number;
   /** Directions shared by all paths reaching this node this BFS. */
   traveledMask: number;
@@ -116,7 +116,7 @@ export type SectionVisibilityGraphOptions = {
   chunkSize: number;
   maxHeight: number;
   /** Keep shadow-safe column answers across frames of the same traversal.
-   * Off by default. Frustum and fog decisions are always per view. */
+   * In a deferred walk, test only sections queried for this view. */
   reuseSectionVisibility?: boolean;
 };
 
@@ -270,8 +270,7 @@ export class SectionVisibilityGraph {
     if (!this.isLastWalkComplete) return true;
     const node = this.nodeAt(cx, cz, level);
     if (!node) return true;
-    if (this.visibilityPending) this.testVisibility();
-    return node.visibleGen === this.visibleGeneration;
+    return this.visibleInView(node);
   }
 
   isSectionReached(cx: number, cz: number, level: number) {
@@ -304,7 +303,6 @@ export class SectionVisibilityGraph {
       return all;
     const column = this.columns.get(cx)?.get(cz);
     if (!column) return all;
-    if (!isReached && this.visibilityPending) this.testVisibility();
     // A new node can replace a missing level between a walk and a
     // query. Skip both reads and writes until the graph catches up.
     const reusable =
@@ -312,8 +310,12 @@ export class SectionVisibilityGraph {
       this.options.reuseSectionVisibility &&
       this.walkedVersion === this.topologyVersion;
     const reachedGeneration = this.reachedGeneration;
-    if (reusable && column.reachedAt === reachedGeneration) return column.mask!;
-    const visibleGeneration = this.visibleGeneration;
+    if (
+      reusable &&
+      column.reachedAt === reachedGeneration &&
+      column.mask !== undefined
+    )
+      return column.mask;
     let mask = 0;
     for (let level = 0; level < levels; level++) {
       const node = column[level];
@@ -321,7 +323,7 @@ export class SectionVisibilityGraph {
         !node ||
         (isReached
           ? node.reachedGen === reachedGeneration
-          : node.visibleGen === visibleGeneration)
+          : this.visibleInView(node))
       ) {
         mask |= 1 << level;
       }
@@ -399,29 +401,43 @@ export class SectionVisibilityGraph {
     this.lastReachedCount = this.reachedLength;
     this.eye.copy(cameraPosition);
     this.fogFarSquared = fogFar * fogFar;
+    this.visibleGeneration += 1;
     if (deferVisibility) this.visibilityPending = true;
     else this.testVisibility();
   }
 
+  private visibleInView(node: SectionNode) {
+    if (this.visibilityPending) {
+      // A column outside shadow range needs a frustum test. Testing every
+      // reached section here would also visit the entire shadow-safe disc.
+      if (this.options.reuseSectionVisibility) {
+        return (
+          node.reachedGen === this.reachedGeneration && this.testReached(node)
+        );
+      }
+      this.testVisibility();
+    }
+    return node.visibleGen === this.visibleGeneration;
+  }
+
+  private testReached(node: SectionNode) {
+    const gen = this.visibleGeneration;
+    if (node.visibleGen === gen) return true;
+    if (node.visibleGen === -gen) return false;
+    const visible =
+      node === this.walkedFrom ||
+      this.isSectionInRange(node, this.eye, this.fogFarSquared);
+    node.visibleGen = visible ? gen : -gen;
+    return visible;
+  }
+
   private testVisibility() {
     this.visibilityPending = false;
-    this.visibleGeneration += 1;
-    const visibleGen = this.visibleGeneration;
-    const start = this.walkedFrom;
-    const cameraPosition = this.eye;
-    const fogFarSquared = this.fogFarSquared;
     const reached = this.reached;
     const reachedLength = this.reachedLength;
     let visibleCount = 0;
     for (let i = 0; i < reachedLength; i++) {
-      const node = reached[i] as SectionNode;
-      if (
-        node === start ||
-        this.isSectionInRange(node, cameraPosition, fogFarSquared)
-      ) {
-        node.visibleGen = visibleGen;
-        visibleCount += 1;
-      }
+      if (this.testReached(reached[i] as SectionNode)) visibleCount += 1;
     }
 
     this.lastVisibleCount = visibleCount;
@@ -557,7 +573,7 @@ export class SectionVisibilityGraph {
       connectivity: CONNECTIVITY_FULL,
       neighbors: [null, null, null, null, null, null],
       reachedGen: -1,
-      visibleGen: -1,
+      visibleGen: 0,
       traveledMask: 0,
       entryMask: 0,
     };

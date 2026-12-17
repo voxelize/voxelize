@@ -91,6 +91,22 @@ describe("display overrides", () => {
     const key = (v: Coords3) => v.join(",");
     expect(found.map(key).sort()).toEqual(placed.map(key).sort());
     for (const [x, y, z] of found) expect(chunk.getVoxel(x, y, z)).toBe(7);
+
+    // A worker list can include other colliders or emitters too.
+    const offsets = Uint32Array.from(chunk.voxels.data.keys()).filter(
+      (i) => chunk.voxels.data[i] !== 0,
+    );
+    expect(offsets.length).toBe(placed.length + 1);
+    expect(
+      findDisplayVoxels(
+        chunk.voxels.data,
+        options.size,
+        options.maxHeight,
+        chunk.min,
+        ids,
+        offsets,
+      ),
+    ).toEqual(found);
   });
 
   it("reads each covered rim cell once and preserves the per-channel removal order", () => {

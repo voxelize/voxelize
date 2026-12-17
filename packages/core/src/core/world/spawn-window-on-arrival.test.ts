@@ -174,6 +174,45 @@ describe("a joining world's spawn window", () => {
     }
   });
 
+  it("drops the display scan if a listener places a block before relighting", () => {
+    const world = joiningWorld();
+    world.options.indexedBlockScans = true;
+    const pane = {
+      id: 7,
+      aabbs: [],
+      isTransparent: Array(6).fill(false),
+    } as unknown as Block;
+    world.registry.blocksById.set(7, pane);
+    const ids = new Uint8Array(65536);
+    ids[7] = 1;
+    world["displayBlocks"] = {
+      ids,
+      serverBlocks: new Map([[7, pane]]),
+      unknown: [],
+    };
+    const index = required(world.getVoxelScanIndex());
+    expect([...index.ids]).toEqual([7]);
+    const message = load([0, 0], [0, 1]);
+    for (const data of required(message.chunks)) {
+      Object.assign(data, {
+        voxelScan: {
+          revision: index.revision,
+          voxels: data.voxels,
+          offsets: new Uint32Array(),
+        },
+      });
+    }
+    world.addChunkInitListener([0, 0], (chunk) => {
+      expect(chunk.pendingDisplayScan?.offsets.length).toBe(0);
+      chunk.setVoxel(1, 1, 1, 7);
+      expect(chunk.pendingDisplayScan).toBeUndefined();
+    });
+    world.onMessage(message);
+    expect(world["displayVoxelsByChunk"].get("0|0")).toEqual([[1, 1, 1]]);
+    expect(world["displayVoxelsByChunk"].get("0|1")).toEqual([]);
+    expect(world.getChunkByCoords(0, 1)?.pendingDisplayScan).toBeUndefined();
+  });
+
   it("applies window chunks as their LOAD lands, without waiting for an update", () => {
     const world = joiningWorld();
     expect(world.wantsMessagesOnArrival()).toBe(true);

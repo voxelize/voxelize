@@ -760,7 +760,8 @@ export type WorldClientOptions = {
   tightGpuTerrainBounds?: boolean;
 
   /**
-   * Locate wide colliders and block lights in the network decode workers.
+   * Locate wide colliders, block lights and display overrides in the network
+   * decode workers.
    * Reduces main-thread work for tall, sparsely lit columns. Off by default.
    * Dense or partial columns and synchronous loads keep the local scan.
    * The block registry must stay fixed after initialization. Light profiles

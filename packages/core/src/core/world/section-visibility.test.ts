@@ -266,8 +266,9 @@ describe("SectionVisibilityGraph, merging paths", () => {
     const queue = [start];
     const seen = new Map([[start.join(), { traveled: 0, entries: 63 }]]);
     for (const pos of queue) {
-      const state = seen.get(pos.join())!;
-      const bits = cells.get(pos.join())!;
+      const state = seen.get(pos.join());
+      const bits = cells.get(pos.join());
+      if (!state || bits === undefined) throw new Error("Missing test cell");
       for (let face = 0; face < 6; face++) {
         const opposite = 1 << (face ^ 1);
         if (state.traveled & opposite) continue;
@@ -575,6 +576,97 @@ describe("SectionVisibilityGraph, the kept walk", () => {
     look(graph, start, east, 25, true);
     graph.clear();
     expect(graph.stats.visible).toBe(0);
+  });
+
+  it("tests only the outer ring at radius 12 and completes the same count on demand", () => {
+    const options = { chunkSize: 16, maxHeight: 512, subChunks: 16 };
+    const eager = new SectionVisibilityGraph(options);
+    const graph = new SectionVisibilityGraph({
+      ...options,
+      reuseSectionVisibility: true,
+    });
+    const disc: [number, number, boolean][] = [];
+    for (let x = -12; x <= 12; x++) {
+      for (let z = -12; z <= 12; z++) {
+        const d2 = x * x + z * z;
+        if (d2 > 12 * 12) continue;
+        disc.push([x, z, d2 <= 10 * 10]);
+        eager.addChunk(x, z);
+        graph.addChunk(x, z);
+      }
+    }
+    // With no fog every range test visits the first plane. The walk's
+    // starting section is visible by definition, without a plane test.
+    const eagerTests = vi.spyOn(eager["frustum"].planes[0], "distanceToPoint");
+    const tests = vi.spyOn(graph["frustum"].planes[0], "distanceToPoint");
+    const eye = new Vector3(8, 40, 8);
+    const toward = new Vector3(-120, 42, 56);
+    look(eager, eye, toward);
+    look(graph, eye, toward, Infinity, true);
+    expect(tests).not.toHaveBeenCalled();
+    const masks = (g: SectionVisibilityGraph) =>
+      disc.map(([x, z, shadowSafe]) => g.columnMask(x, z, shadowSafe));
+    const expected = masks(eager);
+    expect(masks(graph)).toEqual(expected);
+    expect(masks(graph)).toEqual(expected);
+    expect(eagerTests).toHaveBeenCalledTimes(441 * 16 - 1);
+    expect(tests).toHaveBeenCalledTimes((441 - 317) * 16);
+    expect(graph.stats).toEqual(eager.stats);
+    expect(masks(graph)).toEqual(expected);
+    expect(tests).toHaveBeenCalledTimes(441 * 16 - 1);
+  });
+
+  it("keeps partial views exact across turns, fog, edits and replaced columns", () => {
+    const graph = new SectionVisibilityGraph({
+      subChunks: SUB_CHUNKS,
+      chunkSize: CHUNK_SIZE,
+      maxHeight: MAX_HEIGHT,
+      reuseSectionVisibility: true,
+    });
+    const eager = makeGraph();
+    fill(graph);
+    fill(eager);
+    const eye = new Vector3(8, 20, 8);
+    const check = () => {
+      for (let x = -RADIUS; x <= RADIUS; x++) {
+        for (const z of [-2, 0, 3]) {
+          for (const reached of [false, true]) {
+            expect(graph.columnMask(x, z, reached)).toBe(
+              eager.columnMask(x, z, reached),
+            );
+          }
+          expect(graph.isSectionVisible(x, z, 1)).toBe(
+            eager.isSectionVisible(x, z, 1),
+          );
+        }
+      }
+    };
+    for (const [x, fog] of [
+      [100, Infinity],
+      [-100, Infinity],
+      [-100, 18],
+    ]) {
+      const toward = new Vector3(x, 20, 8);
+      look(eager, eye, toward, fog);
+      look(graph, eye, toward, fog, true).identity();
+      check();
+    }
+    // Replace the camera's column between queries. Existing nodes keep
+    // the old walk's answers, new nodes have no reach stamp, holes pass.
+    for (const g of [graph, eager]) {
+      g.removeChunk(0, 0);
+      g.setConnectivity(0, 0, 1, 0);
+      g.setConnectivity(-1, 0, 1, 0);
+    }
+    eye.set(-7, 17, 4);
+    check();
+    expect(graph.stats).toEqual(eager.stats);
+    expect(graph.stats.walks).toBe(1);
+    look(eager, eye, new Vector3(80, 12, 8));
+    look(graph, eye, new Vector3(80, 12, 8), Infinity, true);
+    check();
+    expect(graph.stats).toEqual(eager.stats);
+    expect(graph.stats.walks).toBe(2);
   });
 
   it("walks again from another section", () => {

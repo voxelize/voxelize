@@ -65,10 +65,13 @@ export function findDisplayVoxels(
   maxHeight: number,
   min: Coords3,
   ids: Uint8Array,
+  offsets?: Uint32Array,
 ): Coords3[] {
   const found: Coords3[] = [];
   const column = size * maxHeight;
-  for (let index = 0; index < voxels.length; index++) {
+  const count = offsets?.length ?? voxels.length;
+  for (let i = 0; i < count; i++) {
+    const index = offsets ? offsets[i] : i;
     if (ids[voxels[index] & ID_MASK] === 0) continue;
     const x = Math.floor(index / column);
     const rest = index - x * column;

@@ -2481,6 +2481,44 @@ describe("GpuTerrainBucket", () => {
       expect(frame(true)).toBe(40);
     });
 
+    it("packs only the shadow pass's roots together and still serves a nested draw", () => {
+      const { renderer, submissions } = recorder();
+      const culls = new GpuTerrainCulls({ reuseSweep: true });
+      const make = () => {
+        const bucket = new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
+          vertexCapacity: 512,
+          sectionCapacity: 4,
+          positionUnits: UNITS,
+          culls,
+        });
+        bucket.setSectionGeometry("s", section(4), 0, 0, -5);
+        return bucket;
+      };
+      const first = make();
+      const second = make();
+      const nested = make();
+      const solid = make();
+      const near = markShadowView(new OrthographicCamera());
+      const outer = markShadowView(new OrthographicCamera());
+      const roots = [first.mesh, second.mesh];
+      culls.cullShadowCasters(renderer, near, roots);
+      first.cullFor(renderer, near);
+      second.cullFor(renderer, near);
+      expect(submissions.map((s) => s.length)).toEqual([8]);
+      nested.cullFor(renderer, near);
+      expect(submissions.map((s) => s.length)).toEqual([8, 4]);
+      culls.cullShadowCasters(renderer, outer, roots);
+      culls.cullShadowCasters(renderer, outer, roots);
+      expect(submissions.map((s) => s.length)).toEqual([8, 4, 8]);
+      // A live mesh replacement and a full-scene pass must both get through.
+      first.setSectionGeometry("s", section(8), 0, 0, -5);
+      culls.cullShadowCasters(renderer, outer, roots);
+      first.cullFor(renderer, outer);
+      culls.cullShadowCasters(renderer, near);
+      solid.cullFor(renderer, near);
+      expect(submissions.map((s) => s.length)).toEqual([8, 4, 8, 4, 12]);
+    });
+
     it("defers packing empty transparent groups only on a bounded prepass", () => {
       const bias = POSITION_BLOCK_BIAS;
       for (const reuseSweep of [true, false]) {

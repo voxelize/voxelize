@@ -23,6 +23,13 @@ import {
   type ChunkShadingInputs,
 } from "./shading/chunk-material";
 import {
+  holdsPaneFaces,
+  paneDrawCounts,
+  sectionsAround,
+  WaterDepthPass,
+  type WaterDepthUniforms,
+} from "./water-depth";
+import {
   WATER_DEPTH_DRAWN,
   WATER_DEPTH_DRY,
   WATER_DEPTH_SIDE_BEHIND,
@@ -30,13 +37,6 @@ import {
   WATER_DEPTH_SIDE_OFF,
   WATER_DEPTH_UNKNOWN,
 } from "./water-depth-constants";
-import {
-  holdsPaneFaces,
-  paneDrawCounts,
-  sectionsAround,
-  WaterDepthPass,
-  type WaterDepthUniforms,
-} from "./water-depth";
 
 const SECTION = { width: 32, height: 64 };
 
@@ -120,6 +120,7 @@ const fakeRenderer = () => {
     info: { frame: 0 },
     getRenderTarget: () => null,
     setRenderTarget: () => {},
+    initRenderTarget: () => {},
     clear: () => {},
     getDrawingBufferSize: (target: Vector2) => target.set(64, 32),
     render: (scene: Scene) => {
@@ -195,12 +196,7 @@ describe("WaterDepthPass", () => {
     expect(state.waterDepthState.value).toBe(WATER_DEPTH_DRY);
     expect(renderer.renders).toBe(0);
 
-    pass.prepareDraw(
-      renderer as unknown as Renderer,
-      camera,
-      pane,
-      lifted,
-    );
+    pass.prepareDraw(renderer as unknown as Renderer, camera, pane, lifted);
     expect(pane.geometry.drawRange.count).toBe(0);
     expect(lifted.geometry.drawRange.count).toBe(Infinity);
   });
@@ -221,12 +217,7 @@ describe("WaterDepthPass", () => {
     expect(state.waterDepth.value).not.toBeNull();
     expect(state.waterDepthClip.value.toArray()).toEqual([0.1, 500]);
 
-    pass.prepareDraw(
-      renderer as unknown as Renderer,
-      camera,
-      pane,
-      lifted,
-    );
+    pass.prepareDraw(renderer as unknown as Renderer, camera, pane, lifted);
     expect(pane.geometry.drawRange.count).toBe(Infinity);
     expect(lifted.geometry.drawRange.count).toBe(Infinity);
     expect(state.waterDepthViewport.value.toArray()).toEqual([64, 32]);
@@ -260,19 +251,29 @@ describe("WaterDepthPass", () => {
     };
     let bound: unknown = null;
     let lightsSeen = -1;
+    let released = false;
+    const tinted: boolean[] = [];
     const renderer = {
       ...fakeRenderer(),
       getRenderTarget: () => bound,
       setRenderTarget: (target: unknown) => {
         bound = target;
       },
-      compileAsync: async (warm: Scene, _camera: unknown, lightsFrom: Scene) => {
+      compileAsync: async (
+        warm: Scene,
+        _camera: unknown,
+        lightsFrom: Scene,
+      ) => {
         // Bound like the pass's own draws, lit like its own scene: none.
         expect(bound).not.toBeNull();
+        (warm.children[0] as Mesh).geometry.addEventListener("dispose", () => {
+          released = true;
+        });
         lightsSeen = lightsFrom.children.filter(
           (child) => (child as { isLight?: boolean }).isLight,
         ).length;
         for (const child of warm.children) {
+          tinted.push((child as Mesh).geometry.hasAttribute("biomeTint"));
           const material = (child as Mesh).material as ChunkMaterial;
           compiled.materials.push(material);
           compiled.sides.push(material.side);
@@ -287,7 +288,13 @@ describe("WaterDepthPass", () => {
     );
     expect(bound).toBeNull();
     expect(lightsSeen).toBe(0);
-    expect(compiled.sides).toEqual([DoubleSide, BackSide]);
+    expect(tinted).toEqual([true, true, false, false]);
+    expect(compiled.sides).toEqual([
+      DoubleSide,
+      BackSide,
+      DoubleSide,
+      BackSide,
+    ]);
     // The water's own vertex stage over a depth-only fragment.
     for (const material of compiled.materials) {
       expect(material.chunkOptions.depthOnly).toBe(true);
@@ -309,6 +316,9 @@ describe("WaterDepthPass", () => {
     };
     pass.render(drawn as unknown as Renderer, cameraOver(16, 100, -20));
     expect(drew).toEqual([compiled.materials[0]]);
+    expect(released).toBe(false);
+    pass.dispose();
+    expect(released).toBe(true);
   });
 
   it("forgets a water mesh and a pane once their geometry is gone", () => {
@@ -365,7 +375,8 @@ describe("where the water held by a window ends", () => {
       [BackSide, BackSide],
     ]);
     expect(state.waterExitReady.value).toBe(1);
-    const stand = pass["buckets"].get(windows)!;
+    const stand = pass["buckets"].get(windows);
+    if (!stand) throw new Error("Missing window depth mesh");
     expect(stand.userData.gpuTerrain).toBe(bucket);
     expect(stand.userData.exitMaterial.drawsGpuSections).toBe(true);
     expect(stand.material).toBe(stand.userData.depthMaterial);
@@ -509,6 +520,7 @@ describe("where the water held by a window ends", () => {
       true,
     );
     expect(sides).toEqual([DoubleSide, BackSide]);
+    pass.dispose();
     expect(disposed).toBe(false);
   });
 

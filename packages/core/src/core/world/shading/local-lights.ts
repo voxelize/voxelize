@@ -29,7 +29,6 @@ import {
   sqrt,
   vec2,
   vec3,
-  vec4,
 } from "three/tsl";
 
 import { BLOCK_LIGHT_HUE_RAMP_LEVEL } from "../block-light-transfer";
@@ -61,13 +60,7 @@ import {
 } from "./block-light";
 import type { ChunkUniforms, TextureInput } from "./chunk-uniforms";
 import { glUvToTargetUv, perspectiveDepthToViewZ } from "./conventions";
-import type {
-  BoolNode,
-  FloatNode,
-  IntNode,
-  Vec3Node,
-  Vec4Node,
-} from "./types";
+import type { BoolNode, FloatNode, IntNode, Vec3Node, Vec4Node } from "./types";
 
 export type LocalLightInputs = {
   grid: LightClusterGrid["uniforms"];
@@ -172,7 +165,9 @@ export function localLightShading(
       const slot = int(floor(t4.x.add(0.5)));
       If(slot.greaterThanEqual(0), () => {
         const near = t4.w;
-        const t5 = record(rec, 5);
+        // Keep the face parameters in scope across the projection and
+        // both filtering branches. Otherwise each emits its own load.
+        const t5 = record(rec, 5).toVar();
         const far = t5.x;
         const tanHalf = t5.y;
         const params = u.shadow.params;
@@ -297,7 +292,8 @@ export function localLightShading(
               // only for fixture-shadowed lights.
               If(isFixture, () => {
                 let more: FloatNode = float(0);
-                for (const [tx, ty] of FIXTURE_TAPS) more = more.add(tap(tx, ty));
+                for (const [tx, ty] of FIXTURE_TAPS)
+                  more = more.add(tap(tx, ty));
                 lit.assign(
                   hits.add(more).div(PCF_TAPS.length + FIXTURE_TAPS.length),
                 );
@@ -424,27 +420,15 @@ export function localLightShading(
     claim: FloatNode,
     lightHue: Vec3Node,
     wrapFloor: FloatNode | null,
-  ): Vec3Node => {
+  ) => {
     const lit = vec3(0).toVar();
-    const t0 = record(rec, 0);
-    const t1 = record(rec, 1);
+    // The shadow test below needs these same two records.
+    const t0 = record(rec, 0).toVar();
+    const t1 = record(rec, 1).toVar();
     const flags = flagsOf(t1);
     const shape = flags.shiftRight(SHAPE_SHIFT);
 
     const origin = originAt(rec, t0, shape, pos);
-    // A flame breathes and shivers: its brightness and, by a few
-    // centimetres, the point its light leaves from. Only the lit colour
-    // moves: the claim (and so the flood it hands back) and the shadow map
-    // keep the real origin, so the shimmer is never cancelled or cut.
-    const isFlickering = flags.bitAnd(FLAG_FLICKER).notEqual(0);
-    const flickerScale = float(1).toVar();
-    const shiver = vec3(0).toVar();
-    If(isFlickering, () => {
-      const f = flicker(rec);
-      flickerScale.assign(f.x);
-      shiver.assign(f.yzw);
-    });
-
     const toLight = origin.sub(pos);
     const d2 = dot(toLight, toLight);
     lightHue.addAssign(hueShare(t1, d2, slotWeight));
@@ -476,9 +460,10 @@ export function localLightShading(
         );
         const angular = float(1).toVar();
         If(shape.equal(SHAPE_SPOT), () => {
+          const spotParams = record(rec, 2);
           const spot = clamp(
-            dot(l.negate(), record(rec, 2).xyz)
-              .sub(record(rec, 2).w)
+            dot(l.negate(), spotParams.xyz)
+              .sub(spotParams.w)
               .mul(record(rec, 3).w),
             0,
             1,
@@ -498,8 +483,13 @@ export function localLightShading(
         );
         const litFall = fall.toVar();
         const litDir = l.toVar();
-        If(isFlickering, () => {
-          const moved = toLight.add(shiver);
+        // Only lit colour flickers. Fetch the flame's offset and brightness
+        // once it reaches this pixel. Hue, claim and shadow keep its origin.
+        const flickerScale = float(1).toVar();
+        If(flags.bitAnd(FLAG_FLICKER).notEqual(0), () => {
+          const f = flicker(rec);
+          flickerScale.assign(f.x);
+          const moved = toLight.add(f.yzw);
           const movedD2 = dot(moved, moved);
           const movedDist = sqrt(max(movedD2, 1e-6));
           litDir.assign(moved.div(movedDist));
@@ -560,7 +550,7 @@ export function localLightShading(
         );
       });
     });
-    return lit;
+    return { lit, flags, shape, lightPos: t0.xyz };
   };
 
   /**
@@ -653,7 +643,7 @@ export function localLightShading(
             Break();
           });
           const rec = slot.row.sub(1);
-          const lit = response(
+          const { lit, flags, shape, lightPos } = response(
             rec,
             pos,
             normal,
@@ -662,12 +652,10 @@ export function localLightShading(
             claim,
             lightHue,
             wrapFloor,
-          ).toVar();
+          );
           if (useShadows) {
             // Second rung of the occlusion ladder: a granted shadow slot's
             // atlas maps, composed on the flood mask.
-            const t1 = record(rec, 1);
-            const flags = flagsOf(t1);
             If(
               lit.x
                 .add(lit.y)
@@ -675,14 +663,13 @@ export function localLightShading(
                 .greaterThan(0)
                 .and(flags.bitAnd(FLAG_SHADOWED).notEqual(0)),
               () => {
-                const shape = flags.shiftRight(SHAPE_SHIFT);
                 const spotDir = select(
                   shape.equal(SHAPE_SPOT),
                   record(rec, 2).xyz,
                   vec3(0),
                 );
                 lit.mulAssign(
-                  shadow(rec, pos, normal, shape, record(rec, 0).xyz, spotDir),
+                  shadow(rec, pos, normal, shape, lightPos, spotDir),
                 );
               },
             );
@@ -708,7 +695,7 @@ export function localLightShading(
               claim,
               lightHue,
               wrapFloor,
-            ),
+            ).lit,
           );
         });
       }

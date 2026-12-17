@@ -147,6 +147,9 @@ type Pane = { lifted: Mesh; section: SectionCoords };
  */
 export class WaterDepthPass {
   private readonly scene = new Scene();
+  // Three releases the compiled draws when their geometry dies. Keep one
+  // triangle per vertex layout until this pass goes away.
+  private readonly warmLayouts = new Map<string, BufferGeometry>();
   /** Each water mesh's stand-in in the depth scene, by section. */
   private readonly water = new Map<string, Map<Mesh, Mesh>>();
   private readonly panes = new Map<Mesh, Pane>();
@@ -517,7 +520,6 @@ export class WaterDepthPass {
   ) {
     const warm = new Scene();
     warm.matrixWorldAutoUpdate = false;
-    const geometries: BufferGeometry[] = [];
     const add = (
       water: ChunkMaterial,
       geometry: BufferGeometry,
@@ -534,12 +536,18 @@ export class WaterDepthPass {
       }
     };
     for (const water of fluids) {
-      // The water's own vertex layout: a pipeline is keyed by it.
-      const geometry = makeChunkStandInGeometry({
-        isQuantized: water.userData.isQuantized === true,
-      });
-      geometries.push(geometry);
-      add(water, geometry);
+      // Before the first column arrives we cannot know if it carries
+      // regional colour. That extra vertex stream keys both depth draws.
+      const isQuantized = water.userData.isQuantized === true;
+      for (const hasBiomeTint of [true, false]) {
+        const layout = `${isQuantized}/${hasBiomeTint}`;
+        let geometry = this.warmLayouts.get(layout);
+        if (!geometry) {
+          geometry = makeChunkStandInGeometry({ isQuantized, hasBiomeTint });
+          this.warmLayouts.set(layout, geometry);
+        }
+        add(water, geometry);
+      }
     }
     if (warmWindowBuckets) {
       // Open water has the same layout and shader as a windowed bucket
@@ -550,16 +558,19 @@ export class WaterDepthPass {
     }
     if (warm.children.length === 0) return;
     const previousTarget = renderer.getRenderTarget();
-    renderer.setRenderTarget(this.targetOfSize(1, 1));
+    const target = this.target ?? this.targetOfSize(1, 1);
+    renderer.initRenderTarget(target);
+    renderer.setRenderTarget(target);
     try {
-      await renderer.compileAsync(warm, camera, this.scene);
+      return renderer.compileAsync(warm, camera, this.scene);
     } finally {
       renderer.setRenderTarget(previousTarget);
-      for (const geometry of geometries) geometry.dispose();
     }
   }
 
   dispose() {
+    for (const geometry of this.warmLayouts.values()) geometry.dispose();
+    this.warmLayouts.clear();
     this.target?.dispose();
     this.target = null;
     this.exitTarget?.dispose();

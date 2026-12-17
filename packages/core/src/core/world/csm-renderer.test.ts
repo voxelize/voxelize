@@ -1206,6 +1206,17 @@ describe("CSMRenderer translucent caster layer", () => {
       axisV: Vector3[];
     }[] = [];
     const { draws, renderer } = makeLayerRenderer();
+    const regions: number[] = [];
+    const cameras: Object3D[] = [];
+    const render = renderer.render.bind(renderer);
+    renderer.render = (root, camera) => {
+      const target = renderer.getRenderTarget();
+      if (target?.texture.name === "csm-translucent") {
+        regions.push(target.viewport.x / target.viewport.z);
+        cameras.push(camera);
+      }
+      render(root, camera);
+    };
     const order: string[] = [];
     csm.setTranslucentCasters({
       materialFor: (object) => (object === glass ? transmittance : null),
@@ -1236,6 +1247,10 @@ describe("CSMRenderer translucent caster layer", () => {
     }
     const layerDraws = draws.filter((d) => d.target === "csm-translucent");
     const firstLattice = layerDraws.findIndex((d) => d.material === "lattice");
+    expect(regions.slice(0, 4)).toEqual([0, 1, 3, 2]);
+    expect(cameras[0]).not.toBe(cameras[1]);
+    expect(cameras[2]).toBe(cameras[1]);
+    expect(cameras[3]).toBe(cameras[0]);
     expect(firstLattice).toBeGreaterThan(0);
     // Each layer draw: the light half's casters, then the lattice half's.
     expect(

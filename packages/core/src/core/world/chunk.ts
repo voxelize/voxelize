@@ -4,6 +4,7 @@ import { Group, Mesh } from "three/webgpu";
 import { ChunkSharedPool } from "../../libs/chunk-shared-pool";
 import { Coords2 } from "../../types";
 import { releaseObject } from "../../utils/three-utils";
+import type { VoxelScan } from "../network";
 
 import { RawChunk, RawChunkOptions } from "./raw-chunk";
 
@@ -100,6 +101,14 @@ export class Chunk extends RawChunk {
 
   private snapshotId?: object;
 
+  /** @internal Valid only until the arrival batch relights or a voxel changes. */
+  pendingDisplayScan?: VoxelScan;
+
+  override setRawValue(vx: number, vy: number, vz: number, val: number) {
+    this.pendingDisplayScan = undefined;
+    return super.setRawValue(vx, vy, vz, val);
+  }
+
   /**
    * Identity of this column's last complete voxel payload, created on
    * demand. Compare by reference or use as a weak key. A new payload
@@ -134,6 +143,7 @@ export class Chunk extends RawChunk {
 
     if (lights && lights.byteLength) this.lights.data = lights;
     if (voxels && voxels.byteLength) {
+      this.pendingDisplayScan = undefined;
       this.voxels.data = voxels;
       this.snapshotId = undefined;
     }
@@ -161,6 +171,7 @@ export class Chunk extends RawChunk {
     this.meshes.clear();
     ChunkSharedPool.getInstance().releaseChunk(this.name);
     this.snapshotId = undefined;
+    this.pendingDisplayScan = undefined;
     this.voxels.data = new Uint32Array(0);
     this.lights.data = new Uint32Array(0);
     this.biomeTints = undefined;

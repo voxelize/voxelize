@@ -887,15 +887,26 @@ describe("OrderIndependentTransparency volume pass", () => {
   }
 
   it("adds the volumes' thickness forks into the glass layer, after the panes' transmittance, before the accumulation", () => {
-    const { oit, scene, fake, drawn, thicknessFork } = volumeScene();
+    const { oit, scene, fake, drawn, ice, pane, thicknessFork } = volumeScene();
     const camera = new PerspectiveCamera(70, 2, 0.5, 400);
     const target = sceneTarget();
+    expect(oit.accumulationPass(target).volumeThickness).toBeNull();
+    const warm = oit.accumulationPass(
+      target,
+      fake.renderer,
+      camera,
+    ).volumeThickness;
+    expect(warm?.materialFor(ice)).toBe(thicknessFork);
+    expect(warm?.materialFor(pane)).toBeNull();
+    const pass = warm?.pass();
+    expect(pass?.mrt).toBeNull();
     oit.render(fake.renderer, scene, camera, target);
 
     const thick = fake.draws.filter((draw) => draw.material === thicknessFork);
     // The ice once; the pane is no volume.
     expect(thick).toHaveLength(1);
     const layer = thick[0].target as RenderTarget;
+    expect(layer).toBe(pass?.target);
     // Into the glass layer itself (no texture of its own), on the scene's
     // depth, after the transmittance drew there.
     expect(layer.texture.name).toBe("glass-transmittance");

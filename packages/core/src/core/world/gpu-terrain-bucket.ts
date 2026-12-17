@@ -65,6 +65,7 @@ import {
   Matrix4,
   Mesh,
   type Material,
+  type Object3D,
   type Renderer,
   Sphere,
   StorageBufferAttribute,
@@ -2516,6 +2517,36 @@ export class GpuTerrainCulls {
     return this.buckets;
   }
   private readonly kernels: CullKernel[] = [];
+  private readonly casterBuckets: GpuTerrainBucket[] = [];
+
+  /**
+   * Prepare a shadow view before its render pass opens. The depth pass
+   * hides the buckets it excludes. A coloured shadow pass instead borrows
+   * a list of roots while the other buckets remain visible in the world.
+   * Packing those as well would evict their depth lists for another view.
+   * A nested caster or stand-in can always request its own list at draw.
+   */
+  cullShadowCasters(
+    renderer: Renderer,
+    camera: Camera,
+    roots?: readonly Object3D[],
+  ) {
+    if (!this.sweep || !this.buckets.size) return;
+    if (!roots) {
+      this.cullFor(renderer, camera);
+      return;
+    }
+    const buckets = this.casterBuckets;
+    for (const root of roots) {
+      const bucket = root.userData.gpuTerrain as GpuTerrainBucket | undefined;
+      if (bucket && this.buckets.has(bucket)) buckets.push(bucket);
+    }
+    try {
+      this.cullFor(renderer, camera, undefined, 0, false, buckets);
+    } finally {
+      buckets.length = 0;
+    }
+  }
 
   add(bucket: GpuTerrainBucket) {
     this.buckets.add(bucket);
@@ -2552,6 +2583,7 @@ export class GpuTerrainCulls {
     requester?: GpuTerrainBucket,
     prepassLimit = 0,
     includeOpaque = false,
+    buckets: Iterable<GpuTerrainBucket> = this.buckets,
   ) {
     _matrix.multiplyMatrices(
       camera.projectionMatrix,
@@ -2586,7 +2618,7 @@ export class GpuTerrainCulls {
     }
     const kernels = this.kernels;
     kernels.length = 0;
-    for (const bucket of this.buckets) {
+    for (const bucket of buckets) {
       if (bucket !== requester && !bucket.mesh.visible) continue;
       const prepared = bucket.prepareCull(
         renderer,

@@ -296,6 +296,7 @@ import {
   applyTransmittanceBlending,
 } from "./shading/transmittance-blending";
 import { slotStandIn } from "./shading/uniforms";
+import { isShadowView } from "./shadow-casters";
 import { singlePassWhenOneFacing } from "./single-pass-sides";
 import { getSunDiscDirection, getVisibleDiscDirection, Sky } from "./sky";
 import { ResidentChunks, StreamCorridor } from "./stream-corridor";
@@ -1162,7 +1163,11 @@ export class World<T = any> extends Scene implements NetIntercept {
     if (this.voxelScanIndex?.volume !== volume) {
       const ids: number[] = [];
       for (const [id, block] of this.registry.blocksById) {
-        if (id > 0 && id <= 0xffff && (block.isLight || isWideBlock(block))) {
+        if (
+          id > 0 &&
+          id <= 0xffff &&
+          (block.isLight || isWideBlock(block) || this.displayBlocks?.ids[id])
+        ) {
           ids.push(id);
         }
       }
@@ -3133,11 +3138,21 @@ export class World<T = any> extends Scene implements NetIntercept {
     // size (independent of whichever target this render draws into) sizes
     // the local lights' per-cell budget for the frames that follow.
     const drawingBuffer = new Vector2();
-    this.onBeforeRender = (renderer) => {
+    const worldRoots = this.children;
+    this.onBeforeRender = (renderer, _scene, camera) => {
       this.animatedAtlasTextures.forEach((texture) =>
         texture.flushAnimationPatches(callbackRenderer(renderer)),
       );
       const active = callbackRenderer(renderer);
+      // The cascade uses the world for both its full depth pass and the
+      // smaller caster lists. Batch each list before three opens the pass.
+      if (isShadowView(camera)) {
+        this.gpuTerrainCulls.cullShadowCasters(
+          active,
+          camera,
+          this.children === worldRoots ? undefined : this.children,
+        );
+      }
       if (this.options.localLights?.compactGrid)
         this.lightGridRenderer = active;
       active.getDrawingBufferSize(drawingBuffer);
@@ -9073,6 +9088,11 @@ export class World<T = any> extends Scene implements NetIntercept {
           : undefined;
       this.localLights.handleChunkLoaded(x, z, chunk, offsets);
       this.wideBlocks.handleChunkLoaded(x, z, chunk, offsets);
+      // Relighting waits for neighbours and held edits. Air is never
+      // indexed, so a registry that overrides it needs the full scan.
+      if (offsets && this.displayBlocks?.ids[0] === 0) {
+        chunk.pendingDisplayScan = scan;
+      }
 
       this.emitChunkEvent("chunk-data-loaded", {
         chunk,
@@ -9169,12 +9189,15 @@ export class World<T = any> extends Scene implements NetIntercept {
       const chunk = this.getChunkByCoords(cx, cz);
       if (!chunk || arrivedChunks.has(chunk.name)) continue;
       arrivedChunks.set(chunk.name, chunk);
+      const scan = chunk.pendingDisplayScan;
+      chunk.pendingDisplayScan = undefined;
       const own = findDisplayVoxels(
         chunk.voxels.data,
         chunkSize,
         maxHeight,
         chunk.min,
         displayBlocks.ids,
+        scan?.voxels === chunk.voxels.data ? scan.offsets : undefined,
       );
       this.displayVoxelsByChunk.set(chunk.name, own);
       own.forEach(take);

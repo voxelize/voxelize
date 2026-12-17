@@ -764,15 +764,30 @@ export class OrderIndependentTransparency {
    * const needsMainPass = !pass.coversBlendedChunks;
    */
   accumulationPass(target: RenderTarget, renderer?: Renderer, camera?: Camera) {
+    const coversBlendedChunks =
+      !!renderer &&
+      !!camera &&
+      !(camera as { isArrayCamera?: boolean }).isArrayCamera &&
+      !renderer.xr?.isPresenting &&
+      !skipReasonOf(renderer, target, camera);
+    const thicknessOf = this.hooks.volumeThicknessOf;
     return {
       target: this.accumulationFor(target),
       mrt: this.encoder,
-      coversBlendedChunks:
-        !!renderer &&
-        !!camera &&
-        !(camera as { isArrayCamera?: boolean }).isArrayCamera &&
-        !renderer.xr?.isPresenting &&
-        !skipReasonOf(renderer, target, camera),
+      coversBlendedChunks,
+      // A volume draws once more on the glass layer. Let a warmup use
+      // that exact fork and target without allocating a layer for a scene
+      // with no volumes.
+      volumeThickness:
+        coversBlendedChunks && thicknessOf && this.hooks.onVolumeThickness
+          ? {
+              materialFor: thicknessOf,
+              pass: () => ({
+                target: this.transmittanceFor(target),
+                mrt: null,
+              }),
+            }
+          : null,
     };
   }
 

@@ -1350,7 +1350,9 @@ export class CSMRenderer {
         source.beginLattice?.(this.latticeFrameState);
         pick = (object, material) =>
           latticeMaterialFor.call(source, object, material);
-        for (let index = 0; index < layers; index++) {
+        // The atlas regions are disjoint. Start with the camera that just
+        // drew the light half, while its packed terrain is still current.
+        for (let index = layers - 1; index >= 0; index--) {
           scene.children = this.layerCasters[index];
           if (scene.children.length === 0) continue;
           target.viewport.set((layers + index) * size, 0, size, size);
