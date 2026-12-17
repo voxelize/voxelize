@@ -11438,6 +11438,7 @@ export class World<T = any> extends Scene implements NetIntercept {
         cullPadding: this.options.gpuTerrainCullPadding,
         shadowCullPadding: this.options.gpuTerrainShadowCullPadding,
         reuseSmallTurns: this.options.reuseGpuTerrainTurns,
+        reuseOffscreenUpdates: this.options.reuseGpuTerrainOffscreenUpdates,
         reuseBindings: this.options.reuseGpuTerrainBindings,
         reuseVertices: this.options.reuseGpuTerrainVertices,
         packQuadIndices: this.options.packGpuTerrainQuads,
