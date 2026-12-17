@@ -160,7 +160,7 @@ describe("SkinnedInstancePool", () => {
     }
   });
 
-  it("flushes a final reset after a hidden tab wakes", () => {
+  it("flushes a reset while invisible and shows the next occupant on wake", () => {
     const pool = new SkinnedInstancePool(testConfig(), 1);
     const old = Object.getOwnPropertyDescriptor(globalThis, "document");
     const tab = { hidden: false };
@@ -183,11 +183,14 @@ describe("SkinnedInstancePool", () => {
         configurable: true,
       });
       pool.sleepEmptyVariants = true;
+      pool.managesInstanceVisibility = true;
       const slot = pool.allocate("a");
+      const mesh = pool.listVariantMeshes().get("a")!;
       pool.setBoneMatrix(slot, 0, new THREE.Matrix4().makeTranslation(2, 0, 0));
       pool.update(0, renderer);
       tab.hidden = true;
       pool.free(slot);
+      assert.ok(!pool.visible && !mesh.visible);
       pool.update(0, renderer);
       assert.equal(writes.length, 1);
       assert.notEqual(writes[0][12], 0);
@@ -196,6 +199,13 @@ describe("SkinnedInstancePool", () => {
       pool.update(0, renderer);
       assert.equal(writes.length, 2);
       assert.equal(writes[1][12], 0);
+      const next = pool.allocate("a");
+      assert.ok(pool.visible && mesh.visible);
+      pool.setBoneMatrix(next, 0, new THREE.Matrix4().makeTranslation(3, 0, 0));
+      pool.update(0, renderer);
+      assert.equal(writes.length, 3);
+      assert.notEqual(writes[2][12], 0);
+      assert.notEqual(writes[2][12], writes[0][12]);
     } finally {
       if (old) Object.defineProperty(globalThis, "document", old);
       else Reflect.deleteProperty(globalThis, "document");
