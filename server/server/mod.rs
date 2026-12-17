@@ -61,7 +61,7 @@ use crate::{
 pub use lifecycle::*;
 pub use models::*;
 
-use lifecycle::{PoolConfig, PooledSlot, WorldEntry, WorldLifecycleMetrics};
+use lifecycle::{PooledSlot, WorldEntry, WorldLifecycleMetrics};
 
 /// A per-connection sender with two priority lanes.
 ///
@@ -1098,6 +1098,12 @@ impl Server {
                 "ID {} is attempting to connect to a non-existent world!",
                 id
             ));
+        }
+
+        // Reject before replacing any session or leaving the current world.
+        if self.world_entries.get(&json.world).and_then(|entry| entry.roster.as_ref())
+            .is_some_and(|roster| !roster.contains(id)) {
+            return Some("This session is not on the world roster.".to_owned());
         }
 
         // Fail-closed protocol assert for deterministic worlds. A silently
