@@ -76,7 +76,9 @@ const drain = (
 
 describe("CSMRenderer redraw policy", () => {
   it("omits only visible leaves in an opaque pass and restores them before warmup", () => {
-    const leaf = new Mesh(), parent = new Group(), dormant = new Mesh();
+    const leaf = new Mesh(),
+      parent = new Group(),
+      dormant = new Mesh();
     parent.add(new Mesh());
     dormant.visible = false;
     const scene = new Scene();
@@ -111,7 +113,9 @@ describe("CSMRenderer redraw policy", () => {
     draw();
     expect(visible.length).toBeGreaterThan(0);
     expect(visible.every(Boolean)).toBe(true);
-    renderer.render = () => { throw new Error("draw failed"); };
+    renderer.render = () => {
+      throw new Error("draw failed");
+    };
     expect(draw).toThrow("draw failed");
     expect(leaf.visible).toBe(true);
     expect(dormant.visible).toBe(false);
@@ -341,11 +345,11 @@ describe("CSMRenderer outer shadow refresh", () => {
     const { csm, draw } = fixture();
     const busy = (ms: number, x: number) =>
       draw(ms, x, SUN, 0, { intervalMs: 14, maxTravel: 0.5 });
-    const map = csm.getCascadeMatrix(0)!.clone();
+    const map = required(csm.getCascadeMatrix(0)).clone();
     expect(busy(6, 0.25)).toEqual([0, 0, 0]);
-    expect(csm.getCascadeMatrix(0)!.equals(map)).toBe(true);
+    expect(required(csm.getCascadeMatrix(0)).equals(map)).toBe(true);
     expect(busy(10, 0.25)).toEqual([1, 0, 0]);
-    expect(csm.getCascadeMatrix(0)!.equals(map)).toBe(false);
+    expect(required(csm.getCascadeMatrix(0)).equals(map)).toBe(false);
     csm.markAllCascadesForRender("terrain");
     expect(busy(12, 0.25)).toEqual([1, 0, 0]);
     expect(draw(13, 0.25)).toEqual([2, 0, 0]);
@@ -1191,115 +1195,121 @@ describe("CSMRenderer translucent caster layer", () => {
     [true, false],
     [false, true],
     [false, false],
-  ])("retains only a matching outer projection (lattice %s, paired %s)", (lattice, paired) => {
-    const csm = new CSMRenderer({
-      cascades: 2,
-      retainOuterTransmittance: true,
-      pairTranslucentPasses: paired,
-      outerShadowRefresh: [{ intervalMs: 100000, maxTravel: 4 }],
-    });
-    const scene = new Scene();
-    scene.add(pane("window"));
-    const { renderer } = makeLayerRenderer();
-    const visits: string[] = [];
-    const render = renderer.render.bind(renderer);
-    let interrupt = false;
-    renderer.render = ((object: Scene, camera: Camera) => {
-      const target = renderer.getRenderTarget();
-      if (target?.texture.name === "csm-translucent") {
-        const region = target.viewport.x / target.viewport.z;
-        if (object === scene) {
-          expect(target.viewport.z).toBe(target.height);
-          expect(renderer.autoClearDepth).toBe(renderer.autoClearColor);
-          visits.push((renderer.autoClearColor ? "full" : "draw") + region);
-        } else {
-          const mesh = object as unknown as Mesh;
-          const material = mesh.material as NodeMaterial;
-          // Only the paired geometry can safely draw over the whole atlas.
-          const both = paired && target.width === target.height * 4;
-          expect(target.viewport.z).toBe(both ? target.width : target.height);
-          expect(mesh.geometry.getAttribute("position").count).toBe(both ? 12 : 3);
-          expect(renderer.getRenderObjectFunction()).toBeNull();
-          expect(renderer.autoClear).toBe(false);
-          expect(material.fragmentNode).toBeTruthy();
-          expect(material.colorWrite && material.depthWrite).toBe(true);
-          visits.push("clear" + region);
-          if (interrupt) throw new Error("interrupted");
+  ])(
+    "retains only a matching outer projection (lattice %s, paired %s)",
+    (lattice, paired) => {
+      const csm = new CSMRenderer({
+        cascades: 2,
+        retainOuterTransmittance: true,
+        pairTranslucentPasses: paired,
+        outerShadowRefresh: [{ intervalMs: 100000, maxTravel: 4 }],
+      });
+      const scene = new Scene();
+      scene.add(pane("window"));
+      const { renderer } = makeLayerRenderer();
+      const visits: string[] = [];
+      const render = renderer.render.bind(renderer);
+      let interrupt = false;
+      renderer.render = ((object: Scene, camera: Camera) => {
+        const target = renderer.getRenderTarget();
+        if (target?.texture.name === "csm-translucent") {
+          const region = target.viewport.x / target.viewport.z;
+          if (object === scene) {
+            expect(target.viewport.z).toBe(target.height);
+            expect(renderer.autoClearDepth).toBe(renderer.autoClearColor);
+            visits.push((renderer.autoClearColor ? "full" : "draw") + region);
+          } else {
+            const mesh = object as unknown as Mesh;
+            const material = mesh.material as NodeMaterial;
+            // Only the paired geometry can safely draw over the whole atlas.
+            const both = paired && target.width === target.height * 4;
+            expect(target.viewport.z).toBe(both ? target.width : target.height);
+            expect(mesh.geometry.getAttribute("position").count).toBe(
+              both ? 12 : 3,
+            );
+            expect(renderer.getRenderObjectFunction()).toBeNull();
+            expect(renderer.autoClear).toBe(false);
+            expect(material.fragmentNode).toBeTruthy();
+            expect(material.colorWrite && material.depthWrite).toBe(true);
+            visits.push(`clear${region}`);
+            if (interrupt) throw new Error("interrupted");
+          }
         }
-      }
-      return render(object, camera);
-    }) as typeof renderer.render;
-    const material = new MeshBasicNodeMaterial();
-    let empty = false;
-    const source = {
-      materialFor: () => material,
-      latticeMaterialFor: lattice ? () => material : undefined,
-      selectSweepRoots: (roots: readonly Object3D[]) => empty ? [] : roots.slice(),
-    };
-    csm.setTranslucentCasters(source);
-    csm.setLightDirection(SUN);
-    const frame = (x: number) => {
-      visits.length = 0;
-      const eye = new Vector3(x, 40, 0);
-      csm.update(makeCamera(eye, new Vector3(20, 40, 0)), SUN, eye);
-      csm.render(renderer, scene);
-      return visits;
-    };
-    const full = !lattice
-      ? ["full0", "draw1"]
-      : paired
-        ? ["full0", "draw2", "draw1", "draw3"]
-        : ["full0", "draw1", "draw2", "draw3"];
-    const partial = !lattice
-      ? ["clear0", "draw0"]
-      : paired
-        ? ["clear0", "draw0", "draw2"]
-        : ["clear0", "draw0", "clear2", "draw2"];
-    expect(frame(0)).toEqual(["clear0", ...full]);
-    const outer = csm.getCascadeMatrix(1)!.clone();
-    expect(frame(0.3)).toEqual(partial);
-    // Empty selection must remove the old face rather than retain a ghost:
-    // every region is still cleared, and an empty pass past the first
-    // draws nothing over its clear.
-    empty = true;
-    const cleared = partial.filter((visit) => visit !== "draw2");
-    expect(frame(0.7)).toEqual(cleared);
-    expect(frame(1.1)).toEqual(cleared);
-    expect(csm.getCascadeMatrix(1)).toEqual(outer);
-    if (lattice) expect(csm.latticeFrame.origin.x).toBe(0);
-    empty = false;
-    interrupt = true;
-    expect(() => frame(1.4)).toThrow("interrupted");
-    expect(renderer.getRenderObjectFunction()).toBeNull();
-    expect(renderer.autoClear).toBe(true);
-    interrupt = false;
-    expect(frame(1.7)).toEqual(["clear0", ...full]);
-    csm.forceRender();
-    expect(frame(1.9)).toEqual(["clear0", ...full]);
-    if (lattice) expect(csm.latticeFrame.origin.x).toBe(1);
-    // The second camera still has the same projection. The nearest
-    // lattice can reuse the origin for two crossings, then must rebase.
-    expect(frame(3.2)).toEqual(partial);
-    if (lattice) expect(csm.latticeFrame.origin.x).toBe(1);
-    expect(frame(4.2)).toEqual(lattice ? full : partial);
-    if (lattice) expect(csm.latticeFrame.origin.x).toBe(4);
-    expect(frame(6.1)).toEqual(full);
-    csm.markAllCascadesForRender();
-    expect(frame(6.3)).toEqual(["clear0", ...full]);
-    csm.setTranslucentCasters({ ...source });
-    expect(frame(6.5)).toEqual(["clear0", ...full]);
-    if (lattice && paired) {
-      // Switching to tint alone must replace the two-quarter geometry
-      // before clearing the narrower target, and vice versa.
-      csm.setTranslucentCasters({ materialFor: source.materialFor });
-      expect(frame(6.7)).toEqual(["clear0", "full0", "draw1"]);
-      expect(frame(6.9)).toEqual(["clear0", "draw0"]);
+        return render(object, camera);
+      }) as typeof renderer.render;
+      const material = new MeshBasicNodeMaterial();
+      let empty = false;
+      const source = {
+        materialFor: () => material,
+        latticeMaterialFor: lattice ? () => material : undefined,
+        selectSweepRoots: (roots: readonly Object3D[]) =>
+          empty ? [] : roots.slice(),
+      };
       csm.setTranslucentCasters(source);
-      expect(frame(7.1)).toEqual(["clear0", ...full]);
-      expect(frame(7.3)).toEqual(partial);
-    }
-    csm.dispose();
-  });
+      csm.setLightDirection(SUN);
+      const frame = (x: number) => {
+        visits.length = 0;
+        const eye = new Vector3(x, 40, 0);
+        csm.update(makeCamera(eye, new Vector3(20, 40, 0)), SUN, eye);
+        csm.render(renderer, scene);
+        return visits;
+      };
+      const full = !lattice
+        ? ["full0", "draw1"]
+        : paired
+          ? ["full0", "draw2", "draw1", "draw3"]
+          : ["full0", "draw1", "draw3", "draw2"];
+      const partial = !lattice
+        ? ["clear0", "draw0"]
+        : paired
+          ? ["clear0", "draw0", "draw2"]
+          : ["clear0", "draw0", "clear2", "draw2"];
+      expect(frame(0)).toEqual(["clear0", ...full]);
+      const outer = required(csm.getCascadeMatrix(1)).clone();
+      expect(frame(0.3)).toEqual(partial);
+      // Empty selection must remove the old face rather than retain a ghost:
+      // every region is still cleared, and an empty pass past the first
+      // draws nothing over its clear.
+      empty = true;
+      const cleared = partial.filter((visit) => visit !== "draw2");
+      expect(frame(0.7)).toEqual(cleared);
+      expect(frame(1.1)).toEqual(cleared);
+      expect(csm.getCascadeMatrix(1)).toEqual(outer);
+      if (lattice) expect(csm.latticeFrame.origin.x).toBe(0);
+      empty = false;
+      interrupt = true;
+      expect(() => frame(1.4)).toThrow("interrupted");
+      expect(renderer.getRenderObjectFunction()).toBeNull();
+      expect(renderer.autoClear).toBe(true);
+      interrupt = false;
+      expect(frame(1.7)).toEqual(["clear0", ...full]);
+      csm.forceRender();
+      expect(frame(1.9)).toEqual(["clear0", ...full]);
+      if (lattice) expect(csm.latticeFrame.origin.x).toBe(1);
+      // The second camera still has the same projection. The nearest
+      // lattice can reuse the origin for two crossings, then must rebase.
+      expect(frame(3.2)).toEqual(partial);
+      if (lattice) expect(csm.latticeFrame.origin.x).toBe(1);
+      expect(frame(4.2)).toEqual(lattice ? full : partial);
+      if (lattice) expect(csm.latticeFrame.origin.x).toBe(4);
+      expect(frame(6.1)).toEqual(full);
+      csm.markAllCascadesForRender();
+      expect(frame(6.3)).toEqual(["clear0", ...full]);
+      csm.setTranslucentCasters({ ...source });
+      expect(frame(6.5)).toEqual(["clear0", ...full]);
+      if (lattice && paired) {
+        // Switching to tint alone must replace the two-quarter geometry
+        // before clearing the narrower target, and vice versa.
+        csm.setTranslucentCasters({ materialFor: source.materialFor });
+        expect(frame(6.7)).toEqual(["clear0", "full0", "draw1"]);
+        expect(frame(6.9)).toEqual(["clear0", "draw0"]);
+        csm.setTranslucentCasters(source);
+        expect(frame(7.1)).toEqual(["clear0", ...full]);
+        expect(frame(7.3)).toEqual(partial);
+      }
+      csm.dispose();
+    },
+  );
 
   it("lays the near cascades side by side in one half-size layer, and frees it", () => {
     const csm = new CSMRenderer({ shadowMapSize: 1024, farShadowMapSize: 512 });
@@ -1448,7 +1458,9 @@ describe("CSMRenderer translucent caster layer", () => {
 
   it("can reuse each cascade's terrain sweep across both regions of the atlas", () => {
     for (const paired of [false, true]) {
-      const csm = new CSMRenderer(paired ? { pairTranslucentPasses: true } : {});
+      const csm = new CSMRenderer(
+        paired ? { pairTranslucentPasses: true } : {},
+      );
       const scene = new Scene();
       const culls = new GpuTerrainCulls({ reuseSweep: true });
       const bucket = new GpuTerrainBucket(new MeshBasicNodeMaterial(), {

@@ -1399,8 +1399,8 @@ export class GpuTerrainBucket {
     const quads = this.options.packQuadIndices
       ? quadSource(index, slot.vertexStart)
       : undefined;
-    const formatChanged = this.options.packQuadIndices &&
-      !!quads !== (flags[flagAt] >= QUAD_BIT);
+    const formatChanged =
+      this.options.packQuadIndices && !!quads !== flags[flagAt] >= QUAD_BIT;
     const sourceCount = quads ? index.count / 6 : index.count;
     const countChanged = slot.indexCount !== index.count;
     const indexPatch = compare && !formatChanged ? this.patch : undefined;
@@ -1420,7 +1420,13 @@ export class GpuTerrainBucket {
     }
     if (quads) {
       writeIndex = writeIndices(
-        quads, sourceCount, indices, slot.indexStart, 0, writeIndex, indexPatch,
+        quads,
+        sourceCount,
+        indices,
+        slot.indexStart,
+        0,
+        writeIndex,
+        indexPatch,
       );
     } else if ("parts" in index) {
       let base = slot.vertexStart;
@@ -1868,7 +1874,9 @@ export class GpuTerrainBucket {
   }
 
   private shadowView() {
-    return (this.views.shadow ??= this.makeView(this.options.shadowCullPadding));
+    return (this.views.shadow ??= this.makeView(
+      this.options.shadowCullPadding,
+    ));
   }
 
   /** The geometry draws `view`'s packed list. */
@@ -2297,7 +2305,9 @@ export class GpuTerrainBucket {
                 // Both formats start with the first rebased vertex.
                 // Strip both tags before repeating it across the hole.
                 const first = supportsQuads
-                  ? source.element(flag.x.bitAnd(ADDRESS_MASK)).bitAnd(ADDRESS_MASK)
+                  ? source
+                      .element(flag.x.bitAnd(ADDRESS_MASK))
+                      .bitAnd(ADDRESS_MASK)
                   : source.element(flag.x);
                 shared.element(uint(5)).assign(first);
               });
@@ -2739,7 +2749,10 @@ export class GpuTerrainCulls {
     omit: (leaf: Object3D) => void,
   ) {
     if (!(limit >= 1 && Number.isFinite(limit))) return;
-    _matrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    _matrix.multiplyMatrices(
+      camera.projectionMatrix,
+      camera.matrixWorldInverse,
+    );
     for (const bucket of this.buckets) {
       const leaf = bucket.mesh;
       if (
@@ -2921,7 +2934,8 @@ export class GpuTerrainCulls {
     }
     const kernels = this.kernels;
     kernels.length = 0;
-    const selected = shadowBuckets ?? (this.usingRoots ? this.borrowed : undefined);
+    const selected =
+      shadowBuckets ?? (this.usingRoots ? this.borrowed : undefined);
     for (const bucket of selected ?? this.buckets) {
       if (bucket !== requester && !bucket.mesh.visible) continue;
       const prepared = bucket.prepareCull(

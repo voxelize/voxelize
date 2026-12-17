@@ -4109,7 +4109,10 @@ export class World<T = any> extends Scene implements NetIntercept {
     geometries: GeometryProtocol[],
     connectivity: number,
     generation?: number,
-    upload?: Pick<PendingMeshResult, "outputBytes" | "waitedForBytes" | "heldAt">,
+    upload?: Pick<
+      PendingMeshResult,
+      "outputBytes" | "waitedForBytes" | "heldAt"
+    >,
     canHold = true,
   ) {
     // A direct meshChunkLocally call may finish across a world switch.
@@ -8951,7 +8954,8 @@ export class World<T = any> extends Scene implements NetIntercept {
       !this.options.streamCorridor?.prioritizeUploads ||
       !this.options.clientOnlyMeshing ||
       !(view.travel || view.arrival)
-    ) return;
+    )
+      return;
     const rank = (r: PendingMeshResult) =>
       firstMeshLeadRank(r.level, r.cx - x, r.cz - z, view);
     fresh.sort((a, b) => rank(a) - rank(b));

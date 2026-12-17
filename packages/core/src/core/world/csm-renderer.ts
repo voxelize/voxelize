@@ -1385,8 +1385,10 @@ export class CSMRenderer {
         (Math.abs(origin.x - Math.floor(eye.x)) <= 2 &&
           Math.abs(origin.y - Math.floor(eye.y)) <= 2 &&
           Math.abs(origin.z - Math.floor(eye.z)) <= 2));
-    const passes = casters.length === 0 ? 1 : reuse ? regions / layers : regions;
-    const paired = !!latticeMaterialFor && (reuse || this.config.pairTranslucentPasses);
+    const passes =
+      casters.length === 0 ? 1 : reuse ? regions / layers : regions;
+    const paired =
+      !!latticeMaterialFor && (reuse || this.config.pairTranslucentPasses);
     const lightPassesBeforeLattice = paired ? 1 : Math.min(layers, passes);
     const sceneChildren = scene.children;
     renderer.setRenderTarget(target);

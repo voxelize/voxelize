@@ -542,7 +542,13 @@ describe("travel work charged between frames", () => {
     return world;
   }
 
-  function dispatch(w: World, x: number, z: number, level: number, outputBytes = 0) {
+  function dispatch(
+    w: World,
+    x: number,
+    z: number,
+    level: number,
+    outputBytes = 0,
+  ) {
     const key = `${x},${z}:${level}`;
     w.meshPipeline.onVoxelChange(x, z, level);
     const generation = w.meshPipeline.startJob(key);
@@ -873,7 +879,7 @@ describe("travel work charged between frames", () => {
       // No arrival, movement, edit or worker callback wakes this section.
       busy.workingCount = 0;
       now.mockReturnValue(28);
-      frames.shift()!(28);
+      required(frames.shift())(28);
       expect(send).toHaveBeenCalledTimes(1);
       expect(send).toHaveBeenCalledWith(1, 0, 0, urgent);
     }
@@ -952,7 +958,9 @@ describe("travel work charged between frames", () => {
       );
       expect(w["pendingMeshResults"]).toHaveLength(mode === "on" ? 1 : 0);
       w["drainPendingMeshResults"]();
-      expect(w.meshApplyStats.bytes - before).toBe(mode === "stale" ? 200 : 520);
+      expect(w.meshApplyStats.bytes - before).toBe(
+        mode === "stale" ? 200 : 520,
+      );
       expect(w.meshPipeline.shouldStartJob("0,5:2")).toBe(mode === "stale");
       expect(w["estimateGeometryProtocolBytes"]).not.toHaveBeenCalled();
     }
@@ -1043,7 +1051,7 @@ describe("travel work charged between frames", () => {
     const seen: number[] = [];
     world["applyMeshResult"] = vi.fn((_x: number, z: number) => {
       seen.push(z);
-      world.meshApplyStats.bytes += sizes.get(z)!;
+      world.meshApplyStats.bytes += required(sizes.get(z));
     });
     const enqueue = (z: number, bytes: number) => {
       sizes.set(z, bytes);
@@ -1076,7 +1084,7 @@ describe("travel work charged between frames", () => {
   it("keeps the travel lead immediate and never holds a displaced upload twice", () => {
     const { world, seen, enqueue } = uploadFlight();
     world.options.preflightMeshUploads = true;
-    world.options.streamCorridor!.prioritizeUploads = true;
+    required(world.options.streamCorridor).prioritizeUploads = true;
     enqueue(4, 300);
     enqueue(5, 350);
     world["drainPendingMeshResults"]();
@@ -1099,15 +1107,20 @@ describe("travel work charged between frames", () => {
       world["streamPacer"].startFrame(8);
       world.options.meshApplyBudgetBytes = 500;
       if (prioritizeUploads) {
-        world.options.streamCorridor!.prioritizeUploads = true;
+        required(world.options.streamCorridor).prioritizeUploads = true;
       }
       world["scheduleMeshResultDrain"] = vi.fn();
       const seen: number[][] = [];
-      world["applyMeshResult"] = vi.fn((x: number, z: number, level: number) => {
-        seen.push([x, z, level]);
-        world.meshApplyStats.bytes += 500;
-      });
-      const distant = [[7, 5, 1], [5, 5, 2]];
+      world["applyMeshResult"] = vi.fn(
+        (x: number, z: number, level: number) => {
+          seen.push([x, z, level]);
+          world.meshApplyStats.bytes += 500;
+        },
+      );
+      const distant = [
+        [7, 5, 1],
+        [5, 5, 2],
+      ];
       const lead = [2, 0, 1];
       const roof = [1, -1, 6];
       const floor = [1, -1, 1];

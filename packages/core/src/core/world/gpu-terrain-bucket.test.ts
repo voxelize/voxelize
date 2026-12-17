@@ -179,11 +179,13 @@ describe("quad source uploads", () => {
   it("keeps the raw format by default, even for two standard diagonals", () => {
     const bucket = quadBucket();
     const geometry = section(8);
-    geometry.getIndex()!.array.set([4, 5, 7, 7, 6, 4], 6);
+    required(geometry.getIndex()).array.set([4, 5, 7, 7, 6, 4], 6);
     bucket.setSectionGeometry("a", geometry, 0, 0, 0);
     const { flags, sourceIndex } = bucket as unknown as Internals;
     expect([...flags.array.slice(0, 4)]).toEqual([0, 12, 3, 1]);
-    expect(sourceIndex.array.slice(0, 12)).toEqual(geometry.getIndex()!.array);
+    expect(sourceIndex.array.slice(0, 12)).toEqual(
+      required(geometry.getIndex()).array,
+    );
     bucket.dispose();
   });
 
@@ -192,11 +194,11 @@ describe("quad source uploads", () => {
     bucket.setSectionGeometry("a", section(8), 0, 0, 0);
     const { flags, sourceIndex, slots } = bucket as unknown as Internals;
     const geometry = section(12);
-    geometry.getIndex()!.array.set([4, 5, 7, 7, 6, 4], 6);
+    required(geometry.getIndex()).array.set([4, 5, 7, 7, 6, 4], 6);
     const put = () => bucket.setSectionGeometry("b", geometry, 16, 0, 0);
     sourceIndex.clearUpdateRanges();
     put();
-    const { id, vertexStart: v, indexStart: i } = slots.get("b")!;
+    const { id, vertexStart: v, indexStart: i } = required(slots.get("b"));
     const record = () => [...flags.array.slice(id * 4, id * 4 + 4)];
     const words = () => [...sourceIndex.array.slice(i, i + 3)];
     expect(record()).toEqual([tag + i, 18, 3, 1]);
@@ -205,7 +207,7 @@ describe("quad source uploads", () => {
 
     bucket.setSectionVisible("b", false);
     sourceIndex.clearUpdateRanges();
-    geometry.getIndex()!.array.set([4, 5, 6, 6, 5, 7], 6);
+    required(geometry.getIndex()).array.set([4, 5, 6, 6, 5, 7], 6);
     put();
     expect(record()).toEqual([tag + i, 18, 2, 2]);
     expect(words()).toEqual([v, v + 4, v + 8]);
@@ -223,31 +225,38 @@ describe("quad source uploads", () => {
   it("rebases each part and changes format for a single custom triangle at the same length", () => {
     const bucket = quadBucket(true);
     const scratch = new ScratchMergeStorage();
-    const parts = [[0, 1, 2, 2, 1, 3], [0, 1, 3, 3, 2, 0]].map(
-      (indices, voxel) => ({
-        voxel: voxel + 1,
-        positions: new Uint16Array(12),
-        uvs: new Uint16Array(8),
-        lights: new Uint32Array(4),
-        normals: new Int8Array(12),
-        lightTwist: new Uint8Array(16),
-        indices: new Uint32Array(indices),
-      }),
-    );
+    const parts = [
+      [0, 1, 2, 2, 1, 3],
+      [0, 1, 3, 3, 2, 0],
+    ].map((indices, voxel) => ({
+      voxel: voxel + 1,
+      positions: new Uint16Array(12),
+      uvs: new Uint16Array(8),
+      lights: new Uint32Array(4),
+      normals: new Int8Array(12),
+      lightTwist: new Uint8Array(16),
+      indices: new Uint32Array(indices),
+    }));
     const put = (key: string) => {
-      const geometry = mergeSectionGeometries(
-        parts,
-        { chunkSize: 16, positionUnits: UNITS, positionBias: POSITION_BLOCK_BIAS },
-        scratch.take,
-        scratch.forGpuSlot,
-      )!;
+      const geometry = required(
+        mergeSectionGeometries(
+          parts,
+          {
+            chunkSize: 16,
+            positionUnits: UNITS,
+            positionBias: POSITION_BLOCK_BIAS,
+          },
+          scratch.take,
+          scratch.forGpuSlot,
+        ),
+      );
       bucket.setSectionGeometry(key, geometry, 0, 0, 0);
       expect(scratch.forGpuSlot.pendingIndices).toBeUndefined();
     };
     put("a");
     put("b");
     const { flags, sourceIndex, slots } = bucket as unknown as Internals;
-    const { id, vertexStart: v, indexStart: i } = slots.get("b")!;
+    const { id, vertexStart: v, indexStart: i } = required(slots.get("b"));
     const record = () => [...flags.array.slice(id * 4, id * 4 + 4)];
     const words = (n: number) => [...sourceIndex.array.slice(i, i + n)];
     expect(v).toBeGreaterThan(0);
@@ -279,11 +288,13 @@ describe("quad source uploads", () => {
     bucket.setSectionGeometry("a", mixed, 0, 0, 0);
     const { flags, sourceIndex, slots } = bucket as unknown as Internals;
     expect([...flags.array.slice(0, 4)]).toEqual([0, 9, 3, 1]);
-    expect([...sourceIndex.array.slice(0, 9)]).toEqual([...mixed.getIndex()!.array]);
+    expect([...sourceIndex.array.slice(0, 9)]).toEqual([
+      ...required(mixed.getIndex()).array,
+    ]);
     bucket.setSectionVisible("a", false);
     bucket.clearSection("a");
     bucket.setSectionGeometry("b", section(8), 0, 0, 0);
-    expect(slots.get("b")!.id).toBe(0);
+    expect(required(slots.get("b")).id).toBe(0);
     expect([...flags.array.slice(0, 4)]).toEqual([tag, 12, 3, 2]);
     expect([...sourceIndex.array.slice(0, 2)]).toEqual([0, 4]);
     bucket.dispose();
@@ -1262,9 +1273,9 @@ describe("GpuTerrainBucket", () => {
           a.clearUpdateRanges();
         const edited = section(128);
         edited.getAttribute("light").array[11] = 31;
-        edited.getIndex()!.array.set([4, 5, 7, 7, 6, 4], 6);
+        required(edited.getIndex()).array.set([4, 5, 7, 7, 6, 4], 6);
         bucket.setSectionGeometry("b", edited, 16, 0, 0);
-        const light = attributes.get("light")!;
+        const light = required(attributes.get("light"));
         expect(light.array[vertexStart + 11]).toBe(31);
         expect(light.updateRanges).toEqual([
           { start: vertexStart + 11, count: 117 },
@@ -1294,7 +1305,7 @@ describe("GpuTerrainBucket", () => {
         bucket.setSectionGeometry("b", mesh, 0, 0, 0);
       };
       put(3);
-      const normals = attributes.get("normal")!;
+      const normals = required(attributes.get("normal"));
       normals.clearUpdateRanges();
       sourceIndex.clearUpdateRanges();
       put(4);
@@ -1450,7 +1461,7 @@ describe("GpuTerrainBucket", () => {
       await bucket.compileCulls(renderer);
       const state = bucket as unknown as State;
       const first = section(512);
-      first.getIndex()!.array.set([0, 1, 3, 3, 2, 0]);
+      required(first.getIndex()).array.set([0, 1, 3, 3, 2, 0]);
       bucket.setSectionGeometry("a", first, 0, 0, 0);
       draw(bucket, update);
       expect(state.sourceIndex.array[0]).toBe(0x80000000);
@@ -1904,7 +1915,9 @@ describe("GpuTerrainBucket", () => {
         const camera = new PerspectiveCamera();
         bucket.setSectionGeometry("face", section(4), 0, 0, 0);
         const { renderer } = recorder();
-        const kernels = bucket.prepareCull(renderer, camera, viewOf(camera))!;
+        const kernels = required(
+          bucket.prepareCull(renderer, camera, viewOf(camera)),
+        );
         const code = emitKernel(kernels[2]);
         bucket.dispose();
         return code;
@@ -1912,7 +1925,10 @@ describe("GpuTerrainBucket", () => {
       expect(emit(false)).not.toContain("2147483647");
       const code = emit(true);
       expect(code).toContain("2147483647");
-      for (const order of [[0, 1, 2, 2, 1, 3], [0, 1, 3, 3, 2, 0]]) {
+      for (const order of [
+        [0, 1, 2, 2, 1, 3],
+        [0, 1, 3, 3, 2, 0],
+      ]) {
         const packed = order.reduceRight((n, corner) => n * 4 + corner, 0);
         expect(code).toContain(String(packed));
       }
@@ -1965,7 +1981,14 @@ describe("GpuTerrainBucket", () => {
     });
 
     it("only drops the last dispatch for compact views with reserved appends, including after growth", async () => {
-      for (const [compact, tightBounds, cullPadding, main, shadow, packQuadIndices] of [
+      for (const [
+        compact,
+        tightBounds,
+        cullPadding,
+        main,
+        shadow,
+        packQuadIndices,
+      ] of [
         [false, true, 1, 4, 4],
         [true, false, 0, 4, 4],
         [true, false, 1, 3, 4],
@@ -2638,8 +2661,18 @@ describe("GpuTerrainBucket", () => {
       const sun = markShadowView(main.clone());
       const bias = POSITION_BLOCK_BIAS;
       for (const x of [1.11, 1.18])
-        bucket.setSectionGeometry(String(x), section(4), bias + x, bias, bias - 4);
-      const draw = (camera: OrthographicCamera, x: number, triangles: number) => {
+        bucket.setSectionGeometry(
+          String(x),
+          section(4),
+          bias + x,
+          bias,
+          bias - 4,
+        );
+      const draw = (
+        camera: OrthographicCamera,
+        x: number,
+        triangles: number,
+      ) => {
         camera.position.x = x;
         camera.updateMatrixWorld();
         bucket.cullFor(renderer, camera);
@@ -2672,7 +2705,9 @@ describe("GpuTerrainBucket", () => {
         shadowCullPadding: 0.5,
       });
       const { renderer, submissions } = recorder();
-      const near = markShadowView(new OrthographicCamera(-1, 1, 1, -1, 0.1, 10));
+      const near = markShadowView(
+        new OrthographicCamera(-1, 1, 1, -1, 0.1, 10),
+      );
       const far = markShadowView(near.clone());
       const bias = POSITION_BLOCK_BIAS;
       const put = (x: number) =>
@@ -2914,7 +2949,9 @@ describe("GpuTerrainBucket", () => {
 
     it("filters only bounded shadow leaves owned by the sweep", () => {
       const culls = new GpuTerrainCulls();
-      const camera = markShadowView(new OrthographicCamera(-1, 1, 1, -1, 0.1, 10));
+      const camera = markShadowView(
+        new OrthographicCamera(-1, 1, 1, -1, 0.1, 10),
+      );
       const bias = POSITION_BLOCK_BIAS;
       const member = () => {
         const bucket = new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
@@ -2926,14 +2963,25 @@ describe("GpuTerrainBucket", () => {
         bucket.setSectionGeometry("a", section(4), bias + 8, bias, bias - 4);
         return bucket;
       };
-      const leaf = member(), large = member(), parent = member(), retired = member();
+      const leaf = member(),
+        large = member(),
+        parent = member(),
+        retired = member();
       large.setSectionGeometry("b", section(4), bias + 8, bias, bias - 6);
       parent.mesh.add(new Object3D());
       culls.delete(retired);
       const alias = new Object3D();
       alias.userData.gpuTerrain = leaf;
-      const roots = [new Object3D(), leaf.mesh, alias, parent.mesh, large.mesh, retired.mesh];
-      const select = (limit: number) => culls.selectShadowRoots(roots, camera, limit);
+      const roots = [
+        new Object3D(),
+        leaf.mesh,
+        alias,
+        parent.mesh,
+        large.mesh,
+        retired.mesh,
+      ];
+      const select = (limit: number) =>
+        culls.selectShadowRoots(roots, camera, limit);
       const all = roots.map((r) => r.id);
       for (const limit of [0, -1, NaN, Infinity]) {
         expect(select(limit).map((r) => r.id)).toEqual(all);
@@ -2943,14 +2991,17 @@ describe("GpuTerrainBucket", () => {
         culls.forEachEmptyCaster(camera, limit, (root) => ids.push(root.id));
         return ids;
       };
-      for (const limit of [0, -1, NaN, Infinity]) expect(empty(limit)).toEqual([]);
+      for (const limit of [0, -1, NaN, Infinity])
+        expect(empty(limit)).toEqual([]);
       expect(empty(1)).toEqual([leaf.mesh.id]);
       expect(empty(2)).toEqual([leaf.mesh.id, large.mesh.id]);
       leaf.mesh.visible = false;
       expect(empty(1)).toEqual([]);
       leaf.mesh.visible = true;
       const subset = select(1);
-      expect(subset.map((r) => r.id)).toEqual(all.filter((id) => id !== leaf.mesh.id));
+      expect(subset.map((r) => r.id)).toEqual(
+        all.filter((id) => id !== leaf.mesh.id),
+      );
       expect(roots.map((r) => r.id)).toEqual(all);
 
       // Same camera object, new view. A visibility change must also take
