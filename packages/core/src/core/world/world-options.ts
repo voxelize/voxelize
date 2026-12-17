@@ -808,9 +808,22 @@ export type WorldClientOptions = {
   gpuTerrainCullPadding?: number;
 
   /**
+   * Extra blocks around the shadow camera's GPU terrain section list.
+   * The same shadow camera can reuse a list during small translations.
+   * A different cascade, changed geometry or uncovered frustum refreshes
+   * the list. This never moves the shadow map or its clipping planes.
+   * Larger values trade extra clipped triangles for fewer compute passes.
+   * Defaults to 0 (exact view). Must be finite and nonnegative.
+   * @example
+   * const world = new World({ gpuTerrainShadowCullPadding: 0.5 });
+   */
+  gpuTerrainShadowCullPadding?: number;
+
+  /**
    * Reuse a padded GPU terrain list through small rotations when the
    * previous planes cover the new view across the bucket's bounds.
-   * Requires positive {@link gpuTerrainCullPadding}. Main camera only.
+   * Applies independently to positive {@link gpuTerrainCullPadding} and
+   * {@link gpuTerrainShadowCullPadding} margins.
    * Defaults to false. A stale or very wide bound can reduce reuse.
    * @example
    * const world = new World({
@@ -877,7 +890,10 @@ export type WorldClientOptions = {
    * quantized positions. Saves four bytes per vertex and one upload per
    * fresh vertex range. Only rigid shared atlas draws with at most 65,536
    * section slots qualify. Float, wind and per-block draws retain separate
-   * ids. Off by default. Can be combined with `compactGpuTerrain`.
+   * ids. Complete worker byte normals on this path widen directly into
+   * the GPU slot without an intermediate section array. Missing or mixed
+   * normals use the usual merge. Off by default. Can be combined with
+   * `compactGpuTerrain`.
    *
    * @example
    * const world = new World({ packGpuSectionIds: true });
@@ -924,8 +940,10 @@ export type WorldClientOptions = {
    * Avoid rechecking sibling GPU terrain buckets for each draw in a
    * prepared view. A new frame, camera or view matrix, a changed section
    * or a bucket entering or leaving the group forces a fresh sweep.
-   * Every draw still prepares its own bucket. Useful with many materials
-   * or transparency passes. Off by default.
+   * The first two distinct margins each share one read-only storage
+   * binding per sweep for their six planes. Every draw still checks its
+   * own list. Useful with many materials or transparency passes.
+   * Off by default.
    * @example
    * const world = new World({ reuseGpuTerrainSweep: true });
    */

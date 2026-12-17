@@ -343,6 +343,19 @@ impl WorldTemplate {
     }
 }
 
+/// A read-only preview of the two write lanes before a chunk update pass.
+/// See [`Chunks::update_reservations`]. Counts include duplicate writes,
+/// while the map gives the projected value at each distinct position.
+#[derive(Debug)]
+pub struct UpdateReservations {
+    /// Upper bound on external lane slots already spoken for.
+    pub external: usize,
+    /// Upper bound on simulation lane slots already spoken for.
+    pub active: usize,
+    /// External writes win over simulation writes to the same position.
+    pub projected: HashMap<Vec3<i32>, u32>,
+}
+
 /// A manager for all chunks in the Voxelize world.
 #[derive(Default)]
 pub struct Chunks {
@@ -1563,12 +1576,61 @@ impl Chunks {
         &self,
         matches: impl Fn(&Vec3<i32>) -> bool,
     ) -> HashMap<Vec3<i32>, u32> {
+        self.project_updates(self.parked_updates.values().flatten(), matches)
+    }
+
+    /// Preview competing writes immediately before the next updating pass.
+    /// Use this to budget an atomic group of edits on **ready** footprints.
+    /// All staged and queued writes count, even if some will be superseded
+    /// or parked when popped. Already parked writes count only if their
+    /// entire light footprint is ready for readmission. For persistence or
+    /// queries on unloaded chunks use [`Self::pending_updates_matching`].
+    ///
+    /// Returns `None` rather than a partial map above `max_writes` across
+    /// both lanes. Tests readiness once per parked column without visiting
+    /// its individual edits while blocked. Does not flush or reorder either
+    /// queue. A change in chunk readiness or new edits invalidate the result.
+    pub fn update_reservations(&self, max_writes: usize) -> Option<UpdateReservations> {
+        let external = self.updates.len() + self.updates_staging.len();
+        let mut active = self.active_updates.len() + self.active_updates_staging.len();
+        let mut count = external + active;
+        if count > max_writes {
+            return None;
+        }
+        let mut ready = Vec::new();
+        for (coords, writes) in &self.parked_updates {
+            if !self.is_update_footprint_ready(coords) {
+                continue;
+            }
+            count += writes.len();
+            if count > max_writes {
+                return None;
+            }
+            ready.push(writes);
+        }
+        let parked = ready.into_iter().flatten();
+        active += parked
+            .clone()
+            .filter(|(_, _, lane)| *lane == UpdateLane::Active)
+            .count();
+        Some(UpdateReservations {
+            external: count - active,
+            active,
+            projected: self.project_updates(parked, |_| true),
+        })
+    }
+
+    fn project_updates<'a>(
+        &self,
+        parked: impl Iterator<Item = &'a ParkedUpdate> + Clone,
+        matches: impl Fn(&Vec3<i32>) -> bool,
+    ) -> HashMap<Vec3<i32>, u32> {
         let mut pending = HashMap::new();
         // Simulation lane first so an external write to the same voxel is the
         // one reported, matching the precedence `flush_staged_updates` applies.
         // Parked writes precede their lane's queue for the same reason: a
         // later write to the voxel is what would have displaced them.
-        for (voxel, value, lane) in self.parked_updates.values().flatten() {
+        for (voxel, value, lane) in parked.clone() {
             if *lane == UpdateLane::Active && matches(voxel) {
                 pending.insert(voxel.clone(), *value);
             }
@@ -1583,7 +1645,7 @@ impl Chunks {
                 pending.insert(voxel.clone(), *value);
             }
         }
-        for (voxel, value, lane) in self.parked_updates.values().flatten() {
+        for (voxel, value, lane) in parked {
             if *lane == UpdateLane::External && matches(voxel) {
                 pending.insert(voxel.clone(), *value);
             }
@@ -2371,6 +2433,46 @@ mod update_lane_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn only_readmittable_parked_writes_reserve_the_next_pass() {
+        let mut chunks = empty_chunks();
+        let a = Vec3(1, 1, 1);
+        let b = Vec3(2, 1, 1);
+        chunks.park_updates(
+            Vec2(0, 0),
+            vec![
+                (a.clone(), 1, UpdateLane::External),
+                (b.clone(), 2, UpdateLane::Active),
+            ],
+        );
+        chunks.update_active_voxel(&a, 3);
+        chunks.flush_staged_updates();
+        chunks.update_voxel(&b, 4);
+        insert_ready_chunk(&mut chunks, 0, 0);
+
+        // The centre is loaded, but its light would still spill into a hole.
+        assert!(chunks.update_reservations(1).is_none());
+        let preview = chunks.update_reservations(2).unwrap();
+        assert_eq!((preview.active, preview.external), (1, 1));
+        assert_eq!((preview.projected[&a], preview.projected[&b]), (3, 4));
+        assert_eq!(chunks.pending_updates_count(), 4);
+
+        for coord in chunks.light_traversed_chunks(&Vec2(0, 0)) {
+            insert_ready_chunk(&mut chunks, coord.0, coord.1);
+        }
+        assert!(chunks.update_reservations(3).is_none());
+        let preview = chunks.update_reservations(4).unwrap();
+        assert_eq!((preview.active, preview.external), (2, 2));
+        assert_eq!(preview.projected, chunks.pending_updates_matching(|_| true));
+        assert_eq!((preview.projected[&a], preview.projected[&b]), (1, 4));
+        assert_eq!(chunks.parked_updates_count(), 2);
+        chunks.flush_staged_updates();
+        assert_eq!(chunks.readmit_parked_updates(), 1);
+        let admitted = chunks.update_reservations(3).unwrap();
+        assert_eq!(admitted.projected, preview.projected);
+        assert_eq!((admitted.active, admitted.external), (1, 2));
     }
 
     #[test]

@@ -312,7 +312,11 @@ describe("mergeSectionGeometries", () => {
       const packed = make(true);
       const scratch = new ScratchMergeStorage();
       const active = new Map<string, number>();
-      const put = (key: string, input: GeometryProtocol[]) => {
+      const put = (
+        key: string,
+        input: GeometryProtocol[],
+        directNormals = true,
+      ) => {
         const source = must(
           mergeSectionGeometries(input, rigid, ownMergeStorage),
         );
@@ -323,11 +327,23 @@ describe("mergeSectionGeometries", () => {
             rigid,
             (name, kind, size) => {
               if (name === "position") throw new Error("staged positions");
+              if (directNormals && name === "normal")
+                throw new Error("staged normals");
               return scratch.take(name, kind, size);
             },
             scratch.forGpuSlot,
             packed.packsSectionIds,
           ),
+        );
+        expect(scratch.forGpuSlot.pendingIndices?.directNormals).toBe(
+          directNormals,
+        );
+        const layout = mesh.getAttribute("normal");
+        expect(layout.itemSize).toBe(BYTE_VECTOR_STRIDE);
+        expect(layout.normalized).toBe(true);
+        expect(layout.array).toBeInstanceOf(Int8Array);
+        expect(layout.count).toBe(
+          directNormals ? 0 : source.getAttribute("normal").count,
         );
         packed.setSectionGeometry(key, mesh, -32512, 32, 89300);
         expect(mesh.boundingBox).toEqual(source.boundingBox);
@@ -412,6 +428,48 @@ describe("mergeSectionGeometries", () => {
         expect(positions.updateRanges).toEqual([
           { start: offset, count: start + count - offset },
         ]);
+
+        // A relight and the moves above left all normal words untouched.
+        // Now edit just one signed xyz triple in a nonzero material.
+        const normal = must(packed["attributes"].get("normal"));
+        expect(normal.updateRanges).toEqual([]);
+        const slice = new Int8Array(must(relit.normals).length + 1).subarray(1);
+        slice.set(must(relit.normals));
+        slice.set([-128, 0, -1], 3 * 3);
+        relit.normals = slice;
+        put("b", [firstPart, relit, tail]);
+        put("b", [firstPart, relit, tail]);
+        const word = (vertexStart + 7 * 4 + 3) * BYTE_VECTOR_STRIDE;
+        expect(normal.updateRanges).toEqual([
+          { start: word, count: BYTE_VECTOR_STRIDE },
+        ]);
+        expect(Array.from(normal.array.slice(word, word + 4))).toEqual([
+          -128, 0, -1, 0,
+        ]);
+
+        // A shorter replacement leaves old bytes beyond its live range.
+        // They still match when the tail returns, but need a fresh upload.
+        normal.clearUpdateRanges();
+        const shorter = part(5, 10, 10);
+        put("b", [firstPart, relit, shorter]);
+        expect(normal.updateRanges).toEqual([]);
+        put("b", [firstPart, relit, tail]);
+        expect(normal.updateRanges).toEqual([
+          {
+            start: (vertexStart + (7 + 3 + 10) * 4) * BYTE_VECTOR_STRIDE,
+            count: 4 * BYTE_VECTOR_STRIDE,
+          },
+        ]);
+      }
+      // One missing or non-byte source stages the whole channel. Reuse
+      // the same scratch descriptor on the way back to worker arrays.
+      for (const normals of [
+        new Int8Array(0),
+        new Int8Array(must(parts[1].normals).length - 3),
+        new Float32Array(must(parts[1].normals)),
+      ]) {
+        put("b", [parts[0], { ...parts[1], normals }, parts[2]], false);
+        put("b", parts);
       }
       for (const bucket of [plain, packed]) {
         bucket.setSectionReveal("b", 0.25);
@@ -421,8 +479,25 @@ describe("mergeSectionGeometries", () => {
       active.delete("a");
       put("c", [{ ...parts[1], lightTwist: undefined }]);
       put("b", [parts[0]]);
-      put("c", [part(5, 96, 7)]);
+      const large = part(5, 96, 7);
+      // Enough data for the aligned word path. Use different signs in
+      // every component, then edit each possible lane in isolation.
+      const xyz = must(large.normals);
+      for (let i = 0; i < xyz.length; i++) xyz[i] = ((103 * i) & 255) - 128;
+      put("c", [large]);
       expect(packed.stats.vertexCapacity).toBeGreaterThan(32);
+      if (compact) {
+        const normal = must(packed["attributes"].get("normal"));
+        const { vertexStart } = must(packed["slots"].get("c"));
+        for (let v = 16; v < 20; v++) {
+          normal.clearUpdateRanges();
+          xyz[3 * v + (v % 3)] ^= 1;
+          put("c", [large]);
+          expect(normal.updateRanges).toEqual([
+            { start: (vertexStart + v) * 4, count: 4 },
+          ]);
+        }
+      }
       plain.dispose();
       packed.dispose();
     }

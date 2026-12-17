@@ -14,7 +14,8 @@ pub use background_chunk_saver::*;
 pub use block::*;
 pub use chunk::*;
 pub use chunks::{
-    ChunkVoxels, Chunks, ParkedUpdate, PendingUpdateHeadEntry, UpdateLane, WorldTemplate,
+    ChunkVoxels, Chunks, ParkedUpdate, PendingUpdateHeadEntry, UpdateLane, UpdateReservations,
+    WorldTemplate,
 };
 pub use fluids::*;
 pub use space::*;
