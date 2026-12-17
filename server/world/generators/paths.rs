@@ -41,7 +41,8 @@ pub enum Alignment {
 #[derive(Clone, Copy, Debug)]
 pub struct RouteOptions {
     /// Number of *clear* floor tiles. Even widths extend one tile farther
-    /// toward the positive cross axis. Trim and rails go outside this width.
+    /// toward the positive cross axis. Adjacent sections share at least
+    /// this many lanes. Trim and rails go outside the connecting pavement.
     pub width: u8,
     pub alignment: Alignment,
 }
@@ -196,7 +197,10 @@ impl Route {
         let straight = self.from + self.scale(distance, self.to - self.from);
         if let Alignment::Winding { cells, amplitude } = self.alignment {
             let run = self.end - self.start;
-            let fade = f64::from(distance.min(run - distance)) / f64::from(amplitude.max(1));
+            // Keep the last pair of stations on the chord at each
+            // approach. A wandering return must not widen the doorway.
+            let steps = distance.min(run - distance);
+            let fade = f64::from((steps - 1).max(0)) / f64::from(amplitude.max(1));
             let offset = cells.bend(self.start + distance) * f64::from(amplitude);
             return straight + (fade.min(1.) * offset).round() as i32;
         }
@@ -234,12 +238,14 @@ impl Route {
         let centre = self.centre(d);
         let mut low = centre - left;
         let mut high = centre + right;
-        // Do not inflate every diagonal. Fill just the missing connection
-        // when two successive strips would only touch at a corner.
+        // Sweep the whole strip into the new row. Connecting only the two
+        // nearest tiles pinches a two-lane bend into one usable crossing.
+        // Always use the previous row in canonical order, including when
+        // the bend starts in the neighbouring chunk.
         if d > 0 && (self.from != self.to || matches!(self.alignment, Alignment::Winding { .. })) {
             let previous = self.centre(d - 1);
-            low = low.min(previous + right);
-            high = high.max(previous - left);
+            low = low.min(previous - left);
+            high = high.max(previous + right);
         }
         Some(Section {
             low,

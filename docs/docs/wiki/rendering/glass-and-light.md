@@ -92,8 +92,11 @@ world.customizeMaterial("Andesite", null, {
 Names are case-insensitive. Each selected material needs separate GPU
 buffers, so start with the most common and check the section counts in
 `world.regionArenaStats.buckets` by block id. The default list is empty.
-The option applies to static, depth-writing opaque blocks with a block-wide
-shader. Independent faces, animated blocks and shaders with vertex
+The option applies to depth-writing opaque blocks with a block-wide
+shader. You can include a block with dynamic patterns if the mesher
+selects its faces and they stay still between edits. A stage update
+replaces the section and its bounds. Attached block entity data stays
+independent of the draw. Independent faces, animated blocks and shaders with vertex
 displacement keep their usual rendering path. With `regionArenas: null`
 all sections keep individual meshes.
 
@@ -196,6 +199,27 @@ for subsequent edits. Compare buffer writes and occupied vertices on a
 moving route and while building. Individual meshes and CPU arenas are
 unchanged.
 
+## Packing source indices for terrain quads
+
+```ts
+const world = new VOXELIZE.World({ packGpuTerrainQuads: true });
+```
+
+If streaming terrain spends a large share of its upload budget on indices,
+enable `packGpuTerrainQuads` for GPU terrain buckets. It defaults to
+`false` and works independently of `compactGpuTerrain`.
+
+Each quad must use one of two index sequences relative to its base vertex,
+`[0, 1, 2, 2, 1, 3]` or `[0, 1, 3, 3, 2, 0]`. A section can mix the two
+diagonals. If any group of indices differs, the whole section keeps its
+flat index list.
+
+Eligible sections upload one 32-bit word per source quad instead of six
+(4 bytes of index data per quad, down from 24). The GPU expands these words
+when it packs visible indices during culling. Pool capacity, vertex data,
+final draw indices and the indirect draw list stay the same. Compare upload
+bytes and the cost of packing visible quads on the same moving route.
+
 ## Keeping unchanged vertex channels on the GPU
 
 ```ts
@@ -209,13 +233,21 @@ Turn on `reuseGpuTerrainVertices` to compare a replacement in the same
 slot against its previous CPU copy. Unchanged channels keep their GPU
 data. Within each light or index buffer, the first and last changed words
 bound a single upload, even across multiple material parts. Packed
-positions upload as a unit if they change.
+positions upload one span from the first changed vertex to the end
+of the last changed material. This includes any unchanged materials
+between those edits. The renderer still measures every position when
+it computes the section bounds.
 
 A new neighbour can hide faces at the end of a section. When the shorter
 index list matches the old prefix, the renderer updates the draw count
 and invalidates the previous cull without uploading indices. The retained
-vertices can also stay on the GPU. Growing channels, new slots and the first
-replacement after arena growth still get full writes.
+vertices can also stay on the GPU. If the next edit adds faces in that slot,
+the upload always includes the newly visible tail. For example, growing
+from 80 to 128 vertices with a matching prefix writes 48 vertices. With
+quad packing, their 72 indices use 12 source words. An earlier change in
+the same channel extends its upload to include that edit. New slots,
+changes of index format and the first replacement after arena growth
+still initialize the relevant buffers in full.
 
 The comparison costs CPU time. Check both section build time and queue
 writes on a representative edit or lighting workload. This option defaults
@@ -362,6 +394,71 @@ while terrain edits accumulate. Explicit invalidations skip the wait.
 Use positive finite milliseconds and blocks. Missing or invalid entries wait
 zero milliseconds. Omit the option or pass an empty list for the original
 schedule. Longer waits may show lagging shadows on moving objects.
+
+When simulation takes more of a frame than usual, give the outer maps extra
+time on that call. For example, record `frameStart = performance.now()` before
+updating the world and allow another 8 ms after a busy update.
+
+```ts
+world.renderShadowMaps(renderer, entities, instancePools, {
+  outerShadowSlackMs: performance.now() - frameStart > 4 ? 8 : 0,
+});
+```
+
+The example intervals become 40 and 80 ms for this call. Each map accepts at
+most one extra interval. Repeated requests still measure from the last draw,
+so a 32 ms interval becomes eligible by 64 ms even under continuous load.
+Omitted, nonfinite and negative values add zero. The nearest map, first draws,
+travel limits, explicit invalidations and forced frames keep their usual timing.
+
+### Holding one nearby shadow update
+
+For a busy frame on a fast display, pass an optional `nearShadowGrace` to
+`renderShadowMaps`. A small interval keeps this off for slower displays.
+
+```ts
+const grace = { intervalMs: 12, maxTravel: 0.4 };
+// In the animation callback after updating the scene
+world.renderShadowMaps(renderer, entities, instancePools, {
+  nearShadowGrace: performance.now() - frameStart > 4 ? grace : undefined,
+});
+```
+
+If only the nearest cascade needs a pass, its current map and matrix can
+stay paired for one more frame. Both limits start at the last draw.
+The example needs an age below 12 ms and travel below 0.4 blocks.
+Pending changes survive and the next requested draw goes ahead even
+on another busy frame. First draws, explicit invalidations, forced frames
+and passes shared with eligible outer maps always proceed. Omission,
+nonpositive limits and nonfinite limits preserve the normal schedule.
+This can delay a moving shadow by one frame. Check the nearest feet
+and shadows of fast objects when choosing limits.
+
+### Reusing static window shadows
+
+With translucent shadows enabled, a near camera draws both the colour
+passing through a pane and the pattern of its frame. By default a redraw
+of one camera also refreshes the other camera's glass. For buildings with
+many static windows, keep the second camera's glass until its opaque map
+refreshes.
+
+```ts
+const world = new VOXELIZE.World({
+  outerShadowRefresh: [{ intervalMs: 24, maxTravel: 1.5 }],
+  retainOuterTransmittance: true,
+});
+```
+
+This replaces the second camera's glass draws with a viewport clear per
+region of the first camera. It leaves the nearest map on its usual schedule.
+Both cameras use the whole-block origin of their last full refresh. Crossing
+a block boundary keeps the pattern anchored to its pane. Moving over two
+blocks from that origin on any axis, replacing the caster source or forcing
+a warmup triggers a full refresh. Streamed terrain follows the outer
+map's delay. Call `world.invalidateShadowMaps()` for immediate changes to
+glass or lighting. Leave the switch off for moving translucent actors that
+need both projections every frame, or when the clears cost more than the
+window draws.
 
 ## Requesting detail during fast travel
 
@@ -572,6 +669,37 @@ information and keeps the pending voxel payload. Local predicted edits
 keep their usual path. This option defaults to off and works independently
 of the worker scan.
 
+## Streaming beside filtered glass
+
+A column arrives with the server's light. When adjacent panes tint
+torchlight only on the display, the column must clear the affected
+border before flooding it again. Many nearby panes can cover the same
+voxel. The column reads its packed light just once, preserving the
+order of removals for every colour, and appends straight into the shared
+removal lists. Server lighting is unchanged. This needs no option; the
+old `batchDisplayRims` option is deprecated and has no effect.
+
+The visit map is only allocated for an incoming column next to more than
+one filter that dims light. It takes one byte per rim voxel and lives
+until this relight finishes.
+
+## Editing at the edge of a loaded region
+
+```ts
+const world = new VOXELIZE.World({ deferUnloadedRemesh: true });
+```
+
+An edit to a corner voxel can affect four columns. A light removal can
+reach farther. If a neighbouring column has no data, a job for that
+section can retry every frame, even after the viewer turns away.
+Enable this option to queue only sections with local voxel data.
+The client builds the rest when their columns arrive and rebuilds the
+shared edges then. The world ceiling has no section above it.
+
+Local edits to loaded columns retain their priority, including when a new
+snapshot is pending. Failed worker jobs still retry. The option defaults
+to off and has no effect when the server supplies the initial meshes.
+
 ## Keeping baked emitters out of the analytical light registry
 
 When a block gets all of its light from the voxel field, a corresponding
@@ -647,6 +775,27 @@ overflow table.
 
 Measure the queue time during movement on the target device. Leave the
 option off (the default) if the renderer can fall back to WebGL.
+
+### Keeping fixed lamps in the same texture rows
+
+```ts
+const world = new VOXELIZE.World({
+  localLights: { compactGrid: true, stableLightRows: true },
+});
+```
+
+As a camera passes between two lamps their selection scores can trade
+places. By default the engine packs light records in score order, which
+also changes the references in every grid cell reached by either lamp.
+Enable `stableLightRows` at construction to keep surviving records in
+place while they fit in the active part of the texture. New lights and
+records displaced by a shrinking selection fill the gaps in score order.
+Both compact layouts support this option. It adds a 255-byte rank table
+and preserves selection, overflow tie breaks, shadows and fades.
+
+Compare grid and overflow texture writes on the same moving path.
+Record updates still run, and a scene where most lights move between
+cells may see little benefit. The default is off.
 
 ### Reusing cells for fixed lights
 

@@ -27,9 +27,18 @@ export type AmbientChunkWorld = ParticleWorld & {
   getChunkByCoords(cx: number, cz: number): AmbientChunk | undefined;
 };
 
+export type AmbientSweepOptions = {
+  /**
+   * Limit the first slow frame to each scheduler's normal sweep ceiling.
+   * Discover the missed cells using spare capacity on subsequent sweeps.
+   * Defaults to false, which immediately covers elapsed wall time.
+   */
+  paceResume?: boolean;
+};
+
 const chunkSweeps = new WeakMap<
   ParticleWorld,
-  { world: AmbientChunkWorld; packed: boolean }
+  { world: AmbientChunkWorld; packed: boolean; paceResume: boolean }
 >();
 
 /**
@@ -43,16 +52,17 @@ const chunkSweeps = new WeakMap<
  * override changes them. Chunks without voxel arrays still use getVoxel.
  *
  * @example
- * setAmbientSweepMode(world, "packed");
+ * setAmbientSweepMode(world, "packed", { paceResume: true });
  * // Restore per-voxel queries, including for existing emitters.
  * setAmbientSweepMode(world, "voxels");
  */
 export function setAmbientSweepMode(
   world: AmbientChunkWorld,
   mode: "chunks" | "packed" | "voxels",
+  { paceResume = false }: AmbientSweepOptions = {},
 ): void {
   if (mode === "chunks" || mode === "packed")
-    chunkSweeps.set(world, { world, packed: mode === "packed" });
+    chunkSweeps.set(world, { world, packed: mode === "packed", paceResume });
   else chunkSweeps.delete(world);
 }
 
@@ -303,6 +313,8 @@ export class AmbientSiteScheduler<TSource> {
   private isPrepared = false;
   private sweepIndex = 0;
   private sweepCarry = 0;
+  private deferredCells = 0;
+  private wasSlow = false;
   private lastSweepAt = Number.NaN;
   private lastUpdateAt = Number.NaN;
   private localClock = 0;
@@ -616,11 +628,26 @@ export class AmbientSiteScheduler<TSource> {
             Math.ceil((volume * realStep) / sweepSeconds),
           )
         : o.maxSweepPerFrame;
-    const count = Math.min(wanted, ceiling, volume);
+    const sweep = chunkSweeps.get(this.world);
+    let count = Math.min(wanted, ceiling, volume);
+    if (sweep?.paceResume) {
+      // An isolated pause can otherwise trigger a full lap of every
+      // emitter in one frame. Carry a cell count only, so resumed reads
+      // still use today's centre and chunks. Never owe more than one lap.
+      // Consecutive slow frames retain wall-time pacing for slow hosts.
+      const slow = realStep > SLOW_FRAME_SECONDS;
+      const limit = slow && !this.wasSlow ? o.maxSweepPerFrame : ceiling;
+      const due = Math.min(count + this.deferredCells, volume);
+      count = Math.min(due, limit);
+      this.deferredCells = due - count;
+      this.wasSlow = slow;
+    } else {
+      this.deferredCells = 0;
+      this.wasSlow = false;
+    }
     const x0 = Math.floor(this.centerX) - o.radiusXZ;
     const y0 = Math.floor(this.centerY) - o.radiusY;
     const z0 = Math.floor(this.centerZ) - o.radiusXZ;
-    const sweep = chunkSweeps.get(this.world);
     if (
       sweep &&
       Number.isSafeInteger(x0) &&

@@ -902,6 +902,141 @@ describe("compact light storage", () => {
   });
 });
 
+describe("stable compact light rows", () => {
+  it("skips both table uploads when camera movement only swaps ranks", () => {
+    const registry = new LightSourceRegistry(8);
+    for (const x of [-4, 4]) {
+      for (const intensity of [1, 0.1]) {
+        registry.add(
+          pointLight({ isStatic: true, intensity, range: 3 }),
+          x,
+          4,
+          4,
+        );
+      }
+    }
+    const run = (stableLightRows?: boolean) => {
+      const grid = new LightClusterGrid(registry, {
+        ...defaultLocalLightsOptions,
+        compactGrid: true,
+        stableLightRows,
+        gridDims: [8, 6, 8],
+        maxLightsPerCell: 1,
+      });
+      const versions = () => [
+        grid["gridTexture"].version,
+        grid["overflowTexture"].version,
+      ];
+      grid.update(-4, 4, 4, makeStats(), 0);
+      const warm = versions();
+      const first = grid.selectedIndices[0];
+      expect(grid["overflowData"].some((word) => word !== 0)).toBe(true);
+      for (let t = 1; t <= 10; t++) {
+        grid.update(t % 2 ? 4 : -4, 4, 4, makeStats(), t * 16);
+        expect(grid.selectedIndices[0] === first).toBe(t % 2 === 0);
+      }
+      const updates = versions().map((version, i) => version - warm[i]);
+      grid.dispose();
+      return updates;
+    };
+    expect(run()).toEqual([10, 10]);
+    expect(run(true)).toEqual([0, 0]);
+  });
+
+  it("preserves records, overflow ties and weights through fades and reuse", () => {
+    const registry = new LightSourceRegistry(32);
+    // Symmetric groups tie for more overflow places than a cell can hold.
+    const lamps = Array.from({ length: 24 }, (_, i) =>
+      registry.add(
+        pointLight({
+          isStatic: true,
+          flicker: i % 3 ? undefined : { speed: 2, amplitude: 0.2 },
+        }),
+        i % 2 ? 1 : 7,
+        4,
+        4,
+      ),
+    );
+    const make = (stableLightRows: boolean) =>
+      new LightClusterGrid(registry, {
+        ...defaultLocalLightsOptions,
+        compactGrid: "horizontal",
+        gridDims: [16, 6, 8],
+        stableLightRows,
+        cacheStaticLightCells: true,
+        maxLightsPerCell: 2,
+        slotFadeMs: 160,
+      });
+    const ranked = make(false);
+    const stable = make(true);
+    const step = (x: number, t: number) => {
+      for (const grid of [ranked, stable]) {
+        grid.update(x, 4, 4, makeStats(), t);
+        grid.updateFlicker(t);
+      }
+      const n = ranked.selectedCount;
+      expect(stable.selectedCount).toBe(n);
+      expect(stable.packedCount).toBe(ranked.packedCount);
+      expect(stable.selectedIndices.slice(0, n)).toEqual(
+        ranked.selectedIndices.slice(0, n),
+      );
+      for (const table of ["gridData", "overflowData"] as const) {
+        // Resolve every packed row to a registry index before comparing.
+        expect(
+          ranked[table].every((word, k) => {
+            const other = stable[table][k];
+            if (!word || !other) return word === other;
+            return (
+              word >> 8 === other >> 8 &&
+              ranked.packedIndices[(word & 255) - 1] ===
+                stable.packedIndices[(other & 255) - 1]
+            );
+          }),
+        ).toBe(true);
+      }
+      for (let row = 0; row < ranked.packedCount; row++) {
+        const mapped = stable["rowOf"][ranked.packedIndices[row]];
+        expect(mapped).toBeGreaterThanOrEqual(0);
+        expect(mapped < n).toBe(row < n);
+        for (const table of ["lightData", "flickerData"] as const) {
+          const width = table === "lightData" ? 24 : 4;
+          expect(stable[table].slice(mapped * width, (mapped + 1) * width))
+            .toEqual(ranked[table].slice(row * width, (row + 1) * width));
+        }
+      }
+    };
+    step(-2, 0);
+    step(10, 16);
+    expect(stable.packedIndices[0]).not.toBe(stable.selectedIndices[0]);
+    const cap = (maxClusteredLights: number) => {
+      for (const grid of [ranked, stable])
+        grid.setTierCaps({
+          maxClusteredLights,
+          maxLightsPerCell: 2,
+          analyticRadius: 64,
+          fluidSpecularStrength: 1,
+          blockLightOwnership: 1,
+        });
+    };
+    cap(10);
+    step(10, 32);
+    expect(stable.packedCount).toBeGreaterThan(stable.selectedCount);
+    step(-2, 48);
+    registry.remove(lamps[1]);
+    registry.add(pointLight({ intensity: 9 }), 4, 4, 4);
+    step(-2, 64);
+    cap(24);
+    step(10, 96);
+    step(10, 160);
+    step(10, 480);
+    cap(0);
+    cap(24);
+    step(-2, 500);
+    ranked.dispose();
+    stable.dispose();
+  });
+});
+
 describe("static light cell cache", () => {
   const compare = (
     full: LightClusterGrid,

@@ -96,6 +96,41 @@ describe("planFarLod", () => {
     expect(plan.wanted.map(farTileId)).toContain(missing);
   });
 
+  it("replaces only the partial branch with a ready stand-in", () => {
+    // One root, four split squares. The second and third squares each
+    // lack one child. Only the second has a ready replacement.
+    const missing = new Set(["0:3:1", "0:1:3"]);
+    const plan = planFarLod(
+      { ...descriptor, levels: 3 },
+      128,
+      128,
+      127,
+      DEFAULT_FAR_LOD,
+      (key) =>
+        key.level === 0
+          ? !missing.has(farTileId(key))
+          : farTileId(key) === "1:1:0",
+      noRelief,
+    );
+    const root = { level: 2, tx: 0, tz: 0 };
+    const [first, second, third, last] = farTileChildren(root);
+    expect(plan.drawn).toEqual([
+      ...farTileChildren(first),
+      second,
+      ...farTileChildren(third).slice(0, 3),
+      ...farTileChildren(last),
+    ]);
+    expect(plan.fallback).toEqual([root, third]);
+    expect(plan.wanted).toHaveLength(16);
+    // Four equally near centre tiles stay in traversal order.
+    expect(plan.wanted.slice(0, 4).map(farTileId)).toEqual([
+      "0:1:1",
+      "0:2:1",
+      "0:1:2",
+      "0:2:2",
+    ]);
+  });
+
   it("asks for coarse stand-ins first when nothing is built yet", () => {
     const plan = planFarLod(
       descriptor,

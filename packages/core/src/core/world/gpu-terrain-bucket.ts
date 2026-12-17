@@ -60,12 +60,12 @@ import {
   BufferGeometry,
   type Camera,
   type ComputeNode,
+  type Object3D,
   Frustum,
   IndirectStorageBufferAttribute,
   Matrix4,
   Mesh,
   type Material,
-  type Object3D,
   type Renderer,
   Sphere,
   StorageBufferAttribute,
@@ -76,6 +76,13 @@ import {
 import { CompactMergeGeometry, packAndMeasure } from "./chunk-geometry-merge";
 import { setSectionBounds } from "./chunk-region-arenas";
 import { FreeRanges } from "./free-ranges";
+import {
+  ADDRESS_MASK,
+  QUAD_BIT,
+  quadSource,
+  THROUGH_03,
+  THROUGH_12,
+} from "./gpu-terrain-quads";
 import { markTerrainRecords } from "./shading/draw-refresh";
 import type { Vec4Node } from "./shading/types";
 import { isShadowView } from "./shadow-casters";
@@ -442,6 +449,66 @@ type Slot = {
   tagged: number;
 };
 
+/** Write worker xyz bytes straight to the padded GPU channel. Signed
+ * bytes may come from unaligned views. Only the destination is four-wide.
+ * Each part contributes at most one span, including any changed padding. */
+function putNormals(
+  out: Uint32Array,
+  at: number,
+  xyz: Int8Array,
+  patch?: UploadPatch,
+) {
+  let first = Infinity;
+  let end = 0;
+  const n = xyz.length;
+  let i = 0;
+  // Amortize the word view on parts of at least 16 quads. Every
+  // three source words hold four normals, split across two boundaries:
+  // [xyzX] [YZab] [cABC] -> [xyz0] [XYZ0] [abc0] [ABC0].
+  if (n >= 16 * 12 && (xyz.byteOffset & 3) === 0) {
+    const words = new Uint32Array(
+      xyz.buffer,
+      xyz.byteOffset,
+      Math.floor(n / 4),
+    );
+    for (let j = 0; i + 12 <= n; i += 12, j += 3, at += 4) {
+      const a = words[j],
+        b = words[j + 1],
+        c = words[j + 2];
+      const x = a & 0xffffff;
+      const y = (a >>> 24) | ((b & 65535) << 8);
+      const z = (b >>> 16) | ((c & 255) << 16);
+      const w = c >>> 8;
+      if (patch) {
+        const dx = out[at] ^ x;
+        const dy = out[at + 1] ^ y;
+        const dz = out[at + 2] ^ z;
+        const dw = out[at + 3] ^ w;
+        if ((dx | dy | dz | dw) === 0) continue;
+        if (first === Infinity) first = at + (dx ? 0 : dy ? 1 : dz ? 2 : 3);
+        end = at + (dw ? 4 : dz ? 3 : dy ? 2 : 1);
+      }
+      out[at] = x;
+      out[at + 1] = y;
+      out[at + 2] = z;
+      out[at + 3] = w;
+    }
+  }
+  // Also handles short, unaligned and non-quad inputs.
+  for (; i < n; i += 3, at++) {
+    const word =
+      (xyz[i] & 255) | ((xyz[i + 1] & 255) << 8) | ((xyz[i + 2] & 255) << 16);
+    if (patch) {
+      if (out[at] === word) continue;
+      if (first === Infinity) first = at;
+      end = at + 1;
+    }
+    out[at] = word;
+  }
+  if (patch && end > first) patch.include(first * 4, end * 4);
+  return at;
+}
+
 /** Collect the changed span of one channel across all its material parts.
  * Compare whole words so a signed zero or NaN payload survives exactly,
  * and the range handed to WebGPU always starts and ends on a word. */
@@ -573,7 +640,11 @@ type CullView = {
   readonly state: StorageBufferAttribute;
   /** The pack's workgroups: one a listed section, or none. */
   readonly packDispatch: IndirectStorageBufferAttribute;
-  readonly planes: ReturnType<typeof uniformArray>;
+  /** The GPU reads one projection per padding in a batched dispatch.
+   * The CPU tests reuse against this bucket's own last dispatched planes. */
+  planes: ReturnType<typeof uniformArray> | StorageBufferAttribute;
+  sharedPadding?: number;
+  readonly packedPlanes: Vector4[];
   /** 1: repack the list whole (another camera's, or new buffers). */
   readonly isRepackForced: ReturnType<typeof flagUniform>;
   kernels: CullKernels | null;
@@ -582,6 +653,7 @@ type CullView = {
   readonly culled: {
     camera: Camera | null;
     viewProjection: Matrix4;
+    padding: number;
     version: number;
     layout: number;
     /** Defined only for a positive bounded scan at the last dispatch. */
@@ -911,10 +983,12 @@ export type GpuTerrainBucketOptions = {
   culls?: GpuTerrainCulls;
   /** Extra distance in blocks for main views. Zero keeps exact culling. */
   cullPadding?: number;
+  /** Independent margin in blocks for shadow views. Defaults to zero. */
+  shadowCullPadding?: number;
   /**
-   * Reuse a padded main view through small turns when the old planes
+   * Reuse a padded view through small turns when the old planes
    * provably cover the new view across all live bounds. Off by default.
-   * Requires positive `cullPadding`. Shadow culls are unaffected.
+   * Each camera needs a positive margin to take part.
    */
   reuseSmallTurns?: boolean;
   /** Cull a rigid section by its axis-aligned bounds. Off by default. */
@@ -939,6 +1013,8 @@ export type GpuTerrainBucketOptions = {
   reuseBindings?: boolean;
   /** Compare in-place vertex and index patches on compact buckets. */
   reuseVertices?: boolean;
+  /** Encode the two standard quad folds on upload. Off by default. */
+  packQuadIndices?: boolean;
 };
 
 function hasSpareLane(geometry: BufferGeometry) {
@@ -1027,7 +1103,11 @@ export class GpuTerrainBucket {
     sourceIndex: StorageBufferAttribute;
     views: Map<
       CullView,
-      { packed: StorageBufferAttribute; kernels: CullKernels }
+      {
+        packed: StorageBufferAttribute;
+        kernels: CullKernels;
+        planes: CullView["planes"];
+      }
     >;
   } | null = null;
 
@@ -1036,7 +1116,10 @@ export class GpuTerrainBucket {
     private readonly options: GpuTerrainBucketOptions,
   ) {
     const { vertexCapacity, sectionCapacity } = options;
-    if (options.reuseSmallTurns && (options.cullPadding ?? 0) > 0) {
+    if (
+      options.reuseSmallTurns &&
+      ((options.cullPadding ?? 0) > 0 || (options.shadowCullPadding ?? 0) > 0)
+    ) {
       this.turnBounds = new TurnBounds(!!options.tightBounds);
     }
     this.vertexCapacity = vertexCapacity;
@@ -1054,7 +1137,7 @@ export class GpuTerrainBucket {
       new Uint32Array(sectionCapacity * 4),
       4,
     );
-    this.views = { main: this.makeView(), shadow: null };
+    this.views = { main: this.makeView(options.cullPadding), shadow: null };
 
     this.show(this.views.main);
 
@@ -1187,14 +1270,14 @@ export class GpuTerrainBucket {
     const direct =
       "parts" in index && index.directChannels ? index.parts : undefined;
     // Only the previous live prefix in this layout is known on the CPU.
-    // A shrink retains that prefix, even after returning the tail to the
-    // allocator. A grow can carry the old buffers on the GPU alone.
+    // Regrowth in the same slot retains that prefix. Arena growth can
+    // carry the old buffers on the GPU alone and invalidates it.
+    const previousVertices = slot.vertexCount;
     const compare =
       this.options.compact &&
       this.options.reuseVertices &&
       !isFresh &&
-      slot.indexLayout === this.layout &&
-      slot.vertexCount >= vertexCount;
+      slot.indexLayout === this.layout;
     slot.vertexCount = vertexCount;
     for (const name of SECTION_ATTRIBUTES) {
       const target = this.attributes.get(name);
@@ -1208,39 +1291,61 @@ export class GpuTerrainBucket {
       const length = vertexCount * target.itemSize;
       const patch = compare ? this.patch : undefined;
       patch?.reset();
+      if (patch && previousVertices < vertexCount) {
+        // Seed the patch even if stale CPU bytes happen to match. The
+        // next write merges any earlier edits with this mandatory tail.
+        // A custom three-component channel can end inside a word.
+        const retained = previousVertices * target.itemSize;
+        const bytes = target.array.BYTES_PER_ELEMENT;
+        const pad = ((retained * bytes) & 3) / bytes;
+        patch.include(start + retained - pad, start + length);
+      }
       if (name === "position" && !this.sectionIds) {
         const out = target.array as Uint16Array;
-        let changed = !compare;
         if (deferred) {
           const box = (geometry as CompactMergeGeometry).packedBox;
           let at = start;
           for (const part of deferred.parts) {
             const xyz = part.positions as Uint16Array;
-            changed = packAndMeasure(xyz, out, at, slot.id, box, changed);
+            // Each part has its own matching prefix. A change in one
+            // material can leave all subsequent materials untouched.
+            const first = packAndMeasure(xyz, out, at, slot.id, box, !!patch);
             at += (xyz.length / 3) * POSITION_STRIDE;
+            if (patch && first < at) patch.include(first, at);
           }
         } else {
           // An already merged input belongs to the caller. Tag only our copy.
           if (!source) throw new Error("Missing terrain position data");
           const xyz = source.array as Uint16Array;
-          for (let i = 0; i < length; i += POSITION_STRIDE) {
-            if (
-              !changed &&
+          let i = 0;
+          if (patch) {
+            while (
+              i < length &&
               out[start + i] === xyz[i] &&
               out[start + i + 1] === xyz[i + 1] &&
               out[start + i + 2] === xyz[i + 2] &&
               out[start + i + 3] === slot.id
             )
-              continue;
-            changed = true;
+              i += POSITION_STRIDE;
+            if (i < length) patch.include(start + i, start + length);
+          }
+          for (; i < length; i += POSITION_STRIDE) {
             out[start + i] = xyz[i];
             out[start + i + 1] = xyz[i + 1];
             out[start + i + 2] = xyz[i + 2];
             out[start + i + 3] = slot.id;
           }
         }
-        if (changed) this.queueUpload(target, start, length);
-        continue;
+      } else if (name === "normal" && deferred?.directNormals) {
+        const out = new Uint32Array(
+          target.array.buffer,
+          target.array.byteOffset,
+          target.array.byteLength / 4,
+        );
+        let at = start / 4;
+        for (const part of deferred.parts) {
+          at = putNormals(out, at, part.normals as Int8Array, patch);
+        }
       } else if (
         direct &&
         (name === "uv" || name === "light" || name === "lightTwist")
@@ -1289,15 +1394,35 @@ export class GpuTerrainBucket {
     // A grow may carry the old indices on the GPU alone. Only compare
     // against a CPU range written in full since the most recent grow.
     const indices = this.sourceIndex.array as Uint32Array;
+    const flags = this.flags.array as Uint32Array;
+    const flagAt = slot.id * 4;
+    const quads = this.options.packQuadIndices
+      ? quadSource(index, slot.vertexStart)
+      : undefined;
+    const formatChanged = this.options.packQuadIndices &&
+      !!quads !== (flags[flagAt] >= QUAD_BIT);
+    const sourceCount = quads ? index.count / 6 : index.count;
     const countChanged = slot.indexCount !== index.count;
-    const indexPatch =
-      compare && index.count <= slot.indexCount ? this.patch : undefined;
+    const indexPatch = compare && !formatChanged ? this.patch : undefined;
     indexPatch?.reset();
     let writeIndex =
       !this.options.compact ||
+      !!formatChanged ||
       (countChanged && !indexPatch) ||
       slot.indexLayout !== this.layout;
-    if ("parts" in index) {
+    if (indexPatch && index.count > slot.indexCount) {
+      const previous = quads ? slot.indexCount / 6 : slot.indexCount;
+      indexPatch.include(
+        slot.indexStart + previous,
+        slot.indexStart + sourceCount,
+      );
+      writeIndex = true;
+    }
+    if (quads) {
+      writeIndex = writeIndices(
+        quads, sourceCount, indices, slot.indexStart, 0, writeIndex, indexPatch,
+      );
+    } else if ("parts" in index) {
       let base = slot.vertexStart;
       let out = slot.indexStart;
       for (const part of index.parts) {
@@ -1329,7 +1454,7 @@ export class GpuTerrainBucket {
       this.queueUpload(
         this.sourceIndex,
         indexPatch?.first ?? slot.indexStart,
-        indexPatch ? indexPatch.end - indexPatch.first : index.count,
+        indexPatch ? indexPatch.end - indexPatch.first : sourceCount,
       );
     }
     // A shorter list can match the old prefix exactly. The cull still
@@ -1410,9 +1535,7 @@ export class GpuTerrainBucket {
       if (recordChanged) this.sectionsChanged();
       return;
     }
-    const flags = this.flags.array as Uint32Array;
-    const flagAt = slot.id * 4;
-    flags[flagAt] = slot.indexStart;
+    flags[flagAt] = slot.indexStart + (quads ? QUAD_BIT : 0);
     flags[flagAt + 1] = index.count;
     // A remesh in place keeps the section's visibility; a section new to
     // its slot is shown.
@@ -1538,7 +1661,8 @@ export class GpuTerrainBucket {
    * and returns its kernels, in order; null when the view's packed list
    * already holds that view of these sections (the main camera draws water
    * depth, the scene and the blended phases from one view), or there is
-   * nothing to cull.
+   * nothing to cull. Submit a shared pool's camera before preparing
+   * another one, as cullFor does.
    */
   prepareCull(
     renderer: Renderer,
@@ -1555,6 +1679,19 @@ export class GpuTerrainBucket {
     // Reveal-only writes still reach the draw when the cull is reused.
     this.mergePendingUploads(uploads);
     const view = this.viewFor(camera);
+    const padding =
+      view === this.views.main
+        ? this.options.cullPadding ?? 0
+        : this.options.shadowCullPadding ?? 0;
+    if (view.sharedPadding !== undefined && view.sharedPadding !== padding) {
+      // A mutable margin could otherwise change a sibling's GPU planes
+      // after its CPU history was stored. Use a private node from here on
+      // so animating the margin also cannot grow the pool without bound.
+      view.planes = uniformArray(view.packedPlanes, "vec4");
+      view.sharedPadding = undefined;
+      view.kernels = null;
+      view.culled.camera = null;
+    }
     // A cull still compiling ahead is not dispatched (see `aheadOf`): the
     // view keeps the list it has, none yet for a bucket made in a load or in
     // play, and is culled on the first frame after its pipelines land.
@@ -1562,7 +1699,8 @@ export class GpuTerrainBucket {
     if (ahead === "compiling") return null;
     if (ahead === "failed") view.kernels = null;
     const culled = view.culled;
-    const unchanged = this.sameViewSource(culled, camera);
+    const unchanged =
+      culled.padding === padding && this.sameViewSource(culled, camera);
     if (unchanged && culled.viewProjection.equals(viewProjection)) return null;
     const reversedDepth = (camera as { reversedDepth?: boolean }).reversedDepth;
     _frustum.setFromProjectionMatrix(
@@ -1570,9 +1708,7 @@ export class GpuTerrainBucket {
       camera.coordinateSystem,
       reversedDepth,
     );
-    const padding =
-      view === this.views.main ? this.options.cullPadding ?? 0 : 0;
-    const planes = view.planes.array as Vector4[];
+    const planes = view.packedPlanes;
     if (
       padding > 0 &&
       unchanged &&
@@ -1616,6 +1752,7 @@ export class GpuTerrainBucket {
     view.isRepackForced.value =
       culled.camera !== camera || culled.layout !== this.layout ? 1 : 0;
     culled.camera = camera;
+    culled.padding = padding;
     culled.version = this.version;
     culled.layout = this.layout;
     culled.viewProjection.copy(viewProjection);
@@ -1627,6 +1764,13 @@ export class GpuTerrainBucket {
     for (let p = 0; p < 6; p++) {
       const { normal, constant } = _frustum.planes[p];
       planes[p].set(normal.x, normal.y, normal.z, constant + padding);
+    }
+    // All members of this batch see the same camera. Three uploads
+    // the latest version at first use, including when the first bucket
+    // skips a dispatch because it still has a covering list.
+    if (view.planes instanceof StorageBufferAttribute) {
+      for (let p = 0; p < 6; p++) planes[p].toArray(view.planes.array, p * 4);
+      view.planes.needsUpdate = true;
     }
     this.sectionCount.value = this.nextId;
     // One thread a section slot made so far, none past them.
@@ -1644,10 +1788,7 @@ export class GpuTerrainBucket {
   compileCulls(renderer: Renderer): Promise<void> {
     this.renderer = renderer;
     const culls: CullKernels[] = [];
-    for (const view of [
-      this.views.main,
-      (this.views.shadow ??= this.makeView()),
-    ]) {
+    for (const view of [this.views.main, this.shadowView()]) {
       this.makePackedIndexed(renderer, view);
       culls.push((view.kernels ??= this.buildCull(view)));
     }
@@ -1682,7 +1823,11 @@ export class GpuTerrainBucket {
     reserveOnGpu(renderer, sourceIndex, STORAGE_ATTRIBUTE);
     const views = new Map<
       CullView,
-      { packed: StorageBufferAttribute; kernels: CullKernels }
+      {
+        packed: StorageBufferAttribute;
+        kernels: CullKernels;
+        planes: CullView["planes"];
+      }
     >();
     const culls: CullKernels[] = [];
     for (const view of [this.views.main, this.views.shadow]) {
@@ -1693,7 +1838,7 @@ export class GpuTerrainBucket {
       );
       markIndexed(renderer, packed);
       const built = this.buildCull(view, sourceIndex, packed);
-      views.set(view, { packed, kernels: built });
+      views.set(view, { packed, kernels: built, planes: view.planes });
       culls.push(built);
     }
     this.nextGrowth = { vertexCapacity, sourceIndex, views };
@@ -1719,7 +1864,11 @@ export class GpuTerrainBucket {
   /** The view `camera` draws: the shadow views' list, or the main one. */
   private viewFor(camera: Camera): CullView {
     if (!isShadowView(camera)) return this.views.main;
-    return (this.views.shadow ??= this.makeView());
+    return this.shadowView();
+  }
+
+  private shadowView() {
+    return (this.views.shadow ??= this.makeView(this.options.shadowCullPadding));
   }
 
   /** The geometry draws `view`'s packed list. */
@@ -1731,7 +1880,9 @@ export class GpuTerrainBucket {
   }
 
   /** A view's own buffers, sized for the bucket's indices and sections. */
-  private makeView(): CullView {
+  private makeView(padding = 0): CullView {
+    const packedPlanes = Array.from({ length: 6 }, () => new Vector4());
+    const shared = this.options.culls?.planesFor(padding);
     const args = new IndirectStorageBufferAttribute(new Uint32Array(5), 1);
     args.array.set([0, 1, 0, 0, 0]);
     return {
@@ -1762,16 +1913,16 @@ export class GpuTerrainBucket {
         new Uint32Array([0, 1, 1]),
         1,
       ),
-      planes: uniformArray(
-        Array.from({ length: 6 }, () => new Vector4()),
-        "vec4",
-      ),
+      planes: shared ?? uniformArray(packedPlanes, "vec4"),
+      sharedPadding: shared ? padding : undefined,
+      packedPlanes,
       isRepackForced: flagUniform(),
       kernels: null,
       isPackedIndexed: false,
       culled: {
         camera: null,
         viewProjection: new Matrix4(),
+        padding,
         version: -1,
         layout: -1,
       },
@@ -1837,12 +1988,19 @@ export class GpuTerrainBucket {
       camera.coordinateSystem,
       (camera as { reversedDepth?: boolean }).reversedDepth,
     );
-    // Include the extra sections the packed list sends through clipping.
-    const padding = this.options.cullPadding ?? 0;
-    if (padding > 0 && !isShadowView(camera)) {
-      const { culled, planes } = this.views.main;
-      const packed = planes.array as Vector4[];
+    // A shadow pass can still skip an entire bucket outside the exact
+    // clip volume. Only its triangle tally includes the padded fringe.
+    const shadow = isShadowView(camera);
+    if (shadow && firstOnly) return this.intersectingIndices(true);
+    const padding = shadow
+      ? this.options.shadowCullPadding ?? 0
+      : this.options.cullPadding ?? 0;
+    if (padding > 0) {
+      const view = shadow ? this.views.shadow : this.views.main;
+      if (!view) return this.intersectingIndices(firstOnly, padding);
+      const { culled, packedPlanes: packed } = view;
       const reuse =
+        culled.padding === padding &&
         this.sameViewSource(culled, camera) &&
         coversView(packed, _frustum, this.turnBounds);
       for (let p = 0; p < 6; p++) {
@@ -1947,15 +2105,22 @@ export class GpuTerrainBucket {
     const state = storage(view.state, "uint", STATE_WORDS).toAtomic();
     const packDispatch = storage(view.packDispatch, "uint", 3);
     const source = storage(sourceIndex, "uint", sourceIndex.count).toReadOnly();
+    const supportsQuads = this.options.packQuadIndices;
     const packed = storage(packedIndex, "uint", room);
     const length = storage(view.args, "uint", 5).toAtomic();
-    const planes = view.planes;
+    const planes =
+      view.planes instanceof StorageBufferAttribute
+        ? storage(view.planes, "vec4", 6).toReadOnly()
+        : view.planes;
     const count = this.sectionCount;
     const isForced = view.isRepackForced;
     const tight = this.options.tightBounds;
     const checkRoom =
       tight ||
-      (view === this.views.main && (this.options.cullPadding ?? 0) > 0);
+      supportsQuads ||
+      (view === this.views.main
+        ? (this.options.cullPadding ?? 0) > 0
+        : (this.options.shadowCullPadding ?? 0) > 0);
     // One section appears at most once. Its slice of the source buffer
     // reserves all its indices, so a whole pack fits and the append sum is
     // at most room. Limit the shortcut to sizes where listed + append
@@ -2017,8 +2182,9 @@ export class GpuTerrainBucket {
           const mustAppend = isInside.and(isCurrent.not());
           if (checkRoom) {
             // A padded view can stay packed for many frames. A tight test
-            // can turn a whole row on at a plane. Reserve all appends now
-            // so an incomplete list never waits for a recull.
+            // can turn a whole row on at a plane. Even with loose bounds,
+            // compressed sources need their full decoded length reserved
+            // so a fast turn never appends a partial list.
             If(mustAppend, () => {
               atomicAdd(word("append"), flag.y);
             });
@@ -2128,7 +2294,12 @@ export class GpuTerrainBucket {
               If(start.lessThan(room), () => {
                 shared.element(uint(3)).assign(start);
                 shared.element(uint(4)).assign(uint(room).sub(start));
-                shared.element(uint(5)).assign(source.element(flag.x));
+                // Both formats start with the first rebased vertex.
+                // Strip both tags before repeating it across the hole.
+                const first = supportsQuads
+                  ? source.element(flag.x.bitAnd(ADDRESS_MASK)).bitAnd(ADDRESS_MASK)
+                  : source.element(flag.x);
+                shared.element(uint(5)).assign(first);
               });
               slots.element(id).assign(uvec4(0, 0, 0, NOT_HELD));
             });
@@ -2166,7 +2337,27 @@ export class GpuTerrainBucket {
               update: WORKGROUP,
             },
             ({ i }: { i: ReturnType<typeof uint> }) => {
-              packed.element(start.add(i)).assign(source.element(from.add(i)));
+              const dst = packed.element(start.add(i));
+              if (!supportsQuads) {
+                dst.assign(source.element(from.add(i)));
+                return;
+              }
+              // All lanes of this workgroup copy the same section.
+              // Keep consecutive lanes on consecutive output words.
+              If(from.greaterThanEqual(uint(QUAD_BIT)), () => {
+                const face = from.bitAnd(ADDRESS_MASK).add(i.div(uint(6)));
+                const word = source.element(face).toVar();
+                const corners = select(
+                  word.greaterThanEqual(uint(QUAD_BIT)),
+                  uint(THROUGH_03),
+                  uint(THROUGH_12),
+                );
+                const shift = i.mod(uint(6)).mul(uint(2));
+                const offset = corners.shiftRight(shift).bitAnd(3);
+                dst.assign(word.bitAnd(ADDRESS_MASK).add(offset));
+              }).Else(() => {
+                dst.assign(source.element(from.add(i)));
+              });
             },
           );
         });
@@ -2442,7 +2633,10 @@ export class GpuTerrainBucket {
         // load): the sections on screen must be culled this frame, so the
         // view builds a cull over the same buffers on first use, as a grow
         // with nothing made ahead does.
-        view.kernels = aheadOf.has(ready.kernels) ? null : ready.kernels;
+        view.kernels =
+          ready.planes !== view.planes || aheadOf.has(ready.kernels)
+            ? null
+            : ready.kernels;
         view.isPackedIndexed = true;
         continue;
       }
@@ -2494,6 +2688,9 @@ export class GpuTerrainBucket {
 export class GpuTerrainCulls {
   private readonly buckets = new Set<GpuTerrainBucket>();
   private readonly uploads = new TerrainUploads();
+  private borrowed?: GpuTerrainBucket[];
+  private shadowRoots?: Object3D[];
+  private usingRoots = false;
 
   // The sweep is only a hint about siblings. A requester always runs
   // prepareCull for itself, including material changes, queued reveals,
@@ -2502,8 +2699,26 @@ export class GpuTerrainCulls {
   private lastRenderer?: Renderer;
   private lastCamera?: Camera;
 
+  private readonly frustums?: Map<number, StorageBufferAttribute>;
+
   constructor(options: { reuseSweep?: boolean } = {}) {
-    if (options.reuseSweep) this.sweep = new Matrix4();
+    if (options.reuseSweep) {
+      this.sweep = new Matrix4();
+      this.frustums = new Map();
+    }
+  }
+
+  /** @internal Store six planes in the existing compute bind group.
+   * Share the main and shadow margins. Extra margins keep their private
+   * uniforms, bounding the pool when buckets are replaced over time. */
+  planesFor(padding: number) {
+    if (!this.frustums) return;
+    let planes = this.frustums.get(padding);
+    if (!planes && this.frustums.size < 2) {
+      planes = new StorageBufferAttribute(new Float32Array(24), 4);
+      this.frustums.set(padding, planes);
+    }
+    return planes;
   }
 
   /** The next draw must prepare every visible bucket together again. */
@@ -2512,11 +2727,95 @@ export class GpuTerrainCulls {
     this.lastRenderer = undefined;
   }
 
+  /**
+   * Report only owned leaves with no drawable section for this cascade.
+   * Making a leaf invisible for the depth pass also avoids sibling cull
+   * dispatches. A stand-in that borrows its geometry can still request
+   * its own list. No main-camera visibility or packed list is changed.
+   */
+  forEachEmptyCaster(
+    camera: Camera,
+    limit: number,
+    omit: (leaf: Object3D) => void,
+  ) {
+    if (!(limit >= 1 && Number.isFinite(limit))) return;
+    _matrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    for (const bucket of this.buckets) {
+      const leaf = bucket.mesh;
+      if (
+        leaf.visible &&
+        !leaf.children.length &&
+        leaf.userData.gpuTerrain === bucket &&
+        !bucket.hasDrawnSection(camera, _matrix, limit)
+      ) {
+        omit(leaf);
+      }
+    }
+  }
+
+  /**
+   * Select roots for a shadow pass with a bounded section prepass.
+   * A leaf mesh can only speak for its own geometry. Always retain
+   * parents, stand-ins and meshes outside this group. The returned
+   * array is reused on the next selection or released by setSweepRoots(null).
+   */
+  selectShadowRoots(
+    roots: readonly Object3D[],
+    camera: Camera,
+    limit: number,
+  ): Object3D[] {
+    const selected = (this.shadowRoots ??= []);
+    selected.length = 0;
+    const check = Number.isFinite(limit) && limit >= 1;
+    if (check) {
+      _matrix.multiplyMatrices(
+        camera.projectionMatrix,
+        camera.matrixWorldInverse,
+      );
+    }
+    for (const root of roots) {
+      const bucket = root.userData.gpuTerrain as GpuTerrainBucket | undefined;
+      if (
+        check &&
+        bucket &&
+        root.children.length === 0 &&
+        bucket.mesh === root &&
+        this.buckets.has(bucket) &&
+        !bucket.hasDrawnSection(camera, _matrix, limit)
+      ) {
+        continue;
+      }
+      selected.push(root);
+    }
+    return selected;
+  }
+
+  /**
+   * Scope the next sibling sweeps to a pass that borrows only these
+   * scene roots. Descendants and stand-ins still prepare themselves on
+   * request. Call with null in the pass's finally block to release them.
+   */
+  setSweepRoots(roots: readonly Object3D[] | null) {
+    this.invalidateSweep();
+    this.usingRoots = roots !== null;
+    const selected = (this.borrowed ??= []);
+    selected.length = 0;
+    if (!roots) {
+      if (this.shadowRoots) this.shadowRoots.length = 0;
+      return;
+    }
+    for (const root of roots) {
+      const bucket = root.userData.gpuTerrain as GpuTerrainBucket | undefined;
+      if (bucket && this.buckets.has(bucket)) selected.push(bucket);
+    }
+  }
+
   /** The buckets culled together. */
   get members(): ReadonlySet<GpuTerrainBucket> {
     return this.buckets;
   }
   private readonly kernels: CullKernel[] = [];
+
   private readonly casterBuckets: GpuTerrainBucket[] = [];
 
   /**
@@ -2555,6 +2854,10 @@ export class GpuTerrainCulls {
 
   delete(bucket: GpuTerrainBucket) {
     this.buckets.delete(bucket);
+    if (this.usingRoots && this.borrowed) {
+      const index = this.borrowed.indexOf(bucket);
+      if (index >= 0) this.borrowed.splice(index, 1);
+    }
     this.invalidateSweep();
   }
 
@@ -2583,7 +2886,7 @@ export class GpuTerrainCulls {
     requester?: GpuTerrainBucket,
     prepassLimit = 0,
     includeOpaque = false,
-    buckets: Iterable<GpuTerrainBucket> = this.buckets,
+    shadowBuckets?: readonly GpuTerrainBucket[],
   ) {
     _matrix.multiplyMatrices(
       camera.projectionMatrix,
@@ -2618,7 +2921,8 @@ export class GpuTerrainCulls {
     }
     const kernels = this.kernels;
     kernels.length = 0;
-    for (const bucket of buckets) {
+    const selected = shadowBuckets ?? (this.usingRoots ? this.borrowed : undefined);
+    for (const bucket of selected ?? this.buckets) {
       if (bucket !== requester && !bucket.mesh.visible) continue;
       const prepared = bucket.prepareCull(
         renderer,
@@ -2630,6 +2934,25 @@ export class GpuTerrainCulls {
         this.uploads,
       );
       if (prepared) kernels.push(...prepared);
+    }
+    // A borrowed mesh can draw a hidden bucket's geometry. In that
+    // case the requester isn't a root and still needs its own cull.
+    if (
+      selected &&
+      requester &&
+      this.buckets.has(requester) &&
+      !selected.includes(requester)
+    ) {
+      const own = requester.prepareCull(
+        renderer,
+        camera,
+        _matrix,
+        0,
+        false,
+        false,
+        this.uploads,
+      );
+      if (own) kernels.push(...own);
     }
     this.uploads.flush(renderer);
     if (kernels.length > 0)

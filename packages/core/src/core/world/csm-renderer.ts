@@ -23,6 +23,7 @@ import { renderClearing } from "./clearing-render";
 import { boundsIntersectSphere } from "./dynamic-caster-bounds";
 import type { GpuTerrainBucket } from "./gpu-terrain-bucket";
 import { OuterShadowQueue, type ShadowRefresh } from "./outer-shadows";
+import { ScissoredDepthClear } from "./scissored-depth-clear";
 import {
   BorrowedCasterScene,
   isMarkedNeverCaster,
@@ -31,9 +32,24 @@ import {
 } from "./shadow-casters";
 
 export interface CSMConfig {
+  /**
+   * Optionally omit leaf meshes known to be empty in this opaque pass.
+   * Call omit synchronously for each leaf. Visibility is restored before
+   * any other pass. Forced warmup bypasses this hook.
+   */
+  forEachEmptyCaster?: (camera: Camera, omit: (leaf: Object3D) => void) => void;
   cascades: number;
   /** Coalesce redraws after the first cascade. Off by default. */
   outerShadowRefresh?: readonly ShadowRefresh[];
+  /**
+   * Draw each near cascade's transmission and lattice together so terrain
+   * can reuse the camera's packed sections. With retainOuterTransmittance,
+   * clear the first camera's two cells together. The atlas layout stays fixed.
+   * Off by default, which draws all transmission passes before any lattice.
+   */
+  pairTranslucentPasses?: boolean;
+  /** Keep the second camera's static transmission until it draws. Off by default. */
+  retainOuterTransmittance?: boolean;
   /** Update camera children during the view test. Defaults to true. */
   updateCameraChildrenOnCull?: boolean;
   shadowMapSize: number;
@@ -194,6 +210,14 @@ export interface TranslucentCasterSource {
     material: THREE.Material,
   ): THREE.Material | null;
   /**
+   * Optionally return the roots visible from this cascade. The result is
+   * borrowed until the camera changes or the pass ends. Leave the input
+   * intact. Forced renders bypass selection to warm all materials.
+   */
+  selectSweepRoots?(roots: readonly Object3D[], camera: Camera): Object3D[];
+  /** Scope sibling work to the borrowed scene roots. Released with null. */
+  setSweepRoots?(roots: readonly Object3D[] | null): void;
+  /**
    * The lattice pass (optional): the material each see-through caster
    * writes its face into the layer's lattice half with (which plane, which
    * atlas cell, its mean's luminance; the nearest face to the sun wins on
@@ -281,6 +305,9 @@ export class CSMRenderer {
   private cascadeDrawCounts: number[] = [];
   private cascadeGeometryStale: boolean[] = [];
   private readonly outerShadows?: OuterShadowQueue;
+  // Only a completed draw grants one opportunity to hold its map and fit.
+  private nearDrawAt = -Infinity;
+  private readonly nearEye = new Vector3();
   private tempMatrix = new Matrix4();
   private tempVec3 = new Vector3();
 
@@ -303,6 +330,9 @@ export class CSMRenderer {
    * lattice halves (`TranslucentCasterSource.latticeMaterialFor`).
    */
   private translucentTarget: RenderTarget | null = null;
+  private regionClear?: ScissoredDepthClear;
+  /** Set only after a complete atlas draw, cleared on failure or invalidation. */
+  private retainedRenderer: Renderer | null = null;
   private translucentLayerSize = 0;
   /** The frame the lattice half was last drawn in (`latticeFrame`). */
   private readonly latticeFrameState = {
@@ -336,6 +366,12 @@ export class CSMRenderer {
    */
   private casterBatch = new BorrowedCasterScene();
   private batchCasters: Object3D[] = [];
+  private readonly skippedCasters: Object3D[] = [];
+  private readonly omitCaster = (leaf: Object3D) => {
+    if (!leaf.visible || leaf.children.length) return;
+    this.skippedCasters.push(leaf);
+    leaf.visible = false;
+  };
   private poolSwapStack: Object3D[] = [];
   private arePoolDepthMaterialsSwapped = false;
 
@@ -432,6 +468,8 @@ export class CSMRenderer {
 
   /// Every cascade re-renders on its next shadow pass.
   markAllCascadesDirty() {
+    this.nearDrawAt = -Infinity;
+    this.retainedRenderer = null;
     this.outerShadows?.invalidate();
     for (let i = 0; i < this.cascadeDirty.length; i++) {
       this.cascadeDirty[i] = true;
@@ -473,7 +511,11 @@ export class CSMRenderer {
 
   /** Terrain arrivals can share a redraw. Explicit invalidations never wait on a timer. */
   markAllCascadesForRender(reason: "immediate" | "terrain" = "immediate") {
-    if (reason === "immediate") this.outerShadows?.invalidate();
+    if (reason === "immediate") {
+      this.nearDrawAt = -Infinity;
+      this.retainedRenderer = null;
+      this.outerShadows?.invalidate();
+    }
     for (let i = 0; i < this.cascadeNeedsRender.length; i++) {
       this.cascadeNeedsRender[i] = true;
     }
@@ -876,6 +918,12 @@ export class CSMRenderer {
     this.isHidingNonCasters = false;
   }
 
+  /**
+   * Draw pending cascades. `outerShadowSlackMs` gives each scheduled outer
+   * map up to one extra interval on this call. Defaults to zero.
+   * An optional nearShadowGrace can defer a lone near update once.
+   * Its age and travel limits count from the last actual draw.
+   */
   render(
     renderer: Renderer,
     scene: Scene,
@@ -883,6 +931,8 @@ export class CSMRenderer {
     maxEntityShadowDistance = ENTITY_SHADOW_DISTANCE,
     instancePools?: Group[],
     poolBounds?: readonly (Box3 | null)[],
+    outerShadowSlackMs = 0,
+    nearShadowGrace?: ShadowRefresh,
   ) {
     // A fit's matrix is what receivers sample the map with, so the scratch
     // camera projects as the renderer draws the cascades. three sets a
@@ -960,12 +1010,40 @@ export class CSMRenderer {
       this.lastCameraPosition,
       now,
       forced,
+      outerShadowSlackMs,
     );
     const anyNeedsRender =
       next === undefined
         ? this.cascadeNeedsRender.some((v) => v)
         : this.cascadeNeedsRender[0] || next > 0;
     if (!anyNeedsRender) {
+      return;
+    }
+
+    // The host can spend time uploading terrain between update and render.
+    // Keep the outer schedule on its update clock, but measure near-map
+    // age at the point where we would reuse it.
+    const nearAge = nearShadowGrace
+      ? performance.now() - this.nearDrawAt
+      : Infinity;
+    // Coalesce only a standalone near pass. When an outer map is
+    // granted, share its caster walk and translucent atlas as usual.
+    // Leave every pending flag set and keep sampling the previous fit.
+    if (
+      nearShadowGrace &&
+      !forced &&
+      (next === undefined
+        ? !this.cascadeNeedsRender.includes(true, 1)
+        : next < 0) &&
+      nearAge >= 0 &&
+      Number.isFinite(nearShadowGrace.intervalMs) &&
+      nearAge < nearShadowGrace.intervalMs &&
+      Number.isFinite(nearShadowGrace.maxTravel) &&
+      nearShadowGrace.maxTravel > 0 &&
+      this.lastCameraPosition.distanceToSquared(this.nearEye) <
+        nearShadowGrace.maxTravel ** 2
+    ) {
+      this.nearDrawAt = -Infinity;
       return;
     }
 
@@ -1083,6 +1161,7 @@ export class CSMRenderer {
         maxEntityShadowDistance,
         instancePools,
         activePools,
+        forced,
       );
       this.cascadeNeedsRender[i] = false;
       this.cascadeDrawCounts[i] += 1;
@@ -1090,6 +1169,10 @@ export class CSMRenderer {
       if (i > 0) {
         outer?.drew(i, this.lastCameraPosition, now);
         hasRenderedFarCascade = true;
+      } else {
+        // Grace can first be requested on the next call.
+        this.nearDrawAt = performance.now();
+        this.nearEye.copy(this.lastCameraPosition);
       }
     }
 
@@ -1124,11 +1207,12 @@ export class CSMRenderer {
    * (rgb) and its depth (a), both near cascades side by side in one
    * half-float texture (one binding for the chunk shading, which is close to
    * WebGPU's sixteen sampled textures per stage). `source` picks each
-   * caster's material. Drawn when a near cascade redraws (both halves: a
-   * clear wipes the whole texture), so a still scene keeps it; receivers
+   * caster's material. Both halves redraw together unless the host opts
+   * into retaining the second camera's layer. Receivers
    * read it with `sunTransmittance`. `null` frees it.
    */
   setTranslucentCasters(source: TranslucentCasterSource | null) {
+    this.retainedRenderer = null;
     const hasLattice = !!source?.latticeMaterialFor;
     if (
       this.translucentTarget &&
@@ -1136,6 +1220,8 @@ export class CSMRenderer {
     ) {
       this.translucentTarget.dispose();
       this.translucentTarget = null;
+      this.regionClear?.dispose();
+      this.regionClear = undefined;
     }
     this.translucentSource = source;
     if (source && !this.translucentTarget) {
@@ -1146,6 +1232,14 @@ export class CSMRenderer {
       const size = Math.max(256, Math.floor(this.config.shadowMapSize / 2));
       const layers = Math.min(NEAR_CASTER_CASCADES, this.cascades.length);
       const regions = layers * (hasLattice ? 2 : 1);
+      if (this.config.retainOuterTransmittance) {
+        this.regionClear = new ScissoredDepthClear(
+          "white",
+          regions === 4 && this.config.pairTranslucentPasses
+            ? "alternating-quarters"
+            : "viewport",
+        );
+      }
       const target = new RenderTarget(size * regions, size, {
         type: THREE.HalfFloatType,
         depthBuffer: true,
@@ -1190,15 +1284,18 @@ export class CSMRenderer {
   /**
    * Fills the lattice frame from the near cascades as they were fitted for
    * this draw: each camera's basis (it looks from the sun down its -z), its
-   * span, and the player's whole-block position as the origin.
+   * span, and the player's whole-block position at the last full draw.
+   * Both lattice writers and receivers must agree on that origin.
    */
-  private updateLatticeFrame(layers: number) {
+  private updateLatticeFrame(layers: number, keepOrigin: boolean) {
     const frame = this.latticeFrameState;
-    frame.origin.set(
-      Math.floor(this.lastCameraPosition.x),
-      Math.floor(this.lastCameraPosition.y),
-      Math.floor(this.lastCameraPosition.z),
-    );
+    if (!keepOrigin) {
+      frame.origin.set(
+        Math.floor(this.lastCameraPosition.x),
+        Math.floor(this.lastCameraPosition.y),
+        Math.floor(this.lastCameraPosition.z),
+      );
+    }
     for (let index = 0; index < layers; index++) {
       const camera = this.cascades[index].camera;
       const basis = camera.matrixWorld.elements;
@@ -1267,27 +1364,30 @@ export class CSMRenderer {
     const casters = this.translucentCasters;
     casters.length = 0;
     this.collectTranslucentCasters(scene.children, source, casters);
-    // A GPU bucket stays in the scene even after its last section unloads.
-    // Check sparse buckets once per fitted camera and share the answer
-    // between the two halves. Keep unrelated descendants and warmup draws.
-    for (let index = 0; index < layers; index++) {
-      const { camera, matrix } = this.cascades[index];
-      const list = this.layerCasters[index];
-      for (const object of casters) {
-        const gpu: GpuTerrainBucket | undefined = object.userData.gpuTerrain;
-        if (
-          !forced &&
-          gpu?.hasDrawnSection &&
-          object.children.every(
-            (child) =>
-              child.userData.gpuTerrain === gpu && child.children.length === 0,
-          ) &&
-          !gpu.hasDrawnSection(camera, matrix, 128)
-        )
-          continue;
-        list.push(object);
-      }
-    }
+    // With nothing see-through in the scene, the first pass's clear is the
+    // whole layer: all light through, no face in the lattice half.
+    // The lattice stores planes relative to one whole-block origin. Keep
+    // it pinned for short moves when refreshing only the first camera.
+    // Bound drift even for custom outer refresh policies, so half-float
+    // faces in the nearest layer stay close to the player's coordinates.
+    const origin = this.latticeFrameState.origin;
+    const eye = this.lastCameraPosition;
+    const clear = this.regionClear;
+    const reuse =
+      !!clear &&
+      layers === 2 &&
+      !forced &&
+      casters.length > 0 &&
+      this.retainedRenderer === renderer &&
+      this.renderedThisFrame.includes(0) &&
+      !this.renderedThisFrame.includes(1) &&
+      (!latticeMaterialFor ||
+        (Math.abs(origin.x - Math.floor(eye.x)) <= 2 &&
+          Math.abs(origin.y - Math.floor(eye.y)) <= 2 &&
+          Math.abs(origin.z - Math.floor(eye.z)) <= 2));
+    const passes = casters.length === 0 ? 1 : reuse ? regions / layers : regions;
+    const paired = !!latticeMaterialFor && (reuse || this.config.pairTranslucentPasses);
+    const lightPassesBeforeLattice = paired ? 1 : Math.min(layers, passes);
     const sceneChildren = scene.children;
     renderer.setRenderTarget(target);
     const clearColor = renderer.getClearColor(this.translucentScratchColor);
@@ -1297,8 +1397,7 @@ export class CSMRenderer {
     // (The lattice half reads the same clear as "no face": its plane code
     // is 0 there.)
     renderer.setClearColor(0xffffff, 1);
-    let pick = (object: Object3D, material: THREE.Material) =>
-      source.materialFor(object, material);
+    let lattice = false;
     // Only see-through casters draw, each with its transmittance material.
     renderer.setRenderObjectFunction(
       (
@@ -1312,7 +1411,10 @@ export class CSMRenderer {
         clippingContext,
         passId,
       ) => {
-        const caster = pick(object, material);
+        const caster =
+          lattice && latticeMaterialFor
+            ? latticeMaterialFor.call(source, object, material)
+            : source.materialFor(object, material);
         if (!caster) return;
         renderer.renderObject(
           object,
@@ -1328,37 +1430,92 @@ export class CSMRenderer {
       },
     );
     try {
-      for (let index = 0; index < layers; index++) {
+      const warm = forced || this.retainedRenderer !== renderer;
+      this.retainedRenderer = null;
+      const drawCaster = renderer.getRenderObjectFunction();
+      const select = forced ? undefined : source.selectSweepRoots;
+      if (!select) source.setSweepRoots?.(casters);
+      let selected = -1;
+      // Cameras whose own caster list is filled (bit per cascade).
+      let listed = 0;
+      // The terrain has one packed shadow list. Switching cameras between
+      // a light draw and its lattice would force it to pack the list again.
+      // A full refresh clears every region in the first pass. On a
+      // partial refresh clear only the cells belonging to camera zero.
+      const together = clear?.footprint === "alternating-quarters";
+      for (let pass = 0; pass < passes; pass++) {
+        lattice = paired ? pass % 2 === 1 : pass >= layers;
+        // Without pairing, start the lattice with the last light camera
+        // while its packed terrain is still current.
+        const index = paired
+          ? Math.floor(pass / 2)
+          : lattice
+            ? regions - 1 - pass
+            : pass;
+        const { camera, matrix } = this.cascades[index];
+        if (select) {
+          if (selected !== index) {
+            scene.children = select.call(source, casters, camera);
+            source.setSweepRoots?.(scene.children);
+            selected = index;
+          }
+        } else if (forced) {
+          scene.children = casters;
+        } else {
+          // A GPU bucket stays in the scene even after its last section
+          // unloads. Check sparse buckets once per fitted camera and share
+          // the answer between the two halves. Keep unrelated descendants.
+          const list = this.layerCasters[index];
+          if (!(listed & (1 << index))) {
+            listed |= 1 << index;
+            for (const object of casters) {
+              const gpu: GpuTerrainBucket | undefined =
+                object.userData.gpuTerrain;
+              if (
+                gpu?.hasDrawnSection &&
+                object.children.every(
+                  (child) =>
+                    child.userData.gpuTerrain === gpu &&
+                    child.children.length === 0,
+                ) &&
+                !gpu.hasDrawnSection(camera, matrix, 128)
+              )
+                continue;
+              list.push(object);
+            }
+          }
+          scene.children = list;
+        }
+        // Even an empty first cascade owns the atlas clear. Another
+        // cascade can see surfaces that lie outside the first one.
+        const region = lattice ? layers + index : index;
+        target.viewport.set(region * size, 0, size, size);
+        if (clear && (pass === 0 ? reuse || warm : reuse && !together)) {
+          // Link the clear pipeline on the first full refresh and while
+          // warming up. The caster material hook must never see the quad.
+          renderer.setRenderObjectFunction(previous);
+          if (together) target.viewport.set(0, 0, target.width, target.height);
+          clear.clear(renderer);
+          if (together) target.viewport.set(region * size, 0, size, size);
+          renderer.setRenderObjectFunction(drawCaster);
+        }
         // The first pass clears the entire atlas, even if no caster
-        // remains. A skipped region must never keep the last view's tint.
-        scene.children = this.layerCasters[index];
-        if (index > 0 && scene.children.length === 0) continue;
-        target.viewport.set(index * size, 0, size, size);
-        renderClearing(
-          renderer,
-          scene,
-          this.cascades[index].camera,
-          index === 0 ? { color: true, depth: true } : {},
-        );
-      }
-      if (latticeMaterialFor) {
-        // The light pass leaves the depth as the clear left it (its casters
-        // neither test nor write it): the lattice casters test and write
-        // it, each region its own viewport, so the face nearest the sun
-        // wins.
-        this.updateLatticeFrame(layers);
-        source.beginLattice?.(this.latticeFrameState);
-        pick = (object, material) =>
-          latticeMaterialFor.call(source, object, material);
-        // The atlas regions are disjoint. Start with the camera that just
-        // drew the light half, while its packed terrain is still current.
-        for (let index = layers - 1; index >= 0; index--) {
-          scene.children = this.layerCasters[index];
-          if (scene.children.length === 0) continue;
-          target.viewport.set((layers + index) * size, 0, size, size);
-          renderClearing(renderer, scene, this.cascades[index].camera, {});
+        // remains; a later empty region keeps its clear and draws nothing.
+        if (pass === 0 || scene.children.length > 0) {
+          renderClearing(
+            renderer,
+            scene,
+            camera,
+            pass === 0 && !reuse ? { color: true, depth: true } : {},
+          );
+        }
+        // Refresh the shared frame once, even for an empty layer.
+        if (latticeMaterialFor && pass + 1 === lightPassesBeforeLattice) {
+          this.updateLatticeFrame(layers, reuse);
+          source.beginLattice?.(this.latticeFrameState);
         }
       }
+      if (clear) this.retainedRenderer = renderer;
     } finally {
       scene.children = sceneChildren;
       for (const list of this.layerCasters) list.length = 0;
@@ -1366,6 +1523,7 @@ export class CSMRenderer {
       target.viewport.set(0, 0, target.width, target.height);
       renderer.setRenderObjectFunction(previous);
       renderer.setClearColor(clearColor, clearAlpha);
+      source.setSweepRoots?.(null);
     }
   }
 
@@ -1392,6 +1550,7 @@ export class CSMRenderer {
     maxEntityShadowDistance: number,
     instancePools: Group[] | undefined,
     activePools: Group[],
+    forced: boolean,
   ) {
     const hidden = this.hiddenEntities;
     hidden.length = 0;
@@ -1442,16 +1601,21 @@ export class CSMRenderer {
 
     // The cascade starts empty: cleared by this pass's own load ops, not a
     // pass of its own before it.
-    renderClearing(renderer, scene, camera, {
-      color: true,
-      depth: true,
-      stencil: true,
-    });
-
-    for (let h = 0; h < hidden.length; h++) {
-      hidden[h].object.visible = hidden[h].visible;
+    try {
+      if (!forced) this.config.forEachEmptyCaster?.(camera, this.omitCaster);
+      renderClearing(renderer, scene, camera, {
+        color: true,
+        depth: true,
+        stencil: true,
+      });
+    } finally {
+      for (const leaf of this.skippedCasters) leaf.visible = true;
+      this.skippedCasters.length = 0;
+      for (let h = 0; h < hidden.length; h++) {
+        hidden[h].object.visible = hidden[h].visible;
+      }
+      hidden.length = 0;
     }
-    hidden.length = 0;
 
     if (casters.length === 0) return;
     if (!this.arePoolDepthMaterialsSwapped && activePools.length > 0) {
@@ -1626,6 +1790,8 @@ export class CSMRenderer {
     }
     this.translucentTarget?.dispose();
     this.translucentTarget = null;
+    this.regionClear?.dispose();
+    this.retainedRenderer = null;
     this.depthMaterial.dispose();
     this.cascades = [];
   }

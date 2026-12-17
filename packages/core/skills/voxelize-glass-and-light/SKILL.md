@@ -16,6 +16,7 @@ sources:
   - packages/physics-engine/src/index.ts
   - docs/docs/tutorials/basics/10-player-control.md
   - packages/core/src/core/world/local-lights/clustering.ts
+  - packages/core/src/core/world/local-lights/types.ts
   - packages/core/src/core/world/gpu-terrain-bucket.ts
   - packages/core/src/core/world/chunk-materials.ts
   - packages/core/src/core/world/order-independent-transparency.ts
@@ -30,6 +31,7 @@ sources:
   - packages/core/src/core/world/shading/glass.ts
   - packages/core/src/core/world/shading/shadows.ts
   - packages/core/src/core/world/csm-renderer.ts
+  - packages/core/src/core/world/outer-shadows.ts
   - packages/core/src/core/world/oit-covering.ts
   - packages/core/src/core/world/block-overrides.ts
   - packages/core/src/core/world/shading/foliage.ts
@@ -182,6 +184,15 @@ their bounds while merging. Keep the scratch geometry local to the
 synchronous copy. Check both upload counts and relocation costs on
 the first edit that grows a section. The default keeps spare room.
 
+If source index uploads dominate, try `new World({ packGpuTerrainQuads: true })`
+as in `examples/client/src/main.ts`. GPU terrain sections upload one
+32-bit word per quad instead of six when every quad uses
+`[0, 1, 2, 2, 1, 3]` or `[0, 1, 3, 3, 2, 0]` relative to its base vertex.
+Other sections keep flat indices. Compare upload bytes and the cost of
+decoding during the cull pass that packs visible indices. Pool capacity,
+final draw indices and the indirect draw list stay unchanged. This defaults
+off and works with or without `compactGpuTerrain`.
+
 For rigid shared draws try `new World({ packGpuSectionIds: true })`.
 The fourth component of each quantized position can hold a section
 id when no vertex uses it for wind. This removes a four-byte attribute
@@ -216,6 +227,16 @@ a replacement column waits for its frame. Each voxel snapshot must already
 include earlier server writes. Mesh-only packets do not replace those
 writes. This is independent of the worker index and defaults to off.
 
+Dense groups of display filters need no option: on arrival a column reads
+each affected edge voxel once, sharing its packed light across overlapping
+filters. `batchDisplayRims` is deprecated and has no effect.
+
+If light or edit traffic reaches past the loaded region, use
+`new World({ deferUnloadedRemesh: true })` to queue work only for
+sections with local voxel data. Arrival rebuilds the shared border.
+The option defaults to off and requires client-side meshing. Loaded
+columns still retry failed jobs.
+
 For a world with far terrain, `streamCorridor: { minSpeed: 18, halfWidth: 3 }`
 on `new World` concentrates new requests along the actual motion above
 18 horizontal blocks per second. Workers prioritize first meshes at eye
@@ -246,6 +267,16 @@ radius defaults to zero and is capped at half a chunk. Check for extra
 border work and cross a seam at an angle to test all four columns.
 Check that all levels arrive before the far layer steps aside and that
 border rebuilds of complete columns keep the local geometry visible.
+
+If attachments finish quickly but queue writes spike, try
+`new World({ meshApplyBudgetBytes: 512 * 1024, preflightMeshUploads: true })`.
+This checks the next section's decoded size before accepting it. The
+first nonempty upload still lands. A result can wait for bytes once,
+even across a border hold.
+With `streamCorridor.prioritizeUploads`, fresh meshes in the travel lead
+skip this check. Compare actual queue writes and look for slower distant
+handoffs or delayed rebuilds. See `examples/client/src/main.ts`.
+
 For a camera placed between ticks call `world.prefetchPosition(position)`
 after moving it. Or set `prefetchExactMoves: true` inside the corridor
 to do that automatically on `RigidControls.teleportToExact`. This takes
@@ -302,6 +333,21 @@ cascade draw counts during a long pan and inspect moving shadows at the
 first split. Reduce the interval if a silhouette lags. Omit for the default
 schedule. The nearest map keeps its usual rate.
 
+On a busy frame, try
+`world.renderShadowMaps(renderer, entities, instancePools, { outerShadowSlackMs: 8 })`.
+This adds up to 8 ms to each configured interval for this call only. The cap is
+one extra interval per map, measured from the last actual draw. Travel limits,
+explicit invalidations and forced draws bypass the wait. Omit for zero slack.
+See `examples/client/src/main.ts` for a choice based on elapsed frame time.
+
+To absorb a short spike on a fast display, try passing
+`nearShadowGrace: { intervalMs: 12, maxTravel: 0.4 }` to
+`renderShadowMaps` on that call. Only an isolated nearest update may
+wait, at most once, while both limits hold since the previous draw.
+The map and fit stay paired. Forced frames, explicit invalidations and
+eligible outer passes bypass it. Omit for the normal rate. Watch nearby
+moving shadows for a one-frame lag. Use positive finite limits.
+
 ## Skip zero-share block handles
 
 Set `localLights: { skipZeroShareBlocks: true }` when large numbers of
@@ -326,6 +372,11 @@ to store each packed light row and weight in two bytes. This halves the
 grid and overflow textures without changing the shader or quality tier.
 A CPU copy lets the renderer skip unchanged tables as lights move. After
 the first draw, small edits update only the affected rows.
+When moving past many fixed lamps, try
+`localLights: { compactGrid: true, stableLightRows: true }`. Surviving
+lights keep their texture rows when possible, so rank changes alone
+can leave both tables untouched. Compare upload bytes and queue calls
+along the same route. The default is off.
 Keep the default 32-bit tables for a WebGL fallback. See the example
 client and the glass and light page.
 

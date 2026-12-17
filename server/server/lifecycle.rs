@@ -136,6 +136,7 @@ pub(crate) struct WorldEntry {
     /// Per-world join cap (`usize::MAX` = unbounded).
     pub(crate) max_clients: usize,
     pub(crate) peak_players: usize,
+    pub(crate) roster: Option<BTreeSet<String>>,
     /// Armed GC timer, if this world is empty and awaiting reap.
     pub(crate) gc_handle: Option<SpawnHandle>,
     pub(crate) config_fingerprint: ConfigFingerprint,
@@ -153,6 +154,7 @@ impl WorldEntry {
             gc_policy: GcPolicy::Never,
             max_clients: config.max_clients,
             peak_players: 0,
+            roster: None,
             gc_handle: None,
             config_fingerprint: ConfigFingerprint::of(config),
             is_deterministic: config.fixed_timestep.is_some(),
@@ -194,6 +196,53 @@ pub struct CreateWorld {
     pub name: String,
     pub config: WorldConfig,
     pub gc_policy: GcPolicy,
+}
+
+/// Create an isolated, roster-only world. Unlike a pooled world this has
+/// its own setup, ECS resources and lifetime. Configure it before publication.
+/// The normal JOIN protocol transfers an admitted session atomically.
+#[derive(ActixMessage)]
+#[rtype(result = "Result<WorldHandle, WorldLifecycleError>")]
+pub struct CreateInstance {
+    pub world: CreateWorld,
+    pub template: crate::WorldTemplate,
+    pub roster: BTreeSet<String>,
+    pub initialize: Box<dyn FnOnce(&mut World) + Send>,
+}
+
+impl Handler<CreateInstance> for Server {
+    type Result = MessageResult<CreateInstance>;
+
+    fn handle(&mut self, msg: CreateInstance, _: &mut Context<Self>) -> Self::Result {
+        let CreateInstance {
+            mut world,
+            template,
+            roster,
+            initialize,
+        } = msg;
+        if world.config.saving || roster.is_empty() || roster.len() > world.config.max_clients {
+            return MessageResult(Err(WorldLifecycleError::InvalidConfig(
+                "instances require memory-only storage and a nonempty roster within capacity"
+                    .into(),
+            )));
+        }
+        world.config.save_dir.clear();
+        world.config.max_clients = roster.len();
+        MessageResult(self.create_world(
+            world,
+            Some(InstanceSetup {
+                template,
+                roster,
+                initialize,
+            }),
+        ))
+    }
+}
+
+struct InstanceSetup {
+    template: crate::WorldTemplate,
+    roster: BTreeSet<String>,
+    initialize: Box<dyn FnOnce(&mut World) + Send>,
 }
 
 /// Tear down a world. `force = false` respects in-flight-tick safety and may
@@ -269,7 +318,7 @@ impl Handler<CreateWorld> for Server {
     type Result = MessageResult<CreateWorld>;
 
     fn handle(&mut self, msg: CreateWorld, _: &mut Context<Self>) -> Self::Result {
-        MessageResult(self.create_world(msg))
+        MessageResult(self.create_world(msg, None))
     }
 }
 
@@ -391,7 +440,11 @@ impl Server {
     /// registration ordering (registry + rtc_senders + inbound_state + start +
     /// worlds.insert) — either freshly built or from a warm pooled slot — plus
     /// created_at / gc_policy bookkeeping.
-    fn create_world(&mut self, msg: CreateWorld) -> Result<WorldHandle, WorldLifecycleError> {
+    fn create_world(
+        &mut self,
+        msg: CreateWorld,
+        instance: Option<InstanceSetup>,
+    ) -> Result<WorldHandle, WorldLifecycleError> {
         let CreateWorld {
             name,
             config,
@@ -427,27 +480,46 @@ impl Server {
         let max_clients = config.max_clients;
         let is_deterministic = config.fixed_timestep.is_some();
 
-        let (addr, inbound_state, methods, reused) =
-            match self.take_pooled_slot(&fingerprint, &name) {
-                Some(slot) => (slot.addr, slot.inbound_state, slot.methods, true),
-                None => {
-                    let mut world = World::new(&name, &config);
-                    world.ecs_mut().insert(self.registry.clone());
-                    world.share_init_registry(&self.init_registry);
-                    if let Some(rtc_senders) = &self.rtc_senders {
-                        world.ecs_mut().insert(rtc_senders.clone());
-                    }
-                    if let Some(guard) = &self.method_guard {
-                        guard.audit(&world);
-                        world.set_method_guard(Arc::clone(guard));
-                    }
-                    world.ecs_mut().insert(self.method_index.clone());
-                    let methods = world.method_names().into_iter().collect();
-                    let inbound_state = world.inbound_state_handle();
-                    let addr = world.start();
-                    (addr, inbound_state, methods, false)
+        let slot = if instance.is_some() {
+            None
+        } else {
+            self.take_pooled_slot(&fingerprint, &name)
+        };
+        let mut roster = None;
+        let (addr, inbound_state, methods, reused) = match slot {
+            Some(slot) => (slot.addr, slot.inbound_state, slot.methods, true),
+            None => {
+                let mut world = World::new(&name, &config);
+                world.ecs_mut().insert(self.registry.clone());
+                world.share_init_registry(&self.init_registry);
+                if let Some(setup) = instance {
+                    setup
+                        .template
+                        .mount(&mut world.chunks_mut())
+                        .map_err(|err| WorldLifecycleError::InvalidConfig(err.into()))?;
+                    world
+                        .chunks_mut()
+                        .set_waterlogging_rules(self.registry.waterlogging_rules().map(Arc::new));
+                    (setup.initialize)(&mut world);
+                    roster = Some(setup.roster);
                 }
-            };
+                if let Some(rtc_senders) = &self.rtc_senders {
+                    world.ecs_mut().insert(rtc_senders.clone());
+                }
+                if let Some(guard) = &self.method_guard {
+                    guard.audit(&world);
+                    world.set_method_guard(Arc::clone(guard));
+                }
+                world.ecs_mut().insert(self.method_index.clone());
+                let methods = world.method_names().into_iter().collect();
+                let inbound_state = world.inbound_state_handle();
+                let addr = world.start();
+                if roster.is_some() {
+                    addr.do_send(crate::Prepare);
+                }
+                (addr, inbound_state, methods, false)
+            }
+        };
 
         self.world_inbound_state.insert(name.clone(), inbound_state);
         self.worlds.insert(name.clone(), addr.clone());
@@ -461,6 +533,7 @@ impl Server {
                 gc_policy: gc_policy.clone(),
                 max_clients,
                 peak_players: 0,
+                roster,
                 gc_handle: None,
                 config_fingerprint: fingerprint,
                 is_deterministic,
@@ -618,7 +691,10 @@ impl Server {
         if let (Some((true, prealloc)), Some(entry), Some(inbound_state)) =
             (pool_reuse, &entry, &inbound_state)
         {
-            if !entry.config_fingerprint.saving && self.world_pool_slots.len() < prealloc {
+            if entry.roster.is_none()
+                && !entry.config_fingerprint.saving
+                && self.world_pool_slots.len() < prealloc
+            {
                 self.world_pool_slots.push(PooledSlot {
                     addr,
                     inbound_state: inbound_state.clone(),

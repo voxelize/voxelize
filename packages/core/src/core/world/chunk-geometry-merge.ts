@@ -10,6 +10,10 @@ import {
 import { computeNormalsFromBuffers } from "./chunk-normals";
 import { computeQuadLightTwist } from "./quad-light";
 
+// The GPU slot widens xyz by assembling little-endian words. Keep the
+// byte-by-byte merge on platforms with a different native word order.
+const littleEndian = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
+
 type TypedArray =
   | Float32Array
   | Uint16Array
@@ -45,6 +49,8 @@ export class CompactMergeGeometry extends BufferGeometry {
     parts: readonly GeometryProtocol[];
     count: number;
     directChannels: boolean;
+    /** Every part has a complete signed-byte xyz vector per vertex. */
+    directNormals: boolean;
     /** Nonzero when positions and bounds will be written at the slot. */
     deferredVertices: number;
   };
@@ -143,14 +149,15 @@ export type ChunkMergeExtras = {
 // section while widening its positions, with no per-part subarray and
 // no later scan over the four-wide result. Anchored plants still use
 // the quad-aware packer and take their bounds from the finished mesh.
+// Return the first component written, or the end of this part if equal.
 export function packAndMeasure(
   source: Uint16Array,
   out: Uint16Array,
   offset: number,
   lane: number,
   box: Box3,
-  changed = true,
-) {
+  compare = false,
+): number {
   let minX = box.min.x;
   let minY = box.min.y;
   let minZ = box.min.z;
@@ -158,20 +165,23 @@ export function packAndMeasure(
   let maxY = box.max.y;
   let maxZ = box.max.z;
   const stride = POSITION_STRIDE;
+  let first = offset;
   for (let i = 0; i < source.length; i += 3, offset += stride) {
     const x = source[i];
     const y = source[i + 1];
     const z = source[i + 2];
-    // An in-place remesh can share all positions even as the lights
-    // change. Still measure the complete section for this frame's cull.
+    // Keep the matching prefix on the GPU. Still measure every vertex
+    // for this frame's cull, even if only another material changed.
     if (
-      changed ||
-      out[offset] !== x ||
-      out[offset + 1] !== y ||
-      out[offset + 2] !== z ||
-      out[offset + 3] !== lane
+      compare &&
+      out[offset] === x &&
+      out[offset + 1] === y &&
+      out[offset + 2] === z &&
+      out[offset + 3] === lane
     ) {
-      changed = true;
+      first = offset + stride;
+    } else {
+      compare = false;
       out[offset] = x;
       out[offset + 1] = y;
       out[offset + 2] = z;
@@ -186,7 +196,7 @@ export function packAndMeasure(
   }
   box.min.set(minX, minY, minZ);
   box.max.set(maxX, maxY, maxZ);
-  return changed;
+  return first;
 }
 
 /**
@@ -226,6 +236,8 @@ export function mergeSectionGeometries(
   let vertexCount = 0;
   let indexCount = 0;
   let directChannels = compact?.indexAtSlot === true;
+  const defer = packSectionIds && directChannels && isQuantized;
+  let directNormals = defer && littleEndian;
   for (const part of parts) {
     if (
       part.positions.constructor !== positionKind ||
@@ -244,6 +256,13 @@ export function mergeSectionGeometries(
         part.lightTwist?.length !== count * 4)
     )
       directChannels = false;
+    if (
+      directNormals &&
+      (!(part.normals instanceof Int8Array) ||
+        part.normals.length !== part.positions.length ||
+        !Number.isInteger(count))
+    )
+      directNormals = false;
     vertexCount += count;
     indexCount += part.indices.length;
   }
@@ -251,7 +270,6 @@ export function mergeSectionGeometries(
   // A rigid bucket knows its id only after allocating the final slot.
   // Leave its positions in the worker arrays until then, so one pass
   // widens xyz, tags each vertex and measures the section.
-  const defer = packSectionIds && compact?.indexAtSlot && isQuantized;
   const positionStride = isQuantized ? POSITION_STRIDE : 3;
   const positions = defer
     ? null
@@ -265,7 +283,9 @@ export function mergeSectionGeometries(
     : storage("lightTwist", Uint8Array, vertexCount * 4);
   // Quantized normals and tints are bytes, carried four-wide (vertex-layout).
   const normalStride = isQuantized ? BYTE_VECTOR_STRIDE : 3;
-  const normals = storage("normal", normalKind, vertexCount * normalStride);
+  const normals = directNormals
+    ? null
+    : storage("normal", normalKind, vertexCount * normalStride);
   const tints = extras.biomeCorners
     ? storage("biomeTint", Uint8Array, vertexCount * BYTE_VECTOR_STRIDE)
     : null;
@@ -318,31 +338,31 @@ export function mergeSectionGeometries(
         vertex * 4,
       );
     }
-    const source3 =
-      part.normals && part.normals.length > 0
-        ? part.normals
-        : computeNormalsFromBuffers(part.positions, part.indices);
-    const isFlat = !(part.normals && part.normals.length > 0);
-    if (isQuantized && isFlat) {
-      for (let v = 0; v < count; v++) {
-        for (let c = 0; c < 3; c++) {
-          normals[(vertex + v) * normalStride + c] = Math.round(
-            source3[v * 3 + c] * 127,
-          );
+    if (normals) {
+      const source3 =
+        part.normals && part.normals.length > 0
+          ? part.normals
+          : computeNormalsFromBuffers(part.positions, part.indices);
+      const isFlat = !(part.normals && part.normals.length > 0);
+      if (isQuantized && isFlat) {
+        for (let v = 0; v < count; v++) {
+          for (let c = 0; c < 3; c++) {
+            normals[(vertex + v) * normalStride + c] = Math.round(
+              source3[v * 3 + c] * 127,
+            );
+          }
         }
-      }
-    } else if (normalStride === 3) {
-      // Three-wide in, three-wide out: one copy.
-      normals.set(source3.subarray(0, count * 3), vertex * 3);
-    } else {
-      // The usual case, a worker's byte normals widened to four: straight
-      // stores, where the general loop above cost a branch and two index
-      // products per component of every vertex of a section.
-      let out = vertex * normalStride;
-      for (let i = 0, end = count * 3; i < end; i += 3, out += normalStride) {
-        normals[out] = source3[i];
-        normals[out + 1] = source3[i + 1];
-        normals[out + 2] = source3[i + 2];
+      } else if (normalStride === 3) {
+        // Three-wide in, three-wide out: one copy.
+        normals.set(source3.subarray(0, count * 3), vertex * 3);
+      } else {
+        // Widen byte normals for a mesh or a bucket without a packed slot.
+        let out = vertex * normalStride;
+        for (let i = 0, end = count * 3; i < end; i += 3, out += normalStride) {
+          normals[out] = source3[i];
+          normals[out + 1] = source3[i + 1];
+          normals[out + 2] = source3[i + 2];
+        }
       }
     }
     if (tints) {
@@ -398,10 +418,20 @@ export function mergeSectionGeometries(
   } else {
     compact?.describeChannels(uvKind, lightKind, isQuantized);
   }
-  geometry.setAttribute(
-    "normal",
-    new BufferAttribute(normals, normalStride, isQuantized),
-  );
+  if (normals) {
+    geometry.setAttribute(
+      "normal",
+      new BufferAttribute(normals, normalStride, isQuantized),
+    );
+  } else if (
+    geometry.getAttribute("normal")?.count !== 0 ||
+    geometry.getAttribute("normal").itemSize !== BYTE_VECTOR_STRIDE
+  ) {
+    geometry.setAttribute(
+      "normal",
+      new BufferAttribute(new Int8Array(0), BYTE_VECTOR_STRIDE, true),
+    );
+  }
   if (tints) {
     geometry.setAttribute(
       "biomeTint",
@@ -414,6 +444,7 @@ export function mergeSectionGeometries(
       parts,
       count: indexCount,
       directChannels,
+      directNormals,
       deferredVertices: defer ? vertexCount : 0,
     };
   return geometry;
