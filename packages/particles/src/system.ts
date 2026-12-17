@@ -206,6 +206,7 @@ export class ParticleSystem {
         physics: config.physics,
         isCutout: config.isCutout,
         isBloomExempt: config.isBloomExempt,
+        cameraLayer: config.cameraLayer,
         layerGroup: config.layerGroup,
         nearFade: config.nearFade,
       },
@@ -408,14 +409,21 @@ export class ParticleSystem {
     const shape = config.shape ?? "cube";
     const isCutout = config.isCutout === true;
     const isBloomExempt = config.isBloomExempt === true;
+    const channel = config.cameraLayer ?? 0;
     const fade = config.nearFade;
-    const key = `${config.blend}|${shape}|${config.texture?.key ?? ""}|${physicsKey(
+    const key = `${channel === 0 ? "" : `camera:${channel}|`}${config.blend}|${shape}|${config.texture?.key ?? ""}|${physicsKey(
       config.physics,
     )}|${isCutout ? "cutout" : "soft"}${fade ? `|fade:${fade.start}:${fade.end}` : ""}${isBloomExempt ? "|no-bloom" : ""}${
       config.layerGroup ? `|group:${config.layerGroup}` : ""
     }`;
     const existing = this.layers.get(key);
     if (existing) return existing;
+
+    if (!Number.isInteger(channel) || channel < 0 || channel > 31) {
+      throw new RangeError(
+        `[particles] cameraLayer (${channel}) must be an integer from 0 to 31`,
+      );
+    }
 
     if (fade) {
       if (isCutout) {
@@ -456,7 +464,13 @@ export class ParticleSystem {
         )
       : new ParticleLayer(this.capacityPerLayer, spec);
     this.layers.set(key, layer);
-    for (const mesh of layer.meshes) this.group.add(mesh);
+    for (const mesh of layer.meshes) {
+      if (channel !== 0) {
+        mesh.layers.set(channel);
+        if (spec.bloomExemptLayer !== null) mesh.layers.enable(spec.bloomExemptLayer);
+      }
+      this.group.add(mesh);
+    }
     return layer;
   }
 

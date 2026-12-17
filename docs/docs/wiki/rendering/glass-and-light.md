@@ -1113,3 +1113,12 @@ world coordinates across panel and tile boundaries.
 Omit the option to compile the original shader. Maps only affect material
 descriptors and have no effect in a palette-only world. A class with no
 map keeps its block face. Loaded voxels and collision are unchanged.
+
+## Particle visibility
+
+In `@voxelize/particles`, `ParticleConfig.cameraLayer` selects one Three.js
+camera channel for the pool. It defaults to 0. To hide hints with name
+tags, give them `cameraLayer: SCENE_OVERLAY_LAYER` and enable that layer
+on your normal camera before prewarming. Disable the layer on a recording
+camera. This works even for an effect already in flight. If you also set
+`isBloomExempt`, reserve its extra channel for the bloom mask.

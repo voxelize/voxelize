@@ -209,7 +209,11 @@ const camera = new THREE.PerspectiveCamera(
   0.1,
   5000,
 );
-camera.layers.enable(VOXELIZE.SCENE_OVERLAY_LAYER);
+// Particle hints can share this mask with labels. With @voxelize/particles,
+// prewarm and emit { ...look, cameraLayer: sceneOverlay.cameraLayer }.
+// camera.layers.disable(sceneOverlay.cameraLayer) hides both during capture.
+const sceneOverlay = { cameraLayer: VOXELIZE.SCENE_OVERLAY_LAYER };
+camera.layers.enable(sceneOverlay.cameraLayer);
 
 const renderer = new THREE.WebGPURenderer({
   canvas,
