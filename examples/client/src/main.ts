@@ -97,6 +97,8 @@ const world = new VOXELIZE.World({
   gpuWindowedFluids: true,
   // Let a small camera sway reuse the main view's terrain draw list.
   gpuTerrainCullPadding: 0.125,
+  // Keep the list when new sections arrive outside the padded view.
+  reuseGpuTerrainOffscreenUpdates: true,
   // Reject the narrow side of a rigid wall outside a camera plane.
   tightGpuTerrainBounds: true,
   // Locate lights and wide colliders while decoding new columns.

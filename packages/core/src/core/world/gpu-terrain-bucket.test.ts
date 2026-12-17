@@ -76,6 +76,7 @@ const make = (
   cullPadding?: number,
   tightBounds?: boolean,
   reuseSmallTurns?: boolean,
+  reuseOffscreenUpdates?: boolean,
 ) =>
   new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
     vertexCapacity: 1 << 14,
@@ -84,6 +85,7 @@ const make = (
     cullPadding,
     tightBounds,
     reuseSmallTurns,
+    reuseOffscreenUpdates,
   });
 
 type Internals = {
@@ -2257,6 +2259,173 @@ describe("GpuTerrainBucket", () => {
         bucket.cullFor(renderer, camera);
         expect(submissions).toHaveLength(2);
       }
+    });
+
+    it("opts into skipping changes beyond the original padded planes", () => {
+      const bias = POSITION_BLOCK_BIAS;
+      for (const tight of [false, true]) {
+        for (const [padding, reuse, expected] of [
+          [1, undefined, 3],
+          [0, true, 3],
+          [1, true, 1],
+        ] as const) {
+          const bucket = make(padding, tight, false, reuse);
+          const camera = new OrthographicCamera(-1, 1, 1, -1, 0.1, 100);
+          const { renderer, submissions } = recorder();
+          const put = (key: string, x: number) =>
+            bucket.setSectionGeometry(key, section(4), bias + x, bias, bias - 8);
+          put("near", 0);
+          bucket.cullFor(renderer, camera);
+          put("far", 12);
+          bucket.setSectionVisible("far", false);
+          bucket.cullFor(renderer, camera);
+          bucket.setSectionVisible("far", true);
+          bucket.clearSection("far");
+          put("next", -15);
+          bucket.cullFor(renderer, camera);
+          expect(submissions).toHaveLength(expected);
+          // The previous draw's near slot cannot survive id reuse.
+          bucket.clearSection("near");
+          put("away", 18);
+          bucket.cullFor(renderer, camera);
+          expect(submissions).toHaveLength(expected + 1);
+          expect(bucket.hasDrawnSection(camera, viewOf(camera))).toBe(false);
+          // A narrow miss of the exact frustum still hits the margin.
+          put("edge", 1.875);
+          bucket.cullFor(renderer, camera);
+          expect(submissions).toHaveLength(expected + 2);
+          // Moving the bound outside must retire its old copy too.
+          put("edge", 30);
+          bucket.cullFor(renderer, camera);
+          expect(submissions).toHaveLength(expected + 3);
+          bucket.dispose();
+        }
+      }
+    });
+
+    it("rechecks a borrowed turn when a distant section extends the bounds", () => {
+      const bucket = make(1, true, true, true);
+      const { renderer, submissions } = recorder();
+      const bias = POSITION_BLOCK_BIAS;
+      const camera = new OrthographicCamera(-1, 1, 1, -1, 0.1, 512);
+      bucket.setSectionGeometry("near", section(4), bias - 1.5, bias, bias - 8);
+      bucket.cullFor(renderer, camera);
+      camera.rotation.y = 0.01;
+      camera.updateMatrixWorld();
+      bucket.cullFor(renderer, camera);
+      expect(submissions).toHaveLength(1);
+      // At depth 500 the centre of the new view is near x = -5. The
+      // new surface misses the original padded frustum completely.
+      bucket.setSectionGeometry("far", section(4), bias - 6.5, bias, bias - 500);
+      expect(bucket.countDrawnTriangles(camera, viewOf(camera))).toBe(4);
+      bucket.cullFor(renderer, camera);
+      expect(submissions).toHaveLength(2);
+      bucket.dispose();
+    });
+
+    it("checks each list's own planes and expires a deferred empty pass", () => {
+      const culls = new GpuTerrainCulls({ reuseSweep: true });
+      const bucket = new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
+        vertexCapacity: 2048,
+        sectionCapacity: 16,
+        positionUnits: UNITS,
+        culls,
+        cullPadding: 1,
+        shadowCullPadding: 1,
+        reuseOffscreenUpdates: true,
+      });
+      const camera = new OrthographicCamera(-1, 1, 1, -1, 0.1, 100);
+      const sun = markShadowView(camera.clone());
+      sun.position.x = 20;
+      sun.updateMatrixWorld();
+      const { renderer, submissions } = recorder();
+      const bias = POSITION_BLOCK_BIAS;
+      const put = (x: number) =>
+        bucket.setSectionGeometry(String(x), section(4), bias + x, bias, bias - 8);
+      put(0);
+      const pass = () => culls.cullFor(renderer, camera, undefined, 16, true);
+      pass();
+      bucket.cullFor(renderer, sun);
+      expect(submissions).toHaveLength(2);
+      // The pooled plane buffer now holds the shadow view.
+      put(-1);
+      pass();
+      expect(submissions).toHaveLength(3);
+      bucket.cullFor(renderer, sun);
+      expect(submissions).toHaveLength(3);
+      put(20);
+      pass();
+      expect(submissions).toHaveLength(3);
+      bucket.cullFor(renderer, sun);
+      expect(submissions).toHaveLength(4);
+      camera.position.x = 40;
+      camera.updateMatrixWorld();
+      pass();
+      expect(bucket.hasDrawnSection(camera, viewOf(camera))).toBe(false);
+      expect(submissions).toHaveLength(4);
+      put(40);
+      expect(bucket.hasDrawnSection(camera, viewOf(camera))).toBe(true);
+      pass();
+      expect(submissions).toHaveLength(5);
+      bucket.dispose();
+    });
+
+    it("coalesces repeated offscreen writes until the next compute dispatch", () => {
+      const bucket = make(1, true, false, true);
+      const { renderer, submissions } = recorder();
+      const camera = new OrthographicCamera(-1, 1, 1, -1, 0.1, 100);
+      const bias = POSITION_BLOCK_BIAS;
+      const wall = section(4);
+      bucket.setSectionGeometry("near", wall, bias, bias, bias - 8);
+      bucket.cullFor(renderer, camera);
+      const { flags, sourceIndex } = bucket as unknown as Internals;
+      flags.clearUpdateRanges();
+      sourceIndex.clearUpdateRanges();
+      for (let i = 0; i < 8; i++) {
+        bucket.clearSection("far");
+        bucket.setSectionGeometry("far", wall, bias + 12, bias, bias - 8);
+        bucket.cullFor(renderer, camera);
+      }
+      expect(submissions).toHaveLength(1);
+      expect(flags.updateRanges).toHaveLength(1);
+      expect(sourceIndex.updateRanges).toHaveLength(1);
+      bucket.dispose();
+    });
+
+    it("reculls uncertain distances, oversized bounds and resized buffers", () => {
+      const bucket = new GpuTerrainBucket(new MeshBasicNodeMaterial(), {
+        vertexCapacity: 16,
+        sectionCapacity: 16,
+        positionUnits: UNITS,
+        cullPadding: 1,
+        compact: true,
+        tightBounds: true,
+        reuseOffscreenUpdates: true,
+      });
+      const camera = new OrthographicCamera(-1, 1, 1, -1, 0.1, 100);
+      const { renderer, submissions } = recorder();
+      const bias = POSITION_BLOCK_BIAS;
+      camera.position.x = 1024;
+      camera.updateMatrixWorld();
+      const put = (x: number, geometry = section(4)) =>
+        bucket.setSectionGeometry(String(x), geometry, bias + x, bias, bias - 8);
+      put(1024);
+      bucket.cullFor(renderer, camera);
+      // The packed half width is 1.75. The separation from x = 1026
+      // is smaller than a safe rounding allowance at this coordinate.
+      put(1026.251);
+      bucket.cullFor(renderer, camera);
+      expect(submissions).toHaveLength(2);
+      const long = section(4);
+      long.getAttribute("position").setX(3, 160 * UNITS);
+      put(865, long);
+      bucket.cullFor(renderer, camera);
+      expect(submissions).toHaveLength(3);
+      put(2048, section(8));
+      expect(bucket.stats.vertexCapacity).toBeGreaterThan(16);
+      bucket.cullFor(renderer, camera);
+      expect(submissions).toHaveLength(4);
+      bucket.dispose();
     });
 
     it("only borrows a margin for turns in an opted-in, padded main view", () => {

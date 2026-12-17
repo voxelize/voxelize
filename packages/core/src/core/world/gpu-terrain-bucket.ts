@@ -656,6 +656,8 @@ type CullView = {
     padding: number;
     version: number;
     layout: number;
+    /** A new bound can invalidate a previous turn at the same matrix. */
+    recheckCoverage: boolean;
     /** Defined only for a positive bounded scan at the last dispatch. */
     hitPadding?: number;
     coordinateSystem?: Camera["coordinateSystem"];
@@ -991,6 +993,8 @@ export type GpuTerrainBucketOptions = {
    * Each camera needs a positive margin to take part.
    */
   reuseSmallTurns?: boolean;
+  /** Keep padded lists through changes outside their planes. Off by default. */
+  reuseOffscreenUpdates?: boolean;
   /** Cull a rigid section by its axis-aligned bounds. Off by default. */
   tightBounds?: boolean;
   /**
@@ -1197,9 +1201,13 @@ export class GpuTerrainBucket {
   }
 
   private mergePendingUploads(uploads?: TerrainUploads) {
+    // Offscreen edits may queue the same writes for many frames before
+    // the next compute dispatch consumes the flags and source indices.
     if (
       !this.hasPendingUploads ||
-      !(this.options.mergeUploadRanges || this.options.compact)
+      !(this.options.mergeUploadRanges ||
+        this.options.compact ||
+        this.options.reuseOffscreenUpdates)
     )
       return;
     this.hasPendingUploads = false;
@@ -1550,7 +1558,9 @@ export class GpuTerrainBucket {
       (bits & LIVE_BIT ? bits & SHOWN_BIT : SHOWN_BIT) | LIVE_BIT;
     flags[flagAt + 3] = (flags[flagAt + 3] + 1) >>> 0;
     this.queueUpload(this.flags, flagAt, 4);
-    this.sectionsChanged();
+    // A moved section may still have a copy at its previous location.
+    // Only a fresh slot or an unchanged bound needs a single plane test.
+    this.sectionsChanged(isFresh || !recordChanged ? slot.id : undefined);
   }
 
   /** Whether a section draws (plants beyond their radius, held chunks). */
@@ -1562,7 +1572,7 @@ export class GpuTerrainBucket {
     if (Boolean(bits & SHOWN_BIT) === isVisible) return;
     flags[slot.id * 4 + 2] = isVisible ? bits | SHOWN_BIT : bits & ~SHOWN_BIT;
     this.queueUpload(this.flags, slot.id * 4 + 2, 1);
-    this.sectionsChanged();
+    this.sectionsChanged(slot.id);
   }
 
   /** How much of a section shows through its fog tint, 0 to 1. */
@@ -1655,7 +1665,7 @@ export class GpuTerrainBucket {
     return (
       culled.camera === camera &&
       culled.version === this.version &&
-      (!this.turnBounds ||
+      ((!this.turnBounds && !this.options.reuseOffscreenUpdates) ||
         (culled.coordinateSystem === camera.coordinateSystem &&
           culled.reversedDepth ===
             (camera as { reversedDepth?: boolean }).reversedDepth))
@@ -1707,7 +1717,12 @@ export class GpuTerrainBucket {
     const culled = view.culled;
     const unchanged =
       culled.padding === padding && this.sameViewSource(culled, camera);
-    if (unchanged && culled.viewProjection.equals(viewProjection)) return null;
+    if (
+      unchanged &&
+      !culled.recheckCoverage &&
+      culled.viewProjection.equals(viewProjection)
+    )
+      return null;
     const reversedDepth = (camera as { reversedDepth?: boolean }).reversedDepth;
     _frustum.setFromProjectionMatrix(
       viewProjection,
@@ -1723,6 +1738,7 @@ export class GpuTerrainBucket {
       // Depth, colour and transparency ask again for this matrix. Remember
       // it without moving the margin from where the GPU actually culled.
       culled.viewProjection.copy(viewProjection);
+      culled.recheckCoverage = false;
       return null;
     }
     // If the main pass will omit the draw, omit its compute
@@ -1761,6 +1777,7 @@ export class GpuTerrainBucket {
     culled.padding = padding;
     culled.version = this.version;
     culled.layout = this.layout;
+    culled.recheckCoverage = false;
     culled.viewProjection.copy(viewProjection);
     culled.hitPadding = reuseSweep && bounded ? padding : undefined;
     culled.coordinateSystem = camera.coordinateSystem;
@@ -1933,6 +1950,7 @@ export class GpuTerrainBucket {
         padding,
         version: -1,
         layout: -1,
+        recheckCoverage: false,
       },
     };
   }
@@ -2669,7 +2687,61 @@ export class GpuTerrainBucket {
     );
   }
 
-  private sectionsChanged() {
+  /**
+   * Keep the packed indices only if this section had no copy and needs
+   * none in the dispatched view. A slot freed while visible makes that
+   * view stale, so reusing its id cannot restore an obsolete index list.
+   * The CPU's own prepass answers and the sibling sweep always expire.
+   */
+  private keepOutside(view: CullView, id: number) {
+    const { culled, packedPlanes } = view;
+    if (culled.version !== this.version || !(culled.padding > 0)) return;
+    const records = this.records.array as Float32Array;
+    const r = id * 8 + 4;
+    const x = records[r];
+    const y = records[r + 1];
+    const z = records[r + 2];
+    const word = records[r + 3];
+    const box = this.options.tightBounds && word >= 0;
+    // These are the bucket's last dispatched planes including padding.
+    // A neighbour may since have changed the shared GPU plane buffer.
+    for (let p = 0; p < 6; p++) {
+      const plane = packedPlanes[p];
+      const nx = Math.fround(plane.x);
+      const ny = Math.fround(plane.y);
+      const nz = Math.fround(plane.z);
+      const w = Math.fround(plane.w);
+      const support = box
+        ? (Math.abs(nx) * (word & 255) +
+            Math.abs(ny) * ((word >>> 8) & 255) +
+            Math.abs(nz) * (word >>> 16)) / EXTENT_UNITS
+        : Math.abs(word);
+      const a = x * nx;
+      const b = y * ny;
+      const c = z * nz;
+      // Require strict separation even with rounding of both shader
+      // dots and the distance sum. Leave room for intermediate values.
+      const scale =
+        1 + Math.abs(a) + Math.abs(b) + Math.abs(c) + Math.abs(w) + support;
+      if (
+        Number.isFinite(Math.fround(scale * 4)) &&
+        a + b + c + w + support < -GPU_PLANE_EPSILON * scale
+      ) {
+        culled.version = this.version + 1;
+        // The last requested matrix may have borrowed the list through
+        // a turn. Recheck coverage with the expanded bounds before use.
+        culled.recheckCoverage = true;
+        culled.hitPadding = undefined;
+        return;
+      }
+    }
+  }
+
+  private sectionsChanged(id?: number) {
+    if (id !== undefined && this.options.reuseOffscreenUpdates) {
+      this.keepOutside(this.views.main, id);
+      if (this.views.shadow) this.keepOutside(this.views.shadow, id);
+    }
     this.version += 1;
     this.options.culls?.invalidateSweep();
   }
@@ -2679,7 +2751,7 @@ export class GpuTerrainBucket {
     const flags = this.flags.array as Uint32Array;
     flags[slot.id * 4 + 2] &= ~LIVE_BIT;
     this.queueUpload(this.flags, slot.id * 4 + 2, 1);
-    this.sectionsChanged();
+    this.sectionsChanged(slot.id);
     this.freeIds.push(slot.id);
     this.free.give(slot.vertexStart, slot.capacity);
     this.pullEndBack();
