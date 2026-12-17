@@ -84,3 +84,21 @@ linear space. Both the palette and fade colours take this tint.
 One burst still uses one voxel sample. The option creates no lights,
 materials or extra layers. Leave it unset for ordinary voxel lighting.
 Unlit looks ignore it.
+
+## Visibility through a camera
+
+Set `ParticleConfig.cameraLayer` to a Three.js layer number from 0 to 31.
+It defaults to 0. Each channel has its own pool, including the wet and dry
+draws for a soft particle. Enable the channel during shader warmup.
+
+```ts
+const hint = { ...spark, cameraLayer: 7 };
+camera.layers.enable(7);
+particles.prewarm(hint);
+particles.burst(hint, { position, count: 1, speed: { min: 0, max: 0 } });
+camera.layers.disable(7);
+```
+
+Other views can still see the burst. Particles keep ageing and expire
+normally. A bloom-exempt mesh also joins the designated bloom channel,
+so reserve that channel for the bloom mask.
