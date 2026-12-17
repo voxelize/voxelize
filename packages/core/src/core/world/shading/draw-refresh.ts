@@ -4,6 +4,7 @@ import {
   type Matrix4,
   type Node,
   type Object3D,
+  type Texture,
 } from "three/webgpu";
 import { modelNormalMatrix, modelWorldMatrixInverse } from "three/tsl";
 
@@ -325,6 +326,14 @@ function collectNumbers(
 
 const scratchNumbers: number[] = [];
 
+// A shared texture node may still point to a different draw's texture
+// until its object callback runs. Identity catches replacement, but an
+// in-place repaint also needs the version on this draw's own material.
+function trackTextureVersion(numbers: number[], value: unknown) {
+  const texture = value as Texture | null | undefined;
+  if (texture?.isTexture) numbers.push(texture.version);
+}
+
 /**
  * Gives `observer` (three's observer for one graph) the narrower refresh:
  * full when an input of the render object changed, else three's static
@@ -417,6 +426,7 @@ export function narrowRefresh(observer: Observer): Observer {
     let at = 0;
     for (const reference of references) {
       const value = reference.getValueFromReference!(material);
+      trackTextureVersion(numbers, value);
       if (at >= values.length || !isSame(values[at], value)) {
         values[at] = hold(value);
         refresh = REFRESH_FULL;
@@ -425,6 +435,7 @@ export function narrowRefresh(observer: Observer): Observer {
     }
     for (const property of properties) {
       const value = (material as unknown as Record<string, unknown>)[property];
+      trackTextureVersion(numbers, value);
       if (at >= values.length || values[at] !== value) {
         values[at] = value;
         refresh = REFRESH_FULL;
