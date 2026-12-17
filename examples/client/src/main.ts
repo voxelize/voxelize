@@ -1785,6 +1785,7 @@ const critterPool = critters.install({
   lightAt: lightShined.lightAt,
 });
 critterPool.sleepEmptyVariants = true;
+critterPool.managesInstanceVisibility = true;
 
 world.add(entities);
 

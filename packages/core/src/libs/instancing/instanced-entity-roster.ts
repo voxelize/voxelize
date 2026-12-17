@@ -16,7 +16,12 @@ export type RosterUpdate = (
   renderer: THREE.Renderer,
 ) => void;
 
-export type RosterPool = THREE.Object3D & { dispose(): void };
+export type RosterPool = THREE.Object3D & {
+  /** Own visibility for every instance mesh in this subtree. The roster
+   * will skip the count walk while this is true. Updates still run. */
+  readonly managesInstanceVisibility?: boolean;
+  dispose(): void;
+};
 
 export type UpdatingRosterPool = RosterPool & {
   update(deltaTime: number, renderer: THREE.Renderer): void;
@@ -247,7 +252,10 @@ export class InstancedEntityRoster extends THREE.Group {
   private hideEmptyInstanceMeshes(): void {
     const stack = this.meshWalk;
     const pools = this.children;
-    for (let i = 0; i < pools.length; i++) stack.push(pools[i]);
+    for (let i = 0; i < pools.length; i++) {
+      const pool = pools[i] as RosterPool;
+      if (!pool.managesInstanceVisibility) stack.push(pool);
+    }
     while (stack.length > 0) {
       const node = stack.pop() as THREE.Object3D;
       const instanced = node as THREE.InstancedMesh;

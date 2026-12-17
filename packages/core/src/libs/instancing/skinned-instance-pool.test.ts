@@ -5,6 +5,7 @@ import { describe, it, vi } from "vitest";
 
 import { BoneTextureManager } from "./bone-texture-manager";
 import { defineSkinnedFamily } from "./define-skinned-family";
+import { InstancedEntityRoster } from "./instanced-entity-roster";
 import { InstancedEntity } from "./instanced-entity";
 import {
   ownedTextureSource,
@@ -64,6 +65,55 @@ describe("buildSkinnedPartsGeometry", () => {
 });
 
 describe("SkinnedInstancePool", () => {
+  it("lets slot changes control both variant and group visibility", () => {
+    const roster = new InstancedEntityRoster();
+    const pool = roster.register(new SkinnedInstancePool(testConfig(), 2), null);
+    const tick = () => roster.update(1 / 120, {} as THREE.Renderer);
+    try {
+      assert.equal(pool.managesInstanceVisibility, false);
+      const a = pool.allocate("a");
+      const b = pool.allocate("b", true);
+      const meshes = pool.listVariantMeshes();
+      const adult = meshes.get(pool.getInstanceType(a)!)!;
+      const baby = meshes.get(pool.getInstanceType(b)!)!;
+      pool.free(a);
+      // An ordinary pool waits for the frame walk.
+      assert.ok(adult.visible);
+      pool.managesInstanceVisibility = true;
+      assert.ok(!adult.visible && baby.visible && pool.visible);
+      assert.ok(pool.warmNextVariant());
+      for (const mesh of pool.listVariantMeshes().values()) {
+        assert.equal(mesh.visible, mesh === baby);
+      }
+
+      const first = pool.allocate("a");
+      const second = pool.allocate("a");
+      pool.free(first);
+      pool.free(b);
+      assert.ok(adult.visible && !baby.visible && pool.visible);
+      pool.free(second);
+      assert.ok(!adult.visible && !pool.visible);
+      const count = adult.count;
+      let reads = 0;
+      Object.defineProperty(adult, "count", {
+        configurable: true,
+        get() {
+          reads++;
+          return count;
+        },
+      });
+      tick();
+      assert.equal(reads, 0);
+      pool.managesInstanceVisibility = false;
+      assert.ok(pool.visible && adult.visible);
+      tick();
+      assert.equal(reads, 1);
+      assert.ok(!adult.visible && pool.visible);
+    } finally {
+      roster.dispose();
+    }
+  });
+
   it("rests only empty variants after the initial and final upload", () => {
     const pool = new SkinnedInstancePool(testConfig(), 2);
     const upload = vi.spyOn(BoneTextureManager.prototype, "upload");
