@@ -372,6 +372,14 @@ usual sample interval. Loaded columns still admit full sun above their
 ceiling and missing columns supply zero. Leave the option off (the
 default) to use a custom `World.getLightValuesAt` implementation.
 
+If you keep an ordinary mesh between visits, use
+`lightShined.setSuspended(model, true)` after hiding or detaching it.
+The model leaves the active `list`, so even a long trip only visits
+the roots still in use. It keeps its materials and position override.
+Call `lightShined.setSuspended(model, false)` on return for a fresh
+sample on the first visible update. Suspension leaves visibility alone.
+Call `lightShined.remove(model)` when the model is retired permanently.
+
 ## Reusing distant directional shadows
 
 The nearest shadow map follows the camera and nearby actors every frame it needs to.

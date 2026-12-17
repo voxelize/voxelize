@@ -16,6 +16,8 @@ sources:
   - packages/core/src/libs/motion/stride-gait.ts
   - packages/core/src/core/entities.ts
   - packages/core/src/libs/instancing/mesh-reach.ts
+  - packages/core/src/libs/effects/light-shined.ts
+  - examples/client/src/main.ts
 ---
 
 # Instanced entities in Voxelize
@@ -77,6 +79,11 @@ world.renderShadowMaps(renderer, [...otherCasters, ...roster.listShadowCasterPoo
 ```
 
 `lightAt` is what lights each instance like the block it stands on (`LightShined.lightAt`). Leave it out and instances render at full white. A pool holds 128 instances per variant by default (`maxPerVariant`); past that `allocate` returns -1 and warns once.
+
+For an ordinary mesh registered with `lightShined.add(model)`, call
+`lightShined.setSuspended(model, true)` when parking it and pass `false`
+when it returns. The demo does this for the hidden first-person body
+in `examples/client/src/main.ts`. Instanced pools keep using `lightAt`.
 
 ## 3. Spawn it (server, Rust)
 
