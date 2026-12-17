@@ -353,6 +353,7 @@ type LightClusterGridOptions = Pick<
       | "slotFadeMs"
       | "compactGrid"
       | "compactGridGapRows"
+      | "stableLightRows"
       | "cacheStaticLightCells"
       | "fadingRowReserve"
       | "windowFadeBlocks"
@@ -418,8 +419,8 @@ export class LightClusterGrid {
   selectedCount = 0;
 
   /**
-   * Registry slot per packed data row: the selection in rank order, then
-   * the lights that left it but are still fading out of their cells.
+   * Registry slot per packed data row. Selected lights occupy the prefix,
+   * followed by lights still fading out. Use selectedIndices for rank order.
    */
   readonly packedIndices: Uint32Array;
   packedCount = 0;
@@ -484,6 +485,8 @@ export class LightClusterGrid {
   private readonly entryOfferStamps?: Uint32Array;
   /** Packed row per registry slot for the current pass; -1 unpacked. */
   private readonly rowOf: Int16Array;
+  /** Stable rows can differ from selection rank, used for overflow ties. */
+  private readonly rankOfRow?: Uint8Array;
   /** Where each light stood when last packed, to tell motion from rivalry. */
   private readonly packedPositions: Float32Array;
 
@@ -689,6 +692,8 @@ export class LightClusterGrid {
       this.entryOfferStamps = new Uint32Array(this.cellCount);
       this.entryPresence = new Uint8Array(MAX_CLUSTERED_LIGHTS);
       this.slotByRow = new Uint8Array(MAX_CLUSTERED_LIGHTS + 1);
+      if (settings.stableLightRows)
+        this.rankOfRow = new Uint8Array(MAX_CLUSTERED_LIGHTS);
       if (settings.cacheStaticLightCells)
         this.staticCells = new StaticCellCache(registry.capacity);
       // Both formats bind as texture_2d<u32>. Keep the unsigned texture
@@ -1492,8 +1497,7 @@ export class LightClusterGrid {
 
     stats.candidates = candidates;
 
-    // Rank selected lights by (score desc, slot asc): data rows follow the
-    // rank, so it must be deterministic.
+    // Rank selected lights deterministically by (score desc, slot asc).
     const count = heapSize;
     const selected = this.selectedIndices;
     const sortedScores = this.sortedScores;
@@ -1584,6 +1588,43 @@ export class LightClusterGrid {
       scores[smallest] = score;
       indices[smallest] = index;
       node = smallest;
+    }
+  }
+
+  // A change of rank can otherwise rewrite every cell reached by a light
+  // even when its coverage and all of the cell's choices stay identical.
+  private packSelectedRows() {
+    const ranks = this.rankOfRow;
+    const count = this.selectedCount;
+    // Ranks start at zero, so 255 can stand for a vacant row even at cap.
+    ranks?.fill(MAX_CLUSTERED_LIGHTS, 0, count);
+    for (let row = 0; row < this.packedCount; row++) {
+      const i = this.packedIndices[row];
+      if (
+        ranks &&
+        row < count &&
+        this.selectedGenerations[i] &&
+        this.entryStamps[i] !== this.passStamp
+      ) {
+        ranks[row] = 0; // Reserve the incumbent until its new rank is known.
+      } else {
+        this.rowOf[i] = -1;
+      }
+    }
+    let vacant = 0;
+    for (let rank = 0; rank < count; rank++) {
+      const i = this.selectedIndices[rank];
+      let row = rank;
+      if (ranks) {
+        row = this.rowOf[i];
+        if (row < 0) {
+          while (ranks[vacant] !== MAX_CLUSTERED_LIGHTS) vacant++;
+          row = vacant++;
+        }
+        ranks[row] = rank;
+      }
+      this.rowOf[i] = row;
+      this.packedIndices[row] = i;
     }
   }
 
@@ -1803,17 +1844,9 @@ export class LightClusterGrid {
     }
     this.occupiedCount = occupiedCount;
 
-    // 3. Rows: the selection in rank order, then every light that left it
-    // but still fades out of some cell.
+    // 3. Rows for the selection, then lights still fading out of some cell.
+    this.packSelectedRows();
     const rowOf = this.rowOf;
-    for (let row = 0; row < this.packedCount; row++) {
-      rowOf[this.packedIndices[row]] = -1;
-    }
-    for (let rank = 0; rank < this.selectedCount; rank++) {
-      const i = this.selectedIndices[rank];
-      rowOf[i] = rank;
-      this.packedIndices[rank] = i;
-    }
     let packedCount = this.selectedCount;
     let fadingLights = 0;
     let fadingSlots = 0;
@@ -2283,7 +2316,7 @@ export class LightClusterGrid {
     const presence = this.entryPresence;
     if (!presence) return;
     for (let row = 0; row < this.selectedCount; row++)
-      presence[row] = this.presenceByte(this.selectedIndices[row]);
+      presence[row] = this.presenceByte(this.packedIndices[row]);
   }
 
   /**
@@ -2399,8 +2432,8 @@ export class LightClusterGrid {
       }
       return;
     }
-    // Strongest first (ties to the lower row, so the order never depends
-    // on the camera); only the list's tail is ever cut.
+    // Strongest first, breaking ties in selection order even if the
+    // physical records stayed in their previous rows.
     const kept = Math.min(count, OVERFLOW_SLOTS_PER_CELL);
     for (let k = 0; k < kept; k++) {
       let best = k;
@@ -2409,7 +2442,9 @@ export class LightClusterGrid {
         const bestRank = this.overflowRanks[best];
         if (
           rank > bestRank ||
-          (rank === bestRank && this.overflowRows[m] < this.overflowRows[best])
+          (rank === bestRank &&
+            this.selectionRank(this.overflowRows[m]) <
+              this.selectionRank(this.overflowRows[best]))
         ) {
           best = m;
         }
@@ -2435,6 +2470,10 @@ export class LightClusterGrid {
       this.overflowCells[this.overflowCount++] = cell;
     }
     this.markOverflow(cell);
+  }
+
+  private selectionRank(row: number) {
+    return this.rankOfRow?.[row] ?? row;
   }
 
   private markOverflow(cell: number) {

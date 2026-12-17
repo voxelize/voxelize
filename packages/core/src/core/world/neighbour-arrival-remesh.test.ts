@@ -35,8 +35,9 @@ import { MeshPipeline } from "./pipelines";
 import { World } from "./index";
 
 /** A world past its handshake (its bounds are the server's), standing in chunk (0, 0). */
-const joiningWorld = () => {
+const joiningWorld = (indexedChunkLookups = false) => {
   const world = new World({
+    indexedChunkLookups,
     chunkSize: 2,
     maxHeight: 2,
     subChunks: 1,
@@ -115,6 +116,65 @@ afterEach(() => {
  * once the neighbour is drawn (BorderSwapHold).
  */
 describe("a neighbour's arrival", () => {
+  it.each([false, true])(
+    "waits for absent columns without losing shared edges (indexed %s)",
+    (indexedChunkLookups) => {
+      const world = joiningWorld(indexedChunkLookups);
+      world.options.deferUnloadedRemesh = true;
+      world.onMessage(load(...spawnWindow()));
+      const mesh = world.meshPipeline;
+      for (const [x, z] of spawnWindow()) mesh.markFreshFromServer(x, z, 0);
+      const edit = world as unknown as {
+        isTrackingChunks: boolean;
+        isActiveBlockUpdateOwnEdit: boolean;
+        trackChunkAt(x: number, y: number, z: number): void;
+        markChunkForRemesh(coords: Coords2): void;
+        processChunks(center: Coords2): void;
+      };
+
+      // Top row of (1,1), touching the loaded (1,0) and two absent
+      // neighbours. Only the two loaded sections can read this edit.
+      edit.isTrackingChunks = edit.isActiveBlockUpdateOwnEdit = true;
+      edit.trackChunkAt(3, 1, 2);
+      edit.isTrackingChunks = edit.isActiveBlockUpdateOwnEdit = false;
+      const expected = ["1,0:0", "1,1:0"];
+      expect(mesh.urgentDirtyKeys().sort()).toEqual(expected);
+      for (const key of expected) {
+        const generation = mesh.startJob(key);
+        mesh.failJob(key, generation);
+        expect(mesh.shouldStartJob(key)).toBe(true);
+        expect(mesh.onJobComplete(key, mesh.startJob(key))).toBe(true);
+      }
+      edit.markChunkForRemesh([2, 1]);
+      edit.markChunkForRemesh([-2, -1]);
+      expect(mesh.dirtyCount).toBe(0);
+      edit.markChunkForRemesh([-1, -1]);
+      expect(mesh.getDirtyKeys()).toEqual(["-1,-1:0"]);
+      mesh.markFreshFromServer(-1, -1, 0);
+
+      world.onMessage(load([2, 1]));
+      edit.processChunks([0, 0]);
+      expect(mesh.getDirtyKeys().sort()).toEqual([...expected, "2,1:0"]);
+    },
+  );
+
+  it.each([
+    [false, true],
+    [true, false],
+  ])(
+    "preserves the original queue for deferred %s and local meshing %s",
+    (defer, local) => {
+      const world = joiningWorld();
+      world.options.deferUnloadedRemesh = defer;
+      world.options.clientOnlyMeshing = local;
+      const edit = world as unknown as {
+        markChunkForRemesh(coords: Coords2): void;
+      };
+      edit.markChunkForRemesh([2, 0]);
+      expect(world.meshPipeline.getDirtyKeys()).toEqual(["2,0:0"]);
+    },
+  );
+
   it("re-meshes the sections already drawn beside it, and only those", () => {
     const world = joiningWorld();
     world.onMessage(load(...spawnWindow()));

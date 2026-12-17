@@ -23,6 +23,21 @@ The order, frame budget and emission clock stay the same. Each run reads a
 fresh chunk reference so the next sweep sees replacements and unloads.
 Block edits still recheck the voxel and its six neighbours immediately.
 
+A long pause can otherwise cause every emitter to scan its full box at
+once. On a busy world you can spread discovery over several frames.
+
+```ts
+setAmbientSweepMode(world, "packed", { paceResume: true });
+```
+
+This option works in both chunk modes. It keeps the first interval over
+50 ms under each scheduler’s normal voxel ceiling. The scheduler uses spare
+capacity on subsequent frames to catch up, keeping at most one box of work.
+It always reads around the current position. Consecutive slow frames keep
+their usual real-time pacing. After a pause some new sources may appear
+later. Block edits still apply immediately and the shared beat clock keeps
+running. Omit the option or return to voxel mode to clear any remaining work.
+
 ## Fading soft particles near the camera
 
 To walk through a plume without a single sprite filling the view, set
@@ -54,3 +69,18 @@ of render lists and transparency sorting. The system controls mesh
 visibility in this mode. Each update wakes the air and water draws
 independently when they have particles to show. Call
 `system.setCullEmptyDraws(false)` before warming shaders again.
+
+## Lighting at an emitter
+
+A luminous tool or moving fixture may be too small to appear in the
+block light grid. A lit look can account for the light at its source.
+
+```ts
+const spray = { ...drops, isLit: true, sourceLight: 0x408bc9 };
+```
+
+The brighter of the emitter and voxel samples wins per channel in
+linear space. Both the palette and fade colours take this tint.
+One burst still uses one voxel sample. The option creates no lights,
+materials or extra layers. Leave it unset for ordinary voxel lighting.
+Unlit looks ignore it.

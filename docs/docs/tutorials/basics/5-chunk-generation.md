@@ -236,6 +236,13 @@ a two-lane stair and a trim and rail on each side. A stage can instead
 place a central guide by inspecting `tile.lane` or a shaped tread by
 comparing adjacent `route.section(u)` heights.
 
+Adjacent sections share at least `width` deck tiles. When a two-wide
+walk moves one block sideways the connecting row has three tiles. To
+walk two characters through the turn, pick the lowest and highest shared
+cross coordinates, then turn across the connecting row. A winding route
+returns to the chord one station before each anchor. Its guard strips
+follow the outside of the bend even across chunk boundaries.
+
 Every worker must use the same full-world terrain function for
 `obstruction`. It returns the first blocked headroom voxel. Try another
 alignment or skip that connection on **all** workers. Never choose a

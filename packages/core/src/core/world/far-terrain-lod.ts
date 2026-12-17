@@ -9,7 +9,7 @@
  */
 
 import type { FarTerrainDescriptor, FarTileKey } from "./far-terrain-tiles";
-import { farTileId, farTileSpan } from "./far-terrain-tiles";
+import { farTileSpan } from "./far-terrain-tiles";
 
 export type FarLodOptions = {
   /** A tile splits while the viewer is nearer than this many of its spans. */
@@ -95,7 +95,9 @@ export function planFarLod(
   if (distance <= 0 || descriptor.levels <= 0) return plan;
   const top = descriptor.levels - 1;
   const rootSpan = farTileSpan(descriptor, top);
-  const wantedDistance = new Map<string, number>();
+  // The traversal pushes each of these exact objects once. Sort on
+  // their identities to avoid formatting tile IDs for every comparison.
+  const wantedDistance = new Map<FarTileKey, number>();
 
   const wantsSplit = (key: FarTileKey, near: number) => {
     if (key.level === 0) return false;
@@ -108,31 +110,31 @@ export function planFarLod(
 
   // Returns whether the square is drawn completely at its wanted detail
   // (or by a stand-in), appending what to draw.
-  const visit = (key: FarTileKey, drawn: FarTileKey[]): boolean => {
+  const drawn = plan.drawn;
+  const visit = (key: FarTileKey): boolean => {
     const near = farTileDistance(descriptor, key, x, z);
     if (near >= distance) return true;
     if (!wantsSplit(key, near)) {
       plan.wanted.push(key);
-      wantedDistance.set(farTileId(key), near);
+      wantedDistance.set(key, near);
       if (!isBuilt(key)) return false;
       drawn.push(key);
       return true;
     }
-    const below: FarTileKey[] = [];
+    // Build descendants directly into the draw list. If the square
+    // needs a stand-in, roll back only this branch of the traversal.
+    const start = drawn.length;
     let complete = true;
     for (const child of farTileChildren(key)) {
-      if (!visit(child, below)) complete = false;
+      if (!visit(child)) complete = false;
     }
-    if (complete) {
-      drawn.push(...below);
-      return true;
-    }
+    if (complete) return true;
     if (isBuilt(key)) {
+      drawn.length = start;
       drawn.push(key);
       return true;
     }
     plan.fallback.push(key);
-    drawn.push(...below);
     return false;
   };
 
@@ -142,14 +144,10 @@ export function planFarLod(
   const tz1 = Math.floor((z + distance) / rootSpan);
   for (let tx = tx0; tx <= tx1; tx++) {
     for (let tz = tz0; tz <= tz1; tz++) {
-      visit({ level: top, tx, tz }, plan.drawn);
+      visit({ level: top, tx, tz });
     }
   }
-  plan.wanted.sort(
-    (a, b) =>
-      (wantedDistance.get(farTileId(a)) ?? 0) -
-      (wantedDistance.get(farTileId(b)) ?? 0),
-  );
+  plan.wanted.sort((a, b) => wantedDistance.get(a)! - wantedDistance.get(b)!);
   plan.fallback.sort((a, b) => b.level - a.level);
   return plan;
 }

@@ -143,14 +143,15 @@ export type ChunkMergeExtras = {
 // section while widening its positions, with no per-part subarray and
 // no later scan over the four-wide result. Anchored plants still use
 // the quad-aware packer and take their bounds from the finished mesh.
+// Return the first component written, or the end of this part if equal.
 export function packAndMeasure(
   source: Uint16Array,
   out: Uint16Array,
   offset: number,
   lane: number,
   box: Box3,
-  changed = true,
-) {
+  compare = false,
+): number {
   let minX = box.min.x;
   let minY = box.min.y;
   let minZ = box.min.z;
@@ -158,20 +159,23 @@ export function packAndMeasure(
   let maxY = box.max.y;
   let maxZ = box.max.z;
   const stride = POSITION_STRIDE;
+  let first = offset;
   for (let i = 0; i < source.length; i += 3, offset += stride) {
     const x = source[i];
     const y = source[i + 1];
     const z = source[i + 2];
-    // An in-place remesh can share all positions even as the lights
-    // change. Still measure the complete section for this frame's cull.
+    // Keep the matching prefix on the GPU. Still measure every vertex
+    // for this frame's cull, even if only another material changed.
     if (
-      changed ||
-      out[offset] !== x ||
-      out[offset + 1] !== y ||
-      out[offset + 2] !== z ||
-      out[offset + 3] !== lane
+      compare &&
+      out[offset] === x &&
+      out[offset + 1] === y &&
+      out[offset + 2] === z &&
+      out[offset + 3] === lane
     ) {
-      changed = true;
+      first = offset + stride;
+    } else {
+      compare = false;
       out[offset] = x;
       out[offset + 1] = y;
       out[offset + 2] = z;
@@ -186,7 +190,7 @@ export function packAndMeasure(
   }
   box.min.set(minX, minY, minZ);
   box.max.set(maxX, maxY, maxZ);
-  return changed;
+  return first;
 }
 
 /**
