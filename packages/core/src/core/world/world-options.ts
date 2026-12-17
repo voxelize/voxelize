@@ -748,8 +748,9 @@ export type WorldClientOptions = {
   /**
    * Extra blocks around the shadow camera's GPU terrain section list.
    * The same shadow camera can reuse a list during small translations.
-   * A different cascade, changed geometry or uncovered frustum refreshes
-   * the list. This never moves the shadow map or its clipping planes.
+   * A different cascade or uncovered frustum refreshes the list. Geometry
+   * changes also refresh it by default. This never moves the shadow map
+   * or its clipping planes.
    * Larger values trade extra clipped triangles for fewer compute passes.
    * Defaults to 0 (exact view). Must be finite and nonnegative.
    * @example
@@ -770,6 +771,20 @@ export type WorldClientOptions = {
    * });
    */
   reuseGpuTerrainTurns?: boolean;
+
+  /**
+   * Reuse padded GPU terrain lists when updated sections lie completely
+   * outside the original padded view. Tests a single bound per change and
+   * view. A moved bound or a buffer resize still invalidates the list.
+   * Off by default. Each camera needs a positive {@link gpuTerrainCullPadding}
+   * or {@link gpuTerrainShadowCullPadding} to benefit.
+   * @example
+   * const world = new World({
+   *   gpuTerrainCullPadding: 1,
+   *   reuseGpuTerrainOffscreenUpdates: true,
+   * });
+   */
+  reuseGpuTerrainOffscreenUpdates?: boolean;
 
   /**
    * Cull rigid, shared GPU terrain against each section's axis-aligned

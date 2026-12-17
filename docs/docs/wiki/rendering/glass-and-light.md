@@ -344,8 +344,25 @@ const world = new VOXELIZE.World({
 This option defaults to false. With it enabled the renderer checks how
 far each plane might move across the occupied region. It reuses the list
 only if the whole change fits within the original margin. Wide regions
-and distant coordinates can limit reuse. Edits and visibility changes
-still invalidate the list, and shadow passes keep their exact views.
+and distant coordinates can limit reuse. Shadow cameras can use a
+separate margin, `gpuTerrainShadowCullPadding`, also zero by default.
+
+When sections arrive behind the camera, try keeping the list through
+changes outside the padded view. Each view with a positive margin checks
+the changed bound against its own last dispatched planes. If a turn
+has already used some of the margin, the next draw checks coverage
+again over the new bounds. Changes near a plane, moved bounds and
+buffer growth can still trigger a fresh dispatch.
+
+```ts
+const world = new VOXELIZE.World({
+  gpuTerrainCullPadding: 0.125,
+  reuseGpuTerrainOffscreenUpdates: true,
+});
+```
+
+This defaults to false. Compare dispatches while streaming sections
+and check the newly loaded area after turning around.
 
 ## Diffuse moonlight
 

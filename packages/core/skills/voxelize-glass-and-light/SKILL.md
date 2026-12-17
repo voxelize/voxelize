@@ -205,8 +205,13 @@ and check the extra triangles near the edges of the view. By default a
 turn triggers a fresh cull. With padding, `reuseGpuTerrainTurns: true`
 also permits small rotations when the previous planes still cover
 the new view throughout the bucket. Check dispatches during slow
-pans. An edit or visibility change still invalidates the list.
-The margin does not apply to shadow cameras.
+pans. Shadow cameras have their own `gpuTerrainShadowCullPadding`.
+
+Edits and visibility changes invalidate the list by default. Try
+`reuseGpuTerrainOffscreenUpdates: true` when streaming changes many
+sections outside the view. A positive margin lets that camera keep its
+list through changes beyond the original padded planes. Measure compute
+dispatches during arrivals and turn back to check the new surfaces.
 
 ## Stream detail along a fast camera path
 
