@@ -340,6 +340,66 @@ type Slot = {
   tagged: number;
 };
 
+/** Write worker xyz bytes straight to the padded GPU channel. Signed
+ * bytes may come from unaligned views. Only the destination is four-wide.
+ * Each part contributes at most one span, including any changed padding. */
+function putNormals(
+  out: Uint32Array,
+  at: number,
+  xyz: Int8Array,
+  patch?: UploadPatch,
+) {
+  let first = Infinity;
+  let end = 0;
+  const n = xyz.length;
+  let i = 0;
+  // Amortize the word view on parts of at least 16 quads. Every
+  // three source words hold four normals, split across two boundaries:
+  // [xyzX] [YZab] [cABC] -> [xyz0] [XYZ0] [abc0] [ABC0].
+  if (n >= 16 * 12 && (xyz.byteOffset & 3) === 0) {
+    const words = new Uint32Array(
+      xyz.buffer,
+      xyz.byteOffset,
+      Math.floor(n / 4),
+    );
+    for (let j = 0; i + 12 <= n; i += 12, j += 3, at += 4) {
+      const a = words[j],
+        b = words[j + 1],
+        c = words[j + 2];
+      const x = a & 0xffffff;
+      const y = (a >>> 24) | ((b & 65535) << 8);
+      const z = (b >>> 16) | ((c & 255) << 16);
+      const w = c >>> 8;
+      if (patch) {
+        const dx = out[at] ^ x;
+        const dy = out[at + 1] ^ y;
+        const dz = out[at + 2] ^ z;
+        const dw = out[at + 3] ^ w;
+        if ((dx | dy | dz | dw) === 0) continue;
+        if (first === Infinity) first = at + (dx ? 0 : dy ? 1 : dz ? 2 : 3);
+        end = at + (dw ? 4 : dz ? 3 : dy ? 2 : 1);
+      }
+      out[at] = x;
+      out[at + 1] = y;
+      out[at + 2] = z;
+      out[at + 3] = w;
+    }
+  }
+  // Also handles short, unaligned and non-quad inputs.
+  for (; i < n; i += 3, at++) {
+    const word =
+      (xyz[i] & 255) | ((xyz[i + 1] & 255) << 8) | ((xyz[i + 2] & 255) << 16);
+    if (patch) {
+      if (out[at] === word) continue;
+      if (first === Infinity) first = at;
+      end = at + 1;
+    }
+    out[at] = word;
+  }
+  if (patch && end > first) patch.include(first * 4, end * 4);
+  return at;
+}
+
 /** Collect the changed span of one channel across all its material parts.
  * Compare whole words so a signed zero or NaN payload survives exactly,
  * and the range handed to WebGPU always starts and ends on a word. */
@@ -1154,6 +1214,16 @@ export class GpuTerrainBucket {
             out[start + i + 2] = xyz[i + 2];
             out[start + i + 3] = slot.id;
           }
+        }
+      } else if (name === "normal" && deferred?.directNormals) {
+        const out = new Uint32Array(
+          target.array.buffer,
+          target.array.byteOffset,
+          target.array.byteLength / 4,
+        );
+        let at = start / 4;
+        for (const part of deferred.parts) {
+          at = putNormals(out, at, part.normals as Int8Array, patch);
         }
       } else if (
         direct &&
