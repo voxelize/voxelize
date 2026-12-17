@@ -524,6 +524,12 @@ controls.attachCharacter(character);
 // To change the perspective of the player
 const perspective = new VOXELIZE.Perspective(controls, world);
 perspective.connect(inputs, "in-game");
+// Perspective hides the body in first person. Keep its materials while
+// taking it out of the per-frame lighting walk until it returns.
+perspective.onChangeState = (state) => {
+  lightShined.setSuspended(character, state === "first");
+};
+perspective.onChangeState(perspective.state);
 
 inputs.bind(
   "KeyT",

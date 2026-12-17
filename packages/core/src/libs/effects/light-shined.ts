@@ -250,9 +250,12 @@ export class LightShined {
   public options: LightShinedOptions;
 
   /**
-   * A list of meshes that are effected by this effect.
+   * The roots visited by {@link update}. Suspended roots stay registered
+   * outside this set until resumed or removed.
    */
   public list: Set<Object3D> = new Set();
+
+  private readonly suspended = new Set<Object3D>();
 
   /**
    * A list of types that are ignored by this effect.
@@ -323,9 +326,36 @@ export class LightShined {
    * @param obj A THREE.JS object to be shined on.
    */
   add = (obj: Object3D) => {
+    this.suspended.delete(obj);
     this.list.add(obj);
     this.settleEpoch++;
     this.setupLightMaterials(obj);
+  };
+
+  /**
+   * Pause updates for an independent root while it is out of use. Keeps
+   * its materials, child listeners and position override. On resume the
+   * first visible update takes fresh light immediately. This does not set
+   * visibility or change the light applied by a separately registered
+   * ancestor. Unregistered roots and repeated requests are ignored.
+   *
+   * @example
+   * ```ts
+   * lightShined.add(model);
+   * lightShined.setSuspended(model, true);  // park with its column
+   * lightShined.setSuspended(model, false); // show it again
+   * lightShined.remove(model);              // release permanently
+   * ```
+   */
+  setSuspended = (obj: Object3D, suspended: boolean): void => {
+    if (suspended) {
+      if (!this.list.delete(obj)) return;
+      this.suspended.add(obj);
+      const sample = this.samples.get(obj);
+      if (sample) sample.isParked = true;
+    } else if (this.suspended.delete(obj)) {
+      this.list.add(obj);
+    }
   };
 
   /**
@@ -335,8 +365,10 @@ export class LightShined {
    */
   remove = (obj: Object3D) => {
     this.list.delete(obj);
+    this.suspended.delete(obj);
     this.settleEpoch++;
     this.samples.delete(obj);
+    this.positionOverrides.delete(obj);
     this.unhookSubtree(obj, obj);
     const materials = this.rootMaterials.get(obj);
     if (materials) {
@@ -361,7 +393,7 @@ export class LightShined {
    * meet them lights them again.
    */
   dispose = () => {
-    for (const obj of [...this.list]) this.remove(obj);
+    for (const obj of [...this.list, ...this.suspended]) this.remove(obj);
     this.positionOverrides.clear();
   };
 
