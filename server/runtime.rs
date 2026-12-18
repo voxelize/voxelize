@@ -30,16 +30,17 @@ use actix_web::{
 use actix_ws::AggregatedMessage;
 use futures_util::{future::poll_immediate, StreamExt};
 use hashbrown::HashMap;
-use log::{debug, info, log_enabled, warn, Level};
+use log::{info, warn};
 use serde_json::json;
-use tokio::sync::mpsc;
+use tokio::sync::watch;
 
 mod registry_routes;
+mod ws_writer;
 pub use registry_routes::*;
 
 use crate::{
-    authenticate_session, decode_message, encode_message, BulkFrame, ClientMessage, Connect,
-    Disconnect, Health, Info, LogRateLimiter, Message, MessageType, RunPreload, Server,
+    authenticate_session, decode_message, encode_message, ClientMessage, Connect,
+    Disconnect, Health, Info, Message, MessageType, RunPreload, Server,
     SessionAuth, SessionAuthenticator, SessionIdentity, SetStarted, WsSender, JOIN_TRACE_DEADLINE,
     PROTOCOL_MISMATCH_REASON,
 };
@@ -553,8 +554,8 @@ pub async fn ws_route(
 pub async fn run_ws_session(
     identity: SessionIdentity,
     is_transport: bool,
-    mut session: actix_ws::Session,
-    mut stream: impl StreamExt<Item = Result<AggregatedMessage, actix_ws::ProtocolError>> + Unpin,
+    session: actix_ws::Session,
+    stream: impl StreamExt<Item = Result<AggregatedMessage, actix_ws::ProtocolError>> + Unpin,
     server: Addr<Server>,
     policy: WsSessionPolicy,
 ) {
@@ -575,8 +576,8 @@ pub async fn run_ws_session(
 async fn drive_ws_session(
     identity: SessionIdentity,
     is_transport: bool,
-    mut session: actix_ws::Session,
-    mut stream: impl StreamExt<Item = Result<AggregatedMessage, actix_ws::ProtocolError>> + Unpin,
+    session: actix_ws::Session,
+    stream: impl StreamExt<Item = Result<AggregatedMessage, actix_ws::ProtocolError>> + Unpin,
     server: Addr<Server>,
     policy: WsSessionPolicy,
     upgraded_at: std::time::Instant,
@@ -586,14 +587,7 @@ async fn drive_ws_session(
         let _ = session.close(None).await;
         return;
     }
-    // Two outbound lanes per connection (see `WsSender`): control traffic
-    // (session lifecycle, chat, entity/peer state) is written before bulk
-    // world data (chunks, voxel updates), so a client streaming megabytes of
-    // chunks still receives JOIN/LEAVE and live state promptly.
-    let (control_tx, mut control_rx) = mpsc::unbounded_channel::<Vec<u8>>();
-    let (bulk_tx, mut bulk_rx) = mpsc::unbounded_channel::<BulkFrame>();
-    let tx = WsSender::new(control_tx, bulk_tx);
-
+    let (tx, control_rx, bulk_rx) = WsSender::session();
     let (session_id, connection_token) = match server
         .send(Connect {
             identity,
@@ -611,6 +605,45 @@ async fn drive_ws_session(
     };
     tx.join_trace().session_registered(upgraded_at);
 
+    let (pong, pong_rx) = watch::channel(bytes::Bytes::new());
+    // Independent futures, one owner of teardown. A blocked writer cannot
+    // suspend the reader (including its ack timer), and whichever finishes
+    // first cancels the other before Disconnect or the terminal writes.
+    let terminal = tokio::select! {
+        error = read_session(stream, &server, &session_id, &connection_token, &tx, policy, pong) => error,
+        () = ws_writer::write_session(session.clone(), &session_id, &tx, policy, control_rx, bulk_rx, pong_rx) => None,
+    };
+
+    tx.join_trace().session_ended();
+    server.do_send(Disconnect {
+        id: session_id,
+        token: connection_token,
+    });
+
+    if let Some(error) = terminal {
+        let mut writer = session.clone();
+        let _ = tokio::time::timeout(policy.write_timeout, writer.binary(error)).await;
+    }
+
+    // If the server requested a terminal close (e.g. a protocol-version
+    // mismatch), close with that application code so the client can treat it as
+    // non-retryable instead of reconnecting into the same rejection.
+    let close_reason = tx.requested_close().map(|code| actix_ws::CloseReason {
+        code: actix_ws::CloseCode::Other(code),
+        description: Some(PROTOCOL_MISMATCH_REASON.to_owned()),
+    });
+    let _ = tokio::time::timeout(policy.write_timeout, session.close(close_reason)).await;
+}
+
+async fn read_session(
+    mut stream: impl StreamExt<Item = Result<AggregatedMessage, actix_ws::ProtocolError>> + Unpin,
+    server: &Addr<Server>,
+    session_id: &str,
+    connection_token: &str,
+    tx: &WsSender,
+    policy: WsSessionPolicy,
+    pong: watch::Sender<bytes::Bytes>,
+) -> Option<Vec<u8>> {
     let mut heartbeat = tokio::time::interval(policy.heartbeat_interval);
     let mut last_seen = std::time::Instant::now();
     // Reports a traced join that never got its first LOAD written; re-armed
@@ -620,25 +653,7 @@ async fn drive_ws_session(
     let mut is_join_trace_armed = false;
 
     loop {
-        // `biased` gives the control lane strict priority over the bulk lane:
-        // whenever both have pending messages, session lifecycle / state
-        // snapshots are written first and can never be starved behind queued
-        // chunk data. Depths are decremented only after the socket write
-        // completes: the state-flush gate uses control-lane depth as a
-        // liveness signal, and a stalled write (peer stopped reading) must
-        // keep counting as backlog.
         tokio::select! {
-            biased;
-            Some(msg) = control_rx.recv() => {
-                match tokio::time::timeout(policy.write_timeout, session.binary(msg)).await {
-                    Ok(Ok(())) => tx.mark_control_written(),
-                    Ok(Err(_)) => break,
-                    Err(_) => {
-                        warn!("[WS] Write stalled for {}; dropping connection", session_id);
-                        break;
-                    }
-                }
-            }
             () = &mut join_trace_deadline, if is_join_trace_armed => {
                 is_join_trace_armed = false;
                 tx.join_trace().expire();
@@ -651,10 +666,6 @@ async fn drive_ws_session(
                     );
                     break;
                 }
-                match tokio::time::timeout(policy.write_timeout, session.ping(b"")).await {
-                    Ok(Ok(())) => {}
-                    Ok(Err(_)) | Err(_) => break,
-                }
             }
             msg = stream.next() => {
                 last_seen = std::time::Instant::now();
@@ -666,7 +677,7 @@ async fn drive_ws_session(
                             info!("[WS] Received large binary message: {:.2}KB", size_kb);
                         }
 
-                        let message = match decode_message(&bytes.to_vec()) {
+                        let message = match decode_message(&bytes) {
                             Ok(m) => m,
                             Err(e) => {
                                 warn!("[WS] Failed to decode message: {:?}", e);
@@ -688,10 +699,10 @@ async fn drive_ws_session(
                         // ordering and backpressure without busy-looping.
                         let ack = await_client_message_ack(
                             server.send(ClientMessage::new(
-                                session_id.clone(),
+                                session_id.to_owned(),
                                 message,
                                 wire_bytes,
-                                Some(connection_token.clone()),
+                                Some(connection_token.to_owned()),
                             )),
                             &policy,
                             |waited| {
@@ -709,8 +720,7 @@ async fn drive_ws_session(
                                 let error_response = encode_message(
                                     &Message::new(&MessageType::Error).text(&error_msg).build(),
                                 );
-                                let _ = session.binary(error_response).await;
-                                break;
+                                return Some(error_response);
                             }
                             AckOutcome::Acked(Ok(None)) => {
                                 if is_join {
@@ -734,7 +744,9 @@ async fn drive_ws_session(
                         break;
                     }
                     Some(Ok(AggregatedMessage::Ping(data))) => {
-                        let _ = session.pong(&data).await;
+                        // RFC 6455 permits answering just the most recent
+                        // pending Ping. Never wait for socket space here.
+                        pong.send_replace(data);
                     }
                     Some(Ok(_)) => {}
                     Some(Err(e)) => {
@@ -744,70 +756,9 @@ async fn drive_ws_session(
                     None => break,
                 }
             }
-            Some(frame) = bulk_rx.recv() => {
-                let BulkFrame { queued_at, data, completes_join } = frame;
-                let bytes = data.len();
-                let write_started = std::time::Instant::now();
-                // The stamp rode in with the message: this is its own wait.
-                let waited_ms =
-                    write_started.saturating_duration_since(queued_at).as_secs_f32() * 1000.0;
-                match tokio::time::timeout(policy.write_timeout, session.binary(data)).await {
-                    Ok(Ok(())) => {
-                        tx.mark_bulk_written();
-                        if let Some(join) = completes_join {
-                            tx.join_trace().first_load_written(join);
-                        }
-                        let write_ms = write_started.elapsed().as_secs_f32() * 1000.0;
-                        // Chunk data is what rides this lane, and it is what a
-                        // join waits on: say how long it sat behind control and
-                        // inbound traffic before the socket even saw it.
-                        // Both lines fire per bulk message, so both are
-                        // rate-limited (per call site, across sessions).
-                        static BULK_WAIT_LOG: LogRateLimiter = LogRateLimiter::new();
-                        static BULK_WRITE_LOG: LogRateLimiter = LogRateLimiter::new();
-                        if waited_ms > 100.0 {
-                            if let Some(suppressed) = BULK_WAIT_LOG.allow(500) {
-                                info!(
-                                    "[WS] bulk message ({}KB) to {} waited {:.0}ms on the lane \
-                                     before its {:.0}ms socket write (+{} similar line(s) \
-                                     suppressed)",
-                                    bytes / 1024, session_id, waited_ms, write_ms, suppressed
-                                );
-                            }
-                        } else if log_enabled!(Level::Debug) {
-                            if let Some(suppressed) = BULK_WRITE_LOG.allow(250) {
-                                debug!(
-                                    "[WS] bulk message ({}KB) to {}: waited {:.1}ms, wrote in \
-                                     {:.1}ms (+{} similar line(s) suppressed)",
-                                    bytes / 1024, session_id, waited_ms, write_ms, suppressed
-                                );
-                            }
-                        }
-                    }
-                    Ok(Err(_)) => break,
-                    Err(_) => {
-                        warn!("[WS] Bulk write stalled for {}; dropping connection", session_id);
-                        break;
-                    }
-                }
-            }
         }
     }
-
-    tx.join_trace().session_ended();
-    server.do_send(Disconnect {
-        id: session_id,
-        token: connection_token,
-    });
-
-    // If the server requested a terminal close (e.g. a protocol-version
-    // mismatch), close with that application code so the client can treat it as
-    // non-retryable instead of reconnecting into the same rejection.
-    let close_reason = tx.requested_close().map(|code| actix_ws::CloseReason {
-        code: actix_ws::CloseCode::Other(code),
-        description: Some(PROTOCOL_MISMATCH_REASON.to_owned()),
-    });
-    let _ = session.close(close_reason).await;
+    None
 }
 
 /// A Voxelize server whose TCP socket is bound and whose HTTP accept loop is

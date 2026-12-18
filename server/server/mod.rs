@@ -63,6 +63,17 @@ pub use models::*;
 
 use lifecycle::{PooledSlot, WorldEntry, WorldLifecycleMetrics};
 
+pub(crate) struct ControlFrame {
+    pub queued_at: Instant,
+    pub data: Vec<u8>,
+}
+
+#[derive(Clone)]
+enum ControlLane {
+    Adapter(mpsc::UnboundedSender<Vec<u8>>),
+    Session(mpsc::UnboundedSender<ControlFrame>),
+}
+
 /// A per-connection sender with two priority lanes.
 ///
 /// - The CONTROL lane carries session control-plane and small ordered traffic
@@ -80,7 +91,7 @@ use lifecycle::{PooledSlot, WorldEntry, WorldLifecycleMetrics};
 /// of piling up as stale frames. See `world::replication`.
 #[derive(Clone)]
 pub struct WsSender {
-    control: mpsc::UnboundedSender<Vec<u8>>,
+    control: ControlLane,
     bulk: mpsc::UnboundedSender<BulkFrame>,
     control_depth: Arc<AtomicUsize>,
     bulk_depth: Arc<AtomicUsize>,
@@ -124,6 +135,20 @@ impl WsSender {
         control: mpsc::UnboundedSender<Vec<u8>>,
         bulk: mpsc::UnboundedSender<BulkFrame>,
     ) -> Self {
+        Self::with_lanes(ControlLane::Adapter(control), bulk)
+    }
+
+    pub(crate) fn session() -> (
+        Self,
+        mpsc::UnboundedReceiver<ControlFrame>,
+        mpsc::UnboundedReceiver<BulkFrame>,
+    ) {
+        let (control, control_rx) = mpsc::unbounded_channel();
+        let (bulk, bulk_rx) = mpsc::unbounded_channel();
+        (Self::with_lanes(ControlLane::Session(control), bulk), control_rx, bulk_rx)
+    }
+
+    fn with_lanes(control: ControlLane, bulk: mpsc::UnboundedSender<BulkFrame>) -> Self {
         Self {
             control,
             bulk,
@@ -197,7 +222,14 @@ impl WsSender {
     fn send_control(&self, data: Vec<u8>) -> Result<u64, mpsc::error::SendError<Vec<u8>>> {
         self.control_depth.fetch_add(1, Ordering::Relaxed);
         let seq = self.control_queued.fetch_add(1, Ordering::Relaxed) + 1;
-        if let Err(error) = self.control.send(data) {
+        let result = match &self.control {
+            ControlLane::Adapter(sender) => sender.send(data),
+            ControlLane::Session(sender) => sender.send(ControlFrame {
+                data,
+                queued_at: Instant::now(),
+            }).map_err(|err| mpsc::error::SendError(err.0.data)),
+        };
+        if let Err(error) = result {
             self.control_depth.fetch_sub(1, Ordering::Relaxed);
             return Err(error);
         }
