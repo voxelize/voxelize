@@ -3,6 +3,7 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use log::{debug, info, log_enabled, warn, Level};
 use tokio::sync::{mpsc, watch};
+use tokio::time::Instant as Clock;
 
 use crate::{BulkFrame, ControlFrame, LogRateLimiter, WsSender, WsSessionPolicy};
 
@@ -32,7 +33,7 @@ impl Sink for actix_ws::Session {
 struct Pending {
     data: Bytes,
     queued_at: Instant,
-    started: Instant,
+    started: Option<Instant>,
     completes_join: Option<u32>,
 }
 
@@ -41,8 +42,65 @@ impl From<BulkFrame> for Pending {
         Self {
             data: frame.data.into(),
             queued_at: frame.queued_at,
-            started: Instant::now(),
+            started: None,
             completes_join: frame.completes_join,
+        }
+    }
+}
+
+// actix-ws accepts into a channel, so even an immediate binary().await
+// says nothing about the TCP queue. A Pong echoes a Ping sent *after* a
+// window of bulk, proving the peer read through that window. Keep only
+// one such probe outstanding. Heartbeats repeat it so a peer coalescing
+// Pongs can never skip the marker. Control never consumes credit.
+const MIN_WINDOW: usize = 8 * 1024;
+const MAX_WINDOW: usize = 64 * 1024;
+
+struct Window {
+    limit: usize,
+    used: usize,
+    sequence: u64,
+    probe: Option<Clock>,
+}
+
+impl Window {
+    fn new() -> Self {
+        Self {
+            limit: MIN_WINDOW,
+            used: 0,
+            sequence: 0,
+            probe: None,
+        }
+    }
+
+    fn full(&self, next: usize) -> bool {
+        // An indivisible chunk may exceed the window. Send it alone.
+        self.used > 0 && self.used + next > self.limit
+    }
+
+    fn ping(&mut self) -> Write {
+        if self.probe.is_none() {
+            if self.used == 0 {
+                return Write::Ping(Bytes::new());
+            }
+            self.sequence += 1;
+            self.probe = Some(Clock::now());
+        }
+        Write::Ping(Bytes::copy_from_slice(&self.sequence.to_be_bytes()))
+    }
+
+    fn acknowledge(&mut self, sequence: u64) {
+        if self.sequence != sequence {
+            return;
+        }
+        if let Some(sent) = self.probe.take() {
+            let elapsed = sent.elapsed();
+            if elapsed > Duration::from_millis(40) {
+                self.limit = MIN_WINDOW.max(self.limit / 2);
+            } else if elapsed < Duration::from_millis(20) && self.used >= self.limit / 2 {
+                self.limit = MAX_WINDOW.min(self.limit * 2);
+            }
+            self.used = 0;
         }
     }
 }
@@ -55,9 +113,11 @@ pub(super) async fn write_session(
     mut control: mpsc::UnboundedReceiver<ControlFrame>,
     mut bulk: mpsc::UnboundedReceiver<BulkFrame>,
     mut pong: watch::Receiver<Bytes>,
+    mut ack: watch::Receiver<u64>,
 ) {
     let mut heartbeat = tokio::time::interval(policy.heartbeat_interval);
     heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut window = Window::new();
     let mut pending: Option<Pending> = None;
     loop {
         // Recheck control even after taking a bulk frame, and preempt a
@@ -65,15 +125,32 @@ pub(super) async fn write_session(
         let (write, queued) = tokio::select! {
             biased;
             Ok(()) = pong.changed() => (Write::Pong(pong.borrow_and_update().clone()), None),
-            _ = heartbeat.tick() => (Write::Ping(Bytes::new()), None),
+            Ok(()) = ack.changed() => {
+                window.acknowledge(*ack.borrow_and_update());
+                continue;
+            }
+            _ = heartbeat.tick() => {
+                if window.probe.is_some_and(|time| time.elapsed() >= policy.client_timeout) {
+                    warn!("[WS] Bulk Ping unanswered for {id}; dropping connection");
+                    return;
+                }
+                (window.ping(), None)
+            }
             Some(frame) = control.recv() => (Write::Binary(frame.data.into()), Some(frame.queued_at)),
+            () = std::future::ready(()), if window.probe.is_none() &&
+                pending.as_ref().is_some_and(|p| window.full(p.data.len())) => (window.ping(), None),
             result = async {
-                let frame = pending.as_ref().unwrap();
-                tokio::time::timeout(policy.write_timeout, sink.write(Write::Binary(frame.data.clone()))).await
-            }, if pending.is_some() => {
+                let frame = pending.as_mut().unwrap();
+                let started = *frame.started.get_or_insert_with(Instant::now);
+                tokio::time::timeout_at(
+                    Clock::from_std(started) + policy.write_timeout,
+                    sink.write(Write::Binary(frame.data.clone())),
+                ).await
+            }, if pending.is_some() && window.probe.is_none() => {
                 match result {
                     Ok(true) => {
                         let frame = pending.take().unwrap();
+                        window.used += frame.data.len();
                         tx.mark_bulk_written();
                         if let Some(join) = frame.completes_join {
                             tx.join_trace().first_load_written(join);
@@ -116,8 +193,9 @@ pub(super) async fn write_session(
 }
 
 fn log_bulk(id: &str, frame: &Pending) {
-    let waited = frame.started.saturating_duration_since(frame.queued_at);
-    let write = frame.started.elapsed();
+    let started = frame.started.expect("written frame");
+    let waited = started.saturating_duration_since(frame.queued_at);
+    let write = started.elapsed();
     let bytes = frame.data.len();
     static WAIT_LOG: LogRateLimiter = LogRateLimiter::new();
     static WRITE_LOG: LogRateLimiter = LogRateLimiter::new();
@@ -129,5 +207,87 @@ fn log_bulk(id: &str, frame: &Pending) {
         if let Some(suppressed) = WRITE_LOG.allow(250) {
             debug!("[WS] bulk message ({bytes}B) to {id} waited {waited:?}, hand-off {write:?} (+{suppressed} similar line(s) suppressed)");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{encode_message, Message, MessageType};
+
+    struct SlowSink {
+        events: mpsc::UnboundedSender<Write>,
+        started: mpsc::UnboundedSender<()>,
+    }
+
+    impl Sink for SlowSink {
+        async fn write(&mut self, frame: Write) -> bool {
+            if matches!(&frame, Write::Binary(b) if b.len() >= MIN_WINDOW) {
+                self.started.send(()).unwrap();
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+            self.events.send(frame).is_ok()
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn chat_method_and_pong_preempt_blocked_bulk_and_bypass_peer_credit() {
+        let (tx, control, bulk) = WsSender::session();
+        let (pong, pong_rx) = watch::channel(Bytes::new());
+        let (ack, ack_rx) = watch::channel(0);
+        let (events, mut written) = mpsc::unbounded_channel();
+        let (started, mut attempts) = mpsc::unbounded_channel();
+        let sender = tx.clone();
+        let writer = tokio::spawn(async move {
+            write_session(
+                SlowSink { events, started },
+                "slow",
+                &sender,
+                WsSessionPolicy::default(),
+                control,
+                bulk,
+                pong_rx,
+                ack_rx,
+            )
+            .await
+        });
+        for i in 1..=8 {
+            tx.send_bulk(vec![i; MIN_WINDOW]).unwrap();
+        }
+        assert!(matches!(written.recv().await, Some(Write::Ping(_))));
+        attempts.recv().await.unwrap();
+        let check_control = || async {
+            let sent = Clock::now();
+            let chat = encode_message(&Message::new(&MessageType::Chat).build());
+            let method = encode_message(&Message::new(&MessageType::Method).build());
+            tx.send(chat.clone()).unwrap();
+            tx.send(method.clone()).unwrap();
+            (sent, chat, method)
+        };
+        for round in 0..2 {
+            let (sent, chat, method) = check_control().await;
+            for expected in [chat, method] {
+                assert!(matches!(written.recv().await, Some(Write::Binary(b)) if b == expected));
+            }
+            pong.send_replace(Bytes::from_static(b"probe"));
+            assert!(matches!(written.recv().await, Some(Write::Pong(b)) if b == b"probe"[..]));
+            assert!(sent.elapsed() < Duration::from_millis(50));
+            assert_eq!(tx.control_len(), 0);
+            if round == 0 {
+                assert_eq!(tx.bulk_len(), 8);
+                assert!(matches!(written.recv().await, Some(Write::Binary(b)) if b[0] == 1));
+                let Some(Write::Ping(marker)) = written.recv().await else {
+                    panic!("no marker")
+                };
+                assert_eq!(marker[..], 1u64.to_be_bytes());
+                ack.send_replace(99);
+                tokio::time::advance(Duration::from_secs(3)).await;
+                assert!(written.is_empty());
+            }
+        }
+        ack.send_replace(1);
+        assert!(matches!(written.recv().await, Some(Write::Binary(b)) if b[0] == 2));
+        assert_eq!(tx.bulk_len(), 6);
+        writer.abort();
     }
 }

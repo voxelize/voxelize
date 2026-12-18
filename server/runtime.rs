@@ -606,12 +606,13 @@ async fn drive_ws_session(
     tx.join_trace().session_registered(upgraded_at);
 
     let (pong, pong_rx) = watch::channel(bytes::Bytes::new());
+    let (ack, ack_rx) = watch::channel(0);
     // Independent futures, one owner of teardown. A blocked writer cannot
     // suspend the reader (including its ack timer), and whichever finishes
     // first cancels the other before Disconnect or the terminal writes.
     let terminal = tokio::select! {
-        error = read_session(stream, &server, &session_id, &connection_token, &tx, policy, pong) => error,
-        () = ws_writer::write_session(session.clone(), &session_id, &tx, policy, control_rx, bulk_rx, pong_rx) => None,
+        error = read_session(stream, &server, &session_id, &connection_token, &tx, policy, pong, ack) => error,
+        () = ws_writer::write_session(session.clone(), &session_id, &tx, policy, control_rx, bulk_rx, pong_rx, ack_rx) => None,
     };
 
     tx.join_trace().session_ended();
@@ -643,6 +644,7 @@ async fn read_session(
     tx: &WsSender,
     policy: WsSessionPolicy,
     pong: watch::Sender<bytes::Bytes>,
+    bulk_ack: watch::Sender<u64>,
 ) -> Option<Vec<u8>> {
     let mut heartbeat = tokio::time::interval(policy.heartbeat_interval);
     let mut last_seen = std::time::Instant::now();
@@ -747,6 +749,11 @@ async fn read_session(
                         // RFC 6455 permits answering just the most recent
                         // pending Ping. Never wait for socket space here.
                         pong.send_replace(data);
+                    }
+                    Some(Ok(AggregatedMessage::Pong(data))) => {
+                        if let Ok(bytes) = data.as_ref().try_into() {
+                            bulk_ack.send_replace(u64::from_be_bytes(bytes));
+                        }
                     }
                     Some(Ok(_)) => {}
                     Some(Err(e)) => {
