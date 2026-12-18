@@ -8690,9 +8690,11 @@ export class World<T = any> extends Scene implements NetIntercept {
             continue;
           }
 
-          // The request is considered lost; drop the stage so the chunk is
-          // reissued below.
-          this.chunkPipeline.expireRequest(chunkName);
+          // A full batch can leave this retry behind. In a corridor, clearing
+          // its stage now would turn it into a fresh, possibly off-axis
+          // column on the next pass. markRequested replaces the old stage
+          // once the retry actually gets a slot.
+          if (!this.streamCorridor) this.chunkPipeline.expireRequest(chunkName);
         }
 
         // The view cone is a priority, not a filter: in-view chunks stream
