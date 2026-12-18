@@ -314,6 +314,7 @@ mod tests {
     #[tokio::test]
     async fn latest_edits_survive_backlog_without_crossing_load_unload_or_world() {
         let (tx, _control, mut rx) = WsSender::session();
+        let metrics = tx.metrics.get_or_init(Default::default);
         let load = encode_message(&Message::new(&MessageType::Load).build());
         let unload = encode_message(&Message::new(&MessageType::Unload).build());
         tx.send_first_load(load.clone(), 7).unwrap();
@@ -329,6 +330,7 @@ mod tests {
 
         assert_eq!(tx.bulk_len(), 7);
         assert_eq!(tx.control_len(), 0);
+        assert_eq!(metrics.coalesced.load(Ordering::Relaxed), 2900);
         let first = rx.recv().await;
         assert_eq!(first.data, load);
         assert_eq!(first.completes_join, Some(7));
@@ -381,16 +383,23 @@ mod tests {
     #[tokio::test]
     async fn pressure_clears_on_drain_and_overflow_requires_resync() {
         let (tx, _control, mut rx) = WsSender::session();
+        let metrics = tx.metrics.get_or_init(Default::default);
         tx.send_bulk(vec![0; HIGH_WATER_BYTES]).unwrap();
         assert!(tx.bulk_pressured());
+        assert_eq!(tx.bulk_bytes(), HIGH_WATER_BYTES);
         rx.recv().await;
+        assert_eq!(tx.bulk_bytes(), HIGH_WATER_BYTES, "pending hand-off");
         tx.mark_bulk_written();
+        assert_eq!(tx.bulk_bytes(), 0);
         assert!(!tx.bulk_pressured());
+        assert_eq!(metrics.backpressure.load(Ordering::Relaxed), 1);
         for _ in 0..MAX_FRAMES {
             tx.send_bulk(vec![1]).unwrap();
         }
         assert!(tx.send_bulk(vec![2]).is_err());
         assert_eq!(tx.bulk_len(), MAX_FRAMES);
+        assert_eq!(metrics.backpressure.load(Ordering::Relaxed), 2);
+        assert_eq!(metrics.dropped.load(Ordering::Relaxed), 1);
         tx.bulk_overflow().await;
 
         let (tx, _control, _rx) = WsSender::session();

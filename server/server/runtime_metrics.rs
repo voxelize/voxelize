@@ -137,3 +137,20 @@ impl Handler<RuntimeSnapshot> for Server {
         }))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn latency_threshold_is_strict_and_maxima_are_independent() {
+        let metrics = RuntimeMetrics::default();
+        metrics.wait.record(Duration::from_millis(50));
+        metrics.write.record(Duration::from_millis(82));
+        metrics.write.record(Duration::from_millis(51));
+        assert_eq!(metrics.wait.slow.load(Relaxed), 0);
+        assert_eq!(metrics.wait.max_ms.load(Relaxed), 50);
+        assert_eq!(metrics.write.slow.load(Relaxed), 2);
+        assert_eq!(metrics.write.max_ms.load(Relaxed), 82);
+    }
+}
