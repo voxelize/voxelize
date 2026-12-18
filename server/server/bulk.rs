@@ -14,6 +14,7 @@ use std::{
 use hashbrown::HashMap;
 use tokio::sync::{mpsc::error::SendError, Notify};
 
+use super::RuntimeMetrics;
 use crate::{
     decode_message, encode_message, protocols::Update, BulkFrame, Message, MessageType,
     EDITS_PER_FRAME,
@@ -22,9 +23,15 @@ use crate::{
 // Stop building snapshots well before the hard limit. Allow room for
 // batches already encoding, a large single chunk, and transition bursts.
 const HIGH_WATER_BYTES: usize = 512 * 1024;
+const HIGH_WATER_FRAMES: usize = 128;
+
 const MAX_BYTES: usize = 16 * 1024 * 1024;
 const MAX_FRAMES: usize = 4096;
 const EDIT_COST: usize = 128; // coordinate, value, timestamp and collection overhead
+
+fn at_high_water(bytes: usize, frames: usize) -> bool {
+    bytes >= HIGH_WATER_BYTES || frames >= HIGH_WATER_FRAMES
+}
 
 type Coord = (i32, i32, i32);
 
@@ -125,26 +132,38 @@ enum Entry {
 #[derive(Default)]
 struct State {
     entries: VecDeque<Entry>,
-    bytes: usize,
     closed: bool,
 }
 
 #[derive(Default)]
 pub(super) struct BulkQueue {
     state: Mutex<State>,
+    // Mutated under the existing state guard, sampled without taking it.
+    // Queued edits are charged at their storage cost until encoded.
+    bytes: AtomicUsize,
+    in_flight: AtomicUsize,
     ready: Notify,
     pub(super) overflow: Notify,
 }
 
 impl BulkQueue {
-    pub(super) fn pressured(&self) -> bool {
-        self.state.lock().unwrap().bytes >= HIGH_WATER_BYTES
+    pub(super) fn pressured(&self, depth: usize) -> bool {
+        at_high_water(self.bytes.load(Ordering::Relaxed), depth)
+    }
+
+    pub(super) fn queued_bytes(&self) -> usize {
+        self.bytes.load(Ordering::Relaxed) + self.in_flight.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn written(&self) {
+        self.in_flight.store(0, Ordering::Relaxed);
     }
 
     pub(super) fn push(
         &self,
         frame: BulkFrame,
         depth: &AtomicUsize,
+        metrics: Option<&RuntimeMetrics>,
     ) -> Result<(), SendError<Vec<u8>>> {
         let edits = if frame.completes_join.is_none() {
             plain_edits(&frame.data)
@@ -157,7 +176,7 @@ impl BulkQueue {
         }
 
         let is_edit = edits.is_some();
-        let (bytes, frames) = if let Some((header, updates)) = edits {
+        let (bytes, frames, merged) = if let Some((header, updates)) = edits {
             let mut overhead = 0;
             if !matches!(state.entries.back(), Some(Entry::Run(run)) if run.header == header) {
                 overhead = header.world_name.len();
@@ -171,24 +190,45 @@ impl BulkQueue {
                 unreachable!()
             };
             let before = (run.order.len(), run.frames());
+            let count = updates.len();
             run.append(updates, frame.queued_at);
+            let added = run.order.len() - before.0;
             (
-                overhead + EDIT_COST * (run.order.len() - before.0),
+                overhead + EDIT_COST * added,
                 run.frames() - before.1,
+                count - added,
             )
         } else {
-            (frame.data.len(), 1)
+            (frame.data.len(), 1, 0)
         };
 
-        if state.bytes + bytes > MAX_BYTES || depth.load(Ordering::Relaxed) + frames > MAX_FRAMES {
+        let previous = self.bytes.load(Ordering::Relaxed);
+        if previous + bytes > MAX_BYTES || depth.load(Ordering::Relaxed) + frames > MAX_FRAMES {
             // A reliable transition cannot be discarded. Fail the session
             // explicitly so reconnect fetches a fresh authoritative view.
             state.closed = true;
+            if let Some(metrics) = metrics {
+                metrics.dropped.fetch_add(1, Ordering::Relaxed);
+            }
             self.overflow.notify_one();
             return Err(SendError(frame.data));
         }
-        state.bytes += bytes;
-        depth.fetch_add(frames, Ordering::Relaxed);
+        self.bytes.store(previous + bytes, Ordering::Relaxed);
+        let old_depth = depth.fetch_add(frames, Ordering::Relaxed);
+        if let Some(metrics) = metrics {
+            if merged > 0 {
+                metrics
+                    .coalesced
+                    .fetch_add(merged as u64, Ordering::Relaxed);
+            }
+            // Count crossings once, regardless of how many systems poll
+            // the same congested session or how often diagnostics run.
+            if !at_high_water(previous, old_depth)
+                && at_high_water(previous + bytes, old_depth + frames)
+            {
+                metrics.backpressure.fetch_add(1, Ordering::Relaxed);
+            }
+        }
         if !is_edit {
             state.entries.push_back(Entry::Frame(frame));
         }
@@ -207,16 +247,17 @@ impl BulkQueue {
                 let Some(Entry::Frame(frame)) = state.entries.pop_front() else {
                     unreachable!()
                 };
-                state.bytes -= frame.data.len();
+                self.bytes.fetch_sub(frame.data.len(), Ordering::Relaxed);
                 Some(frame)
             }
             Entry::Run(run) => {
                 let (message, queued_at) = run.take();
+                let mut charge = message.updates.len() * EDIT_COST;
                 if run.order.is_empty() {
                     state.entries.pop_front();
-                    state.bytes -= message.world_name.len();
+                    charge += message.world_name.len();
                 }
-                state.bytes -= message.updates.len() * EDIT_COST;
+                self.bytes.fetch_sub(charge, Ordering::Relaxed);
                 drop(state);
                 Some(BulkFrame {
                     queued_at,
@@ -234,6 +275,7 @@ impl BulkReceiver {
     pub(crate) async fn recv(&mut self) -> BulkFrame {
         loop {
             if let Some(frame) = self.0.pop() {
+                self.0.in_flight.store(frame.data.len(), Ordering::Relaxed);
                 return frame;
             }
             self.0.ready.notified().await;
@@ -245,6 +287,8 @@ impl Drop for BulkReceiver {
     fn drop(&mut self) {
         let mut state = self.0.state.lock().unwrap();
         state.closed = true;
+        self.0.bytes.store(0, Ordering::Relaxed);
+        self.0.written();
         let entries = std::mem::take(&mut state.entries);
         drop(state);
         drop(entries);

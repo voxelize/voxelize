@@ -187,7 +187,17 @@ pub(super) async fn write_session(
                 continue;
             }
         };
-        match tokio::time::timeout(policy.write_timeout, sink.write(write)).await {
+        let started = Instant::now();
+        if let (Some(queued), Some(metrics)) = (queued, tx.metrics()) {
+            metrics
+                .wait
+                .record(started.saturating_duration_since(queued));
+        }
+        let result = tokio::time::timeout(policy.write_timeout, sink.write(write)).await;
+        if let (Some(_), Some(metrics)) = (queued, tx.metrics()) {
+            metrics.write.record(started.elapsed());
+        }
+        match result {
             Ok(true) => {}
             Ok(false) => return,
             Err(_) => {

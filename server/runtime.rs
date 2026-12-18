@@ -360,6 +360,7 @@ impl VoxelizeHandle {
     /// - `GET /ws/` — canonical WebSocket session ([`ws_route`])
     /// - `GET /info` — server info snapshot ([`info_route`])
     /// - `GET /health` — readiness/liveness probe ([`health_route`])
+    /// - `GET /debug/runtime` — aggregate tick and WebSocket diagnostics
     /// - `GET /registry/blocks.json` and `GET /registry/blocks.<digest>.json`
     ///   — the block registry INIT carries ([`registry_blocks_route`]; 404
     ///   unless the handle has one, see [`VoxelizeHandle::with_registry`])
@@ -388,6 +389,7 @@ impl VoxelizeHandle {
                 .route("/ws/", web::get().to(ws_route))
                 .route("/info", web::get().to(info_route))
                 .route("/health", web::get().to(health_route))
+                .route("/debug/runtime", web::get().to(runtime_route))
                 .route(
                     REGISTRY_BLOCKS_PATH,
                     web::route()
@@ -436,6 +438,28 @@ pub async fn info_route(handle: web::Data<VoxelizeHandle>) -> HttpResponse {
             "error": format!("server actor unreachable: {}", error),
         })),
     }
+}
+
+/// Live aggregate counters. `ok` means the server actor answered.
+/// Before the first completed tick, tick age measures the wait since
+/// actor startup. Bound mailbox time so a stalled actor can still be
+/// diagnosed from an HTTP worker.
+async fn runtime_route(handle: web::Data<VoxelizeHandle>) -> HttpResponse {
+    let result = handle
+        .server
+        .send(crate::RuntimeSnapshot)
+        .timeout(Duration::from_secs(2))
+        .await;
+    let (mut response, body) = match result {
+        Ok(body) => (HttpResponse::Ok(), body),
+        Err(_) => (
+            HttpResponse::ServiceUnavailable(),
+            json!({ "ok": false, "error": "server actor unreachable" }),
+        ),
+    };
+    response
+        .insert_header(("Cache-Control", "no-store"))
+        .json(body)
 }
 
 /// `GET /health` — readiness/liveness probe.
@@ -675,6 +699,12 @@ async fn read_session(
             }
             msg = stream.next() => {
                 last_seen = std::time::Instant::now();
+                if let Some(Ok(AggregatedMessage::Binary(_) | AggregatedMessage::Ping(_)
+                    | AggregatedMessage::Pong(_) | AggregatedMessage::Close(_))) = &msg {
+                    if let Some(metrics) = tx.metrics() {
+                        metrics.inbound.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
                 match msg {
                     Some(Ok(AggregatedMessage::Binary(bytes))) => {
                         let wire_bytes = bytes.len();
@@ -703,6 +733,7 @@ async fn read_session(
                         // must not drop the session, and no further frames are
                         // read from this socket while waiting, which preserves
                         // ordering and backpressure without busy-looping.
+                        let dispatched = std::time::Instant::now();
                         let ack = await_client_message_ack(
                             server.send(ClientMessage::new(
                                 session_id.to_owned(),
@@ -720,6 +751,9 @@ async fn read_session(
                         )
                         .await;
 
+                        if let Some(metrics) = tx.metrics() {
+                            metrics.dispatch.record(dispatched.elapsed());
+                        }
                         match ack {
                             AckOutcome::Acked(Ok(Some(error_msg))) => {
                                 warn!("[WS] ClientMessage error: {}", error_msg);
