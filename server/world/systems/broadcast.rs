@@ -75,7 +75,8 @@ fn is_immediate(message: &Message) -> bool {
 
 fn send_lane_routed(client: &Client, msg_type: i32, data: Vec<u8>) {
     if is_bulk(msg_type) {
-        let _ = client.sender.send_bulk(data);
+        // batch_messages split this before it reached the encode pool.
+        let _ = client.sender.send_prepared_bulk(data);
     } else {
         let _ = client.sender.send(data);
     }

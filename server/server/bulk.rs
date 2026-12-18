@@ -3,6 +3,7 @@
 
 use std::{
     collections::VecDeque,
+    io::Read,
     sync::{
         atomic::{AtomicUsize, Ordering},
         Arc, Mutex,
@@ -59,6 +60,38 @@ impl Edits {
             message.updates.push(update);
         }
         (message, queued)
+    }
+}
+
+// Adapters can submit an already encoded batch via WsSender::send_bulk.
+// Normal engine broadcasts split before compression and skip this path.
+// Limit expansion here and leave opaque payloads intact.
+pub(super) fn multipart(data: &[u8]) -> Option<Message> {
+    if data.len() <= crate::BULK_TARGET_BYTES || data.len() > MAX_BYTES {
+        return None;
+    }
+    let mut raw = Vec::new();
+    let payload = if data.starts_with(&[0x04, 0x22, 0x4d, 0x18]) {
+        lz4_flex::frame::FrameDecoder::new(data)
+            .take(MAX_BYTES as u64 + 1)
+            .read_to_end(&mut raw)
+            .ok()?;
+        if raw.len() > MAX_BYTES {
+            return None;
+        }
+        &raw[..]
+    } else {
+        data
+    };
+    let message = decode_message(payload).ok()?;
+    if matches!(
+        MessageType::try_from(message.r#type),
+        Ok(MessageType::Load | MessageType::Update)
+    ) && (message.chunks.len() > 1 || message.updates.len() > EDITS_PER_FRAME)
+    {
+        Some(message)
+    } else {
+        None
     }
 }
 
@@ -271,6 +304,31 @@ mod tests {
         assert_eq!(seen, (-50..50).collect::<Vec<_>>());
         for expected in [unload, load, edit("one", 0, 31), edit("two", 0, 32)] {
             assert_eq!(rx.recv().await.data, expected);
+            tx.mark_bulk_written();
+        }
+        assert_eq!(tx.bulk_len(), 0);
+    }
+
+    #[tokio::test]
+    async fn encoded_adapter_load_splits_on_the_canonical_lane() {
+        let (tx, _control, mut rx) = WsSender::session();
+        let mut rng = fastrand::Rng::with_seed(134);
+        let mut load = Message::new(&MessageType::Load).build();
+        for x in 0..10 {
+            let mut voxels = vec![0; 3000];
+            rng.fill(&mut voxels);
+            load.chunks.push(crate::protocols::Chunk {
+                x,
+                voxels,
+                ..Default::default()
+            });
+        }
+        tx.send_bulk(encode_message(&load)).unwrap();
+        assert_eq!(tx.bulk_len(), load.chunks.len());
+        for chunk in load.chunks {
+            let frame = rx.recv().await;
+            assert!(frame.data.len() <= crate::BULK_TARGET_BYTES);
+            assert_eq!(decode_message(&frame.data).unwrap().chunks, vec![chunk]);
             tx.mark_bulk_written();
         }
         assert_eq!(tx.bulk_len(), 0);

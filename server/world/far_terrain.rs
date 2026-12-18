@@ -706,7 +706,7 @@ impl TileWorker {
                 });
             let message = reply.message_with_details(details.as_deref());
             // A closed socket is a client that left; nothing to report.
-            let _ = job.sender.send_bulk(encode_message(&message));
+            let _ = job.sender.send_prepared_bulk(encode_message(&message));
         }
     }
 

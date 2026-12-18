@@ -57,11 +57,11 @@ impl World {
         self.write_resource::<MessageQueues>().push((data, filter));
     }
 
-    /// Send a direct message to an endpoint
+    /// Send directly, using the same bulk boundaries as broadcast.
     pub fn send(&self, sender: &WsSender, data: &Message) {
         if is_bulk(data.r#type) {
             split_bulk(data.clone(), |piece| {
-                let _ = sender.send_bulk(encode_message(&piece));
+                let _ = sender.send_prepared_bulk(encode_message(&piece));
             });
         } else {
             let _ = sender.send(encode_message(data));

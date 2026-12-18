@@ -263,9 +263,29 @@ impl WsSender {
         }
     }
 
-    /// Send on the bulk lane (chunk data, voxel updates). Reliable-ordered
-    /// within the lane, but drained only when the control lane is empty.
+    /// Queue chunk data behind pending control. Canonical sessions preserve
+    /// transition order, split large batches and coalesce superseded voxel
+    /// values. Admission failure closes the session for resynchronization.
     pub fn send_bulk(&self, data: Vec<u8>) -> Result<(), mpsc::error::SendError<Vec<u8>>> {
+        if matches!(self.bulk, BulkLane::Session(_)) {
+            if let Some(message) = bulk::multipart(&data) {
+                let mut result = Ok(());
+                crate::split_bulk(message, |piece| {
+                    if result.is_ok() {
+                        result = self.send_prepared_bulk(encode_message(&piece));
+                    }
+                });
+                return result.map_err(|_| mpsc::error::SendError(data));
+            }
+        }
+        self.send_prepared_bulk(data)
+    }
+
+    /// The engine has already split these messages before encoding.
+    pub(crate) fn send_prepared_bulk(
+        &self,
+        data: Vec<u8>,
+    ) -> Result<(), mpsc::error::SendError<Vec<u8>>> {
         self.send_bulk_frame(data, None)
     }
 
