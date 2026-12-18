@@ -204,3 +204,95 @@ fn roster_transfer_capacity_and_collecting_world_resources() {
         );
     });
 }
+
+#[test]
+fn guarded_admission_changes_live_and_collects_unclaimed_reservations() {
+    actix::System::new().block_on(async {
+        let fixture = Fixture::new();
+        let mut server = Server::new().debug(false).build();
+        let cfg = WorldConfig::new().build();
+        let template = WorldTemplate::open(&fixture.0, &cfg, &server.registry).unwrap();
+        server.add_world(World::new("origin", &cfg)).unwrap();
+        let addr = server.start();
+        let enabled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let spawn = |name: &str, timeout| {
+            let flag = enabled.clone();
+            CreateGuardedInstance {
+                world: CreateWorld {
+                    name: name.into(),
+                    config: cfg.clone(),
+                    gc_policy: GcPolicy::WhenEmpty {
+                        grace: Duration::from_millis(45),
+                    },
+                },
+                template: template.clone(),
+                first_join_timeout: timeout,
+                admit: Box::new(move |id, identity| {
+                    id == "player"
+                        && identity.claims["valid"] == true
+                        && flag.load(std::sync::atomic::Ordering::Relaxed)
+                }),
+                initialize: Box::new(|_| {}),
+            }
+        };
+        addr.send(spawn("guarded", Duration::from_millis(600)))
+            .await
+            .unwrap()
+            .unwrap();
+        addr.send(spawn("unclaimed", Duration::from_millis(60)))
+            .await
+            .unwrap()
+            .unwrap();
+        let connect = |valid| {
+            let (tx, rx) = mpsc::unbounded_channel();
+            let (bulk, bx) = mpsc::unbounded_channel();
+            (
+                addr.send(Connect {
+                    identity: SessionIdentity {
+                        claims: serde_json::json!({"valid":valid}),
+                        ..SessionIdentity::for_client("player")
+                    },
+                    sender: WsSender::new(tx, bulk),
+                    is_transport: false,
+                }),
+                rx,
+                bx,
+            )
+        };
+        let (first, _rx, _bx) = connect(true);
+        let (id, key) = first.await.unwrap();
+        let join = |world: &str, session: &str| {
+            ClientMessage::new(
+                id.clone(),
+                Message::new(&MessageType::Join)
+                    .json(&serde_json::json!({"world":world,"username":"one"}).to_string())
+                    .build(),
+                0,
+                Some(session.to_owned()),
+            )
+        };
+        assert_eq!(addr.send(join("origin", &key)).await.unwrap(), None);
+        assert!(addr.send(join("guarded", &key)).await.unwrap().is_some());
+        enabled.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(addr.send(join("guarded", &key)).await.unwrap(), None);
+        let (other, _rx2, _bx2) = connect(false);
+        let (_, unverified) = other.await.unwrap();
+        assert!(addr
+            .send(join("guarded", &unverified))
+            .await
+            .unwrap()
+            .is_some());
+        let count = |name: &str| addr.send(DescribeWorld { name: name.into() });
+        actix::clock::sleep(Duration::from_millis(710)).await;
+        assert!(count("unclaimed").await.unwrap().is_none());
+        assert_eq!(count("guarded").await.unwrap().unwrap().player_count, 1);
+        assert_eq!(addr.send(join("origin", &key)).await.unwrap(), None);
+        for _ in 0..100 {
+            if count("guarded").await.unwrap().is_none() {
+                return;
+            }
+            actix::clock::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("empty guarded instance retained");
+    });
+}

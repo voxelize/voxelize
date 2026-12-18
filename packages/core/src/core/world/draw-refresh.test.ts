@@ -173,6 +173,18 @@ describe("narrowRefresh", () => {
     expect(fake.draw()).toBe(FULL);
   });
 
+  it("uploads a repainted map even when another draw last used the shared sampler", () => {
+    const fake = setup();
+    // The graph's texture node still holds the preceding draw's map
+    // until this material's object-update callback runs.
+    fake.sampled.textureNode.value = new Texture();
+    expect(settle(fake)).toBe(NONE);
+    fake.material.map!.needsUpdate = true;
+    expect(fake.draw(true)).toBe(FULL);
+    expect(fake.draw()).toBe(NONE);
+    expect(fake.draw(true)).toBe(SHARED);
+  });
+
   it("refreshes fully when the geometry's attributes change", () => {
     const fake = setup();
     settle(fake);

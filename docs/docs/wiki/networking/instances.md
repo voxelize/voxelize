@@ -71,3 +71,29 @@ Set `ServerBuilder::max_worlds` to cap all worlds together. On `CapacityReached`
 At the end, return players to their destination before calling `retire`. Forced teardown removes the name immediately and queues resource disposal behind any in-flight tick. Release your own handles, too.
 
 See `tests/instances.rs` for the full actor example with joins, admission failure, capacity, automatic collection and forced teardown. The [dispatcher guide](./custom-dispatcher.md) covers system setup.
+
+## Accept new members after creation
+
+Use `CreateGuardedInstance` when the guest list can change. The predicate runs on the server with the socket's verified identity before each transfer. Keep it fast and free of I/O.
+
+```rust title="Accept authenticated guests from a live list"
+use std::{collections::HashSet, sync::{Arc, RwLock}, time::Duration};
+use voxelize::{CreateGuardedInstance, CreateWorld, GcPolicy, WorldConfig, WorldTemplate};
+
+fn request(name: String, config: WorldConfig, template: WorldTemplate,
+           guests: Arc<RwLock<HashSet<String>>>) -> CreateGuardedInstance {
+    CreateGuardedInstance {
+        world: CreateWorld {
+            name, config,
+            gc_policy: GcPolicy::WhenEmpty { grace: Duration::from_secs(20) },
+        },
+        template,
+        first_join_timeout: Duration::from_secs(90),
+        admit: Box::new(move |id, session| session.claims["valid"] == true
+            && guests.read().is_ok_and(|ids| ids.contains(id))),
+        initialize: Box::new(|_| {}),
+    }
+}
+```
+
+Set the capacity in the world config. Grant membership only after verifying the invitation. Removing someone from the list denies future joins. A connected user keeps their seat until they leave. The first join cancels the startup deadline. After that, the normal empty-world timer handles cleanup.

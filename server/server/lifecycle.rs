@@ -136,7 +136,7 @@ pub(crate) struct WorldEntry {
     /// Per-world join cap (`usize::MAX` = unbounded).
     pub(crate) max_clients: usize,
     pub(crate) peak_players: usize,
-    pub(crate) roster: Option<BTreeSet<String>>,
+    pub(crate) roster: Option<InstanceRoster>,
     /// Armed GC timer, if this world is empty and awaiting reap.
     pub(crate) gc_handle: Option<SpawnHandle>,
     pub(crate) config_fingerprint: ConfigFingerprint,
@@ -232,16 +232,93 @@ impl Handler<CreateInstance> for Server {
             world,
             Some(InstanceSetup {
                 template,
-                roster,
+                roster: InstanceRoster::Fixed(roster),
                 initialize,
             }),
         ))
     }
 }
 
+pub(crate) enum InstanceRoster {
+    Fixed(BTreeSet<String>),
+    Guarded(AdmissionGuard),
+}
+
+impl InstanceRoster {
+    pub(crate) fn allows(&self, client: &str, identity: &crate::SessionIdentity) -> bool {
+        match self {
+            Self::Fixed(ids) => ids.contains(client),
+            Self::Guarded(test) => test(client, identity),
+        }
+    }
+}
+
+/// A fast, synchronous test against the authenticated socket. Runs before
+/// changing membership, even on a retry. Never perform I/O here.
+pub type AdmissionGuard = Box<dyn Fn(&str, &crate::SessionIdentity) -> bool + Send + Sync>;
+
+/// An isolated template whose permitted visitors can change after creation.
+/// The caller supplies the join predicate. The server still enforces the
+/// configured connection cap, rejects disk-backed storage, and retires a
+/// reservation nobody ever claimed after `first_join_timeout`.
+#[derive(ActixMessage)]
+#[rtype(result = "Result<WorldHandle, WorldLifecycleError>")]
+pub struct CreateGuardedInstance {
+    pub world: CreateWorld,
+    pub template: crate::WorldTemplate,
+    pub admit: AdmissionGuard,
+    pub first_join_timeout: Duration,
+    pub initialize: Box<dyn FnOnce(&mut World) + Send>,
+}
+
+impl Handler<CreateGuardedInstance> for Server {
+    type Result = MessageResult<CreateGuardedInstance>;
+
+    fn handle(&mut self, msg: CreateGuardedInstance, ctx: &mut Context<Self>) -> Self::Result {
+        let CreateGuardedInstance {
+            mut world,
+            template,
+            admit,
+            first_join_timeout,
+            initialize,
+        } = msg;
+        if world.config.saving
+            || world.config.max_clients == 0
+            || first_join_timeout.is_zero()
+            || Instant::now().checked_add(first_join_timeout).is_none()
+            || matches!(world.gc_policy, GcPolicy::Never)
+        {
+            return MessageResult(Err(WorldLifecycleError::InvalidConfig(
+                "guarded instances require memory-only storage, capacity and empty-world deadlines"
+                    .into(),
+            )));
+        }
+        world.config.save_dir.clear();
+        let name = world.name.clone();
+        let created = self.create_world(
+            world,
+            Some(InstanceSetup {
+                template,
+                roster: InstanceRoster::Guarded(admit),
+                initialize,
+            }),
+        );
+        // reconcile_gc cancels this handle as soon as the first user enters.
+        if created.is_ok() {
+            if let Some(entry) = self.world_entries.get_mut(&name) {
+                entry.gc_handle = Some(ctx.run_later(first_join_timeout, move |act, ctx| {
+                    act.gc_fire(&name, ctx);
+                }));
+                self.lifecycle_metrics.gc_scheduled += 1;
+            }
+        }
+        MessageResult(created)
+    }
+}
+
 struct InstanceSetup {
     template: crate::WorldTemplate,
-    roster: BTreeSet<String>,
+    roster: InstanceRoster,
     initialize: Box<dyn FnOnce(&mut World) + Send>,
 }
 
