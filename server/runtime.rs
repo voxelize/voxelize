@@ -1040,6 +1040,18 @@ impl Voxelize {
         // The engine handles stop signals itself (below): actix's own handler
         // would stop the process without a save.
         let http = HttpServer::new(move || app_factory(&factory_handle))
+            // Small, independent messages can leave on successive writes
+            // in one tick. Waiting for the first packet's delayed ACK can
+            // otherwise hold the second for another 40 ms on loopback.
+            .on_connect(|stream, _| {
+                if let Some(tcp) = stream.downcast_ref::<tokio::net::TcpStream>() {
+                    if let Err(err) = tcp.set_nodelay(true) {
+                        warn!("[WS] Could not enable TCP_NODELAY: {err}");
+                    }
+                } else {
+                    warn!("[WS] Unexpected transport at TCP accept, TCP_NODELAY unavailable");
+                }
+            })
             .disable_signals()
             .bind((addr.to_owned(), port))?;
         let addrs = http.addrs();
