@@ -965,6 +965,30 @@ describe("World requests during fast travel", () => {
     }
   });
 
+  it("keeps an off-axis retry eligible when nearer columns fill the batch", () => {
+    const world = new World({
+      streamCorridor: { minSpeed: 18, halfWidth: 2.5, frontierIntervalMs: 80 },
+      maxChunkRequestsPerUpdate: 12,
+      minChunk: [-20, -20],
+      maxChunk: [20, 20],
+    });
+    world.isInitialized = true;
+    world.renderRadius = 9;
+    now = 0;
+    world.chunkPipeline.markRequested([0, 9]);
+    const corridor = world["streamCorridor"]!;
+    corridor.sample(0, 0, (now += 6000), 16);
+    corridor.sample(6, 0, (now += 160), 16);
+    vi.spyOn(world["farTerrain"], "drawsColumn").mockReturnValue(true);
+    const request = () => world["requestChunks"]([0, 0], new Vector3(1, 0, 0));
+    request();
+    expect(world.chunkPipeline.getTiming("0|9")?.requestedAt).toBe(0);
+    // Exhaust the immediate disc without releasing another frontier slot.
+    for (let i = 0; i < 6; i++) request();
+    expect(world.chunkPipeline.getTiming("0|9")?.requestedAt).toBe(now);
+    expect(world.chunkPipeline.getStage("0|8")).toBeNull();
+  });
+
   it("paces only new outer columns already drawn across a turn", () => {
     const world = new World({
       streamCorridor: { minSpeed: 18, halfWidth: 2.5, frontierIntervalMs: 80 },
