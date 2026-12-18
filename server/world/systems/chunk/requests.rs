@@ -4,8 +4,8 @@ use specs::{Join, LendJoin, ReadExpect, ReadStorage, System, WriteExpect, WriteS
 
 use crate::{
     AddrComp, ChunkInterests, ChunkProtocol, ChunkRequestsComp, ChunkStatus, Chunks, ClientFilter,
-    IDComp, JoinTrace, LogRateLimiter, Mesher, Message, MessageQueues, MessageType, Pipeline,
-    RequestOutcome, Stats, Vec2, WorldConfig,
+    IDComp, LogRateLimiter, Mesher, Message, MessageQueues, MessageType, Pipeline, RequestOutcome,
+    Stats, Vec2, WorldConfig,
 };
 
 pub struct ChunkRequestsSystem;
@@ -41,9 +41,6 @@ impl<'a> System<'a> for ChunkRequestsSystem {
         let max_response_per_tick = config.max_response_per_tick;
 
         let mut to_send: HashMap<String, HashSet<Vec2<i32>>> = HashMap::new();
-        // Joins in flight, by client: their LOADs are counted below.
-        let mut join_traces: HashMap<String, JoinTrace> = HashMap::new();
-
         for (id, requests, addr) in (&ids, &mut requests, addrs.maybe()).join() {
             let mut to_add_back_to_requested = HashSet::new();
             let mut deferred_ready = 0usize;
@@ -165,7 +162,6 @@ impl<'a> System<'a> for ChunkRequestsSystem {
             requests.requests.extend(to_add_back_to_requested);
             if let Some(trace) = join_trace {
                 trace.chunk_requests(&requests.center, &outcomes);
-                join_traces.insert(id.0.clone(), trace.clone());
             }
         }
 
@@ -180,9 +176,6 @@ impl<'a> System<'a> for ChunkRequestsSystem {
                 })
                 .collect();
 
-            if let Some(trace) = join_traces.get(&id) {
-                trace.load_queued(chunks.iter().map(|chunk| Vec2(chunk.x, chunk.z)));
-            }
             let message = Message::new(&MessageType::Load).chunks(&chunks).build();
             queue.push((message, ClientFilter::Direct(id)));
         }

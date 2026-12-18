@@ -4,6 +4,7 @@ use std::time::Instant;
 
 use crossbeam_channel::{Receiver, Sender};
 use log::error;
+use prost::Message as _;
 use rayon::iter::{IntoParallelIterator, ParallelIterator};
 
 use crate::{
@@ -74,7 +75,7 @@ impl MessageQueues {
             | Ok(MessageType::Leave) => {
                 self.critical.push((message, filter));
             }
-            Ok(MessageType::Load) | Ok(MessageType::Unload) => {
+            Ok(MessageType::Load | MessageType::Unload | MessageType::Update) => {
                 self.bulk.push((message, filter));
             }
             _ => {
@@ -91,6 +92,62 @@ impl MessageQueues {
         result.append(&mut self.bulk);
         result
     }
+}
+
+// Leave room for the LZ4 frame envelope. Each chunk already contains
+// independently compressed arrays. Neither a partial array nor a WS
+// continuation can admit an intervening binary control message.
+const CHUNK_BATCH_BYTES: usize = 8 * 1024 - 64;
+// Even with negative coordinates (ten-byte varints) a batch stays under
+// the outer compression threshold, leaving the edits cheap to coalesce.
+pub(crate) const EDITS_PER_FRAME: usize = 80;
+
+/// Split only plain engine payloads. Mixed/custom envelopes are barriers:
+/// duplicating their other fields across pieces could replay side effects.
+pub(crate) fn split_bulk(mut message: Message, mut emit: impl FnMut(Message)) {
+    let chunks = std::mem::take(&mut message.chunks);
+    let edits = std::mem::take(&mut message.updates);
+    let header = Message {
+        r#type: message.r#type,
+        world_name: message.world_name.clone(),
+        tick: message.tick,
+        ..Default::default()
+    };
+    let kind = MessageType::try_from(message.r#type);
+    if message == header
+        && edits.is_empty()
+        && chunks.len() > 1
+        && matches!(kind, Ok(MessageType::Load | MessageType::Update))
+    {
+        let overhead = header.encoded_len();
+        let mut bytes = overhead;
+        for chunk in chunks {
+            let size = chunk.encoded_len();
+            let entry = 1 + prost::length_delimiter_len(size) + size;
+            if bytes + entry > CHUNK_BATCH_BYTES && !message.chunks.is_empty() {
+                emit(message);
+                message = header.clone();
+                bytes = overhead;
+            }
+            message.chunks.push(chunk);
+            bytes += entry;
+        }
+    } else if message == header
+        && chunks.is_empty()
+        && edits.len() > EDITS_PER_FRAME
+        && kind == Ok(MessageType::Update)
+    {
+        for batch in edits.chunks(EDITS_PER_FRAME) {
+            let mut piece = header.clone();
+            piece.updates.extend_from_slice(batch);
+            emit(piece);
+        }
+        return;
+    } else {
+        message.chunks = chunks;
+        message.updates = edits;
+    }
+    emit(message);
 }
 
 /// Once the reorder buffer has held this many completed batches waiting on a
