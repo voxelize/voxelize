@@ -2065,7 +2065,13 @@ composer.setSize(
 /** The longest step a frame is drawn with: a tab back from the background does not jump. */
 const MAX_FRAME_SECONDS = 0.1;
 
-const briefShadowGrace = { intervalMs: 12, maxTravel: 0.4 };
+// The third cascade can draw on its own. The first two share the
+// window atlas and continue to refresh together when the second is due.
+const briefShadowGrace = {
+  intervalMs: 12,
+  maxTravel: 0.4,
+  allowFarOnly: true,
+};
 const animate = (timestamp?: number) => {
   requestAnimationFrame(animate);
   const frameStart = performance.now();

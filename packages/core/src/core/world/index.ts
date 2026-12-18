@@ -240,7 +240,7 @@ import {
   defaultOrderIndependentTransparencyOptions,
   OrderIndependentTransparency,
 } from "./order-independent-transparency";
-import type { ShadowRefresh } from "./outer-shadows";
+import type { NearShadowGrace, ShadowRefresh } from "./outer-shadows";
 import {
   ChunkPipeline,
   MeshPipeline,
@@ -412,7 +412,7 @@ export * from "./volumetric-clouds";
 export * from "./coupled-blocks";
 export * from "./crusted-fluid-shader";
 export * from "./csm-renderer";
-export type { ShadowRefresh } from "./outer-shadows";
+export type { NearShadowGrace, ShadowRefresh } from "./outer-shadows";
 export * from "./entity-light";
 export * from "./far-terrain";
 export * from "./far-terrain-tiles";
@@ -10369,8 +10369,12 @@ export class World<T = any> extends Scene implements NetIntercept {
    * @example
    * // For a world configured with outerShadowRefresh, allow a little
    * // more time between distant updates on a busy frame.
+   * const busy = performance.now() - frameStart > 4;
    * world.renderShadowMaps(renderer, entities, instancePools, {
-   *   outerShadowSlackMs: performance.now() - frameStart > 4 ? 8 : 0,
+   *   outerShadowSlackMs: busy ? 8 : 0,
+   *   nearShadowGrace: busy
+   *     ? { intervalMs: 12, maxTravel: 0.4, allowFarOnly: true }
+   *     : undefined,
    * });
    */
   renderShadowMaps(
@@ -10392,13 +10396,15 @@ export class World<T = any> extends Scene implements NetIntercept {
        */
       outerShadowSlackMs?: number;
       /**
-       * On this call, let an isolated nearest-cascade update wait one
-       * draw if both limits hold since the last redraw. Pending terrain
-       * and camera changes accumulate. Never skips consecutive updates,
-       * first draws, explicit invalidations, forced or shared passes.
+       * Let the nearest cascade wait one draw if both limits hold since
+       * its last redraw. Pending terrain and camera changes accumulate.
+       * By default only an isolated update can wait. Set `allowFarOnly`
+       * to include a scheduled pass outside the two nearest cascades.
+       * Never skips consecutive updates, first draws, explicit
+       * invalidations, forced draws or an update shared with cascade 1.
        * Omit for the normal rate. Use positive finite milliseconds and blocks.
        */
-      nearShadowGrace?: ShadowRefresh;
+      nearShadowGrace?: NearShadowGrace;
     } = {},
   ) {
     if (!this.csmRenderer) return;
