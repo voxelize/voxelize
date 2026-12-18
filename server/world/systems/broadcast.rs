@@ -8,7 +8,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::{
     common::ClientFilter,
-    encode_message, fits_one_datagram,
+    encode_message, fits_one_datagram, is_bulk,
     perf::{self, OutboundPerfKind},
     server::Message,
     state_flush_budget,
@@ -46,10 +46,7 @@ fn filter_key(filter: &ClientFilter) -> String {
 fn can_batch(msg_type: i32) -> bool {
     matches!(
         MessageType::try_from(msg_type),
-        Ok(MessageType::Peer)
-            | Ok(MessageType::Entity)
-            | Ok(MessageType::Update)
-            | Ok(MessageType::Event)
+        Ok(MessageType::Peer) | Ok(MessageType::Entity) | Ok(MessageType::Event)
     )
 }
 
@@ -76,21 +73,10 @@ fn is_immediate(message: &Message) -> bool {
     }
 }
 
-/// World-data-plane messages ride the connection's BULK lane: they can be
-/// megabytes deep while a client streams chunks, and must never delay
-/// control-plane traffic (lifecycle, chat, live state). Load -> Update
-/// ordering is preserved within the lane, which is what keeps late voxel
-/// edits correct relative to the chunk snapshots they modify.
-fn is_bulk(msg_type: i32) -> bool {
-    matches!(
-        MessageType::try_from(msg_type),
-        Ok(MessageType::Load) | Ok(MessageType::Unload) | Ok(MessageType::Update)
-    )
-}
-
 fn send_lane_routed(client: &Client, msg_type: i32, data: Vec<u8>) {
     if is_bulk(msg_type) {
-        let _ = client.sender.send_bulk(data);
+        // batch_messages split this before it reached the encode pool.
+        let _ = client.sender.send_prepared_bulk(data);
     } else {
         let _ = client.sender.send(data);
     }
@@ -165,7 +151,6 @@ fn log_outbound_perf(
 fn merge_messages(base: &mut Message, other: Message) {
     base.peers.extend(other.peers);
     base.entities.extend(other.entities);
-    base.updates.extend(other.updates);
     base.events.extend(other.events);
 }
 
@@ -176,7 +161,11 @@ fn batch_messages(messages: Vec<(Message, ClientFilter)>) -> Vec<(Message, Clien
     for (message, filter) in messages {
         let msg_type = message.r#type;
 
-        if can_batch(msg_type) {
+        // Hash batching UPDATEs both moved them before their LOADs
+        // and lost the chunks of subsequent mesh/data UPDATEs.
+        if is_bulk(msg_type) {
+            crate::split_bulk(message, |piece| unbatched.push((piece, filter.clone())));
+        } else if can_batch(msg_type) {
             let key = (msg_type, filter_key(&filter));
 
             if let Some((existing, _)) = batched.get_mut(&key) {
@@ -299,6 +288,24 @@ impl<'a> System<'a> for BroadcastSystem {
 
         let batched_messages = batch_messages(deferred_messages);
 
+        // Count actual pieces in wire order. A meshes-only LOAD counts
+        // toward the sequence, but cannot complete the spawn window.
+        for (message, filter) in &batched_messages {
+            if message.r#type != MessageType::Load as i32 {
+                continue;
+            }
+            if let ClientFilter::Direct(id) = filter {
+                if let Some(client) = clients.get(id) {
+                    client.sender.join_trace().load_queued(
+                        message
+                            .chunks
+                            .iter()
+                            .filter(|chunk| !chunk.voxels.is_empty())
+                            .map(|chunk| crate::Vec2(chunk.x, chunk.z)),
+                    );
+                }
+            }
+        }
         encoded_queue.append(batched_messages);
         encoded_queue.process();
 
@@ -690,6 +697,79 @@ mod tests {
     use super::*;
     use crate::{fragment_message, WsSender};
 
+    #[test]
+    fn large_loads_split_in_chunk_order_and_updates_cannot_jump_barriers() {
+        use crate::{protocols, MessageQueues, EDITS_PER_FRAME};
+        use prost::Message as _;
+
+        let mut queues = MessageQueues::new();
+        let mut load = Message::new(&MessageType::Load)
+            .world_name("w")
+            .tick(7)
+            .build();
+        for x in 0..100 {
+            load.chunks.push(protocols::Chunk {
+                x,
+                voxels: vec![x as u8; 1800],
+                ..Default::default()
+            });
+        }
+        let mut edits = Message::new(&MessageType::Update).build();
+        edits.updates = (0..201)
+            .map(|vx| protocols::Update {
+                vx,
+                ..Default::default()
+            })
+            .collect();
+        let mut refresh = load.clone();
+        refresh.r#type = MessageType::Update as i32;
+        for message in [
+            load.clone(),
+            edits.clone(),
+            Message::new(&MessageType::Unload).build(),
+            refresh.clone(),
+        ] {
+            queues.push((message, ClientFilter::All));
+        }
+        let mut parts = batch_messages(queues.drain_prioritized())
+            .into_iter()
+            .map(|(m, _)| m)
+            .peekable();
+        for expected in [
+            load,
+            edits,
+            Message::new(&MessageType::Unload).build(),
+            refresh,
+        ] {
+            let mut chunks = Vec::new();
+            let mut updates = Vec::new();
+            let mut pieces = 0;
+            while parts
+                .peek()
+                .is_some_and(|part| part.r#type == expected.r#type)
+            {
+                let part = parts.next().unwrap();
+                assert_eq!(part.world_name, expected.world_name);
+                assert_eq!(part.tick, expected.tick);
+                assert!(part.encoded_len() <= crate::BULK_TARGET_BYTES);
+                assert!(part.updates.len() <= EDITS_PER_FRAME);
+                let wire = encode_message(&part);
+                assert!(wire.len() <= crate::BULK_TARGET_BYTES);
+                let decoded = crate::decode_message(&wire).unwrap();
+                chunks.extend(decoded.chunks);
+                updates.extend(decoded.updates);
+                pieces += 1;
+            }
+            assert!(pieces > 0);
+            if !expected.chunks.is_empty() {
+                assert_eq!(pieces, 50, "two whole chunks fit per frame");
+            }
+            assert_eq!(chunks, expected.chunks);
+            assert_eq!(updates, expected.updates);
+        }
+        assert!(parts.next().is_none());
+    }
+
     /// A client whose socket and RTC channel are both observable.
     fn client_with_rtc() -> (
         Client,
@@ -720,7 +800,10 @@ mod tests {
     fn a_voice_message_goes_out_the_tick_it_is_queued_and_on_no_shared_lane() {
         let voice = Message::new(&MessageType::Voice).build();
         assert!(is_immediate(&voice), "20 ms of sound cannot wait a tick");
-        assert!(!can_batch(voice.r#type), "each message has its own listeners");
+        assert!(
+            !can_batch(voice.r#type),
+            "each message has its own listeners"
+        );
         assert!(!is_bulk(voice.r#type));
         assert!(!should_send_to_transport(voice.r#type));
     }
@@ -735,14 +818,20 @@ mod tests {
             end: false,
         }];
         let data = encode_message(&message);
-        assert!(fits_one_datagram(data.len()), "the largest frame is one datagram");
+        assert!(
+            fits_one_datagram(data.len()),
+            "the largest frame is one datagram"
+        );
 
         let (client, mut control_rx, mut rtc_rx) = client_with_rtc();
         assert!(send_rtc(client.sender.rtc().as_ref(), &data));
         assert_eq!(drain(&mut rtc_rx), vec![data.clone()]);
         assert!(drain(&mut control_rx).is_empty());
 
-        assert!(!send_rtc(None, &data), "no channel: the caller sends it on the socket");
+        assert!(
+            !send_rtc(None, &data),
+            "no channel: the caller sends it on the socket"
+        );
     }
 
     #[test]

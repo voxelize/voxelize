@@ -32,6 +32,14 @@ fn real_server_lock() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+// Keep real servers on loopback. A shared development host can reserve
+// a port for this serialized suite. CI retains OS-assigned ports.
+fn test_port() -> u16 {
+    std::env::var("VOXELIZE_TEST_PORT")
+        .map(|port| port.parse().expect("numeric VOXELIZE_TEST_PORT"))
+        .unwrap_or(0)
+}
+
 /// A chunk stage that blocks until the test opens its gate, holding world
 /// preload deliberately incomplete without faking any progress numbers.
 ///
@@ -114,7 +122,11 @@ async fn health_serves_during_delayed_preload_then_flips_ready() {
     let _serial = real_server_lock();
     let gate = Arc::new(AtomicBool::new(false));
 
-    let mut server = Server::new().debug(false).port(0).build();
+    let mut server = Server::new()
+        .debug(false)
+        .addr("127.0.0.1")
+        .port(test_port())
+        .build();
     let config = WorldConfig::new()
         .min_chunk([0, 0])
         .max_chunk([0, 0])
@@ -263,7 +275,11 @@ async fn first_preload_side_effect_observes_serving_health_endpoint() {
     let target: Arc<Mutex<Option<SocketAddr>>> = Arc::new(Mutex::new(None));
     let response: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
 
-    let mut server = Server::new().debug(false).port(0).build();
+    let mut server = Server::new()
+        .debug(false)
+        .addr("127.0.0.1")
+        .port(test_port())
+        .build();
     let config = WorldConfig::new()
         .min_chunk([0, 0])
         .max_chunk([0, 0])
@@ -358,6 +374,17 @@ async fn dead_server_actor_yields_structured_503_not_panic() {
     let body: Value = test::read_body_json(response).await;
     assert_eq!(body["ok"], json!(false));
     assert!(body["error"].as_str().is_some());
+
+    let response = test::call_service(
+        &app,
+        test::TestRequest::get().uri("/debug/runtime").to_request(),
+    )
+    .await;
+    assert_eq!(response.status().as_u16(), 503);
+    assert_eq!(
+        test::read_body_json::<Value, _>(response).await,
+        json!({"ok": false, "error": "server actor unreachable"})
+    );
 }
 
 /// The engine routes compose with game-owned middleware and custom routes on
@@ -422,9 +449,10 @@ async fn engine_routes_compose_with_custom_middleware_and_routes() {
 /// The routing surface every composed app must answer: engine route, adapter
 /// route, static asset, SPA index, and an unmatched path falling through to
 /// the static fallback — all through custom middleware.
-const COMPOSED_SURFACE: [(&str, u16, Option<&str>); 5] = [
+const COMPOSED_SURFACE: [(&str, u16, Option<&str>); 6] = [
     ("/host/profile", 200, Some("profiling")),
     ("/health", 503, Some("\"ready\":false")),
+    ("/debug/runtime", 200, Some("tickStallThresholdMs")),
     ("/assets/app.js", 200, Some("console.log")),
     ("/", 200, Some("host spa")),
     // Unmatched non-file paths fall through to the static fallback and 404
@@ -560,9 +588,10 @@ async fn ws_slow_ack_preserves_ordering_and_hard_timeout_drops_wedged_session() 
     let app_handle = handle.clone();
     let http = actix_web::HttpServer::new(move || App::new().configure(app_handle.configure()))
         .workers(1)
-        .bind(("127.0.0.1", 0))
+        .bind(("127.0.0.1", test_port()))
         .expect("ws test server should bind");
-    let ws_url = format!("http://127.0.0.1:{}/ws/", http.addrs()[0].port());
+    let url = format!("http://127.0.0.1:{}", http.addrs()[0].port());
+    let ws_url = format!("{url}/ws/");
     actix_web::rt::spawn(http.run());
 
     // Session 1: a 350ms wedge spans three warn intervals but stays under the
@@ -617,6 +646,12 @@ async fn ws_slow_ack_preserves_ordering_and_hard_timeout_drops_wedged_session() 
         "the slow ack spanned repeated warn intervals without dropping the session"
     );
 
+    let (status, snapshot) = get_json(&format!("{url}/debug/runtime")).await.unwrap();
+    assert_eq!(status, 200);
+    let inbound = &snapshot["ws"]["inbound"];
+    assert!(inbound["slowDispatchCount"].as_u64().unwrap() >= 1);
+    assert!(inbound["maxDispatchMs"].as_u64().unwrap() >= wedge_ms - 50);
+
     // Session 2: a 3s wedge exceeds the hard timeout. The session must be
     // dropped at ~hard_timeout, well before the wedge clears — a wedged actor
     // cannot pin socket resources for the full 30s production bound.
@@ -652,4 +687,299 @@ async fn ws_slow_ack_preserves_ordering_and_hard_timeout_drops_wedged_session() 
          (dropped after {:?})",
         elapsed
     );
+}
+
+async fn next_binary<E: std::fmt::Debug>(
+    socket: &mut (impl StreamExt<Item = Result<awc::ws::Frame, E>> + Unpin),
+) -> Message {
+    loop {
+        match socket.next().await {
+            Some(Ok(awc::ws::Frame::Binary(data))) => {
+                if data.starts_with(&[4, 34, 77, 24]) {
+                    let mut raw = Vec::new();
+                    lz4_flex::frame::FrameDecoder::new(&data[..])
+                        .read_to_end(&mut raw)
+                        .unwrap();
+                    return decode_message(&raw).unwrap();
+                }
+                return decode_message(&data).unwrap();
+            }
+            // Intentionally withhold Pongs, including bulk credit.
+            Some(Ok(awc::ws::Frame::Ping(_) | awc::ws::Frame::Pong(_))) => {}
+            other => panic!("expected a live session, got {other:?}"),
+        }
+    }
+}
+
+fn method(name: &str) -> Message {
+    Message::new(&MessageType::Method)
+        .method(voxelize::MethodProtocol {
+            name: name.into(),
+            payload: "{}".into(),
+        })
+        .build()
+}
+
+#[actix_web::test]
+async fn unread_chunk_stream_does_not_block_chat_or_method_on_either_client() {
+    use awc::ws::Message::Binary;
+    use tokio::time::timeout;
+    use voxelize::{protocols, ClientFilter};
+
+    let _serial = real_server_lock();
+    let mut server = Server::new()
+        .debug(false)
+        .addr("127.0.0.1")
+        .port(test_port())
+        .build();
+    let config = WorldConfig::new().saving(false).preload(false).build();
+    let mut world = World::new("stream", &config);
+    let (sender, mut observer) = tokio::sync::mpsc::unbounded_channel();
+
+    // About 10 MiB of incompressible chunk payloads. Use the real broadcast,
+    // encoder and session. The test never depends on the OS buffer size.
+    let mut rng = fastrand::Rng::with_seed(1234);
+    let mut data = vec![0; 6 * 1024];
+    rng.fill(&mut data);
+    let voxels = lz4_flex::compress_prepend_size(&data);
+    world.set_method_handle("stream", move |world, id, _| {
+        let mut load = Message::new(&MessageType::Load).build();
+        load.chunks = (0..1600)
+            .map(|x| protocols::Chunk {
+                x,
+                voxels: voxels.clone(),
+                ..Default::default()
+            })
+            .collect();
+        sender.send(world.clients()[id].sender.clone()).unwrap();
+        world.broadcast(load, ClientFilter::Direct(id.to_owned()));
+    });
+    world.set_method_handle("interact", |world, _, _| {
+        world.broadcast(method("result"), ClientFilter::All);
+    });
+    server.add_world(world).unwrap();
+    let bound = Voxelize::bind(server).await.unwrap();
+    let url = format!("http://127.0.0.1:{}", bound.addr().port());
+    actix_web::rt::spawn(bound.wait_until_stopped());
+    poll_until(
+        &format!("{url}/health"),
+        Duration::from_secs(60),
+        "ready",
+        |status, _| status == 200,
+    )
+    .await;
+
+    let client = awc::Client::new();
+    let (_, mut slow) = client.ws(format!("{url}/ws/")).connect().await.unwrap();
+    let (_, mut normal) = client.ws(format!("{url}/ws/")).connect().await.unwrap();
+    for socket in [&mut slow, &mut normal] {
+        socket
+            .send(Binary(join_message("stream").into()))
+            .await
+            .unwrap();
+        timeout(Duration::from_secs(10), async {
+            while next_binary(socket).await.r#type != MessageType::Init as i32 {}
+        })
+        .await
+        .expect("JOIN should receive INIT");
+    }
+
+    // Stop reading the first socket. Synchronize on actual queued work,
+    // outside the response deadline to allow for cold workers on CI.
+    slow.send(Binary(encode_message(&method("stream")).into()))
+        .await
+        .unwrap();
+    let tx = timeout(Duration::from_secs(30), async {
+        let tx = observer.recv().await.unwrap();
+        while tx.bulk_len() < 1500 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tx
+    })
+    .await
+    .expect("streaming client should have a large outstanding backlog");
+
+    let mut chat = Message::new(&MessageType::Chat).build();
+    chat.chat = Some(protocols::ChatMessage {
+        sender: "tester".into(),
+        body: "still here".into(),
+        ..Default::default()
+    });
+    timeout(Duration::from_secs(3), async {
+        slow.send(Binary(encode_message(&chat).into()))
+            .await
+            .unwrap();
+        slow.send(Binary(encode_message(&method("interact")).into()))
+            .await
+            .unwrap();
+        // The other client must observe both without slow reading a byte.
+        // Then slow must see both behind at most one initial window.
+        for socket in [&mut normal, &mut slow] {
+            let (mut saw_chat, mut saw_result, mut loads) = (false, false, 0);
+            while !saw_chat || !saw_result {
+                let msg = next_binary(socket).await;
+                saw_chat |= msg.chat.is_some_and(|line| line.body == "still here");
+                saw_result |= msg.method.is_some_and(|method| method.name == "result");
+                loads += msg.chunks.len();
+                assert!(loads <= 1, "bulk got ahead without credit");
+            }
+            assert!(tx.bulk_len() >= 1500);
+        }
+    })
+    .await
+    .expect("Chat and Method must bypass the stopped bulk stream");
+    let (status, snapshot) = get_json(&format!("{url}/debug/runtime")).await.unwrap();
+    assert_eq!(status, 200);
+    assert_eq!(
+        snapshot["sessions"],
+        json!({
+            "active": 2, "congested": 1, "byWorld": {"stream": 2}
+        })
+    );
+    let bulk = &snapshot["ws"]["bulk"];
+    assert_eq!(bulk["depthTotal"], bulk["depthMax"]);
+    assert_eq!(bulk["bytesTotal"], bulk["bytesMax"]);
+    assert!(bulk["depthMax"].as_u64().unwrap() >= 1500);
+    assert!(bulk["bytesMax"].as_u64().unwrap() >= 9_000_000);
+    assert_eq!(bulk["backpressureTotal"], 1);
+    assert_eq!(bulk["droppedTotal"], 0);
+    slow.close().await.unwrap();
+    normal.close().await.unwrap();
+}
+
+#[actix_web::test]
+async fn runtime_snapshot_tracks_live_sockets_and_retains_totals_after_disconnect() {
+    use awc::ws::Message::{Binary, Close, Ping};
+    let _serial = real_server_lock();
+    let mut server = Server::new()
+        .debug(false)
+        .addr("127.0.0.1")
+        .port(test_port())
+        .build();
+    let config = WorldConfig::new().saving(false).preload(false).build();
+    server.add_world(World::new("lobby", &config)).unwrap();
+    let bound = Voxelize::bind(server).await.unwrap();
+    let url = format!("http://127.0.0.1:{}", bound.addr().port());
+    let endpoint = format!("{url}/debug/runtime");
+    actix_web::rt::spawn(bound.wait_until_stopped());
+    let (_, health) = poll_until(
+        &format!("{url}/health"),
+        Duration::from_secs(60),
+        "world ticking",
+        |status, _| status == 200,
+    )
+    .await;
+
+    let (status, initial) = get_json(&endpoint).await.unwrap();
+    assert_eq!(status, 200);
+    assert_eq!(
+        initial["sessions"],
+        json!({"active":0,"congested":0,"byWorld":{}})
+    );
+    assert_eq!(
+        initial["tickStallThresholdMs"],
+        health["tickStallThresholdMs"]
+    );
+    assert_eq!(initial["ws"]["inbound"]["messagesTotal"], 0);
+
+    let (_, mut socket) = awc::Client::new()
+        .ws(format!("{url}/ws/?client_id=private-observer"))
+        .connect()
+        .await
+        .unwrap();
+    socket
+        .send(Binary(join_message("lobby").into()))
+        .await
+        .unwrap();
+    socket.send(Ping("ping".into())).await.unwrap();
+    socket
+        .send(Binary(encode_message(&method("vox-builtin:ping")).into()))
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if next_binary(&mut socket)
+                .await
+                .method
+                .is_some_and(|m| m.name == "vox-builtin:pong")
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("joined client receives a method reply");
+
+    let (status, live) = get_json(&endpoint).await.unwrap();
+    assert_eq!(status, 200);
+    // Check the complete allowlist with a live session. The only strings
+    // permitted in the payload are field names and world names.
+    assert_eq!(live.as_object().unwrap().len(), 6);
+    assert_eq!(live["ok"], true);
+    for name in ["uptimeMs", "lastTickAgeMs", "tickStallThresholdMs"] {
+        assert!(live[name].is_u64(), "missing numeric {name}");
+    }
+    assert_eq!(
+        live["sessions"],
+        json!({"active":1,"congested":0,"byWorld":{"lobby":1}})
+    );
+    let ws = &live["ws"];
+    assert_eq!(ws.as_object().unwrap().len(), 3);
+    for (lane, fields) in [
+        (
+            "control",
+            &[
+                "queuedTotal",
+                "writtenTotal",
+                "depthTotal",
+                "depthMax",
+                "slowWaitCount",
+                "slowWriteCount",
+                "maxWaitMs",
+                "maxWriteMs",
+            ][..],
+        ),
+        (
+            "bulk",
+            &[
+                "depthTotal",
+                "depthMax",
+                "bytesTotal",
+                "bytesMax",
+                "coalescedTotal",
+                "droppedTotal",
+                "backpressureTotal",
+            ][..],
+        ),
+        (
+            "inbound",
+            &["messagesTotal", "slowDispatchCount", "maxDispatchMs"][..],
+        ),
+    ] {
+        assert_eq!(ws[lane].as_object().unwrap().len(), fields.len());
+        for &field in fields {
+            assert!(ws[lane][field].is_u64(), "missing numeric {lane}.{field}");
+        }
+    }
+    assert!(ws["inbound"]["messagesTotal"].as_u64().unwrap() >= 3);
+    for field in ["queuedTotal", "writtenTotal"] {
+        assert!(ws["control"][field].as_u64().unwrap() >= 2);
+    }
+    socket.send(Close(None)).await.unwrap();
+    let (_, ended) = poll_until(
+        &endpoint,
+        Duration::from_secs(10),
+        "Disconnect",
+        |status, body| status == 200 && body["sessions"]["active"] == 0,
+    )
+    .await;
+    assert_eq!(ended["sessions"], initial["sessions"]);
+    for lane in ["control", "bulk"] {
+        assert_eq!(ended["ws"][lane]["depthTotal"], 0);
+        assert_eq!(ended["ws"][lane]["depthMax"], 0);
+    }
+    assert!(ended["ws"]["inbound"]["messagesTotal"].as_u64().unwrap() >= 4);
+    for field in ["queuedTotal", "writtenTotal"] {
+        assert!(ended["ws"]["control"][field].as_u64() >= ws["control"][field].as_u64());
+    }
 }

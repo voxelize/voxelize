@@ -197,3 +197,60 @@ fn a_client_rerequest_revives_a_parked_chunk_despite_recorded_interest() {
         );
     });
 }
+
+#[actix::test]
+async fn congested_client_gets_its_load_after_drain_and_unload_cancels_retry() {
+    let mut world = flatland_world("load_retry", 4);
+    let (tx, _control, mut bulk) = WsSender::session();
+    world.add_client(
+        "observer",
+        "observer",
+        &tx,
+        Default::default(),
+        Default::default(),
+        crate::SessionIdentity::anonymous(),
+        None,
+    );
+    tx.send_bulk(vec![0; 1024 * 1024]).unwrap();
+    world.on_load(
+        "observer",
+        Message::new(&MessageType::Load)
+            .json(r#"{"center":[0,0],"direction":[1,0],"chunks":[[0,0],[1,0]]}"#)
+            .build(),
+    );
+    world.tick();
+    let entity = world.clients()["observer"].entity;
+    assert_eq!(
+        world
+            .read_component::<ChunkRequestsComp>()
+            .get(entity)
+            .unwrap()
+            .requests
+            .len(),
+        2
+    );
+    world.on_unload(
+        "observer",
+        Message::new(&MessageType::Unload)
+            .json(r#"{"chunks":[[1,0]]}"#)
+            .build(),
+    );
+    assert!(!world
+        .read_resource::<MessageQueues>()
+        .awaiting_load("observer", &Vec2(1, 0)));
+    assert_eq!(bulk.recv().await.data.len(), 1024 * 1024);
+    tx.mark_bulk_written();
+
+    assert!(tick_for(&mut world, Duration::from_secs(60), |_| tx
+        .bulk_len()
+        > 0));
+    let frame = bulk.recv().await;
+    let msg =
+        crate::decode_message(&frame.data).expect("flat empty terrain fits an uncompressed frame");
+    assert_eq!(msg.r#type, MessageType::Load as i32);
+    assert_eq!(msg.chunks.len(), 1);
+    assert_eq!((msg.chunks[0].x, msg.chunks[0].z), (0, 0));
+    assert!(!world
+        .read_resource::<MessageQueues>()
+        .awaiting_load("observer", &Vec2(0, 0)));
+}

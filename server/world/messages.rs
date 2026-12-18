@@ -3,7 +3,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use crossbeam_channel::{Receiver, Sender};
+use hashbrown::{HashMap, HashSet};
 use log::error;
+use prost::Message as _;
 use rayon::iter::{IntoParallelIterator, ParallelIterator};
 
 use crate::{
@@ -11,7 +13,7 @@ use crate::{
     encode_message, perf,
     server::Message,
     world::shared_pools::{encode_pool, InflightJob, ENCODE_INFLIGHT},
-    EntityOperation, MessageType,
+    EntityOperation, MessageType, Vec2,
 };
 
 #[derive(Clone)]
@@ -47,6 +49,9 @@ pub struct MessageQueues {
     critical: Vec<(Message, ClientFilter)>,
     normal: Vec<(Message, ClientFilter)>,
     bulk: Vec<(Message, ClientFilter)>,
+    // Interest starts before generation. Until a voxel snapshot enters
+    // this FIFO it will already include any edits committed to the chunk.
+    awaiting: HashMap<String, HashSet<Vec2<i32>>>,
 }
 
 impl MessageQueues {
@@ -55,11 +60,35 @@ impl MessageQueues {
             critical: Vec::new(),
             normal: Vec::new(),
             bulk: Vec::new(),
+            awaiting: HashMap::new(),
         }
     }
 
     pub fn queue_stats(&self) -> (usize, usize, usize) {
         (self.critical.len(), self.normal.len(), self.bulk.len())
+    }
+
+    pub(crate) fn expect_load(&mut self, id: &str, coords: &Vec2<i32>) {
+        self.awaiting
+            .entry_ref(id)
+            .or_default()
+            .insert(coords.clone());
+    }
+
+    pub(crate) fn awaiting_load(&self, id: &str, coords: &Vec2<i32>) -> bool {
+        self.awaiting
+            .get(id)
+            .is_some_and(|pending| pending.contains(coords))
+    }
+
+    pub(crate) fn cancel_load(&mut self, id: &str, coords: &Vec2<i32>) {
+        if let Some(pending) = self.awaiting.get_mut(id) {
+            pending.remove(coords);
+        }
+    }
+
+    pub(crate) fn remove_client(&mut self, id: &str) {
+        self.awaiting.remove(id);
     }
 
     pub fn push(&mut self, item: (Message, ClientFilter)) {
@@ -74,7 +103,16 @@ impl MessageQueues {
             | Ok(MessageType::Leave) => {
                 self.critical.push((message, filter));
             }
-            Ok(MessageType::Load) | Ok(MessageType::Unload) => {
+            Ok(MessageType::Load | MessageType::Unload | MessageType::Update) => {
+                if message.r#type == MessageType::Load as i32 {
+                    if let ClientFilter::Direct(id) = &filter {
+                        for chunk in &message.chunks {
+                            if !chunk.voxels.is_empty() {
+                                self.cancel_load(id, &Vec2(chunk.x, chunk.z));
+                            }
+                        }
+                    }
+                }
                 self.bulk.push((message, filter));
             }
             _ => {
@@ -91,6 +129,75 @@ impl MessageQueues {
         result.append(&mut self.bulk);
         result
     }
+}
+
+/// World-data-plane messages ride the connection's BULK lane: they can be
+/// megabytes deep while a client streams chunks, and must never delay
+/// control-plane traffic (lifecycle, chat, live state). Load -> Update
+/// ordering is preserved within the lane, which is what keeps late voxel
+/// edits correct relative to the chunk snapshots they modify.
+pub(crate) fn is_bulk(msg_type: i32) -> bool {
+    matches!(
+        MessageType::try_from(msg_type),
+        Ok(MessageType::Load) | Ok(MessageType::Unload) | Ok(MessageType::Update)
+    )
+}
+
+// Leave room for the LZ4 frame envelope. Each chunk already contains
+// independently compressed arrays. Neither a partial array nor a WS
+// continuation can admit an intervening binary control message.
+pub(crate) const BULK_TARGET_BYTES: usize = 4 * 1024;
+const CHUNK_BATCH_BYTES: usize = BULK_TARGET_BYTES - 64;
+// Even with negative coordinates (ten-byte varints) a batch stays under
+// the outer compression threshold, leaving the edits cheap to coalesce.
+pub(crate) const EDITS_PER_FRAME: usize = 80;
+
+/// Split only plain engine payloads. Mixed/custom envelopes are barriers:
+/// duplicating their other fields across pieces could replay side effects.
+pub(crate) fn split_bulk(mut message: Message, mut emit: impl FnMut(Message)) {
+    let chunks = std::mem::take(&mut message.chunks);
+    let edits = std::mem::take(&mut message.updates);
+    let header = Message {
+        r#type: message.r#type,
+        world_name: message.world_name.clone(),
+        tick: message.tick,
+        ..Default::default()
+    };
+    let kind = MessageType::try_from(message.r#type);
+    if message == header
+        && edits.is_empty()
+        && chunks.len() > 1
+        && matches!(kind, Ok(MessageType::Load | MessageType::Update))
+    {
+        let overhead = header.encoded_len();
+        let mut bytes = overhead;
+        for chunk in chunks {
+            let size = chunk.encoded_len();
+            let entry = 1 + prost::length_delimiter_len(size) + size;
+            if bytes + entry > CHUNK_BATCH_BYTES && !message.chunks.is_empty() {
+                emit(message);
+                message = header.clone();
+                bytes = overhead;
+            }
+            message.chunks.push(chunk);
+            bytes += entry;
+        }
+    } else if message == header
+        && chunks.is_empty()
+        && edits.len() > EDITS_PER_FRAME
+        && kind == Ok(MessageType::Update)
+    {
+        for batch in edits.chunks(EDITS_PER_FRAME) {
+            let mut piece = header.clone();
+            piece.updates.extend_from_slice(batch);
+            emit(piece);
+        }
+        return;
+    } else {
+        message.chunks = chunks;
+        message.updates = edits;
+    }
+    emit(message);
 }
 
 /// Once the reorder buffer has held this many completed batches waiting on a

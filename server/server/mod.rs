@@ -1,4 +1,6 @@
 mod builder;
+mod bulk;
+pub(crate) use bulk::BulkReceiver;
 mod health;
 mod join_trace;
 mod lifecycle;
@@ -21,6 +23,8 @@ mod preload_tests;
 /// JOIN gets them in full, and every world serves one shared copy.
 #[cfg(test)]
 mod registry_cache_tests;
+mod runtime_metrics;
+pub(crate) use runtime_metrics::{RuntimeMetrics, RuntimeSnapshot};
 mod session_auth;
 
 pub use builder::*;
@@ -63,6 +67,23 @@ pub use models::*;
 
 use lifecycle::{PooledSlot, WorldEntry, WorldLifecycleMetrics};
 
+pub(crate) struct ControlFrame {
+    pub queued_at: Instant,
+    pub data: Vec<u8>,
+}
+
+#[derive(Clone)]
+enum ControlLane {
+    Adapter(mpsc::UnboundedSender<Vec<u8>>),
+    Session(mpsc::UnboundedSender<ControlFrame>),
+}
+
+#[derive(Clone)]
+enum BulkLane {
+    Adapter(mpsc::UnboundedSender<BulkFrame>),
+    Session(Arc<bulk::BulkQueue>),
+}
+
 /// A per-connection sender with two priority lanes.
 ///
 /// - The CONTROL lane carries session control-plane and small ordered traffic
@@ -73,15 +94,17 @@ use lifecycle::{PooledSlot, WorldEntry, WorldLifecycleMetrics};
 /// - The BULK lane carries world-data-plane traffic (chunk loads/unloads and
 ///   voxel updates, which must stay ordered relative to each other).
 ///
-/// Depths count messages pushed but not yet *written to the socket* (one
-/// relaxed atomic per message). The state replication layer gates its
+/// Depths count frames after coalescing until handed off to actix-ws.
+/// The state replication layer gates its
 /// per-client flush on the control-lane depth: a truly dead socket stalls
 /// writes, the control depth climbs, and state coalesces in its slots instead
 /// of piling up as stale frames. See `world::replication`.
 #[derive(Clone)]
 pub struct WsSender {
-    control: mpsc::UnboundedSender<Vec<u8>>,
-    bulk: mpsc::UnboundedSender<BulkFrame>,
+    // Bound once during Connect, before a world or the reader can send.
+    metrics: Arc<std::sync::OnceLock<Arc<RuntimeMetrics>>>,
+    control: ControlLane,
+    bulk: BulkLane,
     control_depth: Arc<AtomicUsize>,
     bulk_depth: Arc<AtomicUsize>,
     /// Control-lane messages queued and written over the session's life. The
@@ -120,11 +143,32 @@ pub struct BulkFrame {
 }
 
 impl WsSender {
+    /// Use adapter-owned channels. The canonical WebSocket runtime
+    /// constructs its own bounded bulk queue and stamped control lane.
     pub fn new(
         control: mpsc::UnboundedSender<Vec<u8>>,
         bulk: mpsc::UnboundedSender<BulkFrame>,
     ) -> Self {
+        Self::with_lanes(ControlLane::Adapter(control), BulkLane::Adapter(bulk))
+    }
+
+    pub(crate) fn session() -> (
+        Self,
+        mpsc::UnboundedReceiver<ControlFrame>,
+        BulkReceiver,
+    ) {
+        let (control, control_rx) = mpsc::unbounded_channel();
+        let bulk = Arc::new(bulk::BulkQueue::default());
+        (
+            Self::with_lanes(ControlLane::Session(control), BulkLane::Session(bulk.clone())),
+            control_rx,
+            BulkReceiver(bulk),
+        )
+    }
+
+    fn with_lanes(control: ControlLane, bulk: BulkLane) -> Self {
         Self {
+            metrics: Arc::default(),
             control,
             bulk,
             control_depth: Arc::new(AtomicUsize::new(0)),
@@ -135,6 +179,10 @@ impl WsSender {
             close_code: Arc::new(AtomicU16::new(0)),
             rtc: Arc::default(),
         }
+    }
+
+    pub(crate) fn metrics(&self) -> Option<&RuntimeMetrics> {
+        self.metrics.get().map(Arc::as_ref)
     }
 
     /// Route this socket's unreliable traffic through `rtc` from now on.
@@ -197,9 +245,21 @@ impl WsSender {
     fn send_control(&self, data: Vec<u8>) -> Result<u64, mpsc::error::SendError<Vec<u8>>> {
         self.control_depth.fetch_add(1, Ordering::Relaxed);
         let seq = self.control_queued.fetch_add(1, Ordering::Relaxed) + 1;
-        if let Err(error) = self.control.send(data) {
+        let result = match &self.control {
+            ControlLane::Adapter(sender) => sender.send(data),
+            ControlLane::Session(sender) => sender
+                .send(ControlFrame {
+                    data,
+                    queued_at: Instant::now(),
+                })
+                .map_err(|err| mpsc::error::SendError(err.0.data)),
+        };
+        if let Err(error) = result {
             self.control_depth.fetch_sub(1, Ordering::Relaxed);
             return Err(error);
+        }
+        if let Some(metrics) = self.metrics() {
+            metrics.queued.fetch_add(1, Ordering::Relaxed);
         }
         Ok(seq)
     }
@@ -215,9 +275,29 @@ impl WsSender {
         }
     }
 
-    /// Send on the bulk lane (chunk data, voxel updates). Reliable-ordered
-    /// within the lane, but drained only when the control lane is empty.
+    /// Queue chunk data behind pending control. Canonical sessions preserve
+    /// transition order, split large batches and coalesce superseded voxel
+    /// values. Admission failure closes the session for resynchronization.
     pub fn send_bulk(&self, data: Vec<u8>) -> Result<(), mpsc::error::SendError<Vec<u8>>> {
+        if matches!(self.bulk, BulkLane::Session(_)) {
+            if let Some(message) = bulk::multipart(&data) {
+                let mut result = Ok(());
+                crate::split_bulk(message, |piece| {
+                    if result.is_ok() {
+                        result = self.send_prepared_bulk(encode_message(&piece));
+                    }
+                });
+                return result.map_err(|_| mpsc::error::SendError(data));
+            }
+        }
+        self.send_prepared_bulk(data)
+    }
+
+    /// The engine has already split these messages before encoding.
+    pub(crate) fn send_prepared_bulk(
+        &self,
+        data: Vec<u8>,
+    ) -> Result<(), mpsc::error::SendError<Vec<u8>>> {
         self.send_bulk_frame(data, None)
     }
 
@@ -236,13 +316,17 @@ impl WsSender {
         data: Vec<u8>,
         completes_join: Option<u32>,
     ) -> Result<(), mpsc::error::SendError<Vec<u8>>> {
-        self.bulk_depth.fetch_add(1, Ordering::Relaxed);
         let frame = BulkFrame {
             queued_at: Instant::now(),
             data,
             completes_join,
         };
-        if let Err(mpsc::error::SendError(frame)) = self.bulk.send(frame) {
+        let sender = match &self.bulk {
+            BulkLane::Session(queue) => return queue.push(frame, &self.bulk_depth, self.metrics()),
+            BulkLane::Adapter(sender) => sender,
+        };
+        self.bulk_depth.fetch_add(1, Ordering::Relaxed);
+        if let Err(mpsc::error::SendError(frame)) = sender.send(frame) {
             self.bulk_depth.fetch_sub(1, Ordering::Relaxed);
             return Err(mpsc::error::SendError(frame.data));
         }
@@ -252,15 +336,40 @@ impl WsSender {
     pub fn mark_control_written(&self) {
         self.control_depth.fetch_sub(1, Ordering::Relaxed);
         let written = self.control_written.fetch_add(1, Ordering::Relaxed) + 1;
+        if let Some(metrics) = self.metrics() {
+            metrics.written.fetch_add(1, Ordering::Relaxed);
+        }
         self.join_trace.control_written(written);
     }
 
     /// The write loop finished writing one bulk-lane message.
     pub fn mark_bulk_written(&self) {
         self.bulk_depth.fetch_sub(1, Ordering::Relaxed);
+        if let BulkLane::Session(queue) = &self.bulk {
+            queue.written();
+        }
     }
 
-    /// Bulk-lane backlog (observability for the chunk-send log).
+    fn bulk_bytes(&self) -> usize {
+        match &self.bulk {
+            BulkLane::Session(queue) => queue.queued_bytes(),
+            // Adapter-owned channels expose frame counts only.
+            BulkLane::Adapter(_) => 0,
+        }
+    }
+
+    pub(crate) async fn bulk_overflow(&self) {
+        match &self.bulk {
+            BulkLane::Session(queue) => queue.overflow.notified().await,
+            BulkLane::Adapter(_) => std::future::pending().await,
+        }
+    }
+
+    pub(crate) fn bulk_pressured(&self) -> bool {
+        matches!(&self.bulk, BulkLane::Session(queue) if queue.pressured(self.bulk_len()))
+    }
+
+    /// Unwritten bulk frames after coalescing, including the writer's pending frame.
     pub fn bulk_len(&self) -> usize {
         self.bulk_depth.load(Ordering::Relaxed)
     }
@@ -642,6 +751,8 @@ pub struct Server {
     /// Worlds with a tick already queued or running.
     pending_world_ticks: HashSet<String>,
 
+    runtime_metrics: Arc<RuntimeMetrics>,
+
     /// When the most recent world tick completed successfully.
     /// Used by `/health` to detect a wedged-but-bound server.
     last_tick_at: Option<Instant>,
@@ -701,6 +812,10 @@ pub struct Server {
 const PRELOAD_POLL_INTERVAL: Duration = Duration::from_millis(10);
 
 impl Server {
+    fn last_tick_age_ms(&self) -> Option<u64> {
+        self.last_tick_at.map(|at| at.elapsed().as_millis() as u64)
+    }
+
     /// Create a new Voxelize server instance used to host all the worlds.
     pub fn new() -> ServerBuilder {
         ServerBuilder::new()
@@ -1249,6 +1364,7 @@ impl Server {
         is_transport: bool,
         sender: WsSender,
     ) -> (String, String) {
+        sender.metrics.get_or_init(|| self.runtime_metrics.clone());
         let id = identity.id.clone().unwrap_or_else(|| nanoid!());
         let token = nanoid!();
 

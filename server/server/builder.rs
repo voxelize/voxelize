@@ -146,6 +146,7 @@ impl ServerBuilder {
             method_guard: None,
             method_index: MethodIndex::default(),
             pending_world_ticks: HashSet::default(),
+            runtime_metrics: Default::default(),
             last_tick_at: None,
             actor_started_at: None,
             debug_pause_ticks: false,

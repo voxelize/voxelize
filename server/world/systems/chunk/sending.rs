@@ -1,25 +1,11 @@
 use hashbrown::HashMap;
-use specs::{ReadExpect, System, WriteExpect};
+use specs::{ReadExpect, System, WriteExpect, WriteStorage};
 use std::collections::VecDeque;
 
 use crate::{
-    ChunkInterests, ChunkProtocol, Chunks, ClientFilter, Clients, Message, MessageQueues,
-    MessageType, Stats, Vec2, WorldConfig,
+    ChunkInterests, ChunkProtocol, ChunkRequestsComp, Chunks, ClientFilter, Clients, Message,
+    MessageQueues, MessageType, Stats, WorldConfig,
 };
-
-/// A join in flight counts every LOAD queued for its client, to know which
-/// one completes its spawn window (see `JoinTrace`). A meshes-only LOAD
-/// counts but serves nothing: the client waits on the chunk's voxels.
-fn trace_load(clients: &Clients, client_id: &str, chunks: &[ChunkProtocol], has_voxels: bool) {
-    if let Some(trace) = clients
-        .get(client_id)
-        .map(|client| client.sender.join_trace())
-        .filter(|trace| trace.is_active())
-    {
-        let served = chunks.iter().filter(|_| has_voxels);
-        trace.load_queued(served.map(|chunk| Vec2(chunk.x, chunk.z)));
-    }
-}
 
 #[derive(Default)]
 pub struct ChunkSendingSystem;
@@ -38,10 +24,11 @@ impl<'a> System<'a> for ChunkSendingSystem {
         WriteExpect<'a, Chunks>,
         WriteExpect<'a, MessageQueues>,
         ReadExpect<'a, Clients>,
+        WriteStorage<'a, ChunkRequestsComp>,
     );
 
     fn run(&mut self, data: Self::SystemData) {
-        let (config, stats, interests, mut chunks, mut queue, clients) = data;
+        let (config, stats, interests, mut chunks, mut queue, clients, mut requests) = data;
 
         if chunks.to_send.is_empty() {
             return;
@@ -69,10 +56,28 @@ impl<'a> System<'a> for ChunkSendingSystem {
                 None => panic!("Something went wrong with sending chunks..."),
             };
 
-            let interested_clients: Vec<String> = interests
+            let mut interested_clients: Vec<String> = interests
                 .get_interests(&coords)
                 .map(|set| set.iter().cloned().collect())
                 .unwrap_or_default();
+
+            // Defer only the congested recipient. A full fresh snapshot
+            // also subsumes mesh/data refreshes while waiting for a LOAD.
+            interested_clients.retain(|id| {
+                let Some(client) = clients.get(id) else {
+                    return true;
+                };
+                if client.sender.bulk_pressured()
+                    || (msg_type == MessageType::Update && queue.awaiting_load(id, &coords))
+                {
+                    if let Some(pending) = requests.get_mut(client.entity) {
+                        pending.add(&coords);
+                        queue.expect_load(id, &coords);
+                        return false;
+                    }
+                }
+                true
+            });
 
             if interested_clients.is_empty() {
                 continue;
@@ -124,7 +129,6 @@ impl<'a> System<'a> for ChunkSendingSystem {
 
         for (client_id, chunk_models) in client_load_mesh {
             if !chunk_models.is_empty() {
-                trace_load(&clients, &client_id, &chunk_models, false);
                 queue.push((
                     Message::new(&MessageType::Load)
                         .chunks(&chunk_models)
@@ -136,7 +140,6 @@ impl<'a> System<'a> for ChunkSendingSystem {
 
         for (client_id, chunk_models) in client_load_data {
             if !chunk_models.is_empty() {
-                trace_load(&clients, &client_id, &chunk_models, true);
                 queue.push((
                     Message::new(&MessageType::Load)
                         .chunks(&chunk_models)
