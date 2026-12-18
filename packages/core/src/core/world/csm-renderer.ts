@@ -22,7 +22,11 @@ import {
 import { renderClearing } from "./clearing-render";
 import { boundsIntersectSphere } from "./dynamic-caster-bounds";
 import type { GpuTerrainBucket } from "./gpu-terrain-bucket";
-import { OuterShadowQueue, type ShadowRefresh } from "./outer-shadows";
+import {
+  type NearShadowGrace,
+  OuterShadowQueue,
+  type ShadowRefresh,
+} from "./outer-shadows";
 import { ScissoredDepthClear } from "./scissored-depth-clear";
 import {
   BorrowedCasterScene,
@@ -921,7 +925,8 @@ export class CSMRenderer {
   /**
    * Draw pending cascades. `outerShadowSlackMs` gives each scheduled outer
    * map up to one extra interval on this call. Defaults to zero.
-   * An optional nearShadowGrace can defer a lone near update once.
+   * An optional nearShadowGrace can defer a lone near update once, or
+   * let a scheduled distant cascade run alone with `allowFarOnly`.
    * Its age and travel limits count from the last actual draw.
    */
   render(
@@ -932,7 +937,7 @@ export class CSMRenderer {
     instancePools?: Group[],
     poolBounds?: readonly (Box3 | null)[],
     outerShadowSlackMs = 0,
-    nearShadowGrace?: ShadowRefresh,
+    nearShadowGrace?: NearShadowGrace,
   ) {
     // A fit's matrix is what receivers sample the map with, so the scratch
     // camera projects as the renderer draws the cascades. three sets a
@@ -1026,15 +1031,20 @@ export class CSMRenderer {
     const nearAge = nearShadowGrace
       ? performance.now() - this.nearDrawAt
       : Infinity;
-    // Coalesce only a standalone near pass. When an outer map is
-    // granted, share its caster walk and translucent atlas as usual.
-    // Leave every pending flag set and keep sampling the previous fit.
+    // The first two maps share actor and translucent passes. A scheduled
+    // map beyond them can draw alone without touching either near layer.
+    const farOnly =
+      nearShadowGrace?.allowFarOnly === true &&
+      next !== undefined &&
+      next >= NEAR_CASTER_CASCADES;
+    let holdNear = false;
     if (
       nearShadowGrace &&
+      this.cascadeNeedsRender[0] &&
       !forced &&
       (next === undefined
         ? !this.cascadeNeedsRender.includes(true, 1)
-        : next < 0) &&
+        : next < 0 || farOnly) &&
       nearAge >= 0 &&
       Number.isFinite(nearShadowGrace.intervalMs) &&
       nearAge < nearShadowGrace.intervalMs &&
@@ -1043,8 +1053,11 @@ export class CSMRenderer {
       this.lastCameraPosition.distanceToSquared(this.nearEye) <
         nearShadowGrace.maxTravel ** 2
     ) {
+      // Keep the old fit and the pending flag, even if the ledger later
+      // denies the far pass. The next near request must draw.
       this.nearDrawAt = -Infinity;
-      return;
+      if (!farOnly) return;
+      holdNear = true;
     }
 
     const originalOverrideMaterial = scene.overrideMaterial;
@@ -1107,7 +1120,7 @@ export class CSMRenderer {
     // the next frame instead.
     let hasRenderedFarCascade = false;
 
-    for (let i = 0; i < this.cascades.length; i++) {
+    for (let i = holdNear ? 1 : 0; i < this.cascades.length; i++) {
       if (!this.cascadeNeedsRender[i]) {
         continue;
       }
