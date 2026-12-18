@@ -965,32 +965,6 @@ export class CSMRenderer {
       return;
     }
 
-    // Entity shadows are distance-culled per entity; pools were not, so a
-    // roster of dozens of pool groups rendered into both near cascades even
-    // when every creature stood beyond the entity shadow distance. Bounds
-    // (folded from live instance positions) restore the same rule per pool.
-    const activePools = this.activePoolsScratch;
-    activePools.length = 0;
-    if (instancePools && instancePools.length > 0) {
-      for (let p = 0; p < instancePools.length; p++) {
-        const bounds = poolBounds?.[p];
-        if (
-          bounds &&
-          !boundsIntersectSphere(
-            bounds,
-            this.lastCameraPosition.x,
-            this.lastCameraPosition.y,
-            this.lastCameraPosition.z,
-            maxEntityShadowDistance,
-            ENTITY_CASTER_BODY_RADIUS,
-          )
-        ) {
-          continue;
-        }
-        activePools.push(instancePools[p]);
-      }
-    }
-
     // Resolve suspect fits before any scene bookkeeping: rotation and
     // sub-texel movement land on the exact matrix each map was already drawn
     // with, and if nothing owes a draw the preamble (hiding skip-shadow
@@ -1060,6 +1034,32 @@ export class CSMRenderer {
       holdNear = true;
     }
 
+    // Entity shadows are distance-culled per entity; pools were not, so a
+    // roster of dozens of pool groups rendered into both near cascades even
+    // when every creature stood beyond the entity shadow distance. Bounds
+    // (folded from live instance positions) restore the same rule per pool.
+    const activePools = this.activePoolsScratch;
+    activePools.length = 0;
+    if (!holdNear && instancePools && instancePools.length > 0) {
+      for (let p = 0; p < instancePools.length; p++) {
+        const bounds = poolBounds?.[p];
+        if (
+          bounds &&
+          !boundsIntersectSphere(
+            bounds,
+            this.lastCameraPosition.x,
+            this.lastCameraPosition.y,
+            this.lastCameraPosition.z,
+            maxEntityShadowDistance,
+            ENTITY_CASTER_BODY_RADIUS,
+          )
+        ) {
+          continue;
+        }
+        activePools.push(instancePools[p]);
+      }
+    }
+
     const originalOverrideMaterial = scene.overrideMaterial;
     this.renderedThisFrame.length = 0;
 
@@ -1090,7 +1090,9 @@ export class CSMRenderer {
       }
     }
 
-    if (entities) {
+    // A far-only draw hides the entity roots. Their descendants cannot
+    // reach the depth pass, irrespective of the materials they use.
+    if (!holdNear && entities) {
       for (const entity of entities) {
         entity.traverse((child) => {
           if (

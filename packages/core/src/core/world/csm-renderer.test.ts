@@ -302,6 +302,9 @@ describe("CSMRenderer outer shadow refresh", () => {
     drain(csm, scene, counter, initialSlackMs);
     const initial = csm.getDebugState().cascadeDrawCounts;
     expect(initial.every((count) => count > 0)).toBe(true);
+    const actors: Object3D[] = [];
+    const pools: Group[] = [];
+    const bounds: null[] = [];
     const draw = (
       ms: number,
       x = 0,
@@ -317,10 +320,10 @@ describe("CSMRenderer outer shadow refresh", () => {
       csm.render(
         counter.renderer,
         scene,
-        [],
+        actors,
         32,
-        [],
-        undefined,
+        pools,
+        bounds,
         slackMs,
         grace,
       );
@@ -328,7 +331,7 @@ describe("CSMRenderer outer shadow refresh", () => {
         .getDebugState()
         .cascadeDrawCounts.map((n, i) => n - initial[i]);
     };
-    return { csm, draw };
+    return { csm, draw, actors, pools, bounds };
   };
 
   it("counts a delay between update and render against near shadow grace", () => {
@@ -364,6 +367,32 @@ describe("CSMRenderer outer shadow refresh", () => {
       }
     },
   );
+
+  it("omits actor traversal and pool culling for the far-only pass", () => {
+    const { csm, draw, actors, pools, bounds } = fixture();
+    const grace = { intervalMs: 14, maxTravel: 0.5, allowFarOnly: true };
+    csm.markAllCascadesForRender("terrain");
+    expect(draw(73, 0.25)).toEqual([1, 1, 0]);
+    const actor = new Group();
+    actor.userData.castsShadow = false;
+    const visit = vi.spyOn(actor, "traverse");
+    let reads = 0;
+    Object.defineProperty(bounds, 0, {
+      get: () => {
+        reads++;
+        return null;
+      },
+    });
+    actors.push(actor);
+    pools.push(new Group());
+    expect(draw(80, 0.5, SUN, 0, grace)).toEqual([1, 1, 1]);
+    expect(visit).not.toHaveBeenCalled();
+    expect(reads).toBe(0);
+    expect(actor.visible && pools[0].visible).toBe(true);
+    expect(draw(81, 0.5, SUN, 0, grace)).toEqual([2, 1, 1]);
+    expect(visit).toHaveBeenCalled();
+    expect(reads).toBe(1);
+  });
 
   it("keeps both draws pending when the ledger denies a far-only pass", () => {
     const { csm, draw } = fixture();
