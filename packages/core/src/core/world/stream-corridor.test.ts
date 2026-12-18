@@ -46,6 +46,71 @@ describe("stream corridor", () => {
     }
   });
 
+  it("splits rows without banking or losing throughput at 120 Hz", () => {
+    const options = { minSpeed: 18, halfWidth: 2.5 };
+    for (const frontierBatchSize of [0, -1, 1.2, Infinity, NaN]) {
+      expect(
+        () => new StreamCorridor({ ...options, frontierBatchSize }),
+      ).toThrow(/frontierBatchSize/);
+    }
+    for (const [frontierBatchSize, frontierIntervalMs, limit] of [
+      [2, 32, 2],
+      [10, 80, 5],
+      [2, 0, 10],
+    ]) {
+      const c = new StreamCorridor({
+        ...options,
+        frontierBatchSize,
+        frontierIntervalMs,
+      });
+      c.sample(0, 0, 0, 16);
+      c.sample(6, 0, 160, 16);
+      const batch = (now: number) =>
+        Array.from({ length: 10 }, () => c.takeFrontierSlot(now)).filter(
+          Boolean,
+        ).length;
+      const frames = Array.from({ length: 120 }, (_, i) =>
+        batch(160 + (i * 1000) / 120),
+      );
+      expect(Math.max(...frames)).toBe(limit);
+      expect(frames.reduce((total, n) => total + n)).toBe(
+        frontierIntervalMs ? 60 : 1200,
+      );
+      expect(batch(5000)).toBe(limit);
+    }
+  });
+
+  it("retains the budget on a brief stop, clearing it for jumps and long strides", () => {
+    const c = new StreamCorridor({
+      minSpeed: 18,
+      halfWidth: 2.5,
+      maxContinuousSpeed: 48,
+      frontierIntervalMs: 200,
+      frontierBatchSize: 1,
+      paceAfterStop: true,
+    });
+    c.sample(0, 0, 0, 16);
+    expect(c.immediateRadiusSquared).toBe(Infinity);
+    c.sample(6, 0, 160, 16);
+    expect(c.takeFrontierSlot(300)).toBe(true);
+    c.sample(6, 0, 320, 16);
+    expect(c.direction).toBeUndefined();
+    expect(c.includes(-7, 0)).toBe(true);
+    expect(c.takeFrontierSlot(320)).toBe(false);
+    c.sample(6, 6, 480, 16);
+    expect(c.takeFrontierSlot(480)).toBe(false);
+    expect(c.takeFrontierSlot(500)).toBe(true);
+    c.sample(6, 6, 640, 16);
+    c.sample(6, 6, 820, 16);
+    expect(c.immediateRadiusSquared).toBe(16);
+    c.sample(6, 26, 1320, 16);
+    expect(c.immediateRadiusSquared).toBe(Infinity);
+    c.sample(6, 26, 1480, 16);
+    expect(c.immediateRadiusSquared).toBe(16);
+    c.sample(206, 26, 1500, 16);
+    expect(c.immediateRadiusSquared).toBe(Infinity);
+  });
+
   it("bounds full-height work to the seams under the camera", () => {
     const options = { minSpeed: 18, halfWidth: 2, fullHeightRadius: 2 };
     const c = new StreamCorridor(options);
