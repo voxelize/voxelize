@@ -1,10 +1,10 @@
 use hashbrown::HashMap;
-use specs::{ReadExpect, System, WriteExpect};
+use specs::{ReadExpect, System, WriteExpect, WriteStorage};
 use std::collections::VecDeque;
 
 use crate::{
-    ChunkInterests, ChunkProtocol, Chunks, ClientFilter, Message, MessageQueues, MessageType,
-    Stats, WorldConfig,
+    ChunkInterests, ChunkProtocol, ChunkRequestsComp, Chunks, ClientFilter, Clients, Message,
+    MessageQueues, MessageType, Stats, WorldConfig,
 };
 
 #[derive(Default)]
@@ -23,10 +23,12 @@ impl<'a> System<'a> for ChunkSendingSystem {
         ReadExpect<'a, ChunkInterests>,
         WriteExpect<'a, Chunks>,
         WriteExpect<'a, MessageQueues>,
+        ReadExpect<'a, Clients>,
+        WriteStorage<'a, ChunkRequestsComp>,
     );
 
     fn run(&mut self, data: Self::SystemData) {
-        let (config, stats, interests, mut chunks, mut queue) = data;
+        let (config, stats, interests, mut chunks, mut queue, clients, mut requests) = data;
 
         if chunks.to_send.is_empty() {
             return;
@@ -54,10 +56,28 @@ impl<'a> System<'a> for ChunkSendingSystem {
                 None => panic!("Something went wrong with sending chunks..."),
             };
 
-            let interested_clients: Vec<String> = interests
+            let mut interested_clients: Vec<String> = interests
                 .get_interests(&coords)
                 .map(|set| set.iter().cloned().collect())
                 .unwrap_or_default();
+
+            // Defer only the congested recipient. A full fresh snapshot
+            // also subsumes mesh/data refreshes while waiting for a LOAD.
+            interested_clients.retain(|id| {
+                let Some(client) = clients.get(id) else {
+                    return true;
+                };
+                if client.sender.bulk_pressured()
+                    || (msg_type == MessageType::Update && queue.awaiting_load(id, &coords))
+                {
+                    if let Some(pending) = requests.get_mut(client.entity) {
+                        pending.add(&coords);
+                        queue.expect_load(id, &coords);
+                        return false;
+                    }
+                }
+                true
+            });
 
             if interested_clients.is_empty() {
                 continue;

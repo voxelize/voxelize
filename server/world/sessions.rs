@@ -247,6 +247,7 @@ impl World {
             .0
             .remove(id);
         self.chunk_interest_mut().remove_client(id);
+        self.write_resource::<MessageQueues>().remove_client(id);
         self.bookkeeping_mut().remove_client(id);
         self.inbound_state.remove_client(id);
         self.write_resource::<VoiceRoom>().remove_client(id);

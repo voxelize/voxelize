@@ -119,12 +119,14 @@ impl World {
         }
 
         {
-            let mut storage = self.write_component::<ChunkRequestsComp>();
+            let mut storage = self.ecs().write_component::<ChunkRequestsComp>();
 
-            // Check for component existence
+            // Register the ordering barrier before the next tick can publish edits.
             if let Some(requests) = storage.get_mut(client_ent) {
+                let mut queue = self.ecs().write_resource::<MessageQueues>();
                 chunks.iter().for_each(|coords| {
                     requests.add(coords);
+                    queue.expect_load(client_id, coords);
                 });
 
                 requests.set_center(&json.center);
@@ -165,11 +167,13 @@ impl World {
         }
 
         {
-            let mut storage = self.write_component::<ChunkRequestsComp>();
+            let mut storage = self.ecs().write_component::<ChunkRequestsComp>();
 
             if let Some(requests) = storage.get_mut(client_ent) {
+                let mut queue = self.ecs().write_resource::<MessageQueues>();
                 chunks.iter().for_each(|coords| {
                     requests.remove(coords);
+                    queue.cancel_load(client_id, coords);
                 });
             }
         }

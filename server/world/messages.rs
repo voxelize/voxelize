@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use crossbeam_channel::{Receiver, Sender};
+use hashbrown::{HashMap, HashSet};
 use log::error;
 use prost::Message as _;
 use rayon::iter::{IntoParallelIterator, ParallelIterator};
@@ -12,7 +13,7 @@ use crate::{
     encode_message, perf,
     server::Message,
     world::shared_pools::{encode_pool, InflightJob, ENCODE_INFLIGHT},
-    EntityOperation, MessageType,
+    EntityOperation, MessageType, Vec2,
 };
 
 #[derive(Clone)]
@@ -48,6 +49,9 @@ pub struct MessageQueues {
     critical: Vec<(Message, ClientFilter)>,
     normal: Vec<(Message, ClientFilter)>,
     bulk: Vec<(Message, ClientFilter)>,
+    // Interest starts before generation. Until a voxel snapshot enters
+    // this FIFO it will already include any edits committed to the chunk.
+    awaiting: HashMap<String, HashSet<Vec2<i32>>>,
 }
 
 impl MessageQueues {
@@ -56,11 +60,35 @@ impl MessageQueues {
             critical: Vec::new(),
             normal: Vec::new(),
             bulk: Vec::new(),
+            awaiting: HashMap::new(),
         }
     }
 
     pub fn queue_stats(&self) -> (usize, usize, usize) {
         (self.critical.len(), self.normal.len(), self.bulk.len())
+    }
+
+    pub(crate) fn expect_load(&mut self, id: &str, coords: &Vec2<i32>) {
+        self.awaiting
+            .entry_ref(id)
+            .or_default()
+            .insert(coords.clone());
+    }
+
+    pub(crate) fn awaiting_load(&self, id: &str, coords: &Vec2<i32>) -> bool {
+        self.awaiting
+            .get(id)
+            .is_some_and(|pending| pending.contains(coords))
+    }
+
+    pub(crate) fn cancel_load(&mut self, id: &str, coords: &Vec2<i32>) {
+        if let Some(pending) = self.awaiting.get_mut(id) {
+            pending.remove(coords);
+        }
+    }
+
+    pub(crate) fn remove_client(&mut self, id: &str) {
+        self.awaiting.remove(id);
     }
 
     pub fn push(&mut self, item: (Message, ClientFilter)) {
@@ -76,6 +104,15 @@ impl MessageQueues {
                 self.critical.push((message, filter));
             }
             Ok(MessageType::Load | MessageType::Unload | MessageType::Update) => {
+                if message.r#type == MessageType::Load as i32 {
+                    if let ClientFilter::Direct(id) = &filter {
+                        for chunk in &message.chunks {
+                            if !chunk.voxels.is_empty() {
+                                self.cancel_load(id, &Vec2(chunk.x, chunk.z));
+                            }
+                        }
+                    }
+                }
                 self.bulk.push((message, filter));
             }
             _ => {

@@ -42,6 +42,11 @@ impl<'a> System<'a> for ChunkRequestsSystem {
 
         let mut to_send: HashMap<String, HashSet<Vec2<i32>>> = HashMap::new();
         for (id, requests, addr) in (&ids, &mut requests, addrs.maybe()).join() {
+            // Keep coordinates in the existing deduplicated request list.
+            // UNLOAD can cancel them and the retry sees the latest snapshot.
+            if requests.requests.is_empty() || addr.is_some_and(|addr| addr.0.bulk_pressured()) {
+                continue;
+            }
             let mut to_add_back_to_requested = HashSet::new();
             let mut deferred_ready = 0usize;
             let mut sent_to_pipeline = 0usize;

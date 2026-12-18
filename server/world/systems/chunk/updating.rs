@@ -6,7 +6,8 @@ use specs::{Entities, LazyUpdate, ReadExpect, System, WorldExt, WriteExpect, Wri
 
 use crate::{
     expand_coupled_updates, perf_toggle, record_profile, refuse_blocked_wide_updates,
-    sample_random_ticks, BlockUtils, ChunkInterests, ChunkUtils, Chunks, ClientFilter,
+    sample_random_ticks, BlockUtils, ChunkInterests, ChunkRequestsComp, ChunkUtils, Chunks,
+    ClientFilter, Clients,
     CurrentChunkComp, ETypeComp, EntityFlag, IDComp, JsonComp, LightColor, LightNode, LightUtils,
     Lights, Mesher, Message, MessageQueues, MessageType, MetadataComp, PerfToggle,
     RandomTickCatchUp, Registry, Stats, UpdateLane, UpdateProtocol, Vec2, Vec3, VoxelAccess,
@@ -1339,6 +1340,8 @@ impl<'a> System<'a> for ChunkUpdatingSystem {
         Entities<'a>,
         WriteStorage<'a, JsonComp>,
         WriteExpect<'a, RandomTickCatchUp>,
+        ReadExpect<'a, Clients>,
+        WriteStorage<'a, ChunkRequestsComp>,
     );
 
     fn run(&mut self, data: Self::SystemData) {
@@ -1354,6 +1357,8 @@ impl<'a> System<'a> for ChunkUpdatingSystem {
             entities,
             mut json_storage,
             mut random_catch_up,
+            clients,
+            mut requests,
         ) = data;
 
         let current_tick = stats.tick as u64;
@@ -1463,11 +1468,35 @@ impl<'a> System<'a> for ChunkUpdatingSystem {
             }
 
             let mut updates_by_client: HashMap<String, Vec<UpdateProtocol>> = HashMap::new();
+            let congested: HashMap<_, _> = clients
+                .iter()
+                .filter(|(_, client)| client.sender.bulk_pressured())
+                .map(|(id, client)| (id.as_str(), client.entity))
+                .collect();
             for (coords, chunk_updates) in updates_by_chunk {
                 let mut recipients: HashSet<String> = HashSet::new();
                 for spill_coords in chunks.light_traversed_chunks(&coords) {
                     if let Some(interested) = interests.get_interests(&spill_coords) {
-                        recipients.extend(interested.iter().cloned());
+                        for id in interested {
+                            // Under sustained pressure remember each affected
+                            // resident chunk (including light-spill neighbours)
+                            // once. Its retry will capture current voxels/light.
+                            if let Some(&entity) = congested.get(id.as_str()) {
+                                if let Some(pending) = requests.get_mut(entity) {
+                                    if !message_queue.awaiting_load(id, &spill_coords) {
+                                        pending.add(&spill_coords);
+                                        message_queue.expect_load(id, &spill_coords);
+                                    }
+                                    continue;
+                                }
+                            }
+                            // Neighbour-only observers still need the spill
+                            // notification. A requested chunk awaiting its
+                            // snapshot already includes this edit at capture.
+                            if !message_queue.awaiting_load(id, &coords) {
+                                recipients.insert(id.clone());
+                            }
+                        }
                     }
                 }
 
