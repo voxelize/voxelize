@@ -82,12 +82,26 @@ export type StreamCorridorOptions = {
   /**
    * While moving, space out requests for columns already drawn by far
    * terrain beyond four chunks and the inner disc. Each interval admits
-   * one row (ceil of twice halfWidth) in the usual request order. Nearby
+   * up to one row (ceil of twice halfWidth) in the usual request order. Nearby
    * ground, uncovered columns, retries, stops and long strides bypass the
    * limit. Use less than a chunk's travel time at top speed. Capped at
    * 200 ms. Zero (default) disables pacing.
    */
   frontierIntervalMs?: number;
+  /**
+   * Max new covered columns per interval, a positive integer. Defaults
+   * to a whole row and cannot exceed it. Shorten frontierIntervalMs
+   * proportionally for smaller, more frequent requests. At most one
+   * batch can be sent per update, even following a long pause.
+   */
+  frontierBatchSize?: number;
+  /**
+   * Keep pacing the distant, already drawn flanks when travel stops,
+   * until a request pass fits the entire remaining disc. Does not
+   * restrict the initial view, jumps or nearby ground. Requires a
+   * positive frontierIntervalMs. Defaults to false.
+   */
+  paceAfterStop?: boolean;
 };
 
 /**
@@ -103,6 +117,7 @@ export class StreamCorridor {
   private longStride = false;
   private rowStarted = -Infinity;
   private rowRemaining = 0;
+  private draining = false;
   private readonly heading = { x: 0, z: 0 };
   private readonly frontier = { x: 0, z: 0 };
   private strideX = 0;
@@ -134,6 +149,12 @@ export class StreamCorridor {
     if (!Number.isFinite(interval) || interval < 0) {
       throw new RangeError(
         "streamCorridor.frontierIntervalMs must be nonnegative and finite.",
+      );
+    }
+    const batch = options.frontierBatchSize;
+    if (batch !== undefined && (!Number.isSafeInteger(batch) || batch < 1)) {
+      throw new RangeError(
+        "streamCorridor.frontierBatchSize must be a positive integer.",
       );
     }
     const wait = options.edgeWaitMs ?? 0;
@@ -180,6 +201,7 @@ export class StreamCorridor {
       elapsed <= 2000 &&
       distanceSq <=
         ((ceiling * Math.max(this.lastInterval, elapsed)) / 1000) ** 2;
+    const wasMoving = this.moving;
     if (jump && !plausible) {
       this.moving = false;
     } else {
@@ -203,7 +225,16 @@ export class StreamCorridor {
       this.frontier.x = this.heading.x;
       this.frontier.z = this.heading.z;
     }
-    if (!this.moving || this.longStride) this.rowStarted = -Infinity;
+    // A stop opens the whole disc. Keep only the request budget alive,
+    // never the old heading or its narrower visibility and meshing rules.
+    this.draining =
+      !!this.options.paceAfterStop &&
+      !!this.options.frontierIntervalMs &&
+      !jump &&
+      !this.moving &&
+      (wasMoving || this.draining);
+    if ((!this.moving && !this.draining) || this.longStride)
+      this.rowStarted = -Infinity;
     this.lastInterval = elapsed > 0 && elapsed <= 2000 ? elapsed : 0;
     this.lastAt = nowMs;
     this.lastX = x;
@@ -235,10 +266,22 @@ export class StreamCorridor {
     return this.moving ? this.heading : undefined;
   }
 
+  /** All eligible columns fit this pass. Later idle edits or a radius
+   * increase should not be rate limited by a previous trip. */
+  finishDrain() {
+    if (!this.draining) return;
+    this.draining = false;
+    this.rowStarted = -Infinity;
+  }
+
   /** Unrestricted radius squared. A change of direction can otherwise
    * request the entire new frontier before the first replies arrive. */
   get immediateRadiusSquared() {
-    if (!this.moving || this.longStride || !this.options.frontierIntervalMs)
+    if (
+      (!this.moving && !this.draining) ||
+      this.longStride ||
+      !this.options.frontierIntervalMs
+    )
       return Infinity;
     return Math.max(4, this.options.halfWidth) ** 2;
   }
@@ -247,10 +290,12 @@ export class StreamCorridor {
    * accumulate during a quiet straight run before a bend. */
   takeFrontierSlot(nowMs: number) {
     const interval = this.options.frontierIntervalMs;
-    if (!interval || !this.moving || this.longStride) return true;
+    if (!interval || (!this.moving && !this.draining) || this.longStride)
+      return true;
     if (nowMs - this.rowStarted >= Math.min(interval, 200)) {
       this.rowStarted = nowMs;
-      this.rowRemaining = Math.ceil(this.options.halfWidth * 2);
+      const row = Math.ceil(this.options.halfWidth * 2);
+      this.rowRemaining = Math.min(row, this.options.frontierBatchSize ?? row);
     }
     if (!this.rowRemaining) return false;
     this.rowRemaining--;

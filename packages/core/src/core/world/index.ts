@@ -8738,6 +8738,10 @@ export class World<T = any> extends Scene implements NetIntercept {
       toRequest.push([cx, cz]);
     }
 
+    // Both a full request queue and a denied frontier slot leave
+    // candidates behind. A narrowed arrival view is not the full disc.
+    if (!aim && toRequest.length === candidates.length) corridor?.finishDrain();
+
     // Drain rejoin refreshes with the same per-update budget. These chunks
     // keep their local data; the request only re-registers server-side
     // interest and pulls fresh data for them.
