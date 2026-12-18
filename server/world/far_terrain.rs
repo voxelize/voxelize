@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use base64::Engine;
-use crossbeam_channel::{bounded, Receiver, Sender, TrySendError};
+use crossbeam_channel::{bounded, Receiver, Sender};
 use hashbrown::HashMap;
 use log::warn;
 use serde::{Deserialize, Serialize};
@@ -548,7 +548,7 @@ pub struct FarTerrain {
     cache: Arc<Mutex<FarTileCache>>,
     jobs: Sender<Job>,
     budgets: HashMap<String, TileBudget>,
-    /// Requests refused for a full queue, for the periodic warning.
+    /// Requests refused for worker or socket pressure, for the periodic warning.
     refused: u64,
     last_refusal_log: Option<Instant>,
 }
@@ -599,7 +599,7 @@ impl FarTerrain {
         self.cache.lock().map(|cache| cache.len()).unwrap_or(0)
     }
 
-    /// Requests refused because the worker queue was full.
+    /// Requests refused due to worker or socket pressure.
     pub fn refused(&self) -> u64 {
         self.refused
     }
@@ -641,28 +641,37 @@ impl FarTerrain {
     /// refuses the rest and says so (once per 5 s), so a starved horizon is
     /// never a silent drop.
     pub fn enqueue(&mut self, keys: Vec<FarTileKey>, sender: &WsSender) {
+        if !keys.is_empty() && sender.bulk_pressured() {
+            self.note_refusal("socket bulk queue backed up");
+            return;
+        }
         for key in keys {
-            match self.jobs.try_send(Job {
-                key,
-                sender: sender.clone(),
-            }) {
-                Ok(()) => {}
-                Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => {
-                    self.refused += 1;
-                    let now = Instant::now();
-                    let due = self
-                        .last_refusal_log
-                        .is_none_or(|at| now.saturating_duration_since(at).as_secs() >= 5);
-                    if due {
-                        self.last_refusal_log = Some(now);
-                        warn!(
-                            "far terrain: worker queue full ({} deep); {} tile request(s) refused so far, the client re-asks",
-                            self.limits.queue_depth, self.refused
-                        );
-                    }
-                    return;
-                }
+            if self
+                .jobs
+                .try_send(Job {
+                    key,
+                    sender: sender.clone(),
+                })
+                .is_err()
+            {
+                self.note_refusal("worker queue full or closed");
+                return;
             }
+        }
+    }
+
+    fn note_refusal(&mut self, reason: &str) {
+        self.refused += 1;
+        let now = Instant::now();
+        if self
+            .last_refusal_log
+            .is_none_or(|at| now.saturating_duration_since(at).as_secs() >= 5)
+        {
+            self.last_refusal_log = Some(now);
+            warn!(
+                "far terrain: {reason}; {} tile request(s) refused so far, the client re-asks",
+                self.refused
+            );
         }
     }
 }
@@ -1172,6 +1181,23 @@ mod tests {
         );
         assert_eq!(far.cached_tiles(), 1, "the same tile is sampled once");
         assert_eq!(far.refused(), 0);
+    }
+
+    #[test]
+    fn a_congested_socket_defers_tile_work_to_client_retry() {
+        let mut far = FarTerrain::new(Arc::new(Ramp), descriptor(), FarTerrainLimits::default());
+        let (sender, _control, _rx) = WsSender::session();
+        sender.send_bulk(vec![0; 1024 * 1024]).unwrap();
+        far.enqueue(
+            vec![FarTileKey {
+                level: 0,
+                tx: 1,
+                tz: 1,
+            }],
+            &sender,
+        );
+        assert_eq!(far.refused(), 1);
+        assert_eq!(far.cached_tiles(), 0);
     }
 
     #[test]

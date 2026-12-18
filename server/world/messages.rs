@@ -131,6 +131,18 @@ impl MessageQueues {
     }
 }
 
+/// World-data-plane messages ride the connection's BULK lane: they can be
+/// megabytes deep while a client streams chunks, and must never delay
+/// control-plane traffic (lifecycle, chat, live state). Load -> Update
+/// ordering is preserved within the lane, which is what keeps late voxel
+/// edits correct relative to the chunk snapshots they modify.
+pub(crate) fn is_bulk(msg_type: i32) -> bool {
+    matches!(
+        MessageType::try_from(msg_type),
+        Ok(MessageType::Load) | Ok(MessageType::Unload) | Ok(MessageType::Update)
+    )
+}
+
 // Leave room for the LZ4 frame envelope. Each chunk already contains
 // independently compressed arrays. Neither a partial array nor a WS
 // continuation can admit an intervening binary control message.

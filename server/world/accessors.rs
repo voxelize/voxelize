@@ -59,7 +59,13 @@ impl World {
 
     /// Send a direct message to an endpoint
     pub fn send(&self, sender: &WsSender, data: &Message) {
-        let _ = sender.send(encode_message(data));
+        if is_bulk(data.r#type) {
+            split_bulk(data.clone(), |piece| {
+                let _ = sender.send_bulk(encode_message(&piece));
+            });
+        } else {
+            let _ = sender.send(encode_message(data));
+        }
     }
 
     /// Access to the world's config.

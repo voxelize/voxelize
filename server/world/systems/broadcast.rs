@@ -8,7 +8,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::{
     common::ClientFilter,
-    encode_message, fits_one_datagram,
+    encode_message, fits_one_datagram, is_bulk,
     perf::{self, OutboundPerfKind},
     server::Message,
     state_flush_budget,
@@ -71,18 +71,6 @@ fn is_immediate(message: &Message) -> bool {
             .any(|e| EntityOperation::try_from(e.operation) == Ok(EntityOperation::Create)),
         _ => false,
     }
-}
-
-/// World-data-plane messages ride the connection's BULK lane: they can be
-/// megabytes deep while a client streams chunks, and must never delay
-/// control-plane traffic (lifecycle, chat, live state). Load -> Update
-/// ordering is preserved within the lane, which is what keeps late voxel
-/// edits correct relative to the chunk snapshots they modify.
-fn is_bulk(msg_type: i32) -> bool {
-    matches!(
-        MessageType::try_from(msg_type),
-        Ok(MessageType::Load) | Ok(MessageType::Unload) | Ok(MessageType::Update)
-    )
 }
 
 fn send_lane_routed(client: &Client, msg_type: i32, data: Vec<u8>) {
