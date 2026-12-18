@@ -5,7 +5,7 @@ use log::{debug, info, log_enabled, warn, Level};
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant as Clock;
 
-use crate::{BulkFrame, ControlFrame, LogRateLimiter, WsSender, WsSessionPolicy};
+use crate::{BulkFrame, BulkReceiver, ControlFrame, LogRateLimiter, WsSender, WsSessionPolicy};
 
 pub(super) enum Write {
     Binary(Bytes),
@@ -111,7 +111,7 @@ pub(super) async fn write_session(
     tx: &WsSender,
     policy: WsSessionPolicy,
     mut control: mpsc::UnboundedReceiver<ControlFrame>,
-    mut bulk: mpsc::UnboundedReceiver<BulkFrame>,
+    mut bulk: BulkReceiver,
     mut pong: watch::Receiver<Bytes>,
     mut ack: watch::Receiver<u64>,
 ) {
@@ -166,7 +166,7 @@ pub(super) async fn write_session(
                     }
                 }
             }
-            Some(frame) = bulk.recv(), if pending.is_none() => {
+            frame = bulk.recv(), if pending.is_none() && window.probe.is_none() => {
                 pending = Some(frame.into());
                 continue;
             }

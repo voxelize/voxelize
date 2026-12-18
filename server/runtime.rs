@@ -611,6 +611,10 @@ async fn drive_ws_session(
     // suspend the reader (including its ack timer), and whichever finishes
     // first cancels the other before Disconnect or the terminal writes.
     let terminal = tokio::select! {
+        () = tx.bulk_overflow() => {
+            log::error!("[WS] Bulk queue limit exceeded for {session_id} ({} frames); closing for resync", tx.bulk_len());
+            None
+        }
         error = read_session(stream, &server, &session_id, &connection_token, &tx, policy, pong, ack) => error,
         () = ws_writer::write_session(session.clone(), &session_id, &tx, policy, control_rx, bulk_rx, pong_rx, ack_rx) => None,
     };
