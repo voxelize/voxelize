@@ -146,7 +146,8 @@ pub(crate) fn is_bulk(msg_type: i32) -> bool {
 // Leave room for the LZ4 frame envelope. Each chunk already contains
 // independently compressed arrays. Neither a partial array nor a WS
 // continuation can admit an intervening binary control message.
-const CHUNK_BATCH_BYTES: usize = 8 * 1024 - 64;
+pub(crate) const BULK_TARGET_BYTES: usize = 4 * 1024;
+const CHUNK_BATCH_BYTES: usize = BULK_TARGET_BYTES - 64;
 // Even with negative coordinates (ten-byte varints) a batch stays under
 // the outer compression threshold, leaving the edits cheap to coalesce.
 pub(crate) const EDITS_PER_FRAME: usize = 80;

@@ -709,7 +709,7 @@ mod tests {
         for x in 0..100 {
             load.chunks.push(protocols::Chunk {
                 x,
-                voxels: vec![x as u8; 3000],
+                voxels: vec![x as u8; 1800],
                 ..Default::default()
             });
         }
@@ -750,27 +750,19 @@ mod tests {
                 let part = parts.next().unwrap();
                 assert_eq!(part.world_name, expected.world_name);
                 assert_eq!(part.tick, expected.tick);
-                assert!(part.encoded_len() <= 8192);
+                assert!(part.encoded_len() <= crate::BULK_TARGET_BYTES);
                 assert!(part.updates.len() <= EDITS_PER_FRAME);
                 let wire = encode_message(&part);
-                assert!(wire.len() <= 8192);
-                let wire = if part.encoded_len() > 4096 {
-                    let mut raw = Vec::new();
-                    std::io::Read::read_to_end(
-                        &mut lz4_flex::frame::FrameDecoder::new(&wire[..]),
-                        &mut raw,
-                    )
-                    .unwrap();
-                    raw
-                } else {
-                    wire
-                };
+                assert!(wire.len() <= crate::BULK_TARGET_BYTES);
                 let decoded = crate::decode_message(&wire).unwrap();
                 chunks.extend(decoded.chunks);
                 updates.extend(decoded.updates);
                 pieces += 1;
             }
             assert!(pieces > 0);
+            if !expected.chunks.is_empty() {
+                assert_eq!(pieces, 50, "two whole chunks fit per frame");
+            }
             assert_eq!(chunks, expected.chunks);
             assert_eq!(updates, expected.updates);
         }

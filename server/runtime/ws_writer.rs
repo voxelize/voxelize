@@ -53,7 +53,7 @@ impl From<BulkFrame> for Pending {
 // window of bulk, proving the peer read through that window. Keep only
 // one such probe outstanding. Heartbeats repeat it so a peer coalescing
 // Pongs can never skip the marker. Control never consumes credit.
-const MIN_WINDOW: usize = 8 * 1024;
+const MIN_WINDOW: usize = crate::BULK_TARGET_BYTES;
 const MAX_WINDOW: usize = 64 * 1024;
 
 struct Window {
@@ -61,6 +61,8 @@ struct Window {
     used: usize,
     sequence: u64,
     probe: Option<Clock>,
+    idle_ping: Option<Clock>,
+    idle_rtt: Option<Duration>,
 }
 
 impl Window {
@@ -70,6 +72,8 @@ impl Window {
             used: 0,
             sequence: 0,
             probe: None,
+            idle_ping: None,
+            idle_rtt: None,
         }
     }
 
@@ -81,7 +85,10 @@ impl Window {
     fn ping(&mut self) -> Write {
         if self.probe.is_none() {
             if self.used == 0 {
-                return Write::Ping(Bytes::new());
+                // Sequence zero measures the unloaded round trip. A long
+                // path need not be a low-bandwidth path.
+                self.idle_ping = Some(Clock::now());
+                return Write::Ping(Bytes::from_static(&[0; 8]));
             }
             self.sequence += 1;
             self.probe = Some(Clock::now());
@@ -90,11 +97,20 @@ impl Window {
     }
 
     fn acknowledge(&mut self, sequence: u64) {
+        if sequence == 0 {
+            if let Some(sent) = self.idle_ping.take() {
+                let sample = sent.elapsed();
+                self.idle_rtt = Some(self.idle_rtt.unwrap_or(sample).min(sample));
+            }
+            return;
+        }
         if self.sequence != sequence {
             return;
         }
         if let Some(sent) = self.probe.take() {
-            let elapsed = sent.elapsed();
+            let elapsed = sent
+                .elapsed()
+                .saturating_sub(self.idle_rtt.unwrap_or_default());
             if elapsed > Duration::from_millis(40) {
                 self.limit = MIN_WINDOW.max(self.limit / 2);
             } else if elapsed < Duration::from_millis(20) && self.used >= self.limit / 2 {
@@ -227,6 +243,29 @@ mod tests {
                 tokio::time::sleep(Duration::from_secs(2)).await;
             }
             self.events.send(frame).is_ok()
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn window_tracks_added_queue_delay_on_a_long_path() {
+        let mut window = Window::new();
+        window.ping();
+        tokio::time::advance(Duration::from_millis(100)).await;
+        window.acknowledge(0);
+
+        // Five milliseconds above baseline opens the window. Fifty
+        // above baseline tightens it without losing outstanding credit.
+        for (rtt, expected) in [(105, 2 * MIN_WINDOW), (150, MIN_WINDOW)] {
+            window.used = window.limit;
+            assert!(window.full(1));
+            window.ping();
+            let marker = window.sequence;
+            tokio::time::advance(Duration::from_millis(rtt)).await;
+            window.ping();
+            assert_eq!(window.sequence, marker);
+            window.acknowledge(marker);
+            assert_eq!(window.limit, expected);
+            assert!(!window.full(10 * MAX_WINDOW));
         }
     }
 
