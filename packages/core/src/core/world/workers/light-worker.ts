@@ -186,6 +186,11 @@ class BoundedSpace {
     return chunk?.getVoxelRotation(vx, vy, vz) ?? new BlockRotation();
   }
 
+  /** Rules naming a rotation read the raw bits, state or not. */
+  getVoxelRuleRotationAt(vx: number, vy: number, vz: number): BlockRotation {
+    return this.getVoxelRotationAt(vx, vy, vz);
+  }
+
   getVoxelStageAt(vx: number, vy: number, vz: number): number {
     const chunk = this.chunkAt(vx, vz);
     return chunk?.getVoxelStage(vx, vy, vz) ?? 0;

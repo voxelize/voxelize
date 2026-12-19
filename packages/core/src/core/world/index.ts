@@ -5141,6 +5141,33 @@ export class World<T = any> extends Scene implements NetIntercept {
     return chunk.getVoxelRotation(px, py, pz);
   }
 
+  /**
+   * The rotation a block rule naming a `rotation` compares against at a 3D
+   * world position: the voxel's raw bits 16-23 decoded as a rotation, even
+   * for a block whose rotation bits are state, where
+   * {@link getVoxelRotationAt} reads the identity. The server and the mesher
+   * match rules against these bits, so a block can choose its dynamic parts
+   * (drawn shape, collision boxes, passability, light) by state kept there.
+   * Never use it to turn boxes or faces.
+   *
+   * @param px The x coordinate of the position.
+   * @param py The y coordinate of the position.
+   * @param pz The z coordinate of the position.
+   * @returns The rotation the voxel's bits spell, or the default rotation if no chunk holds it.
+   *
+   * @example
+   * ```ts
+   * // A turf keeping its elevation band (0-3) as the y-rotation segment.
+   * const [, band] = BlockRotation.decode(world.getVoxelRuleRotationAt(x, y, z));
+   * ```
+   */
+  getVoxelRuleRotationAt(px: number, py: number, pz: number) {
+    this.checkIsInitialized("get voxel rule rotation", false);
+    const chunk = this.getChunkByPosition(px, py, pz);
+    if (chunk === undefined) return new BlockRotation();
+    return chunk.getVoxelRotation(px, py, pz);
+  }
+
   /** The rotation a voxel of `block` in `chunk` collides at: the identity
    * when the block's rotation bits are state. */
   private voxelRotationOf(
@@ -6354,6 +6381,8 @@ export class World<T = any> extends Scene implements NetIntercept {
       {
         getVoxelAt: (x, y, z) => this.getVoxelAt(x, y, z),
         getVoxelRotationAt: (x, y, z) => this.getVoxelRotationAt(x, y, z),
+        getVoxelRuleRotationAt: (x, y, z) =>
+          this.getVoxelRuleRotationAt(x, y, z),
         getVoxelStageAt: (x, y, z) => this.getVoxelStageAt(x, y, z),
       },
       yaw,
