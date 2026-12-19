@@ -185,6 +185,12 @@ export interface VoxelLightVolume {
   getBlockAt(px: number, py: number, pz: number): Block | null;
   getVoxelAt(px: number, py: number, pz: number): number;
   getVoxelRotationAt(px: number, py: number, pz: number): BlockRotation;
+  /**
+   * What light-level rules naming a rotation compare against, where
+   * `getVoxelRotationAt` hides state kept in the rotation bits (see
+   * `RuleLookups.getVoxelRuleRotationAt`).
+   */
+  getVoxelRuleRotationAt?(px: number, py: number, pz: number): BlockRotation;
   getVoxelStageAt(px: number, py: number, pz: number): number;
   getSunlightAt(px: number, py: number, pz: number): number;
   setSunlightAt(px: number, py: number, pz: number, level: number): void;
@@ -520,11 +526,12 @@ export function removeLightsBatch(
 
       const emissionLevel = isSunlight
         ? 0
-        : BlockUtils.getBlockTorchLightLevelAt(nBlock, color, [nvx, nvy, nvz], {
-            getVoxelAt: (x, y, z) => world.getVoxelAt(x, y, z),
-            getVoxelRotationAt: (x, y, z) => world.getVoxelRotationAt(x, y, z),
-            getVoxelStageAt: (x, y, z) => world.getVoxelStageAt(x, y, z),
-          });
+        : BlockUtils.getBlockTorchLightLevelAt(
+            nBlock,
+            color,
+            [nvx, nvy, nvz],
+            world,
+          );
 
       if (
         emissionLevel === 0 &&

@@ -10,10 +10,23 @@ import { Coords3 } from "../types";
 
 import { LightColor } from "./light-utils";
 
-type RuleLookups = {
+/**
+ * The voxel reads a block rule makes. A rule naming a `rotation` compares it
+ * with `getVoxelRuleRotationAt` when given, else with `getVoxelRotationAt`.
+ */
+export type RuleLookups = {
   getVoxelAt: (x: number, y: number, z: number) => number;
   getVoxelRotationAt: (x: number, y: number, z: number) => BlockRotation;
   getVoxelStageAt: (x: number, y: number, z: number) => number;
+  /**
+   * The voxel's raw bits 16-23 decoded as a rotation, even for a block whose
+   * rotation bits are state ({@link Block.rotationBitsAreState}), which
+   * `getVoxelRotationAt` reads as unturned. The server and the mesher match
+   * rule rotations against these bits, so a block can select its parts by
+   * the state it keeps there. Give it wherever `getVoxelRotationAt` hides
+   * state bits ({@link World.getVoxelRuleRotationAt}).
+   */
+  getVoxelRuleRotationAt?: (x: number, y: number, z: number) => BlockRotation;
 };
 
 const ROTATION_MASK = 0xfff0ffff;
@@ -209,11 +222,7 @@ export class BlockUtils {
     block: Block,
     color: LightColor,
     voxel: Coords3,
-    functions: {
-      getVoxelAt: (x: number, y: number, z: number) => number;
-      getVoxelRotationAt: (x: number, y: number, z: number) => BlockRotation;
-      getVoxelStageAt: (x: number, y: number, z: number) => number;
-    },
+    functions: RuleLookups,
   ) => {
     // A part answers only if it defines this colour, and one guarded on a
     // stage the voxel is not at cannot match: a staged emitter (a wire
@@ -375,8 +384,11 @@ export class BlockUtils {
         // Rule rotations arrive f32-rounded from the server while voxel
         // rotations are computed in f64, so compare decoded segments rather
         // than raw radians.
+        // State kept in the rotation bits is read as the server reads it.
         const expected = BlockRotation.fromServerRotation(rotation);
-        const voxelRotation = functions.getVoxelRotationAt(ox, oy, oz);
+        const voxelRotation = functions.getVoxelRuleRotationAt
+          ? functions.getVoxelRuleRotationAt(ox, oy, oz)
+          : functions.getVoxelRotationAt(ox, oy, oz);
         const [expectedValue, expectedSegment] = BlockRotation.decode(expected);
         const [actualValue, actualSegment] =
           BlockRotation.decode(voxelRotation);

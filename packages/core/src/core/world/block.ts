@@ -342,8 +342,10 @@ export type Block = {
   /**
    * Raw bits 16-23 of this block's voxels hold the block's own state, not a
    * rotation: {@link World.getVoxelRotationAt} reads the identity rotation
-   * for it, and its rotation cannot be set. Mirrors the server
-   * `rotation_bits_are_state`.
+   * for it, and its rotation cannot be set. Block rules naming a `rotation`
+   * still match the raw bits ({@link World.getVoxelRuleRotationAt}), as on
+   * the server and in the mesher, so dynamic parts can be chosen by that
+   * state. Mirrors the server `rotation_bits_are_state`.
    */
   rotationBitsAreState: boolean;
 
