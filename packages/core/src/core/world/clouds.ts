@@ -175,7 +175,8 @@ export type CloudsOptions = {
    * cloud cell, `count` * `count` per cell. Defaults to `16`.
    *
    * The whole cloud sheet therefore spans `width` * `count` * `dimensions[0]`
-   * blocks: it is `width`, not this, that adds cells.
+   * blocks: it is `width`, not this, that adds cells. A zero `count` or
+   * `width` keeps the shared sky inputs without generating a mesh grid.
    */
   count: number;
 
@@ -313,7 +314,7 @@ export class Clouds extends Group {
   /**
    * The worker pool used to generate the clouds.
    */
-  private pool: WorkerPool;
+  private pool?: WorkerPool;
 
   /**
    * A inner THREE.JS clock used to determine the time delta between frames.
@@ -356,11 +357,6 @@ export class Clouds extends Group {
       );
     }
     this.options = { ...defaultOptions, ...options, billowFadeIn };
-    this.pool = new WorkerPool(CloudWorker, {
-      maxWorker: 2,
-      name: "cloud-worker",
-    });
-
     const { seed, color, alpha } = this.options;
 
     const cloudRadius =
@@ -436,7 +432,7 @@ export class Clouds extends Group {
 
   dispose = () => {
     this.isDisposed = true;
-    this.pool.terminate();
+    this.pool?.terminate();
     this.children.forEach((child: Mesh) => {
       child.geometry?.dispose();
     });
@@ -455,7 +451,8 @@ export class Clouds extends Group {
    * it the deck drifts by this instance's own frame time.
    */
   update = (position: Vector3, driftClock?: number) => {
-    if (!this.isInitialized) return;
+    // An empty deck is ready, but has no cell extent to divide by.
+    if (!this.isInitialized || !this.hasCells) return;
 
     // Normalize the delta
     this.timer.update(frameNow());
@@ -563,10 +560,20 @@ export class Clouds extends Group {
     await this.buildCells();
   };
 
+  private get hasCells() {
+    return this.options.count > 0 && this.options.width > 0;
+  }
+
   /**
    * Grow every cell of the grid around the current cell.
    */
   private buildCells = async () => {
+    if (!this.hasCells) {
+      this.pool?.terminate();
+      this.pool = undefined;
+      this.isInitialized = true;
+      return;
+    }
     const { width } = this.options;
     const [lx, lz] = this.locatedCell;
 
@@ -701,8 +708,12 @@ export class Clouds extends Group {
     const min = [x * count - 1, 0, z * count - 1];
     const max = [(x + 1) * count + 1, height, (z + 1) * count + 1];
 
+    const pool = (this.pool ??= new WorkerPool(CloudWorker, {
+      maxWorker: 2,
+      name: "cloud-worker",
+    }));
     const data = await new Promise<Uint8Array>((resolve) =>
-      this.pool.addJob({
+      pool.addJob({
         message: {
           data: array.data,
           configs: {
@@ -861,7 +872,11 @@ function createCloudMaterial(
     const weight = attribute("cloudMass", "float");
     const mass = varying(cumulus ? smoothstep(0.12, 0.52, weight) : weight);
     const [start, end] = options.billowFadeIn ?? defaultBillowFadeIn;
-    const near = smoothstep(start, end, length(positionWorld.sub(cameraPosition)));
+    const near = smoothstep(
+      start,
+      end,
+      length(positionWorld.sub(cameraPosition)),
+    );
     alpha = u.cloudAlpha.mul(mass).mul(near);
   }
   const flatDistance = length(positionWorld.xz.sub(cameraPosition.xz)).div(
