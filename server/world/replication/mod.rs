@@ -210,6 +210,11 @@ struct EntitySlot {
 }
 
 impl EntitySlot {
+    fn refresh(&mut self, distance_sq: f32, deadline_ms: u64) {
+        self.distance_sq = distance_sq;
+        self.deadline_ms = self.deadline_ms.min(deadline_ms);
+    }
+
     fn wire_cost(&self, id: &str) -> usize {
         id.len()
             + self.etype.len()
@@ -341,34 +346,34 @@ impl ReplicatedStateBuffer {
         Self::default()
     }
 
-    fn slot_mut<'a>(
-        clients: &'a mut HashMap<String, ClientStateSlots>,
-        dropped_updates: &mut u64,
+    // Only a new pending slot needs to own the id. At capacity, an
+    // existing slot still accepts a later payload from either lane.
+    fn ensure_slot(
+        &mut self,
         client_id: &str,
         entity_id: &str,
         etype: &str,
         distance_sq: f32,
         deadline_ms: u64,
-    ) -> Option<&'a mut EntitySlot> {
-        let slots = clients.entry(client_id.to_owned()).or_default();
-        if !slots.entities.contains_key(entity_id) && slots.len() >= MAX_STATE_SLOTS_PER_CLIENT {
-            *dropped_updates += 1;
+    ) -> Option<&mut EntitySlot> {
+        let slots = self.clients.entry_ref(client_id).or_default();
+        if slots.len() >= MAX_STATE_SLOTS_PER_CLIENT && !slots.entities.contains_key(entity_id) {
+            self.dropped_updates += 1;
             return None;
         }
-        let slot = slots
-            .entities
-            .entry(entity_id.to_owned())
-            .or_insert_with(|| EntitySlot {
-                etype: etype.to_owned(),
-                motion: None,
-                metadata: None,
-                is_motion_fresh: false,
-                distance_sq,
-                deadline_ms,
-            });
-        slot.distance_sq = distance_sq;
-        slot.deadline_ms = slot.deadline_ms.min(deadline_ms);
-        Some(slot)
+        Some(
+            slots
+                .entities
+                .entry_ref(entity_id)
+                .or_insert_with(|| EntitySlot {
+                    etype: etype.to_owned(),
+                    motion: None,
+                    metadata: None,
+                    is_motion_fresh: false,
+                    distance_sq,
+                    deadline_ms,
+                }),
+        )
     }
 
     /// Stage the newest compact motion payload for `(client, entity)`,
@@ -386,15 +391,8 @@ impl ReplicatedStateBuffer {
         max_age_ms: u64,
     ) {
         let deadline = now_ms + max_age_ms;
-        if let Some(slot) = Self::slot_mut(
-            &mut self.clients,
-            &mut self.dropped_updates,
-            client_id,
-            entity_id,
-            etype,
-            distance_sq,
-            deadline,
-        ) {
+        if let Some(slot) = self.ensure_slot(client_id, entity_id, etype, distance_sq, deadline) {
+            slot.refresh(distance_sq, deadline);
             slot.motion = Some(payload);
             slot.is_motion_fresh = true;
         }
@@ -418,15 +416,8 @@ impl ReplicatedStateBuffer {
         max_age_ms: u64,
     ) {
         let deadline = now_ms + max_age_ms;
-        if let Some(slot) = Self::slot_mut(
-            &mut self.clients,
-            &mut self.dropped_updates,
-            client_id,
-            entity_id,
-            etype,
-            distance_sq,
-            deadline,
-        ) {
+        if let Some(slot) = self.ensure_slot(client_id, entity_id, etype, distance_sq, deadline) {
+            slot.refresh(distance_sq, deadline);
             slot.metadata = Some(json);
             slot.is_motion_fresh = slot.is_motion_fresh || is_motion_fresh;
         }
@@ -443,24 +434,12 @@ impl ReplicatedStateBuffer {
         distance_sq: f32,
         now_ms: u64,
     ) {
-        let slots = self.clients.entry(client_id.to_owned()).or_default();
-        if slots.entities.contains_key(entity_id) {
-            return;
-        }
-        if slots.len() >= MAX_STATE_SLOTS_PER_CLIENT {
-            self.dropped_updates += 1;
-            return;
-        }
-        slots.entities.insert(
-            entity_id.to_owned(),
-            EntitySlot {
-                etype: etype.to_owned(),
-                motion: None,
-                metadata: None,
-                is_motion_fresh: false,
-                distance_sq,
-                deadline_ms: now_ms + METADATA_MAX_AGE_MS,
-            },
+        self.ensure_slot(
+            client_id,
+            entity_id,
+            etype,
+            distance_sq,
+            now_ms + METADATA_MAX_AGE_MS,
         );
     }
 
@@ -468,19 +447,20 @@ impl ReplicatedStateBuffer {
     /// undelivered older one. Peer metadata is always a full snapshot, so
     /// overwriting is lossless by construction.
     pub fn stage_peer_update(&mut self, client_id: &str, peer: PeerProtocol) {
-        let slots = self.clients.entry(client_id.to_owned()).or_default();
-        if !slots.peers.contains_key(&peer.id) && slots.len() >= MAX_STATE_SLOTS_PER_CLIENT {
+        let slots = self.clients.entry_ref(client_id).or_default();
+        if slots.len() >= MAX_STATE_SLOTS_PER_CLIENT && !slots.peers.contains_key(&peer.id) {
             self.dropped_updates += 1;
             return;
         }
-        slots.peers.insert(peer.id.clone(), peer);
+        let slot = slots.peers.entry_ref(peer.id.as_str()).or_default();
+        *slot = peer;
     }
 
     /// Remember a perf trace id for the staging batch that just wrote into a
     /// client's slots, so the flush event can be correlated with its queue
     /// event(s) in the `TOWN_PERF_LOG` stream.
     pub fn note_trace_id(&mut self, client_id: &str, trace_id: String) {
-        let slots = self.clients.entry(client_id.to_owned()).or_default();
+        let slots = self.clients.entry_ref(client_id).or_default();
         if slots.trace_ids.len() >= MAX_PENDING_TRACE_IDS {
             slots.trace_ids.remove(0);
         }
@@ -1192,6 +1172,31 @@ mod tests {
         stage_metadata(&mut buffer, "client", "bot-0", "newer", 0);
         assert_eq!(buffer.total_pending(), MAX_STATE_SLOTS_PER_CLIENT);
         assert_eq!(buffer.dropped_updates(), 1);
+    }
+
+    #[test]
+    fn full_client_still_merges_both_lanes_and_existing_peers() {
+        let mut buffer = ReplicatedStateBuffer::new();
+        buffer.stage_peer_update("c", peer("p", "old"));
+        for i in 1..MAX_STATE_SLOTS_PER_CLIENT {
+            buffer.stage_keep_alive("c", &format!("entity-{i}"), "bot", 1., 100);
+        }
+        buffer.stage_peer_update("c", peer("p", "latest"));
+        stage_motion(&mut buffer, "c", "entity-1", &[3], 100);
+        stage_metadata(&mut buffer, "c", "entity-1", "changed", 120);
+        buffer.stage_keep_alive("c", "entity-1", "bot", 5., 200);
+        assert_eq!(buffer.dropped_updates(), 0);
+        buffer.stage_keep_alive("c", "another", "bot", 1., 200);
+        buffer.stage_peer_update("c", peer("other", "late"));
+        assert_eq!(buffer.dropped_updates(), 2);
+
+        let flush = drain_all(&mut buffer, "c").unwrap();
+        assert_eq!(flush.peers.len(), 1);
+        assert_eq!(flush.peers[0].metadata, "latest");
+        assert_eq!(flush.entities.len(), MAX_STATE_SLOTS_PER_CLIENT - 1);
+        let changed = flush.entities.iter().find(|e| e.id == "entity-1").unwrap();
+        assert_eq!(changed.motion.as_deref(), Some(&[3][..]));
+        assert_eq!(changed.metadata.as_deref(), Some("changed"));
     }
 
     #[test]

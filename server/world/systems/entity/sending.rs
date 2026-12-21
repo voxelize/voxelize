@@ -146,14 +146,14 @@ impl<'a> System<'a> for EntitiesSendingSystem {
         let mut scoped_blocks = HashMap::new();
         // Motion lane: entity id -> encoded motion.v1 payload, present when
         // the QUANTIZED motion changed — sub-resolution jitter stages nothing.
-        let mut changed_motion: HashMap<String, Vec<u8>> = HashMap::new();
+        let mut changed_motion: HashMap<&str, Vec<u8>> = HashMap::new();
         // Metadata lane: entity id -> non-motion JSON, present when it changed.
-        let mut changed_non_motion: HashMap<String, String> = HashMap::new();
+        let mut changed_non_motion: HashMap<&str, String> = HashMap::new();
         // The same lane with the world's on-request keys, for the clients
         // that asked for them; built only while one has.
         let on_request_keys = &config.on_request_metadata_keys;
         let is_on_request_wanted = !on_request_clients.0.is_empty();
-        let mut changed_requested_non_motion: HashMap<String, String> = HashMap::new();
+        let mut changed_requested_non_motion: HashMap<&str, String> = HashMap::new();
 
         for (
             ent,
@@ -223,7 +223,7 @@ impl<'a> System<'a> for EntitiesSendingSystem {
                 let quantized = QuantizedMotion::from_sample(&sample);
                 let is_motion_changed = old_motion.get(&id.0) != Some(&quantized);
                 if is_motion_changed && !is_new {
-                    changed_motion.insert(id.0.clone(), quantized.encode());
+                    changed_motion.insert(id.0.as_str(), quantized.encode());
                 }
                 new_motion.insert(id.0.clone(), quantized);
             }
@@ -231,10 +231,10 @@ impl<'a> System<'a> for EntitiesSendingSystem {
 
             if !is_new {
                 if let Some(non_motion) = snapshot.updated_non_motion_json {
-                    changed_non_motion.insert(id.0.clone(), non_motion);
+                    changed_non_motion.insert(id.0.as_str(), non_motion);
                 }
                 if let Some(requested) = snapshot.updated_requested_non_motion_json {
-                    changed_requested_non_motion.insert(id.0.clone(), requested);
+                    changed_requested_non_motion.insert(id.0.as_str(), requested);
                 }
             }
 
@@ -382,13 +382,14 @@ impl<'a> System<'a> for EntitiesSendingSystem {
                             false
                         }
                         _ => {
-                            let is_motion_fresh = changed_motion.contains_key(entity_id);
+                            let motion = changed_motion.get(entity_id.as_str());
+                            let is_motion_fresh = motion.is_some();
                             let max_age_ms =
                                 motion_max_age_for(motion_max_age_ms, distance_sq, visible_radius);
                             let mut is_staged = false;
 
                             if is_compact {
-                                if let Some(payload) = changed_motion.get(entity_id) {
+                                if let Some(payload) = motion {
                                     replicated_state.stage_motion(
                                         client_id,
                                         entity_id,
@@ -402,7 +403,7 @@ impl<'a> System<'a> for EntitiesSendingSystem {
                                     updates.staged_bytes += payload.len();
                                     is_staged = true;
                                 }
-                                if let Some(non_motion) = non_motion_lane.get(entity_id) {
+                                if let Some(non_motion) = non_motion_lane.get(entity_id.as_str()) {
                                     replicated_state.stage_metadata(
                                         client_id,
                                         entity_id,
@@ -417,7 +418,9 @@ impl<'a> System<'a> for EntitiesSendingSystem {
                                     updates.staged_bytes += non_motion.len();
                                     is_staged = true;
                                 }
-                            } else if is_motion_fresh || non_motion_lane.contains_key(entity_id) {
+                            } else if is_motion_fresh
+                                || non_motion_lane.contains_key(entity_id.as_str())
+                            {
                                 // Legacy clients receive the full metadata
                                 // map exactly as before the compact path
                                 // existed, but scheduled with motion-lane
@@ -1178,6 +1181,103 @@ mod tests {
             !metadata.contains("position"),
             "motion keys must not ride the compact metadata lane"
         );
+    }
+
+    /// Compare builds on one machine. Time the sender alone, with every
+    /// entity moving and both compact lanes sharing a slot every fourth tick.
+    #[test]
+    #[ignore = "local timing comparison"]
+    fn moving_metadata_tick() {
+        use std::collections::BTreeMap;
+        use std::time::Instant;
+
+        const COUNT: usize = 150;
+        const WARMUP: usize = 20;
+        const SAMPLES: usize = 200;
+        for protocol in [MotionProtocol::LegacyJson, MotionProtocol::CompactV1] {
+            let compact = protocol.is_compact();
+            let mut world = make_world_with_protocol(COUNT, protocol);
+            assert!(world.read_resource::<WorldConfig>().entity_visible_radius > COUNT as f32);
+
+            // Sort by the raw key, including one that sorts differently after escaping.
+            let mut expected = BTreeMap::new();
+            for i in 0..9 {
+                expected.insert(format!("field{i}"), json!(i));
+            }
+            expected.insert("field\"9".to_owned(), json!(9));
+            expected.insert("revision".to_owned(), json!(0));
+            for metadata in (&mut world.write_storage::<MetadataComp>()).join() {
+                for (key, value) in &expected {
+                    metadata.set_value(key, value.clone());
+                }
+            }
+            run_tick(&mut world, 1);
+            assert_eq!(drain_queued_entity_ops(&world).len(), COUNT);
+
+            let mut samples = Vec::with_capacity(SAMPLES);
+            let mut updates = 0;
+            let mut payload_bytes = 0;
+            for step in 1..=WARMUP + SAMPLES {
+                let z = if step % 2 == 0 { 0.25_f32 } else { -0.25 };
+                let revised = step % 4 == 0;
+                if revised {
+                    expected.insert("revision".to_owned(), json!(step / 4));
+                }
+                {
+                    let mut positions = world.write_storage::<PositionComp>();
+                    let mut metadatas = world.write_storage::<MetadataComp>();
+                    for (pos, metadata) in (&mut positions, &mut metadatas).join() {
+                        pos.0 .2 = z;
+                        metadata.set_value("position", json!([pos.0 .0, 0.0, z]));
+                        if revised {
+                            metadata.set_value("revision", json!(step / 4));
+                        }
+                    }
+                }
+
+                let start = Instant::now();
+                run_tick(&mut world, step as u64 + 1);
+                let elapsed = start.elapsed();
+                let staged = drain_state(&world);
+                assert_eq!(staged.len(), COUNT);
+                if step > WARMUP {
+                    samples.push(elapsed);
+                    updates += staged.len();
+                }
+                for update in staged {
+                    let index: usize = update.id.strip_prefix("bot-").unwrap().parse().unwrap();
+                    let position = [index as f32 + 1.0, 0.0, z];
+                    if compact {
+                        let motion = decode_motion(update.motion.as_deref().unwrap()).unwrap();
+                        assert_eq!(motion.position, position);
+                    } else {
+                        assert!(update.motion.is_none());
+                        expected.insert("position".to_owned(), json!(position));
+                    }
+                    let json =
+                        (!compact || revised).then(|| serde_json::to_string(&expected).unwrap());
+                    assert_eq!(update.metadata, json);
+                    if step > WARMUP {
+                        payload_bytes += update.motion.as_ref().map_or(0, Vec::len)
+                            + update.metadata.as_ref().map_or(0, String::len);
+                    }
+                }
+            }
+            assert!(drain_queued_entity_ops(&world).is_empty());
+            assert_eq!(
+                world
+                    .read_resource::<ReplicatedStateBuffer>()
+                    .dropped_updates(),
+                0
+            );
+            samples.sort_unstable();
+            let median = (samples[SAMPLES / 2 - 1] + samples[SAMPLES / 2]) / 2;
+            let p95 = samples[(95 * SAMPLES).div_ceil(100) - 1];
+            eprintln!(
+                "{protocol:?}: {COUNT} movers, {SAMPLES} ticks, {updates} updates, \
+                 {payload_bytes} payload bytes, median {median:?}, p95 {p95:?}"
+            );
+        }
     }
 
     #[test]
