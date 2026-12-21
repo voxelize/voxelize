@@ -13,6 +13,7 @@ import {
   forkChunkMaterial,
   isClosedCutoutCube,
   makeChunkMaterialKey,
+  setOwnFaceTexture,
   sharedCutoutBlending,
   sharedFaceCustomizationError,
 } from "./chunk-materials";
@@ -60,6 +61,23 @@ describe("solid-shaped block material batching", () => {
     expect(
       makeChunkMaterialKey(host(block), block.id, "screen", [-17, 6, 16]),
     ).toBe("30363-screen--17-6-16");
+  });
+
+  it("limits mip gradients by the drawn map even on a shared program", () => {
+    const source = new ChunkMaterial(shading, { kind: "opaque" });
+    source.map = Object.assign(new Texture(), { countPerSide: 128 });
+    const own = forkChunkMaterial(source);
+    expect(own.mapGradientLimit).toBe(0.25 / 128);
+    setOwnFaceTexture(own, new Texture());
+    expect(own.variantKey).toBe(source.variantKey);
+    expect(own.mapGradientLimit).toBe(1);
+    expect(source.mapGradientLimit).toBe(0.25 / 128);
+    // A 384-texel face shown across 48 pixels needs eight texels per pixel.
+    expect(own.mapGradientLimit).toBeGreaterThanOrEqual(8 / 384);
+    setOwnFaceTexture(own, Object.assign(new Texture(), { countPerSide: 1 }));
+    expect(own.mapGradientLimit).toBe(1);
+    setOwnFaceTexture(own, Object.assign(new Texture(), { countPerSide: 32 }));
+    expect(own.mapGradientLimit).toBe(0.25 / 32);
   });
 
   it("keeps blended surfaces, fluids and non-shadow-casting solids out", () => {
