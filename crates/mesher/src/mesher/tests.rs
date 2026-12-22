@@ -3600,6 +3600,46 @@ fn stage_palette_preserves_decay_bits_and_greedy_boundaries() {
 }
 
 #[test]
+fn fluid_walls_reach_the_base_of_a_waterlogged_voxel_above() {
+    let air = Block {
+        is_empty: true,
+        aabbs: vec![],
+        ..plain_block(0, "Air")
+    };
+    let water = Block {
+        is_fluid: true,
+        is_waterlogging_fluid: true,
+        is_see_through: true,
+        is_transparent: [true; 6],
+        faces: six_faces(),
+        ..plain_block(2, "Water")
+    };
+    let held = Block {
+        is_waterloggable: true,
+        is_see_through: true,
+        is_transparent: [true; 6],
+        ..plain_block(3, "Wet decoration")
+    };
+    let mut registry = Registry::new(vec![(0, air), (2, water.clone()), (3, held)]);
+    registry.build_cache();
+    let space = FluidColumnSpace {
+        fluid_id: 2,
+        plant_id: 3,
+        above: 1,
+        below: 0,
+        waterlogged_offset: Some(1),
+    };
+
+    let faces = create_fluid_faces(0, 0, 0, 2, &space, &water.faces, &registry);
+    for name in ["px", "nx", "pz", "nz"] {
+        let wall = faces.iter().find(|face| face.name == name).unwrap();
+        let mut heights = wall.corners.each_ref().map(|corner| corner.pos[1]);
+        heights.sort_by(f32::total_cmp);
+        assert_eq!(heights, [0.0, 0.0, 1.0, 1.0], "gap at the top of {name}");
+    }
+}
+
+#[test]
 fn a_non_water_fluid_keeps_its_surface_next_to_waterlogged_decoration() {
     let air = Block {
         is_empty: true,
