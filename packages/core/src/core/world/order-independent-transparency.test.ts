@@ -830,6 +830,36 @@ describe("OrderIndependentTransparency glass layer", () => {
     expect(clears[1].drawnInto).toBe(0);
   });
 
+  it("retires the glass layer across a resize with no visible panes", () => {
+    const { oit, scene, fake, layers, paneA, paneB } = glassScene();
+    const camera = new PerspectiveCamera(70, 2, 0.5, 400);
+    const target = sceneTarget();
+    const { width, height, depthTexture } = target;
+    const draw = (visible: boolean) => {
+      for (const child of scene.children) {
+        const { material } = child as Mesh;
+        if (material === paneA || material === paneB) child.visible = visible;
+      }
+      oit.render(fake.renderer, scene, camera, target);
+      return layers.at(-1);
+    };
+
+    const first = draw(true);
+    expect(first).toBeTruthy();
+    expect(draw(false)).toBeNull();
+    expect(draw(true)).toBe(first);
+
+    // The depth object survives setSize, but its GPU attachment does not.
+    target.setSize(32, 64);
+    expect(draw(false)).toBeNull();
+    target.setSize(width, height);
+    expect(target.depthTexture).toBe(depthTexture);
+    const next = draw(true);
+    expect(next).toBeTruthy();
+    expect(next).not.toBe(first);
+    expect(draw(true)).toBe(next);
+  });
+
   it("draws no layer, and says so, in a frame without panes", () => {
     const { oit, scene, fake, layers, paneA, paneB } = glassScene();
     paneA.visible = false;

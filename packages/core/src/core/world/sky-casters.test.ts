@@ -30,7 +30,10 @@ vi.mock("../../libs/worker-pool", () => ({
   },
 }));
 
-const previousDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
+const previousDocument = Object.getOwnPropertyDescriptor(
+  globalThis,
+  "document",
+);
 
 beforeAll(() => {
   const context = new Proxy(
@@ -90,6 +93,38 @@ function visibleDuringDepthPasses(
 }
 
 describe("the cloud deck in the main view", () => {
+  it.each([{ count: 0 }, { width: 0 }])(
+    "keeps an empty grid idle through travel and reseeding with %o",
+    async (options) => {
+      const deck = new Clouds({ ...options, seed: 1 });
+      try {
+        expect(deck["pool"]).toBeUndefined();
+        await deck.setSeed(2);
+        deck.update(new Vector3(0, 0, 0));
+        deck.update(new Vector3(-100, 0, 100), 3600);
+        await deck.reset();
+        expect(deck.isInitialized).toBe(true);
+        expect(deck.locatedCell).toEqual([0, 0]);
+        expect(deck.position.toArray()).toEqual([0, 0, 0]);
+        expect(deck.children).toHaveLength(0);
+        expect(deck.meshes).toHaveLength(0);
+        expect(deck["pool"]).toBeUndefined();
+      } finally {
+        deck.dispose();
+      }
+    },
+  );
+
+  it("still generates a nonempty grid when faded out", async () => {
+    const deck = new Clouds({ count: 1, width: 1, alpha: 0 });
+    try {
+      // The stub worker accepts the job without returning a mesh.
+      await vi.waitFor(() => expect(deck["pool"]).toBeDefined());
+    } finally {
+      deck.dispose();
+    }
+  });
+
   it("retunes voxel edges and skylight without replacing the noise field", () => {
     const mesh = new Clouds();
     const deck = new VolumetricClouds({}, mesh.shared);
@@ -186,10 +221,7 @@ describe("the sky and the cloud deck in the sun's shadow maps", () => {
       ground.position.y = 70;
       scene.add(ground, sky, clouds);
 
-      const seen = visibleDuringDepthPasses(
-        scene,
-        { sky, clouds, ground },
-      );
+      const seen = visibleDuringDepthPasses(scene, { sky, clouds, ground });
 
       expect(seen.ground.length).toBeGreaterThan(0);
       expect(seen.ground.every(Boolean)).toBe(true);

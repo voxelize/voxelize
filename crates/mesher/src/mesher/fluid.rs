@@ -559,14 +559,13 @@ pub(super) fn create_fluid_faces<S: VoxelAccess>(
     // ceiling occupying that plane, which a coplanar surface would z-fight.
     // A voxel sealed under its ceiling draws no surface to fight it, so its
     // walls run all the way up to the rock.
-    let ceiling_above = {
-        let above = space.get_voxel(vx, vy + 1, vz);
-        above != fluid_id
-            && registry
-                .get_block_by_id(above)
-                .is_some_and(|block| !block.is_empty)
-            && !is_sealed_under_ceiling(vx, vy, vz, fluid_id, is_waterlogging, space, registry)
-    };
+    // A waterlogged block above continues the same column. Its side walls
+    // start at the voxel boundary just like those of a plain fluid block.
+    let ceiling_above = !has_fluid_above(vx, vy, vz, fluid_id, is_waterlogging, space)
+        && registry
+            .get_block_by_id(space.get_voxel(vx, vy + 1, vz))
+            .is_some_and(|block| !block.is_empty)
+        && !is_sealed_under_ceiling(vx, vy, vz, fluid_id, is_waterlogging, space, registry);
 
     let corner_height = |offsets: &[[i32; 2]; 3]| {
         let height = calculate_fluid_corner_height(

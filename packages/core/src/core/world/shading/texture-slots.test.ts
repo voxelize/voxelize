@@ -129,6 +129,17 @@ describe("texture slots", () => {
     expect(slot.value).not.toBe(placeholderTexture("color"));
   });
 
+  it("keeps gradient sampling when the first drawn map is a nearest placeholder", () => {
+    const map = placeholderTexture("color");
+    const initial = [map.minFilter, map.magFilter];
+    const slot = materialTexture("color", { map }, "map", "gradient");
+    const read = Fn(() =>
+      slot.sample(vec2(0.5, 0.5)).grad(vec2(0.1, 0), vec2(0, 0.1)),
+    ).setLayout({ name: "readMap", type: "vec4", inputs: [] });
+    expect(generatedWgsl(read)).toContain("textureSampleGrad(");
+    expect([map.minFilter, map.magFilter]).toEqual(initial);
+  });
+
   it("asks for a slot's stand-in only of a slot", () => {
     expect(() => slotStandIn({})).toThrow(/textureSlot/);
   });

@@ -4,6 +4,7 @@ import {
   NodeUpdateType,
   DepthTexture,
   FloatType,
+  LinearFilter,
   type Matrix3,
   type Matrix4,
   NearestFilter,
@@ -271,16 +272,31 @@ function withoutTextureMatrix<T extends { updateMatrix: boolean; clone(): T }>(
  * A texture the drawn material holds in `property`, of `kind`: built from
  * the building material's texture and re-pointed before each draw at the
  * drawn one's. Call it while the graph builds (inside a setup method).
+ * Use "gradient" for colour slots that can later receive a mipmapped map.
  */
 export function materialTexture(
   kind: TextureSlotKind,
   material: object,
   property: string,
+  sampling: "auto" | "gradient" = "auto",
 ) {
   const own = (owner: object) =>
     ((owner as Record<string, unknown>)[property] as Texture | null) ?? null;
   const node = textureSlot(kind, own(material));
   const standIn = slotStandIn(node);
+  // WebGPU compiles a nearest-only binding to textureLoad, discarding
+  // gradients even after a filtered map replaces the original. Build
+  // with this slot's own filterable texel. The draw below still binds the
+  // actual map and its sampler, including nearest-only pixel art.
+  if (
+    sampling === "gradient" &&
+    kind === "color" &&
+    node.value.minFilter === NearestFilter &&
+    node.value.magFilter === NearestFilter
+  ) {
+    standIn.magFilter = LinearFilter;
+    node.value = standIn;
+  }
   const read = (owner: object) => own(owner) ?? standIn;
   const repoint = OnObjectUpdate(({ material: drawn }) => {
     if (drawn) node.value = read(drawn);

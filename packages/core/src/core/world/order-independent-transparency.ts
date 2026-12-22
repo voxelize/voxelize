@@ -807,8 +807,7 @@ export class OrderIndependentTransparency {
   }
 
   dispose() {
-    this.releaseAccumulation();
-    this.releaseTransmittance();
+    this.releaseBorrowedTargets();
     this.compositeMaterial.dispose();
     this.composite.geometry.dispose();
     this.marker.geometry.dispose();
@@ -1066,7 +1065,7 @@ export class OrderIndependentTransparency {
     ) {
       return current;
     }
-    this.releaseAccumulation();
+    this.releaseBorrowedTargets();
     const accumulation = new RenderTarget(target.width, target.height, {
       count: 2,
       type: HalfFloatType,
@@ -1231,8 +1230,12 @@ export class OrderIndependentTransparency {
     this.transmittance = null;
   }
 
-  /** Frees the accumulation target but never the depth texture it borrows. */
-  private releaseAccumulation() {
+  /** Both targets borrow the scene's depth. A resize can replace its GPU
+   * attachment without changing the texture object. Retire the glass layer
+   * even when no panes are visible at the intermediate size, or returning
+   * to the old dimensions can reuse a pass bound to the freed attachment. */
+  private releaseBorrowedTargets() {
+    this.releaseTransmittance();
     if (!this.accumulation) return;
     this.accumulation.depthTexture = null;
     this.accumulation.dispose();

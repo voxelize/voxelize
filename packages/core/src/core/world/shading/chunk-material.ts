@@ -66,6 +66,7 @@ import {
   OIT_PHASE_IDLE,
   separatorBiasOf,
 } from "../oit-covering";
+import type { AtlasTexture } from "../textures";
 import { WATER_DEPTH_BIAS_BLOCKS } from "../water-depth-constants";
 import {
   WATER_OPTICS as W,
@@ -561,6 +562,13 @@ export class ChunkMaterial extends NodeMaterial {
 
   /** The atlas (or an own-texture face's texture) this material samples. */
   map: Texture = placeholderTexture("color");
+  /** @internal Maximum UV footprint for a mip sample on the current map. */
+  get mapGradientLimit(): number {
+    // An atlas tile occupies the middle half of its cell. Limit anisotropic
+    // taps to half that tile. A standalone map has no neighbours to bleed.
+    const cells = (this.map as Partial<AtlasTexture>)?.countPerSide ?? 1;
+    return cells > 1 ? 0.25 / cells : 1;
+  }
   /** How far the material takes the weather (`SURFACE_RESPONSE`). */
   surfaceResponse = 1;
   /** The voxel sunlight over which its faces count as open to the sky. */
@@ -1093,11 +1101,10 @@ export class ChunkMaterial extends NodeMaterial {
       innerMin.add(greedyFaceUv(greedyNormal, greedyPosition).mul(innerSize)),
       v.mapUv,
     );
-    // Capped at half the tile, anisotropic taps along a grazing view stay
-    // inside the tile and its margin at every mip.
-    const tile = float(0.5).div(atlasSize);
-    const cap = (d: Vec2Node) =>
-      d.mul(min(1, tile.mul(0.5).div(max(length(d), 1e-8))));
+    // The program can draw both an atlas and a face with its own texture.
+    // A world-wide cap forces the latter to sample its finest mip at range.
+    const limit = materialValue("mapGradientLimit", "float");
+    const cap = (d: Vec2Node) => d.mul(min(1, limit.div(max(length(d), 1e-8))));
     const uvDx = cap(dFdx(seamlessUv)).toVar();
     const uvDy = cap(dFdy(seamlessUv)).toVar();
 
@@ -1134,7 +1141,7 @@ export class ChunkMaterial extends NodeMaterial {
     }
     // A chunk material can be built before its atlas is painted: the
     // placeholder stands in until the material being drawn has a map.
-    const map = materialTexture("color", this, "map");
+    const map = materialTexture("color", this, "map", "gradient");
     this._mapNode = map;
     const sampled = map
       .sample(sampleUv)

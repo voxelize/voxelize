@@ -51,20 +51,23 @@ struct KeyFragment {
 }
 
 impl KeyFragment {
-    fn new(key: &str, value: &Value, version: u64) -> Self {
-        let non_motion_json = match value {
+    fn stripped_target(key: &str, value: &Value) -> Option<String> {
+        match value {
             Value::Object(target) if key == TARGET_METADATA_KEY => {
                 let mut stripped = target.clone();
                 stripped.remove(TARGET_POSITION_FIELD);
                 Some(serde_json::to_string(&stripped).unwrap())
             }
             _ => None,
-        };
+        }
+    }
+
+    fn new(key: &str, value: &Value, version: u64) -> Self {
         Self {
             value: value.clone(),
             key_json: serde_json::to_string(key).unwrap(),
             json: serde_json::to_string(value).unwrap(),
-            non_motion_json,
+            non_motion_json: Self::stripped_target(key, value),
             changed_at: version,
             non_motion_changed_at: version,
         }
@@ -73,12 +76,15 @@ impl KeyFragment {
     /// Take a changed value at `version`, keeping `non_motion_changed_at`
     /// when the metadata lanes' view of it is the same.
     fn update(&mut self, key: &str, value: &Value, version: u64) {
-        let previous_non_motion = self.non_motion_json.take();
-        let previous_changed_at = self.non_motion_changed_at;
-        *self = Self::new(key, value, version);
-        if previous_non_motion.is_some() && previous_non_motion == self.non_motion_json {
-            self.non_motion_changed_at = previous_changed_at;
+        // The serialized key is constant for the life of this fragment.
+        let stripped = Self::stripped_target(key, value);
+        if stripped.is_none() || stripped != self.non_motion_json {
+            self.non_motion_changed_at = version;
+            self.non_motion_json = stripped;
         }
+        self.value = value.clone();
+        self.json = serde_json::to_string(value).unwrap();
+        self.changed_at = version;
     }
 }
 
@@ -228,24 +234,22 @@ impl MetadataComp {
     /// output is deterministic; `is_non_motion` takes the target's stripped
     /// form.
     fn join_fragments(&self, is_kept: impl Fn(&str) -> bool, is_non_motion: bool) -> String {
-        let mut keys: Vec<&String> = self
+        // Sort by raw key, carrying the fragment through both passes.
+        // Sorting the escaped JSON keys would change the wire order.
+        let mut fields: Vec<_> = self
             .fragments
-            .keys()
-            .filter(|key| is_kept(key.as_str()))
+            .iter()
+            .filter(|(key, _)| is_kept(key))
             .collect();
-        keys.sort_unstable();
+        fields.sort_unstable_by_key(|(key, _)| *key);
         let mut out = String::with_capacity(
-            2 + keys
+            2 + fields
                 .iter()
-                .map(|key| {
-                    let fragment = &self.fragments[*key];
-                    fragment.key_json.len() + fragment.json.len() + 2
-                })
+                .map(|(_, fragment)| fragment.key_json.len() + fragment.json.len() + 2)
                 .sum::<usize>(),
         );
         out.push('{');
-        for (i, key) in keys.into_iter().enumerate() {
-            let fragment = &self.fragments[key];
+        for (i, (_, fragment)) in fields.into_iter().enumerate() {
             if i > 0 {
                 out.push(',');
             }
@@ -395,6 +399,29 @@ impl MetadataComp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn escaped_key_order_and_target_shape_survive_fragment_updates() {
+        let mut metadata = MetadataComp::new();
+        metadata.set_value("a0", json!(0));
+        metadata.set_value("a\"", json!(1));
+        metadata.set_value("target", json!({"id":2,"position":[1,2,3]}));
+        metadata.snapshot_for_replication(&[], false);
+
+        metadata.set_value("a\"", json!(4));
+        metadata.set_value("target", Value::Null);
+        let snap = metadata.snapshot_for_replication(&[], false);
+        let expected = r#"{"a\"":4,"a0":0,"target":null}"#;
+        assert_eq!(&*snap.full_json, expected);
+        assert_eq!(snap.updated_non_motion_json.as_deref(), Some(expected));
+
+        metadata.set_value("target", json!({"id":3,"position":[4,5,6]}));
+        let snap = metadata.snapshot_for_replication(&[], false);
+        assert_eq!(
+            snap.updated_non_motion_json.as_deref(),
+            Some(r#"{"a\"":4,"a0":0,"target":{"id":3}}"#)
+        );
+    }
 
     #[test]
     fn a_cleared_map_still_answers_with_its_last_snapshot() {
