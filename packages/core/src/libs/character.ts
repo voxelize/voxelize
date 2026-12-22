@@ -494,6 +494,14 @@ export class Character extends Group {
    */
   public speed = 0;
 
+  private _walkPhase = 0;
+  private walkAmplitude = 0;
+
+  /** Current walking cycle in radians, shared by all four limbs. */
+  get walkPhase() {
+    return this._walkPhase;
+  }
+
   /**
    * The new position of the character. This is used to lerp the character's position
    */
@@ -710,8 +718,7 @@ export class Character extends Group {
     if (this._swimBlend > 0.001) {
       this.playSwimmingAnimation();
     } else {
-      this.playArmsWalkingAnimation();
-      this.playLegsWalkingAnimation();
+      this.playWalkingAnimation(delta);
     }
 
     this.leadBodyWithHead(delta);
@@ -1410,61 +1417,38 @@ export class Character extends Group {
     this._isWalkSwayApplied = true;
   };
 
-  /**
-   * Play the walking animation for the character, in other words the arm movements.
-   */
-  private playArmsWalkingAnimation = () => {
+  private playWalkingAnimation = (delta: number) => {
     if (this._isSitting) return;
 
-    const scale = 100;
-    const speed = Math.max(this.speed, this.options.idleArmSwing);
-    const amplitude = speed * 1;
+    // Rate in radians per 100 ms. A speed change affects only this step,
+    // never all the time since the page opened.
+    const { idleArmSwing, walkingSpeed, swingLerp } = this.options;
+    const speed = Math.max(this.speed, idleArmSwing);
+    this._walkPhase = (this._walkPhase + 10 * speed * delta) % (2 * Math.PI);
 
-    this.leftArmGroup.rotation.x = MathUtils.lerp(
-      this.leftArmGroup.rotation.x,
-      Math.sin((performance.now() * speed) / scale) * amplitude,
-      this.options.swingLerp,
+    // Starting at the peak of the idle wave would still kick a leg straight
+    // out. Change the reach at most as fast as a full stride crosses centre.
+    const reach = 10 * Math.max(walkingSpeed, idleArmSwing) ** 2 * delta;
+    this.walkAmplitude += MathUtils.clamp(
+      speed - this.walkAmplitude,
+      -reach,
+      reach,
     );
-    this.leftArmGroup.rotation.z = MathUtils.lerp(
-      this.leftArmGroup.rotation.z,
-      Math.cos((performance.now() * speed) / scale) ** 2 * amplitude * 0.1,
-      this.options.swingLerp,
-    );
-
-    if (this.armSwingAnimation.isRunning()) return;
-
-    this.rightArmGroup.rotation.x = MathUtils.lerp(
-      this.rightArmGroup.rotation.x,
-      Math.sin((performance.now() * speed) / scale + Math.PI) * amplitude,
-      this.options.swingLerp,
-    );
-    this.rightArmGroup.rotation.z = MathUtils.lerp(
-      this.rightArmGroup.rotation.z,
-      -(Math.sin((performance.now() * speed) / scale) ** 2 * amplitude * 0.1),
-      this.options.swingLerp,
-    );
-  };
-
-  /**
-   * Play the walking animation for the character, in other words the leg movements.
-   */
-  private playLegsWalkingAnimation = () => {
-    if (this._isSitting) return;
-
-    const scale = 100;
-    const speed = Math.max(this.speed, this.options.idleArmSwing);
-    const amplitude = speed * 1;
-
-    this.leftLegGroup.rotation.x = MathUtils.lerp(
-      this.leftLegGroup.rotation.x,
-      -Math.sin((performance.now() * speed) / scale) * amplitude,
-      this.options.swingLerp,
-    );
-    this.rightLegGroup.rotation.x = MathUtils.lerp(
-      this.rightLegGroup.rotation.x,
-      Math.sin((performance.now() * speed) / scale) * amplitude,
-      this.options.swingLerp,
-    );
+    const wave = Math.sin(this._walkPhase);
+    const pitch = wave * this.walkAmplitude;
+    const spread = 0.1 * this.walkAmplitude;
+    const left = this.leftArmGroup.rotation;
+    const right = this.rightArmGroup.rotation;
+    const leftLeg = this.leftLegGroup.rotation;
+    const rightLeg = this.rightLegGroup.rotation;
+    left.x = MathUtils.lerp(left.x, pitch, swingLerp);
+    left.z = MathUtils.lerp(left.z, (1 - wave * wave) * spread, swingLerp);
+    if (!this.armSwingAnimation.isRunning()) {
+      right.x = MathUtils.lerp(right.x, -pitch, swingLerp);
+      right.z = MathUtils.lerp(right.z, -wave * wave * spread, swingLerp);
+    }
+    leftLeg.x = MathUtils.lerp(leftLeg.x, -pitch, swingLerp);
+    rightLeg.x = MathUtils.lerp(rightLeg.x, pitch, swingLerp);
   };
 
   private playSwimmingAnimation = () => {
