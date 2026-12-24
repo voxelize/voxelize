@@ -661,8 +661,8 @@ fn a_dynamic_voxel_is_solid_where_it_wears_a_cube_and_open_where_it_leans() {
 
     // What a section reports of itself is the same answer, packed.
     let (min, max) = ([0, 0, 0], [4, 40, 4]);
-    let (geometries, connectivity, solids) =
-        mesh_section_with_solids(&min, &max, &space, &registry);
+    let (geometries, connectivity, sight) = mesh_section_with_sight(&min, &max, &space, &registry);
+    let solids = &sight.solids;
     let (plain, plain_connectivity) = mesh_section(&min, &max, &space, &registry);
     assert_eq!(geometries.len(), plain.len());
     assert_eq!(connectivity, plain_connectivity);
@@ -676,8 +676,16 @@ fn a_dynamic_voxel_is_solid_where_it_wears_a_cube_and_open_where_it_leans() {
             assert_eq!(solids[column + 1], 0, "nothing above y 32 at {x} {z}");
         }
     }
-    let (_, _, open) = mesh_section_with_solids(&[0, 4, 0], &[4, 8, 4], &space, &registry);
-    assert!(open.is_empty(), "air shuts nothing out");
+    // Its shapes are in the lowest cell and, at its rims, the cells round it.
+    let (cells_y, cells_z, words) = (40 / 4 + 2, 4 / 4 + 2, 1);
+    assert_eq!(sight.footprint.len(), 3 * cells_z * words);
+    for (at, column) in sight.footprint.iter().enumerate() {
+        assert_eq!(column & !0b11, 0, "nothing stands above y 4: column {at}");
+    }
+    assert_eq!(sight.footprint[cells_z + 1], 0b11, "the middle column");
+    assert!(cells_y <= 32);
+    let (_, _, open) = mesh_section_with_sight(&[0, 4, 0], &[4, 8, 4], &space, &registry);
+    assert_eq!(open, SectionSight::default(), "air shuts nothing out");
 
     // The cube at (0, 1, 3) has the leaning voxel's end pressed to its -z
     // side: above the slope that side is open, and the cube draws it.
@@ -692,4 +700,44 @@ fn a_dynamic_voxel_is_solid_where_it_wears_a_cube_and_open_where_it_leans() {
         !is_drawn(&triangles, &[SAND], 0, 1.0, -1, [1.0, 1.5, 1.5]),
         "a face is drawn against the lean's whole back"
     );
+}
+
+/// A block drawn wider than its voxel marks the cells it reaches into, over
+/// the section's rim as well; one that reaches further than a cell past it
+/// has no footprint to go by.
+#[test]
+fn a_wide_shape_marks_every_cell_it_reaches_into() {
+    let quad = |low: [f32; 3], high: [f32; 3]| GeometryProtocol {
+        positions: vec![
+            low[0], low[1], low[2], high[0], low[1], low[2], low[0], high[1], high[2], high[0],
+            high[1], high[2],
+        ],
+        indices: vec![0, 1, 2, 2, 1, 3],
+        ..Default::default()
+    };
+    let size = [16, 32, 16];
+    let (cells_y, cells_z) = (32 / 4 + 2, 16 / 4 + 2);
+    let is_marked = |marks: &[u32], x: i32, y: i32, z: i32| {
+        let column = marks[((x + 1) * cells_z + z + 1) as usize];
+        column >> (y + 1) & 1 == 1
+    };
+    // From three blocks west of the section to the middle of its second cell.
+    let marks = footprint(&[quad([-3.0, 9.0, 5.0], [6.0, 14.0, 6.0])], size);
+    assert_eq!(marks.len(), 6 * cells_z as usize);
+    for x in -1..5 {
+        for y in -1..cells_y - 1 {
+            for z in -1..5 {
+                let expected = (-1..=1).contains(&x) && (2..=3).contains(&y) && z == 1;
+                assert_eq!(is_marked(&marks, x, y, z), expected, "cell {x} {y} {z}");
+            }
+        }
+    }
+    // A face on the plane between two cells is seen from either.
+    let marks = footprint(&[quad([1.0, 8.0, 1.0], [3.0, 8.0, 3.0])], size);
+    assert!(is_marked(&marks, 0, 1, 0) && is_marked(&marks, 0, 2, 0));
+    assert!(!is_marked(&marks, 0, 0, 0) && !is_marked(&marks, 0, 3, 0));
+    // Five blocks out is past the ring of cells.
+    assert!(footprint(&[quad([-5.0, 9.0, 5.0], [6.0, 14.0, 6.0])], size).is_empty());
+    assert!(footprint(&[quad([6.0, 9.0, 5.0], [6.5, 37.0, 6.0])], size).is_empty());
+    assert!(footprint(&[], size).is_empty());
 }

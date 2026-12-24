@@ -372,9 +372,10 @@ function bytes(view: ArrayBufferView): number[] {
 describe("the mesher packs a geometry exactly as the script does", () => {
   let raw: RawGeometry[];
   let packed: PackedGeometry[];
-  let packedWithSolids: PackedGeometry[];
+  let packedWithSight: PackedGeometry[];
   let unasked: Uint32Array | undefined;
   let solids: Uint32Array;
+  let footprint: Uint32Array;
 
   beforeAll(async () => {
     (globalThis as { onmessage?: unknown }).onmessage = null;
@@ -415,19 +416,20 @@ describe("the mesher packs a geometry exactly as the script does", () => {
       UNITS,
       false,
     ) as { geometries: PackedGeometry[]; solids?: Uint32Array });
-    ({ geometries: packedWithSolids, solids } = mesh_chunk_packed(
-      chunks(),
-      min,
-      max,
-      SIZE,
-      UNITS,
-      true,
-    ) as { geometries: PackedGeometry[]; solids: Uint32Array });
+    ({
+      geometries: packedWithSight,
+      solids,
+      footprint,
+    } = mesh_chunk_packed(chunks(), min, max, SIZE, UNITS, true) as {
+      geometries: PackedGeometry[];
+      solids: Uint32Array;
+      footprint: Uint32Array;
+    });
   });
 
   it("tells which cells shut out what is behind them, where it is asked to", () => {
     expect(unasked).toBeUndefined();
-    expect(packedWithSolids.map(keyOf)).toEqual(packed.map(keyOf));
+    expect(packedWithSight.map(keyOf)).toEqual(packed.map(keyOf));
     const { voxels } = scene();
     const words = HEIGHT / 32;
     expect(solids).toHaveLength(SIZE * SIZE * words);
@@ -447,6 +449,31 @@ describe("the mesher packs a geometry exactly as the script does", () => {
       }
     }
     expect(count).toBeGreaterThan(SIZE * SIZE * 6);
+  });
+
+  it("tells which cells of four blocks its shapes lie in", () => {
+    // The section's cells and one more on every side, along y in one word.
+    const across = SIZE / 4 + 2;
+    expect(footprint).toHaveLength(across * across);
+    const isMarked = (x: number, y: number, z: number) =>
+      ((footprint[(x + 1) * across + z + 1] >>> (y + 1)) & 1) === 1;
+    const { voxels } = scene();
+    for (let x = 0; x < SIZE; x++) {
+      for (let z = 0; z < SIZE; z++) {
+        for (let y = 6; y < HEIGHT; y++) {
+          const id = voxels[x * HEIGHT * SIZE + y * SIZE + z];
+          if (id !== SLAB) continue;
+          // Never greedy and never hidden whole: its own cell has a face.
+          if (!isMarked(x >> 2, y >> 2, z >> 2)) {
+            expect({ x, y, z }).toBe("marked");
+          }
+        }
+      }
+    }
+    // Nothing is built above y 20; a face at 20 is seen from both sides.
+    for (let y = 6; y < HEIGHT / 4 + 1; y++) {
+      expect(isMarked(1, y, 1)).toBe(false);
+    }
   });
 
   it("meshes the same geometries through either entry", () => {

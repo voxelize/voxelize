@@ -97,6 +97,93 @@ describe("SightField", () => {
     expect(sees(8, 90, 8)).toBe(true);
   });
 
+  it("finds a section by where its shapes are", async () => {
+    const { sight, frame, load } = field();
+    load(twoRooms);
+    // Four cells a side and eight up, and one more all round.
+    const across = SIZE / 4 + 2;
+    const shapeAt = (x: number, y: number, z: number) => {
+      const footprint = new Uint32Array(across * across);
+      footprint[(x + 1) * across + z + 1] = 1 << (y + 1);
+      return footprint;
+    };
+    // Not known yet, and later: a section that said nothing is always drawn.
+    expect(sight.isSectionInSight(0, 0, 0, shapeAt(2, 2, 1))).toBe(true);
+    const eye: [number, number, number] = [-8.5, 9.3, 7.5];
+    await frame(eye);
+    await frame(eye);
+    expect(sight.isSectionInSight(0, 0, 0, undefined)).toBe(true);
+    expect(sight.isSectionInSight(0, 0, 0, new Uint32Array(0))).toBe(true);
+    // The room next door.
+    expect(sight.isSectionInSight(0, 0, 0, shapeAt(2, 2, 1))).toBe(false);
+    // A shape of the same section that reaches back into the eye's room.
+    expect(sight.isSectionInSight(0, 0, 0, shapeAt(-1, 2, 1))).toBe(true);
+    // The eye's own room, and the ground far below and above it.
+    expect(sight.isSectionInSight(-1, 0, 0, shapeAt(1, 2, 1))).toBe(true);
+    expect(sight.isSectionInSight(-1, 0, 0, shapeAt(1, 0, 1))).toBe(false);
+    expect(sight.isSectionInSight(-1, 0, 1, shapeAt(1, 3, 1))).toBe(false);
+    // The upper section's lowest shapes hang into the room from its rim.
+    expect(sight.isSectionInSight(-1, 0, 1, shapeAt(1, -1, 1))).toBe(false);
+    // Past the loaded chunks nothing is known.
+    expect(sight.isSectionInSight(1, 0, 0, shapeAt(4, 2, 1))).toBe(true);
+  });
+
+  it("agrees with a look at every cell, across the words of tall worlds", async () => {
+    // 256 blocks high in 4 sections: 16 cells each, in answers of two words.
+    const size = 16;
+    const jobs = new SightJobs();
+    let given: Uint32Array | null = null;
+    const sight = new SightField({
+      chunkSize: size,
+      maxHeight: 256,
+      subChunks: 4,
+      settleMs: 0,
+      ask: async (job) => {
+        const reply = jobs.run(job);
+        given = reply.cells;
+        return reply;
+      },
+    });
+    const isSolid: IsSolid = (x, y, z) =>
+      Math.imul(x * 31 + y * 17 + z * 7, 0x9e3779b1) >>> 28 < 5;
+    for (let level = 0; level < 4; level++) {
+      const solids = new Uint32Array(size * size * 2);
+      for (let x = 0; x < size; x++) {
+        for (let z = 0; z < size; z++) {
+          for (let y = 0; y < 64; y++) {
+            if (!isSolid(x, level * 64 + y, z)) continue;
+            solids[(x * size + z) * 2 + (y >> 5)] |= 1 << (y & 31);
+          }
+        }
+      }
+      sight.setSolids(0, 0, level, solids, 0);
+    }
+    for (const eyeY of [40.5, 126.5, 200.5]) {
+      sight.update({ x: 8.5, y: eyeY, z: 8.5 }, eyeY * 1000);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      sight.update({ x: 8.5, y: eyeY, z: 8.5 }, eyeY * 1000 + 1);
+      expect(given).not.toBeNull();
+      const cells = given as unknown as Uint32Array;
+      const isReached = (x: number, y: number, z: number) =>
+        ((cells[(x * 4 + z) * 2 + (y >> 5)] >>> (y & 31)) & 1) === 1;
+      for (let level = 0; level < 4; level++) {
+        for (let x = 0; x < 4; x++) {
+          for (let z = 0; z < 4; z++) {
+            for (let y = 0; y < 16; y++) {
+              const footprint = new Uint32Array(36);
+              footprint[(x + 1) * 6 + z + 1] = 1 << (y + 1);
+              const answer = sight.isSectionInSight(0, 0, level, footprint);
+              if (answer !== isReached(x, level * 16 + y, z)) {
+                expect({ eyeY, level, x, y, z, answer }).toBe("the same");
+              }
+            }
+          }
+        }
+      }
+    }
+    expect(sight.stats.found).toBe(3);
+  });
+
   it("keeps an answer a little past its block, then takes the next", async () => {
     const { sight, asked, frame, load, rest } = field();
     load(twoRooms);

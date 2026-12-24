@@ -225,6 +225,61 @@ export class SightField {
     return false;
   }
 
+  /**
+   * {@link isBoxInSight} for a section, by the cells its shapes lie in
+   * (`footprint`, as its mesh reports them: a cell more than the section on
+   * every side). True where it reported none.
+   */
+  isSectionInSight(
+    cx: number,
+    cz: number,
+    level: number,
+    footprint: Uint32Array | null | undefined,
+  ): boolean {
+    const answer = this.current;
+    const cells = answer?.cells;
+    if (!answer || !cells || !footprint?.length) return true;
+    const { chunkSize, maxHeight, subChunks } = this.options;
+    const across = chunkSize / SIGHT_CELL + 2;
+    const rows = maxHeight / subChunks / SIGHT_CELL;
+    const firstX = (cx * chunkSize - answer.originX) / SIGHT_CELL - 1;
+    const firstZ = (cz * chunkSize - answer.originZ) / SIGHT_CELL - 1;
+    const firstY = level * rows - 1;
+    const wide = answer.width / SIGHT_CELL;
+    const high = answer.height / SIGHT_CELL;
+    const deep = answer.depth / SIGHT_CELL;
+    const words = sightCellWords(answer.height);
+    const ownWords = Math.ceil((rows + 2) / 32);
+    for (let dx = 0; dx < across; dx++) {
+      for (let dz = 0; dz < across; dz++) {
+        for (let word = 0; word < ownWords; word++) {
+          const own = footprint[(dx * across + dz) * ownWords + word];
+          if (own === 0) continue;
+          const x = firstX + dx;
+          const z = firstZ + dz;
+          const from = firstY + word * 32;
+          // A shape past the loaded world, over its top or under its floor.
+          if (x < 0 || z < 0 || x >= wide || z >= deep) return true;
+          const highest = from + 31 - Math.clz32(own);
+          const lowest = from + 31 - Math.clz32(own & -own);
+          if (lowest < 0 || highest >= high) return true;
+          const column = (x * deep + z) * words;
+          // The answer's 32 cells from `from` up, which can lie across two
+          // of its words.
+          const at = from >> 5;
+          const shift = from & 31;
+          const low = at >= 0 ? cells[column + at] >>> shift : 0;
+          const next =
+            shift > 0 && at + 1 < words
+              ? cells[column + at + 1] << (32 - shift)
+              : 0;
+          if ((own & (low | next)) !== 0) return true;
+        }
+      }
+    }
+    return false;
+  }
+
   clear() {
     this.sections.clear();
     this.settling.clear();

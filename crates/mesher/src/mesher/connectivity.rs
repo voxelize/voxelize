@@ -45,41 +45,6 @@ pub fn compute_section_connectivity<S: VoxelAccess>(
     window_connectivity(min, max, &Window::new(space, min, max, tables, registry))
 }
 
-/// Which cells of a section shut out whatever lies behind them, a bit each,
-/// by the rule its faces are culled by (`F_SOLID`): a slope, a pane or a skin
-/// over a step is not one of them. Column by column along y, x first and then
-/// z, each column in words of its own with its lowest cell in the lowest bit:
-/// `solids[(x * size_z + z) * words + y / 32] >> (y % 32) & 1`, where `words`
-/// is `size_y` over 32, rounded up. Empty when no cell is solid.
-pub(super) fn window_solids<S: VoxelAccess>(
-    min: &[i32; 3],
-    max: &[i32; 3],
-    window: &Window<S>,
-) -> Vec<u32> {
-    let size_x = (max[0] - min[0]).max(0) as usize;
-    let size_y = (max[1] - min[1]).max(0) as usize;
-    let size_z = (max[2] - min[2]).max(0) as usize;
-    let words = size_y.div_ceil(32);
-    let mut solids = vec![0u32; size_x * size_z * words];
-    let mut has_any = false;
-    for x in 0..size_x {
-        for y in 0..size_y {
-            let row = window.index_inside(min[0] + x as i32, min[1] + y as i32, min[2]);
-            for z in 0..size_z {
-                if window.flags[row + z] & F_SOLID != 0 {
-                    solids[(x * size_z + z) * words + y / 32] |= 1 << (y % 32);
-                    has_any = true;
-                }
-            }
-        }
-    }
-    if has_any {
-        solids
-    } else {
-        Vec::new()
-    }
-}
-
 /// [`compute_section_connectivity`] over a window already read.
 pub(super) fn window_connectivity<S: VoxelAccess>(
     min: &[i32; 3],

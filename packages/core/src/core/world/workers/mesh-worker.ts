@@ -331,8 +331,10 @@ onmessage = async function (e) {
     geometries: PackedGeometry[];
     connectivity: number;
     timings: MeshTimings;
-    /** Only where the job asked for it (`wantsSolids`). */
+    /** What the section means to a line of sight; only where the job asked
+     * for it (`wantsSight`). */
     solids?: Uint32Array;
+    footprint?: Uint32Array;
   };
   try {
     result = mesh_chunk_packed(
@@ -341,7 +343,7 @@ onmessage = async function (e) {
       maxArray,
       chunkSize,
       positionUnits,
-      e.data.wantsSolids === true,
+      e.data.wantsSight === true,
     ) as typeof result;
   } catch (error) {
     // A wasm trap (panic) aborts mid-mutation: thread-local state inside the
@@ -367,10 +369,13 @@ onmessage = async function (e) {
     geometries: result.geometries,
     connectivity: result.connectivity,
     timings: result.timings,
-    ...(result.solids && { solids: result.solids }),
+    ...(result.solids && {
+      solids: result.solids,
+      footprint: result.footprint,
+    }),
   };
-  if (result.solids?.length) {
-    arrayBuffers.push(result.solids.buffer as ArrayBuffer);
+  for (const words of [result.solids, result.footprint]) {
+    if (words?.length) arrayBuffers.push(words.buffer as ArrayBuffer);
   }
   // @ts-expect-error postMessage typing
   postMessage(payload, arrayBuffers);

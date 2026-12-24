@@ -616,14 +616,14 @@ pub fn mesh_section<S: VoxelAccess>(
     )
 }
 
-/// [`mesh_section`], and which of the section's cells shut out what lies
-/// behind them (`window_solids`), off the same read of its voxels.
-pub fn mesh_section_with_solids<S: VoxelAccess>(
+/// [`mesh_section`], and what the section means to a line of sight, off the
+/// same read of its voxels.
+pub fn mesh_section_with_sight<S: VoxelAccess>(
     min: &[i32; 3],
     max: &[i32; 3],
     space: &S,
     registry: &Registry,
-) -> (Vec<GeometryProtocol>, u32, Vec<u32>) {
+) -> (Vec<GeometryProtocol>, u32, SectionSight) {
     let built;
     let tables = match registry.tables() {
         Some(tables) => tables,
@@ -633,11 +633,15 @@ pub fn mesh_section_with_solids<S: VoxelAccess>(
         }
     };
     let window = Window::new(space, min, max, tables, registry);
-    (
-        mesh_window(min, max, &window, registry, tables),
-        window_connectivity(min, max, &window),
-        window_solids(min, max, &window),
-    )
+    let geometries = mesh_window(min, max, &window, registry, tables);
+    let sight = SectionSight {
+        solids: window_solids(min, max, &window),
+        footprint: footprint(
+            &geometries,
+            [max[0] - min[0], max[1] - min[1], max[2] - min[2]],
+        ),
+    };
+    (geometries, window_connectivity(min, max, &window), sight)
 }
 
 pub(super) fn mesh_window<S: VoxelAccess>(
