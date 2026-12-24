@@ -616,6 +616,30 @@ pub fn mesh_section<S: VoxelAccess>(
     )
 }
 
+/// [`mesh_section`], and which of the section's cells shut out what lies
+/// behind them (`window_solids`), off the same read of its voxels.
+pub fn mesh_section_with_solids<S: VoxelAccess>(
+    min: &[i32; 3],
+    max: &[i32; 3],
+    space: &S,
+    registry: &Registry,
+) -> (Vec<GeometryProtocol>, u32, Vec<u32>) {
+    let built;
+    let tables = match registry.tables() {
+        Some(tables) => tables,
+        None => {
+            built = BlockTables::build(registry);
+            &built
+        }
+    };
+    let window = Window::new(space, min, max, tables, registry);
+    (
+        mesh_window(min, max, &window, registry, tables),
+        window_connectivity(min, max, &window),
+        window_solids(min, max, &window),
+    )
+}
+
 pub(super) fn mesh_window<S: VoxelAccess>(
     min: &[i32; 3],
     max: &[i32; 3],

@@ -35,7 +35,7 @@ pub use connectivity::{
     compute_section_connectivity, connectivity_pair_bit, CONNECTIVITY_FACES, CONNECTIVITY_FULL,
     CONNECTIVITY_SEALED,
 };
-pub use greedy::{mesh_section, mesh_space_greedy};
+pub use greedy::{mesh_section, mesh_section_with_solids, mesh_space_greedy};
 pub use pack::{
     pack_geometry, quad_light_twist, PackedGeometry, PackedIndices, PackedNormals, PackedPositions,
     PackedUvs, POSITION_BLOCK_BIAS,

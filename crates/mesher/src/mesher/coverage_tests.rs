@@ -659,6 +659,26 @@ fn a_dynamic_voxel_is_solid_where_it_wears_a_cube_and_open_where_it_leans() {
         assert!(is_solid(0, 0, z), "the bottom at z {z} wears a cube");
     }
 
+    // What a section reports of itself is the same answer, packed.
+    let (min, max) = ([0, 0, 0], [4, 40, 4]);
+    let (geometries, connectivity, solids) =
+        mesh_section_with_solids(&min, &max, &space, &registry);
+    let (plain, plain_connectivity) = mesh_section(&min, &max, &space, &registry);
+    assert_eq!(geometries.len(), plain.len());
+    assert_eq!(connectivity, plain_connectivity);
+    let words = 2;
+    assert_eq!(solids.len(), 4 * 4 * words);
+    for x in 0..4 {
+        for z in 0..4 {
+            let column = (x * 4 + z) as usize * words;
+            let expected = u32::from(is_solid(x, 0, z)) | u32::from(is_solid(x, 1, z)) << 1;
+            assert_eq!(solids[column], expected, "column {x} {z}");
+            assert_eq!(solids[column + 1], 0, "nothing above y 32 at {x} {z}");
+        }
+    }
+    let (_, _, open) = mesh_section_with_solids(&[0, 4, 0], &[4, 8, 4], &space, &registry);
+    assert!(open.is_empty(), "air shuts nothing out");
+
     // The cube at (0, 1, 3) has the leaning voxel's end pressed to its -z
     // side: above the slope that side is open, and the cube draws it.
     let triangles = mesh_chunk_sections_with(&mass, &registry, 0, 0);

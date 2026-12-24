@@ -372,6 +372,9 @@ function bytes(view: ArrayBufferView): number[] {
 describe("the mesher packs a geometry exactly as the script does", () => {
   let raw: RawGeometry[];
   let packed: PackedGeometry[];
+  let packedWithSolids: PackedGeometry[];
+  let unasked: Uint32Array | undefined;
+  let solids: Uint32Array;
 
   beforeAll(async () => {
     (globalThis as { onmessage?: unknown }).onmessage = null;
@@ -404,11 +407,46 @@ describe("the mesher packs a geometry exactly as the script does", () => {
     raw = (
       mesh_chunk_fast(chunks(), min, max, SIZE) as { geometries: RawGeometry[] }
     ).geometries;
-    packed = (
-      mesh_chunk_packed(chunks(), min, max, SIZE, UNITS) as {
-        geometries: PackedGeometry[];
+    ({ geometries: packed, solids: unasked } = mesh_chunk_packed(
+      chunks(),
+      min,
+      max,
+      SIZE,
+      UNITS,
+      false,
+    ) as { geometries: PackedGeometry[]; solids?: Uint32Array });
+    ({ geometries: packedWithSolids, solids } = mesh_chunk_packed(
+      chunks(),
+      min,
+      max,
+      SIZE,
+      UNITS,
+      true,
+    ) as { geometries: PackedGeometry[]; solids: Uint32Array });
+  });
+
+  it("tells which cells shut out what is behind them, where it is asked to", () => {
+    expect(unasked).toBeUndefined();
+    expect(packedWithSolids.map(keyOf)).toEqual(packed.map(keyOf));
+    const { voxels } = scene();
+    const words = HEIGHT / 32;
+    expect(solids).toHaveLength(SIZE * SIZE * words);
+    let count = 0;
+    for (let x = 0; x < SIZE; x++) {
+      for (let z = 0; z < SIZE; z++) {
+        for (let y = 0; y < HEIGHT; y++) {
+          const id = voxels[x * HEIGHT * SIZE + y * SIZE + z];
+          const word = solids[(x * SIZE + z) * words + (y >> 5)];
+          const isSolid = ((word >>> (y & 31)) & 1) === 1;
+          // Glass, water and a slab leave their cell open.
+          if (isSolid !== (id === STONE || id === LAMP)) {
+            expect({ x, y, z, id, isSolid }).toBe("solid only in a full cube");
+          }
+          if (isSolid) count++;
+        }
       }
-    ).geometries;
+    }
+    expect(count).toBeGreaterThan(SIZE * SIZE * 6);
   });
 
   it("meshes the same geometries through either entry", () => {

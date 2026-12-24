@@ -281,7 +281,9 @@ fn packed_to_js(packed: PackedGeometry) -> Object {
 /// `mesh_chunk_fast` takes them. Only the part of each a mesh can read (the
 /// section and a margin) is copied out of them, so a call costs the section
 /// rather than nine whole columns. `position_units` is the world's
-/// `positionUnitsPerBlock`.
+/// `positionUnitsPerBlock`. With `wants_solids` the result also holds
+/// `solids`, the cells that shut out what lies behind them
+/// (`mesh_section_with_solids`): a `Uint32Array`, empty when there are none.
 #[wasm_bindgen]
 pub fn mesh_chunk_packed(
     chunks_data: &Array,
@@ -289,6 +291,7 @@ pub fn mesh_chunk_packed(
     max: &[i32],
     chunk_size: i32,
     position_units: f64,
+    wants_solids: bool,
 ) -> JsValue {
     let started = performance_now();
     let min = [min[0], min[1], min[2]];
@@ -315,7 +318,14 @@ pub fn mesh_chunk_packed(
                 return;
             }
 
-            let (geometries, section_connectivity) = mesh_section(&min, &max, &*space, registry);
+            let (geometries, section_connectivity) = if wants_solids {
+                let (geometries, connectivity, solids) =
+                    mesh_section_with_solids(&min, &max, &*space, registry);
+                set(&result, "solids", &Uint32Array::from(&solids[..]).into());
+                (geometries, connectivity)
+            } else {
+                mesh_section(&min, &max, &*space, registry)
+            };
             space.release();
             connectivity = section_connectivity;
             mesh_ms = performance_now() - started - read_ms;
