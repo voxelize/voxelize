@@ -371,11 +371,12 @@ export type WorldClientOptions = {
    * section: what is out of sight still shades what is not. Ask
    * {@link World.isBoxInSight} about anything else that stands in the world.
    *
-   * It acts on sections drawn as meshes of their own
-   * ({@link regionArenas} `null`, or a bucket that is not batched), in worlds
-   * with {@link clientOnlyMeshing}, and needs a chunk size divisible by 4 and
-   * a height divisible by 32. Read every frame once it was on at the world's
-   * start, so it can be flipped for A/B timing. Off by default.
+   * It acts on every section the GPU does not pick for itself: all of them
+   * with {@link regionArenas} `null` or its `culling: "cpu"`, and otherwise
+   * only the meshes of buckets that are not batched. It needs
+   * {@link clientOnlyMeshing}, a chunk size divisible by 4 and a height
+   * divisible by 32. Read every frame once it was on at the world's start, so
+   * it can be flipped for A/B timing. Off by default.
    * @example
    * // Many rooms on a phone: only the ones in sight cost draw calls.
    * const world = new World({
@@ -821,8 +822,10 @@ export type WorldClientOptions = {
   memoryPressure: Partial<MemoryPressureOptions>;
 
   /**
-   * Region buffer arenas for the shared-opaque chunk bucket. See
-   * {@link ChunkRegionArenasOptions}. `null` disables batching and keeps
+   * Shared buffers for the terrain most sections are made of: the opaque
+   * blocks, leaves, plants and tufts, drawn a whole region at a time. See
+   * {@link ChunkRegionArenasOptions}, whose `culling` says whether the GPU
+   * or the CPU picks what a pass draws. `null` disables batching and keeps
    * per-section meshes.
    */
   regionArenas: ChunkRegionArenasOptions | null;
@@ -1252,6 +1255,14 @@ export type ChunkRegionArenasOptions = {
   pageVertexCapacity: number;
 
   /**
+   * Vertices the first page of a region holds, each further one twice as
+   * many up to {@link pageVertexCapacity}. A bucket with little in it, the
+   * flowers of a small map, then never holds a full page's memory. Only read
+   * with `culling: "cpu"`. Every page is full size by default.
+   */
+  firstPageVertexCapacity?: number;
+
+  /**
    * Multiplier applied to a section's vertex/index count when reserving its
    * arena slot, so small remeshes update in place instead of reallocating.
    */
@@ -1262,6 +1273,31 @@ export type ChunkRegionArenasOptions = {
    * every four vertices, hence the 1.5 default.
    */
   indexPerVertexRatio: number;
+
+  /**
+   * What picks the sections a pass draws. `"gpu"`: a compute pass packs a
+   * bucket's visible sections into one indirect draw. `"cpu"`: each page
+   * lists its visible sections itself and draws each from the shared
+   * buffers with a plain draw call, in the view and in every shadow map.
+   * That takes no compute, no storage buffers and no indirect draws, for a
+   * device whose WebGPU does not survive them, at a fraction of what a mesh
+   * per section costs. Blocks with a material of their own stay meshes, and
+   * {@link WorldClientOptions.isCullingChunksBySight} works on every
+   * section. The options that tune the GPU path do nothing. `"gpu"` by
+   * default.
+   * @example
+   * const world = new World({
+   *   regionArenas: {
+   *     culling: "cpu",
+   *     regionSizeInChunks: 32,
+   *     pageVertexCapacity: 1 << 18,
+   *     firstPageVertexCapacity: 1 << 14,
+   *     slotSlack: 1.1,
+   *     indexPerVertexRatio: 1.5,
+   *   },
+   * });
+   */
+  culling?: "gpu" | "cpu";
 };
 
 export const defaultWorldClientOptions: WorldClientOptions = {

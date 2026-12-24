@@ -11,6 +11,7 @@ import {
 } from "three/webgpu";
 import { describe, expect, it } from "vitest";
 
+import { markShadowView } from "./shadow-casters";
 import { StaticBatchedMesh } from "./static-batched-mesh";
 
 type Internals = {
@@ -157,6 +158,25 @@ describe("StaticBatchedMesh", () => {
       batch.setGeometryAt(0, new BoxGeometry(9, 9, 9));
     }
     expect(draw(cached, view)).toEqual(draw(three, view));
+  });
+
+  it("leaves an instance out of sight to the views that look there", () => {
+    const eye = views[0];
+    const sun = markShadowView(camera(0, 0, 50, 50));
+    for (const isPicking of [true, false]) {
+      const batch = make(StaticBatchedMesh, false);
+      batch.perObjectFrustumCulled = isPicking;
+      batch.sortObjects = isPicking;
+      const all = draw(batch, eye);
+      const hidden = all.order[2];
+      const rest = all.order.filter((id) => id !== hidden);
+      batch.setInSightAt(hidden, false);
+      expect(draw(batch, eye).order).toEqual(rest);
+      expect(draw(batch, sun)).toEqual(all);
+      expect(draw(batch, eye).order).toEqual(rest);
+      batch.setInSightAt(hidden, true);
+      expect(draw(batch, eye)).toEqual(all);
+    }
   });
 
   it("uploads the draw list only when it changed", () => {

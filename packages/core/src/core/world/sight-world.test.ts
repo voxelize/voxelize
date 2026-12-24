@@ -49,9 +49,11 @@ vi.mock("./workers/sight-worker.ts?worker&inline", async () => {
 });
 
 import {
+  type BatchedMesh,
   type Camera,
   Group,
   type Mesh,
+  OrthographicCamera,
   PerspectiveCamera,
   type Vector2,
 } from "three/webgpu";
@@ -399,6 +401,65 @@ describe("isCullingChunksBySight", () => {
     world.options.isCullingChunksBySight = true;
     await frames(1);
     expect(next.layers.test(camera.layers)).toBe(false);
+  });
+
+  it("does the same for sections batched in pages", async () => {
+    const { world, camera, frames, draw } = await roomyWorld({
+      regionArenas: {
+        culling: "cpu",
+        regionSizeInChunks: 32,
+        pageVertexCapacity: 1 << 12,
+        slotSlack: 1.1,
+        indexPerVertexRatio: 1.5,
+      },
+    });
+    const arenas = world["arenaSets"].get("shared-opaque");
+    const pages = world.children.filter((c) => c.userData.isChunkRegionArena);
+    expect(pages).toHaveLength(1);
+    expect(arenas?.stats.sections).toBe(18);
+    const page = pages[0] as BatchedMesh;
+    /** The sections the page draws for a view of the whole world. */
+    const drawn = (layers = camera.layers) => {
+      const view = new OrthographicCamera(-99, 99, 99, -99, -99, 99);
+      view.layers.mask = layers.mask;
+      view.updateMatrixWorld(true);
+      const state = page as unknown as {
+        _multiDrawCount: number;
+        _indirectTexture: { image: { data: Uint32Array } };
+        _updateDrawParameters(...args: unknown[]): void;
+      };
+      state._updateDrawParameters(view, page.geometry, page.material, "merged");
+      const slots = (arenas as unknown as { sections: typeof slotMap })
+        .sections;
+      const ids = state._indirectTexture.image.data;
+      const shown = new Set(ids.slice(0, state._multiDrawCount));
+      return [...slots].flatMap(([key, { instanceId }]) =>
+        shown.has(instanceId) ? [key] : [],
+      );
+    };
+    const slotMap = new Map<string, { instanceId: number }>();
+    draw();
+    expect(drawn()).toHaveLength(18);
+    await frames(5);
+    expect(drawn()).toContain("-1,0,0");
+    expect(drawn()).not.toContain("0,0,0");
+    expect(drawn(markShadowView(new PerspectiveCamera()).layers)).toHaveLength(
+      18,
+    );
+    // Meshed again, in its own slot: right by the time it is drawn.
+    mesh(world, 0, 0, 0, twoRooms);
+    draw();
+    expect(drawn()).not.toContain("0,0,0");
+    // And a door shows it in the frame it opens.
+    const isDoor: IsSolid = (x, y, z) =>
+      twoRooms(x, y, z) && !(x >= -1 && x <= 3 && y <= 10 && y >= 8 && z === 7);
+    mesh(world, -1, 0, 0, isDoor);
+    mesh(world, 0, 0, 0, isDoor);
+    draw();
+    expect(drawn()).toContain("0,0,0");
+    await frames(3);
+    expect(world.sightStats).toMatchObject({ hasAnswer: true });
+    expect(drawn()).toContain("0,0,0");
   });
 
   it("asks the mesher only while it is on", async () => {

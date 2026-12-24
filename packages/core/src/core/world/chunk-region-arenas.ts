@@ -1,5 +1,5 @@
 import {
-  BatchedMesh,
+  type BatchedMesh,
   Box3,
   type BufferAttribute,
   BufferGeometry,
@@ -75,10 +75,19 @@ export function setSectionBounds(geometry: BufferGeometry) {
   geometry.boundingSphere = _sectionBox.getBoundingSphere(_sectionSphere);
 }
 
+/**
+ * A page has a slot for every so many vertices it holds: sections of a
+ * bucket with little in them (a few flowers) run about this small. Each slot
+ * costs its page 84 bytes of small textures, sent whole when one changes.
+ */
+const VERTICES_PER_SLOT = 128;
+const FEWEST_SLOTS = 16;
+
 type ArenaPage = {
-  mesh: BatchedMesh;
+  mesh: StaticBatchedMesh;
   vertexCapacity: number;
   indexCapacity: number;
+  slotCapacity: number;
   /** Vertices and indices reserved by the page's live slots. */
   usedVertexCount: number;
   usedIndexCount: number;
@@ -106,13 +115,14 @@ type RegionArena = {
  * (section x bucket) mesh, and a remesh rewrites a slot in place
  * (`setGeometryAt`) instead of disposing and recreating GPU buffers.
  *
- * A region is pages of `pageVertexCapacity` vertices that never grow: a
- * region that fills opens another page. Growing one buffer instead meant
- * rebuilding and re-uploading the whole region in one frame, tens of
- * megabytes once a forest region passed a million vertices, which landed
- * as a hitch every time a region crossed a threshold. Opening a page
- * uploads one page, and a page that ran out of room between freed slots
- * is compacted (`optimize`), which also moves one page at most.
+ * A region is pages that never grow: a region that fills opens another
+ * page, twice the size of its last up to `pageVertexCapacity` vertices.
+ * Growing one buffer instead meant rebuilding and re-uploading the whole
+ * region in one frame, tens of megabytes once a forest region passed a
+ * million vertices, which landed as a hitch every time a region crossed a
+ * threshold. Opening a page uploads one page, and a page that ran out of
+ * room between freed slots is compacted (`optimize`), which also moves one
+ * page at most.
  *
  * `BatchedMesh` culls and sorts per instance against whichever camera renders
  * it, so sections keep per-section frustum culling in the main pass while the
@@ -166,6 +176,8 @@ export class ChunkRegionArenas {
       index.count <= existing.reservedIndexCount
     ) {
       existing.page.mesh.setGeometryAt(existing.geometryId, geometry);
+      // Where its new shapes lie is the caller's to look up again.
+      existing.page.mesh.setInSightAt(existing.instanceId, true);
       return;
     }
 
@@ -211,6 +223,16 @@ export class ChunkRegionArenas {
     const slot = this.sections.get(`${cx},${cz},${level}`);
     if (!slot) return;
     slot.page.mesh.setVisibleAt(slot.instanceId, isVisible);
+  }
+
+  /**
+   * Whether the main camera can see a section from where it is. Out of sight,
+   * only shadow views draw it ({@link StaticBatchedMesh.setInSightAt}). A new
+   * geometry puts it back in sight.
+   */
+  setSectionInSight(cx: number, cz: number, level: number, isInSight: boolean) {
+    const slot = this.sections.get(`${cx},${cz},${level}`);
+    slot?.page.mesh.setInSightAt(slot.instanceId, isInSight);
   }
 
   /**
@@ -316,11 +338,10 @@ export class ChunkRegionArenas {
     maxCz: number,
     out: Object3D[],
   ) {
-    const { regionSizeInChunks } = this.options;
-    const minRx = Math.floor(minCx / regionSizeInChunks);
-    const maxRx = Math.floor(maxCx / regionSizeInChunks);
-    const minRz = Math.floor(minCz / regionSizeInChunks);
-    const maxRz = Math.floor(maxCz / regionSizeInChunks);
+    const minRx = this.regionOf(minCx);
+    const maxRx = this.regionOf(maxCx);
+    const minRz = this.regionOf(minCz);
+    const maxRz = this.regionOf(maxCz);
     for (let rx = minRx; rx <= maxRx; rx++) {
       for (let rz = minRz; rz <= maxRz; rz++) {
         const region = this.regions.get(`${rx},${rz}`);
@@ -331,10 +352,16 @@ export class ChunkRegionArenas {
   }
 
   private regionKeyFor(cx: number, cz: number) {
-    const { regionSizeInChunks } = this.options;
-    const rx = Math.floor(cx / regionSizeInChunks);
-    const rz = Math.floor(cz / regionSizeInChunks);
-    return `${rx},${rz}`;
+    return `${this.regionOf(cx)},${this.regionOf(cz)}`;
+  }
+
+  /**
+   * The region a chunk coordinate falls in. The first lies round the origin,
+   * not beside it: a small world built there is one region, not four.
+   */
+  private regionOf(chunk: number) {
+    const size = this.options.regionSizeInChunks;
+    return Math.floor((chunk + Math.floor(size / 2)) / size);
   }
 
   /**
@@ -350,6 +377,7 @@ export class ChunkRegionArenas {
   ): ArenaPage {
     for (const page of region.pages) {
       if (
+        page.slotCount < page.slotCapacity &&
         page.mesh.unusedVertexCount >= vertexCount &&
         page.mesh.unusedIndexCount >= indexCount
       ) {
@@ -358,6 +386,7 @@ export class ChunkRegionArenas {
     }
     for (const page of region.pages) {
       if (
+        page.slotCount < page.slotCapacity &&
         page.vertexCapacity - page.usedVertexCount >= vertexCount &&
         page.indexCapacity - page.usedIndexCount >= indexCount
       ) {
@@ -366,13 +395,22 @@ export class ChunkRegionArenas {
       }
     }
     const { pageVertexCapacity, indexPerVertexRatio } = this.options;
-    const vertexCapacity = Math.max(pageVertexCapacity, vertexCount);
+    const { firstPageVertexCapacity = pageVertexCapacity } = this.options;
+    const size = Math.min(
+      pageVertexCapacity,
+      firstPageVertexCapacity * 2 ** region.pages.length,
+    );
+    const vertexCapacity = Math.max(size, vertexCount);
     const indexCapacity = Math.max(
-      Math.ceil(pageVertexCapacity * indexPerVertexRatio),
+      Math.ceil(size * indexPerVertexRatio),
       indexCount,
     );
-    const mesh = new StaticBatchedMesh(
+    const slotCapacity = Math.min(
       this.maxSectionsPerRegion,
+      Math.max(FEWEST_SLOTS, Math.ceil(vertexCapacity / VERTICES_PER_SLOT)),
+    );
+    const mesh = new StaticBatchedMesh(
+      slotCapacity,
       vertexCapacity,
       indexCapacity,
       this.getMaterial(),
@@ -388,6 +426,7 @@ export class ChunkRegionArenas {
       mesh,
       vertexCapacity,
       indexCapacity,
+      slotCapacity,
       usedVertexCount: 0,
       usedIndexCount: 0,
       slotCount: 0,

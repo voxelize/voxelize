@@ -482,8 +482,9 @@ const ARENA_BUCKETS: readonly string[] = [
 ];
 
 /**
- * The arena buckets drawn from the GPU (`gpu-terrain-bucket.ts`): the ones
- * that write depth without blending, so a section's draw order is free.
+ * The arena buckets drawn from the GPU (`gpu-terrain-bucket.ts`) unless
+ * `regionArenas.culling` is `"cpu"`: the ones that write depth without
+ * blending, so a section's draw order is free.
  */
 const GPU_TERRAIN_BUCKETS: ReadonlySet<string> = new Set([
   SHARED_OPAQUE_MATERIAL_KEY,
@@ -982,6 +983,12 @@ export class World<T = any> extends Scene implements NetIntercept {
       }
     }
     return true;
+  }
+
+  /** Whether compute passes pick the batched sections, not the CPU. */
+  private get drawsGpuTerrain() {
+    const { regionArenas } = this.options;
+    return regionArenas !== null && regionArenas.culling !== "cpu";
   }
 
   /** The materials the region arenas draw with, one per batched bucket. */
@@ -1740,7 +1747,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     renderer: Renderer,
     blocks: readonly string[] = [],
   ): Promise<unknown> {
-    if (!this.options.regionArenas) return Promise.resolve();
+    if (!this.drawsGpuTerrain) return Promise.resolve();
     const compiles: Promise<void>[] = [];
     for (const bucket of this.batchedArenaBuckets()) {
       if (!GPU_TERRAIN_BUCKETS.has(bucket)) continue;
@@ -7628,7 +7635,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     }
     this.appliedBlockOverridesKey = blockOverridesKey(this.blockOverrides);
     this.gpuOpaqueBlockIds.clear();
-    if (this.options.regionArenas && this.options.gpuOpaqueBlocks) {
+    if (this.drawsGpuTerrain && this.options.gpuOpaqueBlocks) {
       for (const name of this.options.gpuOpaqueBlocks) {
         const id = this.registry.nameMap.get(name.toLowerCase());
         if (id === undefined) {
@@ -7688,7 +7695,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     ids: Set<number>,
   ) {
     const names = this.options[option];
-    if (!this.options.regionArenas || !this.orderIndependent || !names) return;
+    if (!this.drawsGpuTerrain || !this.orderIndependent || !names) return;
     for (const name of names) {
       const id = this.registry.nameMap.get(name.toLowerCase());
       const block =
@@ -11179,6 +11186,9 @@ export class World<T = any> extends Scene implements NetIntercept {
       geo.at && geo.at.length ? geo.at : undefined,
     );
     if (batched.includes(bucket)) return bucket;
+    // Only the GPU makes a block's own bucket worth batching: its sections
+    // are few, and a page of its own costs what they do.
+    if (!this.drawsGpuTerrain) return null;
     if (!this.isBlockGpuBucket(bucket, geo.voxel)) return null;
     // The exit pass must draw only the water near a window. Keep the
     // sections it needs separate even when they draw from the GPU.
@@ -11463,7 +11473,10 @@ export class World<T = any> extends Scene implements NetIntercept {
       );
     }
 
-    if (GPU_TERRAIN_BUCKETS.has(bucket) || !ARENA_BUCKETS.includes(bucket)) {
+    if (
+      this.drawsGpuTerrain &&
+      (GPU_TERRAIN_BUCKETS.has(bucket) || !ARENA_BUCKETS.includes(bucket))
+    ) {
       const arenas = this.makeGpuTerrain(bucket);
       this.arenaSets.set(bucket, arenas);
       return arenas;
@@ -13982,6 +13995,10 @@ export class World<T = any> extends Scene implements NetIntercept {
       );
       if (isHidden === ((chunk.outOfSightMask & bit) !== 0)) continue;
       chunk.outOfSightMask ^= bit;
+      for (const arenas of this.arenaSets.values()) {
+        if (arenas instanceof ChunkRegionArenas)
+          arenas.setSectionInSight(cx, cz, level, !isHidden);
+      }
       for (const mesh of meshes) {
         // An animated block may be on its way out of a pose the section's
         // report does not cover.

@@ -56,6 +56,7 @@ import {
   SHARED_STANDALONE_MATERIAL_KEY,
   SHARED_TUFTS_MATERIAL_KEY,
 } from "./chunk-materials";
+import { ChunkRegionArenas } from "./chunk-region-arenas";
 import { GpuTerrainArenas, GpuTerrainBucket } from "./gpu-terrain-bucket";
 import { MeshPipeline } from "./pipelines";
 import type { ChunkMaterial } from "./shading/chunk-material";
@@ -68,6 +69,10 @@ import {
   type TexelClasses,
 } from "./see-through-texels";
 import type { AtlasTexture } from "./textures";
+import type {
+  ChunkRegionArenasOptions,
+  WorldClientOptions,
+} from "./world-options";
 
 import { World } from "./index";
 
@@ -678,6 +683,90 @@ describe("prepareSharedGpuTerrain", () => {
       expect(warm.mock.calls).toHaveLength(1);
     } finally {
       compile.mockRestore();
+    }
+  });
+});
+
+describe("regionArenas.culling", () => {
+  const regionArenas: ChunkRegionArenasOptions = {
+    culling: "cpu",
+    regionSizeInChunks: 32,
+    pageVertexCapacity: 1 << 12,
+    firstPageVertexCapacity: 1 << 8,
+    slotSlack: 1.1,
+    indexPerVertexRatio: 1.5,
+  };
+
+  const load = async (options: Partial<WorldClientOptions>) => {
+    const world = new World({ regionArenas, ...options });
+    const blocks = {
+      ...registry(),
+      Slate: block(6, "Slate", {}),
+      Grid: block(7, "Grid", {
+        isOpaque: false,
+        isSeeThrough: true,
+        transparentStandalone: true,
+        lightAttenuation: 0,
+      }),
+      Fern: block(8, "Fern", {
+        isOpaque: false,
+        isSeeThrough: true,
+        transparentStandalone: true,
+        isPlant: true,
+        aabbs: [],
+      }),
+    };
+    world.onMessage(init(blocks, SHORT) as never);
+    await world.initialize();
+    world.customizeMaterial("Slate", null, { hooks: { key: "test" } });
+    const { chunk, quad } = stoneSection(world);
+    world["buildChunkMesh"](0, 0, {
+      level: 0,
+      geometries: [1, 2, 6, 7, 8].map((voxel) => ({ ...quad, voxel })),
+    });
+    const own = (chunk.meshes.get(0) ?? []).map((m) => m.userData.voxel);
+    return { world, own: own.sort() };
+  };
+
+  it("on the CPU batches the shared buckets in plain pages", async () => {
+    const { world, own } = await load({});
+    expect([...world["arenaSets"].keys()]).toEqual([
+      SHARED_OPAQUE_MATERIAL_KEY,
+      SHARED_CUTOUT_PLANT_MATERIAL_KEY,
+    ]);
+    for (const arenas of world["arenaSets"].values()) {
+      expect(arenas).toBeInstanceOf(ChunkRegionArenas);
+      expect(arenas.stats).toEqual({ regions: 1, pages: 1, sections: 1 });
+    }
+    // The blocks with a material of their own: glass, slate and the grid.
+    expect(own).toEqual([2, 6, 7]);
+  });
+
+  it("on the CPU leaves the compute passes nothing, whatever else asks for them", async () => {
+    const { world, own } = await load({
+      gpuOpaqueBlocks: ["Slate"],
+      gpuStandaloneCutouts: ["Grid"],
+      gpuBlendedBlocks: ["Glass"],
+      orderIndependentTransparency: defaultOrderIndependentTransparencyOptions,
+    });
+    expect(own).toEqual([2, 6, 7]);
+    // A load warmup finds nothing to build either.
+    await world.prepareSharedGpuTerrain({} as never, ["Slate"]);
+    for (const arenas of world["arenaSets"].values()) {
+      expect(arenas).toBeInstanceOf(ChunkRegionArenas);
+    }
+    expect([...world["gpuTerrainCulls"].members]).toEqual([]);
+  });
+
+  it("picks on the GPU unless it is asked not to", async () => {
+    for (const culling of [undefined, "gpu"] as const) {
+      const world = new World({ regionArenas: { ...regionArenas, culling } });
+      world.onMessage(init(registry(), SHORT) as never);
+      await world.initialize();
+      const { quad } = stoneSection(world);
+      world["buildChunkMesh"](0, 0, { level: 0, geometries: [quad] });
+      const arenas = world["arenaSets"].get(SHARED_OPAQUE_MATERIAL_KEY);
+      expect(arenas).toBeInstanceOf(GpuTerrainArenas);
     }
   });
 });

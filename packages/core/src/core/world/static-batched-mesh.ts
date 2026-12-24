@@ -12,6 +12,8 @@ import {
 
 import { writeTextureRows } from "../../utils/gpu-texture-writes";
 
+import { OUT_OF_SIGHT_LAYER } from "./shadow-casters";
+
 /** The private BatchedMesh state the cached path reads (three 0.187). */
 type BatchedMeshInternals = {
   _instanceInfo: { visible: boolean; active: boolean; geometryIndex: number }[];
@@ -69,6 +71,10 @@ export class StaticBatchedMesh extends BatchedMesh {
   /** Per instance: 1 while its sphere must be taken again. */
   private isSphereStale = new Uint8Array(0);
 
+  /** Per instance: 1 while the main camera cannot see it from where it is. */
+  private isOutOfSight = new Uint8Array(0);
+  private isListPerCamera = false;
+
   /** Visible instances of the pass being built. */
   private order: number[] = [];
   /**
@@ -124,7 +130,22 @@ export class StaticBatchedMesh extends BatchedMesh {
   override addInstance(geometryId: number) {
     const id = super.addInstance(geometryId);
     this.markStale(id);
+    // The id may have been another instance's.
+    this.isOutOfSight[id] = 0;
     return id;
+  }
+
+  /**
+   * Whether the main camera can see an instance from where it is, which a
+   * mesh says by its layer ({@link OUT_OF_SIGHT_LAYER}). Out of sight, only
+   * the cameras that look at that layer draw it, as every shadow view does.
+   * A new instance is in sight. Not read on three's own path.
+   */
+  setInSightAt(instanceId: number, isInSight: boolean) {
+    this.ensureCapacity(instanceId + 1);
+    this.isOutOfSight[instanceId] = isInSight ? 0 : 1;
+    // Which instances draw now depends on the camera, whatever else holds.
+    if (!isInSight) this.isListPerCamera = true;
   }
 
   /** The renderer drawing this pass, for the draw list's own upload. */
@@ -166,6 +187,7 @@ export class StaticBatchedMesh extends BatchedMesh {
     }
     if (
       !state._visibilityChanged &&
+      !this.isListPerCamera &&
       !this.perObjectFrustumCulled &&
       !this.sortObjects
     ) {
@@ -219,11 +241,15 @@ export class StaticBatchedMesh extends BatchedMesh {
     }
     const planes = _frustum.planes;
 
+    const hidden = camera.layers.isEnabled(OUT_OF_SIGHT_LAYER)
+      ? null
+      : this.isOutOfSight;
     const order = this.order;
     order.length = 0;
     for (let i = 0; i < count && !isMissed; i++) {
       const instance = instances[i];
       if (!instance.visible || !instance.active) continue;
+      if (hidden !== null && hidden[i] === 1) continue;
       if (isCulled) {
         const x = spheres[i * 4];
         const y = spheres[i * 4 + 1];
@@ -395,5 +421,8 @@ export class StaticBatchedMesh extends BatchedMesh {
     const stale = new Uint8Array(size).fill(1);
     stale.set(this.isSphereStale);
     this.isSphereStale = stale;
+    const hidden = new Uint8Array(size);
+    hidden.set(this.isOutOfSight);
+    this.isOutOfSight = hidden;
   }
 }
