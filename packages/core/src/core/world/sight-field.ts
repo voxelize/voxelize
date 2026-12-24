@@ -1,0 +1,493 @@
+import { SIGHT_CELL, sightCellWords } from "./sight-walk";
+import type { SightChange, SightJob, SightReply } from "./workers/sight-worker";
+
+/**
+ * How far past the block the eye is in an answer still holds, in blocks. The
+ * eye takes this long to leave it after crossing into the next block, which
+ * is the time the next answer has to arrive in.
+ */
+const MARGIN = 0.25;
+const HALF = 0.5 + MARGIN;
+
+/** Answers kept, by the block they are for: a few rooms' worth of steps. */
+const ANSWERS_KEPT = 128;
+
+/** Jobs ask for blocks this many ahead of a moving eye. */
+const BLOCKS_AHEAD = 3;
+
+/** Slower than this, in blocks a second, an eye is standing. */
+const STANDING = 0.5;
+
+/**
+ * A walk answers nothing past this many visits (some 40 ms of a fast core):
+ * a view that open hides little.
+ */
+const MAX_VISITS = 700_000;
+
+type Answer = {
+  key: string;
+  centre: [number, number, number];
+  /** Null where the walk had none: everything counts as in sight. */
+  cells: Uint32Array | null;
+  originX: number;
+  originZ: number;
+  width: number;
+  height: number;
+  depth: number;
+  /** Something that shut out light has gone since where it looked. */
+  isWrong: boolean;
+  /** Walls were added since: still right, but shows more than it must. */
+  isLoose: boolean;
+};
+
+type Section = {
+  /** What the worker is told is solid. */
+  solids: Uint32Array | null;
+  /** What becomes solid later, and when. */
+  next: { solids: Uint32Array; at: number } | null;
+};
+
+export type SightFieldOptions = {
+  chunkSize: number;
+  maxHeight: number;
+  subChunks: number;
+  /**
+   * Milliseconds a new wall is ignored for, while what was built is still
+   * appearing on screen.
+   */
+  settleMs: number;
+  /** Runs one job on the worker; null when the worker was lost. */
+  ask: (job: SightJob) => Promise<SightReply | null>;
+};
+
+/**
+ * Which parts of the world can be seen from where the eye is.
+ *
+ * It holds what every loaded section reports as solid and has a worker walk
+ * the lines of sight ({@link SightWalk}) out of the block the eye is in,
+ * which leaves out what is behind walls, floors and corners, whichever way
+ * the camera turns. Answers are kept by block. Without one for where the eye
+ * is, everything counts as in sight, so nothing is ever missing: at worst a
+ * little too much is drawn for a moment.
+ */
+export class SightField {
+  private readonly sections = new Map<string, Section>();
+  private readonly settling = new Set<string>();
+  private changes: SightChange[] = [];
+  private readonly answers = new Map<string, Answer>();
+  private current: Answer | null = null;
+  private order = 0;
+  private isAsking = false;
+  private restUntil = 0;
+  private lastEye: { x: number; y: number; z: number; at: number } | null =
+    null;
+  private readonly velocity = { x: 0, y: 0, z: 0 };
+  /** Counts the changes of what is in sight, for whoever keeps a result. */
+  revision = 0;
+  readonly stats = { asked: 0, found: 0, dropped: 0, lastMs: 0 };
+
+  constructor(private readonly options: SightFieldOptions) {}
+
+  /**
+   * What a section reports as solid once its mesh is on screen; null for
+   * nothing, or for not known. An opening counts at once, a new wall after
+   * `settleMs`.
+   */
+  setSolids(
+    cx: number,
+    cz: number,
+    level: number,
+    solids: Uint32Array | null,
+    now: number,
+  ) {
+    const name = `${cx}|${cz}|${level}`;
+    const wanted = solids && solids.length > 0 ? solids : null;
+    let section = this.sections.get(name);
+    if (!section) {
+      if (!wanted) return;
+      section = { solids: null, next: null };
+      this.sections.set(name, section);
+    }
+    const before = section.solids;
+    // Of what counted as solid, only what still is.
+    let isOpened = false;
+    let isClosed = false;
+    let kept: Uint32Array | null = null;
+    if (before) {
+      kept = new Uint32Array(before.length);
+      for (let n = 0; n < before.length; n++) {
+        const bits = wanted ? wanted[n] : 0;
+        kept[n] = before[n] & bits;
+        if (kept[n] !== before[n]) isOpened = true;
+        if (kept[n] !== bits) isClosed = true;
+      }
+    } else {
+      isClosed = wanted !== null;
+    }
+    if (isOpened) {
+      this.dropAnswersThatSaw(cx, cz, level, before as Uint32Array, kept);
+      section.solids = kept;
+      this.tell(cx, cz, level, kept);
+    }
+    if (isClosed && wanted) {
+      section.next = { solids: wanted, at: now + this.options.settleMs };
+      this.settling.add(name);
+    } else {
+      section.next = null;
+      this.settling.delete(name);
+    }
+  }
+
+  removeChunk(cx: number, cz: number) {
+    let isHeld = false;
+    for (let level = 0; level < this.options.subChunks; level++) {
+      const name = `${cx}|${cz}|${level}`;
+      const section = this.sections.get(name);
+      if (!section) continue;
+      isHeld = true;
+      if (section.solids) {
+        this.dropAnswersThatSaw(cx, cz, level, section.solids, null);
+      }
+      this.sections.delete(name);
+      this.settling.delete(name);
+    }
+    if (isHeld) this.changes.push({ cx, cz, isRemoved: true });
+  }
+
+  /**
+   * Once a frame, with where the camera is: takes the answer that covers it
+   * and asks for the ones that will be needed next.
+   */
+  update(eye: { x: number; y: number; z: number }, now: number) {
+    this.settle(now);
+    this.measureSpeed(eye, now);
+    const current = this.answerFor(eye);
+    if (current !== this.current) {
+      this.current = current;
+      this.revision++;
+    }
+    if (this.isAsking || now < this.restUntil) return;
+    const next = this.nextToAsk(eye);
+    if (next) void this.ask(next);
+  }
+
+  /** Whether an answer covers the eye: without one everything is in sight. */
+  get hasAnswer(): boolean {
+    return this.current?.cells != null;
+  }
+
+  /**
+   * Whether any part of a box, in world blocks, can be seen from where the
+   * eye is, whichever way it looks. True where that is not known.
+   */
+  isBoxInSight(
+    minX: number,
+    minY: number,
+    minZ: number,
+    maxX: number,
+    maxY: number,
+    maxZ: number,
+  ): boolean {
+    const answer = this.current;
+    const cells = answer?.cells;
+    if (!answer || !cells) return true;
+    const x0 = Math.floor((minX - answer.originX) / SIGHT_CELL);
+    const x1 = Math.floor((maxX - answer.originX) / SIGHT_CELL);
+    const z0 = Math.floor((minZ - answer.originZ) / SIGHT_CELL);
+    const z1 = Math.floor((maxZ - answer.originZ) / SIGHT_CELL);
+    const y0 = Math.floor(minY / SIGHT_CELL);
+    const y1 = Math.floor(maxY / SIGHT_CELL);
+    const wide = answer.width / SIGHT_CELL;
+    const high = answer.height / SIGHT_CELL;
+    const deep = answer.depth / SIGHT_CELL;
+    // Outside the loaded world nothing is known.
+    if (x0 < 0 || y0 < 0 || z0 < 0 || x1 >= wide || y1 >= high || z1 >= deep) {
+      return true;
+    }
+    const words = sightCellWords(answer.height);
+    for (let x = x0; x <= x1; x++) {
+      for (let z = z0; z <= z1; z++) {
+        const column = (x * deep + z) * words;
+        for (let word = y0 >> 5; word <= y1 >> 5; word++) {
+          const from = Math.max(y0 - word * 32, 0);
+          const to = Math.min(y1 - word * 32, 31);
+          const mask = (0xffffffff >>> (31 - to + from)) << from;
+          if ((cells[column + word] & mask) !== 0) return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  clear() {
+    this.sections.clear();
+    this.settling.clear();
+    this.answers.clear();
+    this.changes = [];
+    this.current = null;
+    this.order = 0;
+    this.lastEye = null;
+    this.revision++;
+  }
+
+  private tell(
+    cx: number,
+    cz: number,
+    level: number,
+    solids: Uint32Array | null,
+  ) {
+    this.changes.push({ cx, cz, level, solids });
+  }
+
+  /** Walls that have stood long enough to be on screen count from now on. */
+  private settle(now: number) {
+    if (this.settling.size === 0) return;
+    let isAny = false;
+    for (const name of this.settling) {
+      const section = this.sections.get(name);
+      if (!section?.next) {
+        this.settling.delete(name);
+        continue;
+      }
+      if (now < section.next.at) continue;
+      const [cx, cz, level] = name.split("|").map(Number);
+      section.solids = section.next.solids;
+      section.next = null;
+      this.settling.delete(name);
+      this.tell(cx, cz, level, section.solids);
+      isAny = true;
+    }
+    if (isAny)
+      for (const answer of this.answers.values()) answer.isLoose = true;
+  }
+
+  /** Answers that looked at a cell with a block that is no longer solid. */
+  private dropAnswersThatSaw(
+    cx: number,
+    cz: number,
+    level: number,
+    before: Uint32Array,
+    after: Uint32Array | null,
+  ) {
+    if (this.answers.size === 0) return;
+    const { chunkSize, maxHeight, subChunks } = this.options;
+    const rows = maxHeight / subChunks;
+    const words = Math.ceil(rows / 32);
+    const opened = new Set<number>();
+    for (let n = 0; n < before.length; n++) {
+      let gone = before[n] & ~(after ? after[n] : 0);
+      if (gone === 0) continue;
+      const column = Math.floor(n / words);
+      const x = cx * chunkSize + Math.floor(column / chunkSize);
+      const z = cz * chunkSize + (column % chunkSize);
+      while (gone !== 0) {
+        const bit = 31 - Math.clz32(gone & -gone);
+        gone &= gone - 1;
+        const y = level * rows + (n % words) * 32 + bit;
+        // One number per cell: the section's own cells are few.
+        opened.add(
+          (Math.floor(x / SIGHT_CELL) -
+            Math.floor((cx * chunkSize) / SIGHT_CELL)) *
+            0x1000000 +
+            (Math.floor(z / SIGHT_CELL) -
+              Math.floor((cz * chunkSize) / SIGHT_CELL)) *
+              0x10000 +
+            Math.floor(y / SIGHT_CELL),
+        );
+      }
+    }
+    for (const [key, answer] of this.answers) {
+      if (!answer.cells) continue;
+      const words4 = sightCellWords(answer.height);
+      const deep = answer.depth / SIGHT_CELL;
+      for (const cell of opened) {
+        const x =
+          (cx * chunkSize - answer.originX) / SIGHT_CELL +
+          Math.floor(cell / 0x1000000);
+        const z =
+          (cz * chunkSize - answer.originZ) / SIGHT_CELL +
+          (Math.floor(cell / 0x10000) % 0x100);
+        const y = cell % 0x10000;
+        // A chunk the answer never knew was open to it, so nothing opened.
+        if (x < 0 || z < 0 || x >= answer.width / SIGHT_CELL || z >= deep) {
+          continue;
+        }
+        if (
+          ((answer.cells[(x * deep + z) * words4 + (y >> 5)] >>> (y & 31)) &
+            1) ===
+          1
+        ) {
+          answer.isWrong = true;
+          this.answers.delete(key);
+          this.stats.dropped++;
+          break;
+        }
+      }
+    }
+    if (this.current?.isWrong) {
+      this.current = null;
+      this.revision++;
+    }
+  }
+
+  private measureSpeed(eye: { x: number; y: number; z: number }, now: number) {
+    const last = this.lastEye;
+    if (last && now > last.at) {
+      const seconds = (now - last.at) / 1000;
+      // A jump across the map is no speed.
+      const isJump =
+        Math.abs(eye.x - last.x) +
+          Math.abs(eye.y - last.y) +
+          Math.abs(eye.z - last.z) >
+        4;
+      const follow = isJump ? 1 : Math.min(1, seconds / 0.15);
+      for (const axis of ["x", "y", "z"] as const) {
+        const speed = isJump ? 0 : (eye[axis] - last[axis]) / seconds;
+        this.velocity[axis] += (speed - this.velocity[axis]) * follow;
+      }
+    }
+    this.lastEye = { x: eye.x, y: eye.y, z: eye.z, at: now };
+  }
+
+  /** The kept answer whose cube holds the eye, the nearest of them. */
+  private answerFor(eye: { x: number; y: number; z: number }): Answer | null {
+    const own = this.answers.get(keyAt(eye.x, eye.y, eye.z));
+    if (own) {
+      // Used last, dropped last.
+      this.answers.delete(own.key);
+      this.answers.set(own.key, own);
+      return own;
+    }
+    const { current } = this;
+    if (!current || current.isWrong) return null;
+    const isInside =
+      Math.abs(eye.x - current.centre[0]) <= HALF &&
+      Math.abs(eye.y - current.centre[1]) <= HALF &&
+      Math.abs(eye.z - current.centre[2]) <= HALF;
+    return isInside ? current : null;
+  }
+
+  /** The block to ask about next: the eye's own, then those it moves to. */
+  private nextToAsk(eye: {
+    x: number;
+    y: number;
+    z: number;
+  }): [number, number, number] | null {
+    if (this.sections.size === 0) return null;
+    const x = Math.floor(eye.x);
+    const y = Math.floor(eye.y);
+    const z = Math.floor(eye.z);
+    if (!this.answers.has(`${x}|${y}|${z}`)) return [x, y, z];
+    const { velocity } = this;
+    const speed = Math.hypot(velocity.x, velocity.y, velocity.z);
+    if (speed > STANDING) {
+      for (let ahead = 0.5; ahead <= BLOCKS_AHEAD; ahead += 0.5) {
+        const at = [
+          Math.floor(eye.x + (velocity.x / speed) * ahead),
+          Math.floor(eye.y + (velocity.y / speed) * ahead),
+          Math.floor(eye.z + (velocity.z / speed) * ahead),
+        ] as [number, number, number];
+        if (!this.answers.has(at.join("|"))) return at;
+      }
+      return null;
+    }
+    if (this.answers.get(`${x}|${y}|${z}`)?.isLoose) return [x, y, z];
+    // Standing: the first step to any side.
+    for (const [dx, dz] of SIDES) {
+      if (!this.answers.has(`${x + dx}|${y}|${z + dz}`)) {
+        return [x + dx, y, z + dz];
+      }
+    }
+    return null;
+  }
+
+  private async ask(block: [number, number, number]) {
+    const { chunkSize, maxHeight, subChunks } = this.options;
+    const isFirst = this.order === 0;
+    const changes = isFirst ? this.everySection() : this.changes;
+    this.changes = [];
+    this.isAsking = true;
+    this.stats.asked++;
+    const centre: [number, number, number] = [
+      block[0] + 0.5,
+      block[1] + 0.5,
+      block[2] + 0.5,
+    ];
+    const order = this.order++;
+    let reply: SightReply | null = null;
+    try {
+      reply = await this.options.ask({
+        chunkSize,
+        maxHeight,
+        subChunks,
+        order,
+        changes,
+        centre,
+        half: HALF,
+        maxVisits: MAX_VISITS,
+      });
+    } finally {
+      this.isAsking = false;
+    }
+    // Cleared for another world while the worker walked this one.
+    if (this.order <= order) return;
+    if (!reply || reply.isBehind) {
+      this.order = 0;
+      return;
+    }
+    this.stats.lastMs = reply.ms;
+    // The worker rests as long as it worked, so that it never fills a core.
+    this.restUntil = performance.now() + Math.min(reply.ms, 100);
+    const key = block.join("|");
+    const answer: Answer = {
+      key,
+      centre,
+      cells: reply.cells,
+      originX: reply.originX,
+      originZ: reply.originZ,
+      width: reply.width,
+      height: reply.height,
+      depth: reply.depth,
+      isWrong: false,
+      isLoose: false,
+    };
+    // Whatever opened while it walked is not in it.
+    if (this.changes.length > 0) {
+      if (this.isOutdated(answer)) return;
+      answer.isLoose = true;
+    }
+    this.answers.delete(key);
+    this.answers.set(key, answer);
+    this.stats.found++;
+    if (this.answers.size > ANSWERS_KEPT) {
+      const oldest = this.answers.keys().next().value as string;
+      this.answers.delete(oldest);
+    }
+  }
+
+  /** Whether a change it was not told of could show more than it knows. */
+  private isOutdated(answer: Answer) {
+    return answer.cells !== null && this.changes.length > 0;
+  }
+
+  private everySection(): SightChange[] {
+    const all: SightChange[] = [];
+    for (const [name, { solids }] of this.sections) {
+      if (!solids) continue;
+      const [cx, cz, level] = name.split("|").map(Number);
+      all.push({ cx, cz, level, solids });
+    }
+    return all;
+  }
+}
+
+const SIDES = [
+  [1, 0],
+  [-1, 0],
+  [0, 1],
+  [0, -1],
+] as const;
+
+function keyAt(x: number, y: number, z: number) {
+  return `${Math.floor(x)}|${Math.floor(y)}|${Math.floor(z)}`;
+}
