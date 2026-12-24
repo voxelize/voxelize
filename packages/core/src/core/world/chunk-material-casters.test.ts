@@ -1,3 +1,4 @@
+import { BackSide } from "three/webgpu";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -87,6 +88,29 @@ describe("chunk caster displacement", () => {
     // Still apart from a material drawn by a region arena.
     const arena = quantized(new ChunkMaterial(world, { kind: "cutout" }));
     expect(arena.positionNode).not.toBe(a.positionNode);
+  });
+
+  it("keeps a GPU-drawn material's program when it takes its base's values again", () => {
+    // A bucket's material copies its base after each change to it, and water
+    // turns with the camera: a new node per copy built the water's graph
+    // again at every crossing of the surface, some 75 ms each.
+    const base = quantized(new ChunkMaterial(world, { kind: "fluid" }));
+    const drawn = base.fork();
+    drawn.drawsGpuSections = true;
+    const node = drawn.positionNode;
+    const key = drawn.customProgramCacheKey();
+    expect(node).toBeTruthy();
+    base.side = BackSide;
+    drawn.copy(base);
+    drawn.drawsGpuSections = true;
+    expect(drawn.side).toBe(BackSide);
+    expect(drawn.positionNode).toBe(node);
+    expect(drawn.customProgramCacheKey()).toBe(key);
+    // Another format is another program.
+    base.positionUnits = 256;
+    drawn.copy(base);
+    drawn.drawsGpuSections = true;
+    expect(drawn.positionNode).not.toBe(node);
   });
 
   it("keys the node by world and position format", () => {

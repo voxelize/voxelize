@@ -667,7 +667,10 @@ export class ChunkMaterial extends NodeMaterial {
   /** This material's own `forceSinglePass` (underscored as above). */
   _drawsOnePass = false;
   /** This material's own caster position when GPU-drawn (see
-   *  `makeGpuSectionCasterPosition`); never copied to another material. */
+   *  `makeGpuSectionCasterPosition`), made on first read. Never copied to
+   *  another material, whose bucket it does not read, and kept through a
+   *  `copy`: three keys the program by it, so a bucket that took its base's
+   *  values anew built its graph anew. */
   private _gpuCasterPosition: { key: string; node: Vec3Node } | null = null;
 
   constructor(shading: ChunkShadingInputs, options: ChunkMaterialOptions) {
@@ -955,9 +958,6 @@ export class ChunkMaterial extends NodeMaterial {
     this.hookValues = { ...source.hookValues };
     this._swayMotion = source._swayMotion.clone();
     this._swayCrossShading = source._swayCrossShading;
-    // Its own node, made on first read: the source's reads the source's
-    // bucket.
-    this._gpuCasterPosition = null;
     this.cutsSolidTexels = source.cutsSolidTexels;
     this.solidTexelCut = source.solidTexelCut;
     // Shared, not copied: optics set on the block reach every fork.

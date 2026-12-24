@@ -28,15 +28,26 @@ function readBetweenDecodedArrays(): Matrix4 {
   return body;
 }
 
+/** How many bodies it took until one ended up boxed; null when none did. V8
+ * compiles beside the test, so a busy machine takes more of them. */
+function bodiesUntilBoxed(most: number, forMs = Infinity): number | null {
+  const end = performance.now() + forMs;
+  for (let n = 1; n <= most && performance.now() < end; n++) {
+    if (isBoxed(readBetweenDecodedArrays().elements)) return n;
+  }
+  return null;
+}
+
 describe("installMatrixColumnReads", () => {
   it("keeps a matrix unboxed however many decoded arrays three has read", () => {
+    const took = bodiesUntilBoxed(Infinity, 4000);
     assert.ok(
-      isBoxed(readBetweenDecodedArrays().elements),
+      took,
       "three's own column read no longer boxes a matrix: drop the patch",
     );
     installMatrixColumnReads();
     installMatrixColumnReads(); // idempotent
-    assert.ok(!isBoxed(readBetweenDecodedArrays().elements));
+    assert.equal(bodiesUntilBoxed(took * 2 + 50), null);
   });
 
   it("reads the same columns three does", () => {

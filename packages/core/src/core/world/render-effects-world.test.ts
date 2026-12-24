@@ -36,6 +36,7 @@ vi.mock("../../libs/workers/interval-worker?worker&inline", () => ({
 }));
 
 import {
+  BackSide,
   Color,
   CustomBlending,
   DoubleSide,
@@ -49,6 +50,7 @@ import { BlockRotation, PY_ROTATION } from "./block";
 import { Chunk } from "./chunk";
 import {
   isChunkMaterial,
+  setFluidMaterialSides,
   SHARED_BLENDED_MATERIAL_KEY,
   SHARED_CUTOUT_CUBE_MATERIAL_KEY,
   SHARED_CUTOUT_PLANT_MATERIAL_KEY,
@@ -288,6 +290,31 @@ describe("packGpuSectionIds", () => {
         }
         arenas.dispose();
       }
+    }
+  });
+});
+
+describe("a fluid drawn from the GPU", () => {
+  it("turns with the camera and keeps its program", async () => {
+    const shape = { isSeeThrough: true, isOpaque: false, lightAttenuation: 0 };
+    const world = new World();
+    world.onMessage(
+      init(
+        { ...registry(), Pool: block(8, "Pool", { ...shape, isFluid: true }) },
+        SHORT,
+      ) as never,
+    );
+    await world.initialize();
+    const { bucket } = world["makeGpuTerrain"]("8", 64);
+    const material = bucket.mesh.material as ChunkMaterial;
+    const key = material.customProgramCacheKey();
+    const base = world.chunkRenderer.materials.get("8")!;
+    for (const isUnder of [true, false]) {
+      setFluidMaterialSides([base], isUnder, () => true);
+      bucket["options"].beforeDraw!();
+      expect(material.side).toBe(isUnder ? BackSide : FrontSide);
+      expect(bucket.mesh.material).toBe(material);
+      expect(material.customProgramCacheKey()).toBe(key);
     }
   });
 });
