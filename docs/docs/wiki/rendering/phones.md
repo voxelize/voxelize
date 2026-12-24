@@ -47,6 +47,7 @@ Objects drawn a frame, shadow maps included, in the hall of a lodge of some thir
 | A mesh per section                      | 511      | 1,039   |
 | Packed pages                            | 367      | 616     |
 | Packed pages, far sun maps now and then | 334      | 388     |
+| The same, and characters in one batch   | 272      | 319     |
 
 Walking costs more than standing because every step moves the sun maps along.
 
@@ -55,7 +56,7 @@ Walking costs more than standing because every step moves the sun maps along.
 - **[`isCullingChunksBySight`](./sight-culling.md)** leaves out what walls hide. It saves most in closed rooms and nothing in the open.
 - **`outerShadowRefresh`** waits up to `intervalMs` between two drawings of a far map, or until the viewer has gone `maxTravel` blocks. The nearest map keeps up with every step.
 
-Characters are the next thing to look at: [many of them fit in one draw](../entities/many-characters.md).
+The last row is [`CanvasBoxBatch`](../entities/many-characters.md), which draws every character in one call.
 
 ## Watching It Work
 
