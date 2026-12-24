@@ -125,7 +125,42 @@ describe("SightField", () => {
     // The upper section's lowest shapes hang into the room from its rim.
     expect(sight.isSectionInSight(-1, 0, 1, shapeAt(1, -1, 1))).toBe(false);
     // Past the loaded chunks nothing is known.
-    expect(sight.isSectionInSight(1, 0, 0, shapeAt(4, 2, 1))).toBe(true);
+    expect(sight.isSectionInSight(2, 0, 0, shapeAt(1, 2, 1))).toBe(true);
+  });
+
+  it("hides what stands on the world's floor and at the edge of the loaded chunks", async () => {
+    const { sight, frame, load } = field();
+    load(twoRooms);
+    const across = SIZE / 4 + 2;
+    const shapeAt = (...at: [number, number, number][]) => {
+      const footprint = new Uint32Array(across * across);
+      for (const [x, y, z] of at) {
+        footprint[(x + 1) * across + z + 1] |= 1 << (y + 1);
+      }
+      return footprint;
+    };
+    const eye: [number, number, number] = [-8.5, 9.3, 7.5];
+    await frame(eye);
+    await frame(eye);
+    // A block's report takes in the cell its face stops short of: under the
+    // floor, past the last chunk, over the top.
+    const ground = shapeAt([1, 0, 1], [1, -1, 1]);
+    expect(sight.isSectionInSight(0, 0, 0, ground)).toBe(false);
+    const edge = shapeAt([3, 2, 1], [4, 2, 1]);
+    expect(sight.isSectionInSight(1, 0, 0, edge)).toBe(false);
+    const corner = shapeAt([0, 2, 0], [-1, 2, -1]);
+    expect(sight.isSectionInSight(-1, -1, 0, corner)).toBe(false);
+    const top = shapeAt([1, 7, 1], [1, 8, 1]);
+    expect(sight.isSectionInSight(0, 0, 1, top)).toBe(false);
+    // The same where the ground is open: a shaft right through the world.
+    const isShaft: IsSolid = (x, y, z) =>
+      twoRooms(x, y, z) && !(x >= -10 && x <= -7 && z >= 5 && z <= 8);
+    load(isShaft);
+    for (let n = 0; n < 4; n++) await frame(eye, 500);
+    expect(sight.hasAnswer).toBe(true);
+    expect(sight.isSectionInSight(-1, 0, 0, shapeAt([1, -1, 1]))).toBe(true);
+    expect(sight.isSectionInSight(-1, 0, 1, shapeAt([1, 8, 1]))).toBe(true);
+    expect(sight.isSectionInSight(-1, 0, 0, shapeAt([3, -1, 3]))).toBe(false);
   });
 
   it("agrees with a look at every cell, across the words of tall worlds", async () => {
@@ -164,16 +199,18 @@ describe("SightField", () => {
       sight.update({ x: 8.5, y: eyeY, z: 8.5 }, eyeY * 1000 + 1);
       expect(given).not.toBeNull();
       const cells = given as unknown as Uint32Array;
+      // The one chunk and a cell all round it, as a footprint has it too.
       const isReached = (x: number, y: number, z: number) =>
-        ((cells[(x * 4 + z) * 2 + (y >> 5)] >>> (y & 31)) & 1) === 1;
+        ((cells[((x + 1) * 6 + z + 1) * 2 + (y >> 5)] >>> (y & 31)) & 1) === 1;
+      const inside = (y: number) => Math.min(Math.max(y, 0), 63);
       for (let level = 0; level < 4; level++) {
-        for (let x = 0; x < 4; x++) {
-          for (let z = 0; z < 4; z++) {
-            for (let y = 0; y < 16; y++) {
+        for (let x = -1; x <= 4; x++) {
+          for (let z = -1; z <= 4; z++) {
+            for (let y = -1; y <= 16; y++) {
               const footprint = new Uint32Array(36);
               footprint[(x + 1) * 6 + z + 1] = 1 << (y + 1);
               const answer = sight.isSectionInSight(0, 0, level, footprint);
-              if (answer !== isReached(x, level * 16 + y, z)) {
+              if (answer !== isReached(x, inside(level * 16 + y), z)) {
                 expect({ eyeY, level, x, y, z, answer }).toBe("the same");
               }
             }
@@ -189,9 +226,11 @@ describe("SightField", () => {
     load(twoRooms);
     await rest([-8.5, 9.3, 7.5]);
     const known = asked.length;
-    // Its own block and the four beside it, for the first step.
+    // Its own block, the very spot once it stands, and the four blocks
+    // beside it for the first step.
     expect(asked.map((job) => job.centre.join(","))).toEqual([
       "-8.5,9.5,7.5",
+      "-8.5,9.3,7.5",
       "-7.5,9.5,7.5",
       "-9.5,9.5,7.5",
       "-8.5,9.5,8.5",
@@ -205,6 +244,56 @@ describe("SightField", () => {
     expect(sight.hasAnswer).toBe(true);
     expect(asked).toHaveLength(known + 1);
     expect(asked[known].centre).toEqual([-8.5, 10.5, 7.5]);
+  });
+
+  it("looks again from closer once the eye stands", async () => {
+    const { sight, asked, frame, load, rest, sees, at } = field();
+    // A doorway five blocks deep, looked at from well beside it.
+    const isDoor: IsSolid = (x, y, z) =>
+      twoRooms(x, y, z) && !(x >= -1 && x <= 3 && y <= 10 && y >= 8 && z === 7);
+    load(isDoor);
+    const eye: [number, number, number] = [-8.5, 9.3, 10.9];
+    await frame(eye);
+    await frame(eye);
+    // From all over the eye's block a line may get through it.
+    expect(sees(5, 9, 7)).toBe(true);
+    await rest(eye);
+    expect(sees(5, 9, 7)).toBe(false);
+    expect(asked[1]).toMatchObject({ centre: eye, half: 0.2 });
+    // A nod keeps it, a step does not.
+    await frame([-8.5, 9.2, 10.75]);
+    expect(sees(5, 9, 7)).toBe(false);
+    await frame([-8.5, 9.3, 10.6]);
+    expect(sight.hasAnswer).toBe(true);
+    expect(sees(5, 9, 7)).toBe(true);
+    // It goes like any other answer where something opens that it looked at,
+    // and comes back once it is asked for again.
+    await rest(eye);
+    expect(sees(5, 9, 7)).toBe(false);
+    const isWide: IsSolid = (x, y, z) =>
+      isDoor(x, y, z) && !(x >= -1 && x <= 3 && y <= 10 && y >= 8 && z === 8);
+    sight.setSolids(-1, 0, 0, solidsOf(-1, 0, 0, isWide), at());
+    sight.setSolids(0, 0, 0, solidsOf(0, 0, 0, isWide), at());
+    expect(sight.hasAnswer).toBe(false);
+    await rest(eye);
+    expect(sight.hasAnswer).toBe(true);
+    expect(sees(5, 9, 7)).toBe(true);
+  });
+
+  it("goes by the block where the close look has no answer", async () => {
+    const { sight, asked, load, rest, sees } = field();
+    load(twoRooms);
+    const eye: [number, number, number] = [-8.5, 9.3, 7.5];
+    // As a walk that grew too long: the worker has nothing to say.
+    const { ask } = sight["options"];
+    sight["options"].ask = async (job) => {
+      const reply = await ask(job);
+      return job.half === 0.2 && reply ? { ...reply, cells: null } : reply;
+    };
+    await rest(eye);
+    expect(asked.filter((job) => job.half === 0.2)).toHaveLength(1);
+    expect(sight.hasAnswer).toBe(true);
+    expect(sees(8, 9, 8)).toBe(false);
   });
 
   it("asks ahead of a moving eye and has the answer when it gets there", async () => {
@@ -326,30 +415,36 @@ describe("SightStore", () => {
     const rows = new Uint32Array(256);
     rows[3 * 16 + 5] = 0b1001;
     store.setSection(-1, 2, 1, rows);
-    let grid = store.layOut();
-    expect(grid).toMatchObject({
-      originX: -16,
-      originZ: 32,
-      width: 16,
-      depth: 16,
+    // Four open blocks are laid round the chunks.
+    const word = (x: number, z: number, n: number) =>
+      store.layOut()?.solids[((x + 4) * 24 + z + 4) * 2 + n];
+    expect(store.layOut()).toMatchObject({
+      originX: -20,
+      originZ: 28,
+      width: 24,
+      depth: 24,
     });
-    expect(grid?.solids[(3 * 16 + 5) * 2]).toBe((0b1001 << 16) >>> 0);
+    expect(word(3, 5, 0)).toBe((0b1001 << 16) >>> 0);
+    // The chunks beside the rim are not in the grid yet.
     store.setSection(1, 2, 3, rows);
-    grid = store.layOut();
-    expect(grid).toMatchObject({
-      originX: -16,
-      originZ: 32,
-      width: 48,
-      depth: 16,
+    expect(store.layOut()).toMatchObject({
+      originX: -20,
+      originZ: 28,
+      width: 56,
+      depth: 24,
     });
-    expect(grid?.solids[((32 + 3) * 16 + 5) * 2 + 1]).toBe(
-      (0b1001 << 16) >>> 0,
-    );
+    expect(word(32 + 3, 5, 1)).toBe((0b1001 << 16) >>> 0);
     // The chunk between them was never heard of: open.
-    expect(grid?.solids[((16 + 3) * 16 + 5) * 2]).toBe(0);
+    expect(word(16 + 3, 5, 0)).toBe(0);
     store.setSection(-1, 2, 1, null);
-    expect(store.layOut()?.solids[(3 * 16 + 5) * 2]).toBe(0);
-    store.removeChunk(-1, 2);
-    expect(store.layOut()).toMatchObject({ originX: 16, width: 16 });
+    expect(word(3, 5, 0)).toBe(0);
+    store.setSection(0, 2, 1, rows);
+    expect(word(16 + 3, 5, 0)).toBe((0b1001 << 16) >>> 0);
+    store.setSection(2, 2, 1, rows);
+    expect(store.layOut()).toMatchObject({ width: 72 });
+    store.setSection(-2, 2, 1, rows);
+    expect(store.layOut()).toMatchObject({ originX: -36, width: 88 });
+    for (const cx of [-2, -1, 0, 2]) store.removeChunk(cx, 2);
+    expect(store.layOut()).toMatchObject({ originX: 12, width: 24 });
   });
 });

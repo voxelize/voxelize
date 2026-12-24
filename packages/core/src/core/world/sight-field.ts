@@ -19,6 +19,15 @@ const BLOCKS_AHEAD = 3;
 const STANDING = 0.5;
 
 /**
+ * An eye that has stood for `STOOD_MS` is looked out of once more, from no
+ * further than `CLOSE` blocks round it: from there up to a third less is in
+ * sight than from anywhere in its block.
+ */
+const CLOSE = 0.2;
+const STOOD_MS = 250;
+const CLOSE_KEY = "close";
+
+/**
  * A walk answers nothing past this many visits (some 40 ms of a fast core):
  * a view that open hides little.
  */
@@ -41,8 +50,13 @@ export const OPEN_SIGHT: SectionSight = {
 
 type Point = { x: number; y: number; z: number };
 
+/** What the worker is asked, and what its answer is kept by. */
+type Question = { key: string; centre: [number, number, number]; half: number };
+
 type Answer = {
   key: string;
+  /** The middle of the cube it was walked out of. */
+  centre: [number, number, number];
   /** Null where the walk had none: everything counts as in sight. */
   cells: Uint32Array | null;
   originX: number;
@@ -80,7 +94,8 @@ export type SightFieldOptions = {
  * It holds what every loaded section reports as solid and has a worker walk
  * the lines of sight ({@link SightWalk}) out of the block the eye is in,
  * which leaves out what is behind walls, floors and corners, whichever way
- * the camera turns. Answers are kept by block. Without one for where the eye
+ * the camera turns. Answers are kept by block; an eye that stands still is
+ * looked out of once more, from closer. Without an answer for where the eye
  * is, everything counts as in sight, so nothing is ever missing: at worst a
  * little too much is drawn for a moment.
  */
@@ -98,6 +113,8 @@ export class SightField {
   private restUntil = 0;
   private lastEye: (Point & { at: number }) | null = null;
   private readonly velocity = { x: 0, y: 0, z: 0 };
+  /** Since when the eye has been standing, or null while it moves. */
+  private stoodSince: number | null = null;
   /** Counts the changes of what is in sight, for whoever keeps a result. */
   revision = 0;
   readonly stats = { asked: 0, found: 0, dropped: 0, lastMs: 0 };
@@ -304,22 +321,34 @@ export class SightField {
     for (let dx = 0; dx < across; dx++) {
       for (let dz = 0; dz < across; dz++) {
         for (let word = 0; word < ownWords; word++) {
-          const own = footprint[(dx * across + dz) * ownWords + word];
+          let own = footprint[(dx * across + dz) * ownWords + word];
           if (own === 0) continue;
           const x = firstX + dx;
           const z = firstZ + dz;
-          const from = firstY + word * 32;
-          // A shape past the loaded world, over its top or under its floor.
+          // A shape past everything that is loaded.
           if (x < 0 || z < 0 || x >= wide || z >= deep) return true;
-          const highest = from + 31 - Math.clz32(own);
-          const lowest = from + 31 - Math.clz32(own & -own);
-          if (lowest < 0 || highest >= high) return true;
+          let from = firstY + word * 32;
+          // What pokes out under the world's floor or over its top goes by
+          // the cell it comes out of: every block on the floor does.
+          if (from < 0) {
+            own = (own >>> -from) | (own & ((1 << -from) - 1) ? 1 : 0);
+            from = 0;
+          }
+          const room = high - from;
+          if (room < 32 && own >>> Math.max(room, 0) !== 0) {
+            if (room <= 0) {
+              own = 1;
+              from = high - 1;
+            } else {
+              own = (own & ((1 << room) - 1)) | (1 << (room - 1));
+            }
+          }
           const column = (x * deep + z) * words;
           // The answer's 32 cells from `from` up, which can lie across two
           // of its words.
           const at = from >> 5;
           const shift = from & 31;
-          const low = at >= 0 ? cells[column + at] >>> shift : 0;
+          const low = cells[column + at] >>> shift;
           const next =
             shift > 0 && at + 1 < words
               ? cells[column + at + 1] << (32 - shift)
@@ -340,6 +369,7 @@ export class SightField {
     this.order = 0;
     this.restUntil = 0;
     this.lastEye = null;
+    this.stoodSince = null;
     this.revision++;
   }
 
@@ -456,11 +486,32 @@ export class SightField {
       }
     }
     this.lastEye = { x: eye.x, y: eye.y, z: eye.z, at: now };
+    if (this.speed > STANDING) this.stoodSince = null;
+    else this.stoodSince ??= now;
   }
 
-  /** The kept answer that covers the eye: its own block's, or one beside it
-   * whose margin still holds the eye. */
+  private get speed() {
+    const { x, y, z } = this.velocity;
+    return Math.hypot(x, y, z);
+  }
+
+  /** The close look, where it was taken from about here. */
+  private closeAt(eye: Point): Answer | null {
+    const close = this.answers.get(CLOSE_KEY);
+    if (!close) return null;
+    const [x, y, z] = close.centre;
+    return Math.abs(eye.x - x) <= CLOSE &&
+      Math.abs(eye.y - y) <= CLOSE &&
+      Math.abs(eye.z - z) <= CLOSE
+      ? close
+      : null;
+  }
+
+  /** The kept answer that covers the eye: the close one, its own block's, or
+   * one beside it whose margin still holds the eye. */
   private answerFor(eye: Point): Answer | null {
+    const close = this.closeAt(eye);
+    if (close?.cells) return close;
     const own = this.answers.get(keyAt(eye.x, eye.y, eye.z));
     if (own) {
       // Used last, dropped last.
@@ -481,37 +532,42 @@ export class SightField {
     return null;
   }
 
-  /** The block to ask about next: the eye's own, then those it moves to. */
-  private nextToAsk(eye: Point): [number, number, number] | null {
+  /** What to ask next: about the eye's own block, then those it moves to. */
+  private nextToAsk(eye: Point): Question | null {
     if (this.sections.size === 0) return null;
     const x = Math.floor(eye.x);
     const y = Math.floor(eye.y);
     const z = Math.floor(eye.z);
-    if (!this.answers.has(`${x}|${y}|${z}`)) return [x, y, z];
-    const { velocity } = this;
-    const speed = Math.hypot(velocity.x, velocity.y, velocity.z);
+    if (!this.answers.has(`${x}|${y}|${z}`)) return aboutBlock(x, y, z);
+    const { velocity, speed } = this;
     if (speed > STANDING) {
       for (let ahead = 0.5; ahead <= BLOCKS_AHEAD; ahead += 0.5) {
-        const at = [
+        const next = aboutBlock(
           Math.floor(eye.x + (velocity.x / speed) * ahead),
           Math.floor(eye.y + (velocity.y / speed) * ahead),
           Math.floor(eye.z + (velocity.z / speed) * ahead),
-        ] as [number, number, number];
-        if (!this.answers.has(at.join("|"))) return at;
+        );
+        if (!this.answers.has(next.key)) return next;
       }
       return null;
     }
-    if (this.answers.get(`${x}|${y}|${z}`)?.isLoose) return [x, y, z];
+    if (this.answers.get(`${x}|${y}|${z}`)?.isLoose) return aboutBlock(x, y, z);
+    if (this.stoodSince !== null && this.now - this.stoodSince >= STOOD_MS) {
+      const close = this.closeAt(eye);
+      if (!close || close.isLoose) {
+        return { key: CLOSE_KEY, centre: [eye.x, eye.y, eye.z], half: CLOSE };
+      }
+    }
     // Standing: the first step to any side.
     for (const [dx, dz] of SIDES) {
       if (!this.answers.has(`${x + dx}|${y}|${z + dz}`)) {
-        return [x + dx, y, z + dz];
+        return aboutBlock(x + dx, y, z + dz);
       }
     }
     return null;
   }
 
-  private async ask(block: [number, number, number]) {
+  private async ask({ key, centre, half }: Question) {
     const { chunkSize, maxHeight, subChunks } = this.options;
     const isFirst = this.order === 0;
     const changes = isFirst ? this.everySection() : this.changes;
@@ -519,11 +575,6 @@ export class SightField {
     this.isAsking = true;
     this.hasOpenedSince = false;
     this.stats.asked++;
-    const centre: [number, number, number] = [
-      block[0] + 0.5,
-      block[1] + 0.5,
-      block[2] + 0.5,
-    ];
     const order = this.order++;
     let reply: SightReply | null = null;
     try {
@@ -534,7 +585,7 @@ export class SightField {
         order,
         changes,
         centre,
-        half: HALF,
+        half,
         maxVisits: MAX_VISITS,
       });
     } finally {
@@ -549,9 +600,9 @@ export class SightField {
     this.stats.lastMs = reply.ms;
     // The worker rests as long as it worked, so that it never fills a core.
     this.restUntil = this.now + Math.min(reply.ms, 100);
-    const key = block.join("|");
     const answer: Answer = {
       key,
+      centre,
       cells: reply.cells,
       originX: reply.originX,
       originZ: reply.originZ,
@@ -590,6 +641,15 @@ const SIDES = [
   [0, 1],
   [0, -1],
 ] as const;
+
+/** From anywhere in a block, and a little past it. */
+function aboutBlock(x: number, y: number, z: number): Question {
+  return {
+    key: `${x}|${y}|${z}`,
+    centre: [x + 0.5, y + 0.5, z + 0.5],
+    half: HALF,
+  };
+}
 
 function keyAt(x: number, y: number, z: number) {
   return `${Math.floor(x)}|${Math.floor(y)}|${Math.floor(z)}`;

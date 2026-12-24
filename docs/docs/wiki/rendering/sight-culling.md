@@ -53,6 +53,7 @@ The answers do not depend on where the camera looks, so a quick turn never catch
 - A wall that opens shows what is behind it in the same frame. A new wall starts to hide things a second later.
 - Shadows stay whole: what is out of sight still casts them.
 - Answers are kept for the last 128 blocks the camera was in, and the worker asks ahead of a moving camera.
+- A camera that stands still is asked about once more, from where it is instead of its whole block. That hides up to a third more.
 
 A camera of your own that looks from somewhere else needs one line, or it misses what the main camera cannot see:
 

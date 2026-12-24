@@ -1,4 +1,10 @@
-import type { SightGrid } from "./sight-walk";
+import { SIGHT_CELL, type SightGrid } from "./sight-walk";
+
+/**
+ * Open cells laid round the loaded chunks, in blocks: what stands at their
+ * edge is drawn up to a cell past them, and is seen there or is not.
+ */
+const RIM = SIGHT_CELL;
 
 /**
  * What is solid in the loaded chunks, section by section, as the one grid a
@@ -59,7 +65,8 @@ export class SightStore {
     if (this.chunks.delete(`${cx}|${cz}`)) this.isLaidOut = false;
   }
 
-  /** The grid over every chunk held, or null without one. */
+  /** The grid over every chunk held and a rim round them, or null without
+   * one. */
   layOut(): SightGrid | null {
     if (this.isLaidOut) return this.grid;
     if (this.chunks.size === 0) return (this.grid = null);
@@ -73,11 +80,11 @@ export class SightStore {
       minZ = Math.min(minZ, cz);
       maxZ = Math.max(maxZ, cz);
     }
-    const width = (maxX - minX + 1) * this.chunkSize;
-    const depth = (maxZ - minZ + 1) * this.chunkSize;
+    const width = (maxX - minX + 1) * this.chunkSize + 2 * RIM;
+    const depth = (maxZ - minZ + 1) * this.chunkSize + 2 * RIM;
     this.grid = {
-      originX: minX * this.chunkSize,
-      originZ: minZ * this.chunkSize,
+      originX: minX * this.chunkSize - RIM,
+      originZ: minZ * this.chunkSize - RIM,
       width,
       height: this.height,
       depth,
@@ -93,7 +100,12 @@ export class SightStore {
     if (!grid) return false;
     const x = cx * chunkSize - grid.originX;
     const z = cz * chunkSize - grid.originZ;
-    return x >= 0 && z >= 0 && x < grid.width && z < grid.depth;
+    return (
+      x >= 0 &&
+      z >= 0 &&
+      x + chunkSize <= grid.width &&
+      z + chunkSize <= grid.depth
+    );
   }
 
   private copyIntoGrid(chunk: {
