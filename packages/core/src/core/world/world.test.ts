@@ -452,7 +452,10 @@ describe("World light uploads", () => {
       const world = new World({ localLights: { compactGrid } });
       const draw = world.onBeforeRender as unknown as (
         renderer: object,
+        scene: World,
+        camera: PerspectiveCamera,
       ) => void;
+      const camera = new PerspectiveCamera();
       for (const size of [320, 720]) {
         const renderer = {
           getDrawingBufferSize: (out: { x: number; y: number }) => {
@@ -460,7 +463,7 @@ describe("World light uploads", () => {
             out.y = size;
           },
         };
-        draw(renderer);
+        draw(renderer, world, camera);
         expect(world["gpuTerrainRenderer"]).toBeNull();
         expect(world["lightGridRenderer"]).toBe(compactGrid ? renderer : null);
       }
