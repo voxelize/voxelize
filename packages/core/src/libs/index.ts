@@ -4,6 +4,7 @@ export * from "./arm";
 export * from "./arrow";
 export * from "./bounded-lru-map";
 export * from "./canvas-box";
+export * from "./canvas-box-batch";
 export * from "./character";
 export * from "./head-led-body";
 export * from "./color-text";
