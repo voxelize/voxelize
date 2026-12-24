@@ -17,6 +17,7 @@ sources:
   - packages/core/src/core/entities.ts
   - packages/core/src/libs/instancing/mesh-reach.ts
   - packages/core/src/libs/effects/light-shined.ts
+  - packages/core/src/libs/canvas-box-batch.ts
   - packages/particles/src/types.ts
   - examples/client/src/main.ts
 ---
@@ -179,6 +180,32 @@ Derive it from the entity id (or anything else every client shares) so every pla
 - **Never.** An entity that must move every frame wherever it is (a carried light, a projectile) sets `offscreenUpdateInterval = 1`.
 
 A body bigger than its sphere is posed at a quarter of the frame rate while its far end is on screen: it reads as a stutter in a wing or a tail at the edge of the view.
+
+## 6. Players and NPCs built from boxes
+
+A `Character` is not a family: every one is a dozen `CanvasBox`es with paint
+of its own, and each box is a draw in the picture and in every shadow map.
+Join them to one `CanvasBoxBatch` instead:
+
+```ts
+const bodies = new VOXELIZE.CanvasBoxBatch();
+world.add(bodies);
+const npc = new VOXELIZE.Character({ mergeBoxFaces: true });
+lightShined.add(npc);
+bodies.join(npc); // and bodies.leave(npc) before npc.dispose()
+
+// Each frame, after everything has moved:
+world.updateMatrixWorld();
+bodies.update(renderer);
+world.renderShadowMaps(renderer, casters, [bodies]);
+```
+
+Posing, painting, lighting and hats stay as they are. Boxes without
+`mergeBoxFaces` or `LightShined`, see-through ones and name tags draw
+themselves. A material with a colour node of your own needs
+`tintOf: (material) => material.userData.hit`. Set `bodies.isOn = false` until
+its shader is compiled, or everybody is missing meanwhile. The demo turns it
+on with `?bodies=batch`.
 
 ## Hiding prompts for a recording
 

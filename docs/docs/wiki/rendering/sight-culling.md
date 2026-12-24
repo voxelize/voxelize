@@ -19,7 +19,7 @@ const world = new VOXELIZE.World({
 });
 ```
 
-It acts on sections drawn as meshes of their own, which `regionArenas: null` makes all of them. Terrain drawn from region arenas is already few draws. The server's world needs `client_only_meshing(true)`, since the client's mesher reports what is solid and where each section's shapes lie.
+It acts on every section the CPU picks: all of them with `regionArenas: null`, and all of them in the shared pages of a phone ([Fewer Draws on a Phone](./phones.md) has that recipe). Terrain that the GPU culls for itself keeps its own test. The server's world needs `client_only_meshing(true)`, since the client's mesher reports what is solid and where each section's shapes lie.
 
 In the demo, `?culling=sight` turns it on. Stand in a closed room and compare `renderer.info.render.drawCalls`.
 
@@ -54,7 +54,7 @@ The answers do not depend on where the camera looks, so a quick turn never catch
 - Nothing in sight is ever missing. While a worker looks for the answer, and while the near plane is inside a solid block, everything is drawn.
 - A wall that opens shows what is behind it in the same frame. A new wall starts to hide things a second later.
 - Shadows stay whole: what is out of sight still casts them.
-- Answers are kept for the last 128 blocks the camera was in, and the worker asks ahead of a moving camera.
+- Answers are kept for the last 128 blocks the camera was in, and the worker asks ahead of a moving camera. A chunk that unloads behind the camera leaves them be; they go when it comes back.
 - A camera that stands still is asked about once more, from where it is instead of its whole block. That hides up to a third more.
 
 A camera of your own that looks from somewhere else needs one line, or it misses what the main camera cannot see:

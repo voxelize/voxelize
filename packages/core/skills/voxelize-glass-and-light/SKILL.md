@@ -128,7 +128,9 @@ before the first meshes arrive. See the working pair in
 Each named material costs its own GPU buffers and draws once per pass.
 Check `world.regionArenaStats.buckets` by block id. Ordinary shared solids
 already batch. Per-face, animated and displaced shaders keep their usual
-path, and `regionArenas: null` disables batching entirely.
+path, and `regionArenas: null` disables batching entirely. With
+`culling: "cpu"` in `regionArenas` the CPU picks the sections instead of a
+compute pass, for phones; `gpuOpaqueBlocks` does nothing there.
 
 ## Warming a measured first draw
 
@@ -439,13 +441,35 @@ quads are sorted, so one pass shows the same picture with half the draws.
 Water keeps its sides. Compare `renderer.info.render.drawCalls` in a view
 full of plants. The demo sets it; open it with `?transparency=sorted`.
 
+## Pack the terrain on a phone
+
+With `culling: "cpu"` the sections that share a material lie in a few big
+pages, with no compute pass and no indirect draw. A page binds its material
+and buffers once, which is what a phone spends its frame on:
+
+```ts
+regionArenas: {
+  culling: "cpu",
+  regionSizeInChunks: 32,
+  pageVertexCapacity: 65_535, // more doubles the size of its indices
+  firstPageVertexCapacity: 1 << 14, // pages double from here
+  slotSlack: 1.1,
+  indexPerVertexRatio: 1.5,
+},
+```
+
+Nested options are not merged with the defaults, so give all of them. Set
+`outerShadowRefresh` too, or a walk redraws the far sun maps on every step.
+The demo does all of it with `?terrain=packed`. Count objects while walking,
+not only while standing.
+
 ## Leave out what walls hide on a phone
 
 A building with open doors is drawn whole from every room, because air
 leads everywhere. Set `isCullingChunksBySight: true` with
-`regionArenas: null` and only what can be seen from the camera's block is
-drawn, whichever way it looks. A worker finds that out; until it has,
-everything is drawn. Shadows keep every section. The server's world needs
+`regionArenas: null`, or packed as above, and only what can be seen from the
+camera's block is drawn, whichever way it looks. A worker finds that out;
+until it has, everything is drawn. Shadows keep every section. The server's world needs
 `client_only_meshing(true)`. Call `world.cullBySight(object, min, max)` each
 frame for a character or machine of your own, and pass
 `isInSight: (min, max) => world.isBoxInSight(min, max)` to `Entities` so that

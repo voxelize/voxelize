@@ -1290,7 +1290,8 @@ export type ChunkRegionArenasOptions = {
    *   regionArenas: {
    *     culling: "cpu",
    *     regionSizeInChunks: 32,
-   *     pageVertexCapacity: 1 << 18,
+   *     // Up to here a page's indices take two bytes each.
+   *     pageVertexCapacity: 65_535,
    *     firstPageVertexCapacity: 1 << 14,
    *     slotSlack: 1.1,
    *     indexPerVertexRatio: 1.5,

@@ -197,10 +197,28 @@ const world = new VOXELIZE.World({
   },
   // The sorted pipeline draws foliage and glass once, not back then front.
   singlePassSeeThrough: true,
-  // `?culling=sight` draws every section as a mesh of its own, as a phone
-  // would, and leaves out the ones behind walls.
+  // `?culling=sight` draws every section as a mesh of its own and leaves out
+  // the ones behind walls.
   ...(new URLSearchParams(window.location.search).get("culling") ===
     "sight" && { regionArenas: null, isCullingChunksBySight: true }),
+  // `?terrain=packed` is the terrain of a phone: shared pages without a
+  // compute pass, nothing behind walls, far sun maps now and then.
+  ...(new URLSearchParams(window.location.search).get("terrain") ===
+    "packed" && {
+    regionArenas: {
+      culling: "cpu",
+      regionSizeInChunks: 32,
+      pageVertexCapacity: 65_535,
+      firstPageVertexCapacity: 1 << 14,
+      slotSlack: 1.1,
+      indexPerVertexRatio: 1.5,
+    },
+    isCullingChunksBySight: true,
+    outerShadowRefresh: [
+      { intervalMs: 250, maxTravel: 8 },
+      { intervalMs: 1000, maxTravel: 24 },
+    ],
+  }),
   // `?transparency=sorted` draws the sorted pipeline instead, for A/B.
   orderIndependentTransparency:
     new URLSearchParams(window.location.search).get("transparency") === "sorted"
@@ -267,6 +285,13 @@ world.onDispose(VOXELIZE.coalesceUniformUploads(renderer));
 /*                             VISUAL IMPROVEMENTS                            */
 /* -------------------------------------------------------------------------- */
 const lightShined = new VOXELIZE.LightShined(world);
+
+// `?bodies=batch` draws the boxes of every player and bot in one call.
+const bodies =
+  new URLSearchParams(window.location.search).get("bodies") === "batch"
+    ? new VOXELIZE.CanvasBoxBatch()
+    : null;
+if (bodies) world.add(bodies);
 
 world.sky.setShadingPhases([
   // start of sunrise
@@ -534,7 +559,7 @@ world.loader.loadTexture(LolImage, (texture) => {
   character.head.paint("front", texture);
 });
 const createCharacter = () => {
-  const character = new VOXELIZE.Character();
+  const character = new VOXELIZE.Character({ mergeBoxFaces: bodies !== null });
   // Light neutral panels: the LightShined tint (and with it every colored
   // local light) reads on the body from any angle, instead of drowning in
   // the default dark navy/brown palette.
@@ -546,6 +571,7 @@ const createCharacter = () => {
   character.rightLeg.paint("all", new THREE.Color("#C9C2B3"));
   world.add(character);
   lightShined.add(character);
+  bodies?.join(character);
 
   world.loader.load().then(() => {
     character.head.paint("front", world.loader.getTexture(LolImage));
@@ -1253,6 +1279,10 @@ class Peers extends VOXELIZE.Peers<VOXELIZE.Character, PeersMeta> {
 
   createPeer = createCharacter;
 
+  onPeerLeave = (_id: string, peer: VOXELIZE.Character | undefined) => {
+    if (peer) bodies?.leave(peer);
+  };
+
   onPeerUpdate = (
     object: VOXELIZE.Character,
     data: PeersMeta,
@@ -1724,6 +1754,7 @@ class Bot extends VOXELIZE.Entity<BotData> {
       nameTagOptions: {
         fontFace: "ConnectionSerif-d20X",
       },
+      mergeBoxFaces: bodies !== null,
     });
     this.character.username = "$#B4D4FF$Eric's Bot";
 
@@ -1737,6 +1768,7 @@ class Bot extends VOXELIZE.Entity<BotData> {
     this.add(this.character);
 
     lightShined.add(this.character);
+    bodies?.join(this.character);
 
     botPaths.add(this.path);
   }
@@ -1758,6 +1790,7 @@ class Bot extends VOXELIZE.Entity<BotData> {
     });
 
     botPaths.remove(this.path);
+    bodies?.leave(this.character);
   };
 
   onUpdate = (data: BotData) => {
@@ -2085,6 +2118,10 @@ const animate = (timestamp?: number) => {
   // callback that starts late (a collection, a timer) does not stutter.
   VOXELIZE.setFrameTime(timestamp ?? null);
   if (isFocused) update();
+  if (bodies) {
+    world.updateMatrixWorld();
+    bodies.update(renderer);
+  }
   // Drive the sun/moon + CSM uniforms and render the shadow maps (cascades
   // plus the local-light atlas) exactly the way a production host does.
   if (world.isInitialized && SHADOWS_ENABLED) {
@@ -2094,10 +2131,15 @@ const animate = (timestamp?: number) => {
     // On busy frames give distant maps another 8 ms. Moving far enough
     // still wakes them immediately.
     const busy = performance.now() - frameStart > 4;
-    world.renderShadowMaps(renderer, collectShadowCasters(), undefined, {
-      outerShadowSlackMs: busy ? 8 : 0,
-      nearShadowGrace: busy ? briefShadowGrace : undefined,
-    });
+    world.renderShadowMaps(
+      renderer,
+      collectShadowCasters(),
+      bodies ? [bodies] : undefined,
+      {
+        outerShadowSlackMs: busy ? 8 : 0,
+        nearShadowGrace: busy ? briefShadowGrace : undefined,
+      },
+    );
   }
   composer.render(frameSeconds);
   VOXELIZE.setFrameTime(null);
