@@ -1221,6 +1221,36 @@ describe("LightSourceRegistry", () => {
     expect(registry.setPosition(held, 1, 2, 3)).toBe(true);
   });
 
+  it("counts a change only when a light is set to something new", () => {
+    const registry = new LightSourceRegistry(2);
+    const lamp = registry.add(
+      pointLight({ shape: "spot", direction: [0, -1, 0] }),
+      0.1,
+      0.2,
+      0.3,
+    );
+    const values = {
+      position: () => registry.setPosition(lamp, 0.7, 0.2, -0.3),
+      direction: () => registry.setDirection(lamp, 3, 1, 7),
+      intensity: () => registry.setIntensity(lamp, 0.37),
+      color: () => registry.setColor(lamp, [0.6, 0.7, 0.88]),
+      range: () => registry.setRange(lamp, 1.9),
+      enabled: () => registry.setEnabled(lamp, false),
+    };
+    for (const [what, set] of Object.entries(values)) {
+      const before = registry.revision;
+      expect(set(), what).toBe(true);
+      expect(registry.revision, what).toBe(before + 1);
+      expect(set(), what).toBe(true);
+      expect(registry.revision, `${what}, once more`).toBe(before + 1);
+    }
+    // One number of the three is enough.
+    const before = registry.revision;
+    registry.setPosition(lamp, 0.7, 0.2, -0.31);
+    registry.setColor(lamp, [0.6, 0.71, 0.88]);
+    expect(registry.revision).toBe(before + 2);
+  });
+
   it("flags static + voxelMask sources as masked, dynamic ones never", () => {
     const registry = new LightSourceRegistry(2);
     const masked = registry.add(

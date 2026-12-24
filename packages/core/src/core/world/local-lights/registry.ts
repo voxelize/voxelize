@@ -78,6 +78,7 @@ export class LightSourceRegistry {
   /**
    * Bumped on any mutation that can change selection or packed data; the
    * clustering pass compares it to decide whether any work exists at all.
+   * Setting a light to what it already is changes nothing and leaves it.
    */
   revision = 1;
 
@@ -280,10 +281,7 @@ export class LightSourceRegistry {
       warnDev("setPosition on a static light; register it as dynamic instead");
       return false;
     }
-    this.positions[index * 3] = x;
-    this.positions[index * 3 + 1] = y;
-    this.positions[index * 3 + 2] = z;
-    this.revision++;
+    this.write(this.positions, index * 3, x, y, z);
     return true;
   }
 
@@ -291,37 +289,49 @@ export class LightSourceRegistry {
     const index = this.resolve(handle);
     if (index < 0 || this.shapes[index] !== LIGHT_SHAPE_SPOT) return false;
     const length = Math.hypot(x, y, z) || 1;
-    this.aux[index * 4] = x / length;
-    this.aux[index * 4 + 1] = y / length;
-    this.aux[index * 4 + 2] = z / length;
-    this.revision++;
+    this.write(this.aux, index * 4, x / length, y / length, z / length);
     return true;
   }
 
   setIntensity(handle: LightHandle, intensity: number): boolean {
     const index = this.resolve(handle);
     if (index < 0) return false;
-    this.intensities[index] = Math.max(intensity, 0);
-    this.revision++;
+    this.write(this.intensities, index, Math.max(intensity, 0));
     return true;
   }
 
   setColor(handle: LightHandle, color: [number, number, number]): boolean {
     const index = this.resolve(handle);
     if (index < 0) return false;
-    this.colors[index * 3] = color[0];
-    this.colors[index * 3 + 1] = color[1];
-    this.colors[index * 3 + 2] = color[2];
-    this.revision++;
+    this.write(this.colors, index * 3, color[0], color[1], color[2]);
     return true;
   }
 
   setRange(handle: LightHandle, range: number): boolean {
     const index = this.resolve(handle);
     if (index < 0) return false;
-    this.ranges[index] = Math.max(range, 1e-3);
-    this.revision++;
+    this.write(this.ranges, index, Math.max(range, 1e-3));
     return true;
+  }
+
+  /** Stores one or three numbers and counts a change only if one differs
+   * from what the array holds, in the array's own precision. */
+  private write(
+    into: Float32Array,
+    at: number,
+    a: number,
+    b?: number,
+    c?: number,
+  ) {
+    let changed = into[at] !== Math.fround(a);
+    into[at] = a;
+    if (b !== undefined && c !== undefined) {
+      changed ||=
+        into[at + 1] !== Math.fround(b) || into[at + 2] !== Math.fround(c);
+      into[at + 1] = b;
+      into[at + 2] = c;
+    }
+    if (changed) this.revision++;
   }
 
   setEnabled(handle: LightHandle, isOn: boolean): boolean {
