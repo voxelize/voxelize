@@ -1,0 +1,245 @@
+import { describe, expect, it } from "vitest";
+
+import { SightField } from "./sight-field";
+import { SightStore } from "./sight-store";
+import { SightJobs, type SightJob } from "./workers/sight-worker";
+
+const SIZE = 16;
+const HEIGHT = 64;
+const LEVELS = 2;
+const ROWS = HEIGHT / LEVELS;
+
+type IsSolid = (x: number, y: number, z: number) => boolean;
+
+/** A section's solids, packed as the mesher packs them. */
+function solidsOf(cx: number, cz: number, level: number, isSolid: IsSolid) {
+  const solids = new Uint32Array(SIZE * SIZE);
+  for (let x = 0; x < SIZE; x++) {
+    for (let z = 0; z < SIZE; z++) {
+      for (let y = 0; y < ROWS; y++) {
+        if (isSolid(cx * SIZE + x, level * ROWS + y, cz * SIZE + z)) {
+          solids[x * SIZE + z] |= 1 << y;
+        }
+      }
+    }
+  }
+  return solids;
+}
+
+/** Two rooms side by side in solid ground, three chunks by two around 0. */
+function twoRooms(x: number, y: number, z: number) {
+  const isInside = y >= 8 && y <= 13 && z >= 4 && z <= 11;
+  return !(isInside && ((x >= -14 && x <= -2) || (x >= 4 && x <= 14)));
+}
+
+function field(settleMs = 0) {
+  const jobs = new SightJobs();
+  const asked: SightJob[] = [];
+  let answerNow: (() => void) | null = null;
+  const sight = new SightField({
+    chunkSize: SIZE,
+    maxHeight: HEIGHT,
+    subChunks: LEVELS,
+    settleMs,
+    ask: (job) => {
+      asked.push(structuredClone(job));
+      return new Promise((resolve) => {
+        answerNow = () => resolve(jobs.run(job));
+      });
+    },
+  });
+  let now = 1000;
+  const frame = async (eye: [number, number, number], ms = 16) => {
+    now += ms;
+    sight.update({ x: eye[0], y: eye[1], z: eye[2] }, now);
+    const answer = answerNow;
+    answerNow = null;
+    if (!answer) return;
+    answer();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  };
+  const load = (isSolid: IsSolid) => {
+    for (let cx = -1; cx <= 1; cx++) {
+      for (let cz = -1; cz <= 1; cz++) {
+        for (let level = 0; level < LEVELS; level++) {
+          sight.setSolids(cx, cz, level, solidsOf(cx, cz, level, isSolid), now);
+        }
+      }
+    }
+  };
+  /** Frames until nothing is left to ask. */
+  const rest = async (eye: [number, number, number]) => {
+    for (let n = 0; n < 12; n++) {
+      await frame(eye, 500);
+      await new Promise((resolve) => setTimeout(resolve, 3));
+    }
+  };
+  const sees = (x: number, y: number, z: number) =>
+    sight.isBoxInSight(x + 0.1, y + 0.1, z + 0.1, x + 0.9, y + 0.9, z + 0.9);
+  return { sight, asked, frame, load, rest, sees, at: () => now };
+}
+
+describe("SightField", () => {
+  it("hides the next room, and shows everything until it knows", async () => {
+    const { sight, frame, load, sees } = field();
+    load(twoRooms);
+    const eye: [number, number, number] = [-8.3, 9.3, 7.3];
+    expect(sees(8, 9, 8)).toBe(true);
+    await frame(eye);
+    // Asked, and the answer counts from the next frame on.
+    await frame(eye);
+    expect(sight.hasAnswer).toBe(true);
+    expect(sees(-12, 9, 5)).toBe(true);
+    expect(sees(8, 9, 8)).toBe(false);
+    expect(sees(8, 40, 8)).toBe(false);
+    // Outside the loaded world nothing is known to be hidden.
+    expect(sees(400, 9, 8)).toBe(true);
+    expect(sees(8, 90, 8)).toBe(true);
+  });
+
+  it("keeps an answer a little past its block, then takes the next", async () => {
+    const { sight, asked, frame, load, rest } = field();
+    load(twoRooms);
+    await rest([-8.5, 9.3, 7.5]);
+    const known = asked.length;
+    // Its own block and the four beside it, for the first step.
+    expect(asked.map((job) => job.centre.join(","))).toEqual([
+      "-8.5,9.5,7.5",
+      "-7.5,9.5,7.5",
+      "-9.5,9.5,7.5",
+      "-8.5,9.5,8.5",
+      "-8.5,9.5,6.5",
+    ]);
+    // Everything went with the first job, and nothing after it.
+    expect(asked[0].changes).toHaveLength(9 * LEVELS);
+    expect(asked[1].changes).toHaveLength(0);
+    // Up over the answers' blocks: 0.2 past the top the own one still holds.
+    await frame([-8.5, 10.2, 7.5]);
+    expect(sight.hasAnswer).toBe(true);
+    expect(asked).toHaveLength(known + 1);
+    expect(asked[known].centre).toEqual([-8.5, 10.5, 7.5]);
+  });
+
+  it("asks ahead of a moving eye and has the answer when it gets there", async () => {
+    const { sight, frame, load } = field();
+    load(twoRooms);
+    const without: number[] = [];
+    // 5 blocks a second along the room, 60 frames a second. The answers
+    // here come within the frame they are asked in.
+    for (let n = 0; n < 130; n++) {
+      await frame([-13.5 + n * (5 / 60), 9.3, 7.5]);
+      await new Promise((resolve) => setTimeout(resolve, 4));
+      if (n > 3 && !sight.hasAnswer) without.push(n);
+    }
+    expect(without).toEqual([]);
+  });
+
+  it("shows what is behind a wall in the frame the wall opens", async () => {
+    const { sight, asked, frame, load, rest, sees, at } = field();
+    load(twoRooms);
+    const eye: [number, number, number] = [-8.5, 9.3, 7.5];
+    await rest(eye);
+    expect(sees(8, 9, 7)).toBe(false);
+    const before = sight.revision;
+    // A doorway in both walls between the rooms.
+    const isDoor: IsSolid = (x, y, z) =>
+      twoRooms(x, y, z) && !(x >= -1 && x <= 3 && y <= 10 && y >= 8 && z === 7);
+    sight.setSolids(-1, 0, 0, solidsOf(-1, 0, 0, isDoor), at());
+    sight.setSolids(0, 0, 0, solidsOf(0, 0, 0, isDoor), at());
+    expect(sight.hasAnswer).toBe(false);
+    expect(sees(8, 9, 7)).toBe(true);
+    expect(sight.revision).toBeGreaterThan(before);
+    await rest(eye);
+    expect(sight.hasAnswer).toBe(true);
+    // Into the other room, and no further.
+    expect(sees(12, 9, 7)).toBe(true);
+    expect(sees(20, 9, 7)).toBe(false);
+    expect(sees(8, 40, 8)).toBe(false);
+    // Only what changed was sent.
+    const later = asked.filter((job) => job.changes.length > 0).slice(1);
+    expect(later.map((job) => job.changes.length)).toEqual([2]);
+  });
+
+  it("keeps an answer when something opens where it did not look", async () => {
+    const { sight, load, rest, at } = field();
+    load(twoRooms);
+    await rest([-8.5, 9.3, 7.5]);
+    const isHole: IsSolid = (x, y, z) =>
+      twoRooms(x, y, z) && !(x === 8 && y > 40 && z === 8);
+    sight.setSolids(0, 0, 1, solidsOf(0, 0, 1, isHole), at());
+    expect(sight.hasAnswer).toBe(true);
+  });
+
+  it("lets a new wall hide nothing until it has settled", async () => {
+    const { sight, frame, load, rest, sees } = field(1500);
+    load(twoRooms);
+    const eye: [number, number, number] = [-8.5, 9.3, 7.5];
+    await frame(eye);
+    await frame(eye);
+    // Nothing is known to be solid yet.
+    expect(sees(8, 9, 8)).toBe(true);
+    await rest(eye);
+    expect(sight.hasAnswer).toBe(true);
+    expect(sees(8, 9, 8)).toBe(false);
+  });
+
+  it("starts over with a worker that was lost, and with another world", async () => {
+    const { sight, asked, frame, load, sees } = field();
+    load(twoRooms);
+    const eye: [number, number, number] = [-8.5, 9.3, 7.5];
+    await frame(eye);
+    await frame(eye);
+    expect(sees(8, 9, 8)).toBe(false);
+    sight.clear();
+    expect(sight.hasAnswer).toBe(false);
+    expect(sees(8, 9, 8)).toBe(true);
+    load(twoRooms);
+    asked.length = 0;
+    await frame(eye);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await frame(eye);
+    expect(asked[0].order).toBe(0);
+    expect(asked[0].changes).toHaveLength(9 * LEVELS);
+    expect(sees(8, 9, 8)).toBe(false);
+    // A replaced worker answers that it is behind; the next job brings all.
+    const lost = new SightJobs().run({ ...asked[0], order: 5, changes: [] });
+    expect(lost.isBehind).toBe(true);
+    expect(lost.cells).toBeNull();
+  });
+});
+
+describe("SightStore", () => {
+  it("lays sections out as one grid and follows chunks that come and go", () => {
+    const store = new SightStore(16, 64, 4);
+    expect(store.layOut()).toBeNull();
+    // Sections of 16 rows share a word in pairs.
+    const rows = new Uint32Array(256);
+    rows[3 * 16 + 5] = 0b1001;
+    store.setSection(-1, 2, 1, rows);
+    let grid = store.layOut();
+    expect(grid).toMatchObject({
+      originX: -16,
+      originZ: 32,
+      width: 16,
+      depth: 16,
+    });
+    expect(grid?.solids[(3 * 16 + 5) * 2]).toBe((0b1001 << 16) >>> 0);
+    store.setSection(1, 2, 3, rows);
+    grid = store.layOut();
+    expect(grid).toMatchObject({
+      originX: -16,
+      originZ: 32,
+      width: 48,
+      depth: 16,
+    });
+    expect(grid?.solids[((32 + 3) * 16 + 5) * 2 + 1]).toBe(
+      (0b1001 << 16) >>> 0,
+    );
+    // The chunk between them was never heard of: open.
+    expect(grid?.solids[((16 + 3) * 16 + 5) * 2]).toBe(0);
+    store.setSection(-1, 2, 1, null);
+    expect(store.layOut()?.solids[(3 * 16 + 5) * 2]).toBe(0);
+    store.removeChunk(-1, 2);
+    expect(store.layOut()).toMatchObject({ originX: 16, width: 16 });
+  });
+});

@@ -78,6 +78,9 @@ export class SightField {
   private current: Answer | null = null;
   private order = 0;
   private isAsking = false;
+  /** Something opened since the worker was asked: its answer may miss it. */
+  private hasOpenedSince = false;
+  private now = 0;
   private restUntil = 0;
   private lastEye: { x: number; y: number; z: number; at: number } | null =
     null;
@@ -125,6 +128,7 @@ export class SightField {
       isClosed = wanted !== null;
     }
     if (isOpened) {
+      this.hasOpenedSince = true;
       this.dropAnswersThatSaw(cx, cz, level, before as Uint32Array, kept);
       section.solids = kept;
       this.tell(cx, cz, level, kept);
@@ -146,6 +150,7 @@ export class SightField {
       if (!section) continue;
       isHeld = true;
       if (section.solids) {
+        this.hasOpenedSince = true;
         this.dropAnswersThatSaw(cx, cz, level, section.solids, null);
       }
       this.sections.delete(name);
@@ -159,6 +164,7 @@ export class SightField {
    * and asks for the ones that will be needed next.
    */
   update(eye: { x: number; y: number; z: number }, now: number) {
+    this.now = now;
     this.settle(now);
     this.measureSpeed(eye, now);
     const current = this.answerFor(eye);
@@ -226,6 +232,7 @@ export class SightField {
     this.changes = [];
     this.current = null;
     this.order = 0;
+    this.restUntil = 0;
     this.lastEye = null;
     this.revision++;
   }
@@ -407,6 +414,7 @@ export class SightField {
     const changes = isFirst ? this.everySection() : this.changes;
     this.changes = [];
     this.isAsking = true;
+    this.hasOpenedSince = false;
     this.stats.asked++;
     const centre: [number, number, number] = [
       block[0] + 0.5,
@@ -437,7 +445,7 @@ export class SightField {
     }
     this.stats.lastMs = reply.ms;
     // The worker rests as long as it worked, so that it never fills a core.
-    this.restUntil = performance.now() + Math.min(reply.ms, 100);
+    this.restUntil = this.now + Math.min(reply.ms, 100);
     const key = block.join("|");
     const answer: Answer = {
       key,
@@ -451,11 +459,10 @@ export class SightField {
       isWrong: false,
       isLoose: false,
     };
-    // Whatever opened while it walked is not in it.
-    if (this.changes.length > 0) {
-      if (this.isOutdated(answer)) return;
-      answer.isLoose = true;
-    }
+    // Whatever opened while it walked is not in it; what closed only leaves
+    // it showing more than it must.
+    if (this.hasOpenedSince) return;
+    answer.isLoose = this.changes.length > 0;
     this.answers.delete(key);
     this.answers.set(key, answer);
     this.stats.found++;
@@ -463,11 +470,6 @@ export class SightField {
       const oldest = this.answers.keys().next().value as string;
       this.answers.delete(oldest);
     }
-  }
-
-  /** Whether a change it was not told of could show more than it knows. */
-  private isOutdated(answer: Answer) {
-    return answer.cells !== null && this.changes.length > 0;
   }
 
   private everySection(): SightChange[] {
