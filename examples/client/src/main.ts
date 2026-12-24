@@ -195,6 +195,8 @@ const world = new VOXELIZE.World({
     cacheStaticLightCells: true,
     skipZeroShareBlocks: true,
   },
+  // The sorted pipeline draws foliage and glass once, not back then front.
+  singlePassSeeThrough: true,
   // `?transparency=sorted` draws the sorted pipeline instead, for A/B.
   orderIndependentTransparency:
     new URLSearchParams(window.location.search).get("transparency") === "sorted"

@@ -258,6 +258,8 @@ export type ChunkShadingInputs = {
    * side the pass keeps and lights only there (`FragmentState.isKept`).
    */
   readonly blended: BlendedPassInputs | null;
+  /** See `WorldClientOptions.singlePassSeeThrough`. */
+  readonly singlePassSeeThrough?: boolean;
 };
 
 /** See {@link ChunkShadingInputs.blended}. */
@@ -662,6 +664,8 @@ export class ChunkMaterial extends NodeMaterial {
    *  on/off). */
   _swayMotion = new Vector4();
   _swayCrossShading = 0;
+  /** This material's own `forceSinglePass` (underscored as above). */
+  _drawsOnePass = false;
   /** This material's own caster position when GPU-drawn (see
    *  `makeGpuSectionCasterPosition`); never copied to another material. */
   private _gpuCasterPosition: { key: string; node: Vec3Node } | null = null;
@@ -684,12 +688,17 @@ export class ChunkMaterial extends NodeMaterial {
     // by this alone (the solid half of a see-through split) built the same
     // graph a second time, ~20 ms each. Kept out of that walk, the two share
     // one build; each still gets its own pipelines, which key on the side
-    // drawn.
+    // drawn. A fluid's program reads its side, so the world's option leaves
+    // its passes alone.
     Object.defineProperty(this, "forceSinglePass", {
       configurable: true,
       enumerable: false,
-      writable: true,
-      value: false,
+      get: () =>
+        this._drawsOnePass ||
+        (shading.singlePassSeeThrough === true && this.kind !== "fluid"),
+      set: (drawsOnePass: boolean) => {
+        this._drawsOnePass = drawsOnePass;
+      },
     });
     // A display or texel fork forwards draws to its source, even when
     // cloned. The hooks run on the CPU. Otherwise three appends their
@@ -937,7 +946,7 @@ export class ChunkMaterial extends NodeMaterial {
     this.map = source.map;
     // three copies a node material's enumerable properties, which this is
     // not (see the constructor).
-    this.forceSinglePass = source.forceSinglePass;
+    this._drawsOnePass = source._drawsOnePass;
     this.surfaceResponse = source.surfaceResponse;
     this.surfaceOpenLight.copy(source.surfaceOpenLight);
     this.chunkReveal = source.chunkReveal;

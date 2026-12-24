@@ -77,6 +77,23 @@ camera arrays keep their usual path. Measure CPU time and draw counts
 as small groups enter and leave view. A scene with every material visible
 can spend more time checking than it saves.
 
+## Fewer draws without it
+
+A host that keeps the sorted pipeline (`orderIndependentTransparency: null`,
+the default) can draw its see-through blocks in one pass:
+
+```ts
+const world = new World({ singlePassSeeThrough: true });
+```
+
+Otherwise every section of foliage and glass draws twice, its back faces and
+then its front faces. Cutouts write depth, so the nearest texel wins in any
+order. The quads of a blended mesh are sorted back to front before they draw.
+On a view full of plants this saves about a sixth of all draws. Water keeps
+its own sides. The option is off by default. Try it where every draw costs,
+such as on a phone, and compare a view through plants and stacked panes: a
+cutout whose texels are neither clear nor solid blends in mesh order.
+
 ## Warming Shaders
 
 Adopt chunk materials before compiling them and include the texel forks. Pass the same target, renderer and camera you use in `renderFrame` to select the color passes for each chunk.

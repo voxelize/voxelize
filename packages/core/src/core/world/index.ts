@@ -1136,6 +1136,7 @@ export class World<T = any> extends Scene implements NetIntercept {
             separatorBias: this.orderIndependent.uniforms.separatorBias,
           }
         : null,
+      singlePassSeeThrough: this.options.singlePassSeeThrough,
     };
     return this.shadingInputsCache;
   }

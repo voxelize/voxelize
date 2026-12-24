@@ -70,6 +70,22 @@ describe("chunk material sides", () => {
     expect(material.forceSinglePass).toBe(true);
   });
 
+  it("draws see-through blocks in one pass where the world asks for it", () => {
+    const once = { ...world, singlePassSeeThrough: true };
+    for (const kind of ["cutout", "seeThrough"] as const) {
+      const material = new ChunkMaterial(once, { kind });
+      expect(material.forceSinglePass).toBe(true);
+      expect(material.fork().forceSinglePass).toBe(true);
+      expect(Object.keys(material)).toEqual(
+        Object.keys(new ChunkMaterial(world, { kind })),
+      );
+    }
+    // The fluid's program reads which side it draws.
+    expect(new ChunkMaterial(once, { kind: "fluid" }).forceSinglePass).toBe(
+      false,
+    );
+  });
+
   it("follows the kind a material is rebuilt for", () => {
     const material = new ChunkMaterial(world, { kind: "seeThrough" });
     material.setVariant({ kind: "fluid" });

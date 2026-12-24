@@ -1164,6 +1164,21 @@ export type WorldClientOptions = {
   orderIndependentTransparency: OrderIndependentTransparencyOptions | null;
 
   /**
+   * Draw see-through blocks (foliage, glass) in one pass. The renderer draws
+   * a see-through mesh of two-sided faces twice, its back faces and then its
+   * front faces. Neither way of blending needs that: a cutout writes depth,
+   * so its nearest texel wins in any order, and the quads of a blended mesh
+   * are sorted back to front or add up in any order. Halves the draws of
+   * foliage and glass where each draw is dear, such as on a phone. Texels
+   * of a cutout that are neither clear nor solid blend with the rest of
+   * their section in mesh order. Off by default.
+   *
+   * @example
+   * const world = new World({ singlePassSeeThrough: true });
+   */
+  singlePassSeeThrough?: boolean;
+
+  /**
    * The optional rendering effects the world starts with (see
    * {@link WorldRenderEffects}; `World.setRenderEffects` switches them
    * later). Defaults to `DEFAULT_WORLD_RENDER_EFFECTS` (the `medium`

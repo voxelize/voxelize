@@ -428,6 +428,15 @@ camera arrays keep their usual path. Measure CPU time and draw counts
 as small groups enter and leave view. A scene with every material visible
 can spend more time checking than it saves.
 
+## Draw foliage and glass once on a phone
+
+With the sorted pipeline (`orderIndependentTransparency: null`) set
+`singlePassSeeThrough: true`. Every see-through section otherwise draws
+twice, back faces and then front faces. Cutouts write depth and blended
+quads are sorted, so one pass shows the same picture with half the draws.
+Water keeps its sides. Compare `renderer.info.render.drawCalls` in a view
+full of plants. The demo sets it; open it with `?transparency=sorted`.
+
 
 ## Flying through meshed clouds
 
