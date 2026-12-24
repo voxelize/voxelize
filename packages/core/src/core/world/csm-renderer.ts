@@ -117,7 +117,23 @@ interface Cascade {
   camera: OrthographicCamera;
   matrix: Matrix4;
   split: number;
+  /**
+   * The grid cell its fit is centred on, seen from the light: whole texels
+   * of `texelSize` along the map's own axes and the light's ray. With the
+   * light it was fitted to, that is all a fit is made of.
+   */
+  cell: Vector3;
+  texelSize: number;
+  light: Vector3;
 }
+
+/**
+ * How far past its grid cell, in texels, the player may stand before a
+ * cascade is fitted anew. Someone standing on the line between two cells is
+ * never quite still: a body settles by a thousandth of a block and back, and
+ * each time would draw the whole map again.
+ */
+const FIT_SLACK_TEXELS = 0.25;
 
 /**
  * Blocks from the player within which entities cast dynamic shadows. The
@@ -398,7 +414,7 @@ export class CSMRenderer {
   private lightViewMatrix = new Matrix4();
   private lightViewMatrixInverse = new Matrix4();
   private lightSpaceCenter = new Vector3();
-  private tempLookAtTarget = new Vector3();
+  private readonly lightSpaceOrigin = new Vector3();
   private cornerPool: Vector3[] = Array(8)
     .fill(null)
     .map(() => new Vector3());
@@ -406,8 +422,15 @@ export class CSMRenderer {
   // and matrix are only written once a draw is committed: a matrix that moves
   // a frame ahead of its map flashes the whole cascade band, and a fit that
   // turns out identical should leave no trace at all.
-  private fitCamera = new OrthographicCamera(-1, 1, 1, -1, 0.1, 1000);
+  // A shadow view like the cameras it is copied onto: a copy takes its
+  // layers too, and a cascade left without them misses what only the main
+  // camera cannot see.
+  private fitCamera = markShadowView(
+    new OrthographicCamera(-1, 1, 1, -1, 0.1, 1000),
+  );
   private fitMatrix = new Matrix4();
+  private readonly fitCell = new Vector3();
+  private fitTexelSize = 0;
 
   constructor(config: Partial<CSMConfig> = {}) {
     this.config = { ...defaultConfig, ...config };
@@ -451,6 +474,9 @@ export class CSMRenderer {
         camera,
         matrix: new Matrix4(),
         split: splits[i + 1],
+        cell: new Vector3(),
+        texelSize: 0,
+        light: new Vector3(),
       });
 
       this.cascadeDirty.push(true);
@@ -673,14 +699,16 @@ export class CSMRenderer {
 
   /**
    * Computes the cascade's candidate fit on the scratch camera and reports
-   * whether the resulting shadow matrix differs from the one the map was
-   * last drawn with. Nothing on the cascade is touched: the caller applies
-   * the fit only together with the draw it belongs to.
+   * whether it differs from the one the map was last drawn with. Nothing on
+   * the cascade is touched: the caller applies the fit only together with
+   * the draw it belongs to.
    *
    * The fit reads only the player position, the accepted light direction,
    * and per-cascade constants, and the light-space centre snaps to the
-   * texel grid — so rotation and sub-texel movement reproduce the previous
-   * matrix bit for bit, and the comparison can be exact.
+   * texel grid on every axis, so rotation and sub-texel movement leave the
+   * cell it is centred on, and with it the whole fit, as it was. Cells are
+   * what is compared: two matrices made from positions a hair apart differ
+   * in their last bits though the fit is the same.
    */
   private fitCascade(index: number, playerPosition: Vector3): boolean {
     const cascade = this.cascades[index];
@@ -732,10 +760,6 @@ export class CSMRenderer {
     const texelSize =
       ((2 * radius) / shadowMapSize) * this.snapTexelsOf(index, shadowMapSize);
 
-    this.tempLookAtTarget.addVectors(
-      this.frustumCenter,
-      this.renderLightDirection,
-    );
     // `Matrix4.lookAt` builds the light-to-world rotation (its columns are the
     // light's basis in world space). The snap has to happen in light space,
     // where x and y are the shadow map's texel axes, so invert it to the
@@ -743,15 +767,28 @@ export class CSMRenderer {
     // itself snaps along a mix of the basis vectors, which leaves the grid
     // off the texels and shimmers shadow edges as the camera moves.
     this.lightViewMatrix
-      .lookAt(this.tempLookAtTarget, this.frustumCenter, this.frustumUp)
+      .lookAt(this.renderLightDirection, this.lightSpaceOrigin, this.frustumUp)
       .invert();
     this.lightSpaceCenter
       .copy(this.frustumCenter)
       .applyMatrix4(this.lightViewMatrix);
-    this.lightSpaceCenter.x =
-      Math.floor(this.lightSpaceCenter.x / texelSize) * texelSize;
-    this.lightSpaceCenter.y =
-      Math.floor(this.lightSpaceCenter.y / texelSize) * texelSize;
+    const isSameGrid =
+      cascade.texelSize === texelSize &&
+      cascade.light.equals(this.renderLightDirection);
+    let isSameCell = isSameGrid;
+    for (let axis = 0; axis < 3; axis++) {
+      const at = this.lightSpaceCenter.getComponent(axis) / texelSize;
+      const held = cascade.cell.getComponent(axis);
+      const isHeld =
+        isSameGrid &&
+        at > held - FIT_SLACK_TEXELS &&
+        at < held + 1 + FIT_SLACK_TEXELS;
+      const cell = isHeld ? held : Math.floor(at);
+      if (cell !== held) isSameCell = false;
+      this.fitCell.setComponent(axis, cell);
+      this.lightSpaceCenter.setComponent(axis, cell * texelSize);
+    }
+    this.fitTexelSize = texelSize;
     this.lightViewMatrixInverse.copy(this.lightViewMatrix).invert();
     this.frustumCenter
       .copy(this.lightSpaceCenter)
@@ -787,7 +824,7 @@ export class CSMRenderer {
     this.fitMatrix.copy(camera.projectionMatrix);
     this.fitMatrix.multiply(camera.matrixWorldInverse);
 
-    return !this.fitMatrix.equals(cascade.matrix);
+    return !isSameCell;
   }
 
   /**
@@ -807,6 +844,9 @@ export class CSMRenderer {
     const cascade = this.cascades[index];
     cascade.camera.copy(this.fitCamera);
     cascade.matrix.copy(this.fitMatrix);
+    cascade.cell.copy(this.fitCell);
+    cascade.texelSize = this.fitTexelSize;
+    cascade.light.copy(this.renderLightDirection);
   }
 
   addSkipShadowObject(object: Object3D) {

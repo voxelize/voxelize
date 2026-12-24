@@ -23,6 +23,7 @@ import {
   BorrowedCasterScene,
   isNonCasterEffect,
   markNeverCaster,
+  OUT_OF_SIGHT_LAYER,
 } from "./shadow-casters";
 
 function required<T>(value: T | null): T {
@@ -173,6 +174,52 @@ describe("CSMRenderer redraw policy", () => {
     }
 
     expect(counter.count).toBe(before);
+  });
+
+  it("does not redraw for a body that settles back and forth while the camera turns", () => {
+    // Physics leaves someone standing a thousandth of a block up, then down
+    // again. Wherever they stand, on the line between two texels too, that
+    // must not cost them the maps on every frame of a look around.
+    for (let place = 0; place < 40; place++) {
+      const csm = new CSMRenderer();
+      const scene = new Scene();
+      const counter = makeRenderer();
+      const stands = new Vector3(place * 0.0173, 40 + place * 0.0091, 3);
+      const turn = (frames: number) => {
+        for (let frame = 0; frame < frames; frame++) {
+          const position = stands.clone();
+          position.y += frame % 2 === 0 ? 0.0011 : -0.0011;
+          position.x += frame * 1e-7;
+          const angle = frame * 0.1;
+          const ahead = new Vector3(Math.cos(angle), 0, Math.sin(angle));
+          csm.update(makeCamera(position, ahead.add(position)), SUN, position);
+          csm.render(counter.renderer, scene);
+        }
+      };
+      turn(12);
+      const before = counter.count;
+      turn(40);
+      expect(counter.count).toBe(before);
+    }
+  });
+
+  it("keeps drawing what the main camera cannot see, however often it is fitted", () => {
+    const csm = new CSMRenderer();
+    const scene = new Scene();
+    const views: Camera[] = [];
+    const { renderer } = makeRenderer();
+    renderer.render = (_scene, camera) => {
+      views.push(camera);
+    };
+    for (let frame = 0; frame < 9; frame++) {
+      const position = new Vector3(Math.min(frame, 5) * 9, 40, 0);
+      csm.update(makeCamera(position, new Vector3(0, 40, 9)), SUN, position);
+      csm.render(renderer, scene);
+    }
+    expect(new Set(views).size).toBe(3);
+    expect(
+      views.every((camera) => camera.layers.isEnabled(OUT_OF_SIGHT_LAYER)),
+    ).toBe(true);
   });
 
   it("redraws when the player moves far enough to shift the snapped fit", () => {
