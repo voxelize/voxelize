@@ -66,6 +66,8 @@ type Answer = {
   depth: number;
   /** Walls were added since: still right, but shows more than it must. */
   isLoose: boolean;
+  /** Chunks that left since, as `cx|cz`: it has the walls they had. */
+  gone: Set<string>;
 };
 
 type Section = {
@@ -109,6 +111,8 @@ export class SightField {
   private isAsking = false;
   /** Something opened since the worker was asked: its answer may miss it. */
   private hasOpenedSince = false;
+  /** Chunks that left since the worker was asked, as `cx|cz`. */
+  private goneSince = new Set<string>();
   private now = 0;
   private restUntil = 0;
   private lastEye: (Point & { at: number }) | null = null;
@@ -133,6 +137,7 @@ export class SightField {
     solids: Uint32Array | null,
     now: number,
   ) {
+    this.forgetWallsFromBefore(cx, cz);
     const name = `${cx}|${cz}|${level}`;
     const wanted = solids && solids.length > 0 ? solids : null;
     let section = this.sections.get(name);
@@ -143,25 +148,22 @@ export class SightField {
     }
     const before = section.solids;
     // Of what counted as solid, only what still is.
-    let isOpened = false;
-    let isClosed = false;
-    let kept: Uint32Array | null = null;
+    let isClosed = wanted !== null && !before;
     if (before) {
-      kept = new Uint32Array(before.length);
+      const kept = new Uint32Array(before.length);
+      let isOpened = false;
       for (let n = 0; n < before.length; n++) {
         const bits = wanted ? wanted[n] : 0;
         kept[n] = before[n] & bits;
         if (kept[n] !== before[n]) isOpened = true;
         if (kept[n] !== bits) isClosed = true;
       }
-    } else {
-      isClosed = wanted !== null;
-    }
-    if (isOpened) {
-      this.hasOpenedSince = true;
-      this.dropAnswersThatSaw(cx, cz, level, before as Uint32Array, kept);
-      section.solids = kept;
-      this.tell(cx, cz, level, kept);
+      if (isOpened) {
+        this.hasOpenedSince = true;
+        this.dropAnswersThatSaw(cx, cz, level, before, kept);
+        section.solids = kept;
+        this.tell(cx, cz, level, kept);
+      }
     }
     if (isClosed && wanted) {
       section.next = { solids: wanted, at: now + this.options.settleMs };
@@ -172,21 +174,42 @@ export class SightField {
     }
   }
 
+  /**
+   * A chunk that is no longer loaded. The answers stay: what it hid is
+   * further out than the chunk itself. They go when it comes back, because
+   * it may come back with other blocks.
+   */
   removeChunk(cx: number, cz: number) {
     let isHeld = false;
+    let hadWalls = false;
     for (let level = 0; level < this.options.subChunks; level++) {
       const name = `${cx}|${cz}|${level}`;
       const section = this.sections.get(name);
       if (!section) continue;
       isHeld = true;
-      if (section.solids) {
-        this.hasOpenedSince = true;
-        this.dropAnswersThatSaw(cx, cz, level, section.solids, null);
-      }
+      if (section.solids) hadWalls = true;
       this.sections.delete(name);
       this.settling.delete(name);
     }
     if (isHeld) this.changes.push({ cx, cz, isRemoved: true });
+    if (!hadWalls) return;
+    const chunk = `${cx}|${cz}`;
+    this.goneSince.add(chunk);
+    for (const answer of this.answers.values()) answer.gone.add(chunk);
+  }
+
+  private forgetWallsFromBefore(cx: number, cz: number) {
+    const chunk = `${cx}|${cz}`;
+    if (this.goneSince.has(chunk)) this.hasOpenedSince = true;
+    for (const [key, answer] of this.answers) {
+      if (answer.gone.has(chunk)) this.drop(key, answer);
+    }
+  }
+
+  private drop(key: string, answer: Answer) {
+    this.answers.delete(key);
+    if (answer === this.current) this.take(null);
+    this.stats.dropped++;
   }
 
   /**
@@ -199,12 +222,12 @@ export class SightField {
     this.now = now;
     this.settle(now);
     this.measureSpeed(eye, now);
-    this.take(
-      near && this.isAnySolidIn(near.min, near.max)
-        ? null
-        : this.answerFor(eye),
-    );
-    if (this.isAsking || now < this.restUntil) return;
+    const answer = this.answerFor(eye);
+    this.take(near && this.isAnySolidIn(near.min, near.max) ? null : answer);
+    if (this.isAsking) return;
+    // The worker rests as long as it worked, so that it never fills a core,
+    // but not while the eye is somewhere nothing is known about.
+    if (answer && now < this.restUntil) return;
     const next = this.nextToAsk(eye);
     if (next) void this.ask(next);
   }
@@ -410,7 +433,7 @@ export class SightField {
     cz: number,
     level: number,
     before: Uint32Array,
-    after: Uint32Array | null,
+    after: Uint32Array,
   ) {
     if (this.answers.size === 0) return;
     const { chunkSize, maxHeight, subChunks } = this.options;
@@ -418,7 +441,7 @@ export class SightField {
     const words = Math.ceil(rows / 32);
     const opened = new Set<number>();
     for (let n = 0; n < before.length; n++) {
-      let gone = before[n] & ~(after ? after[n] : 0);
+      let gone = before[n] & ~after[n];
       if (gone === 0) continue;
       const column = Math.floor(n / words);
       const x = cx * chunkSize + Math.floor(column / chunkSize);
@@ -460,9 +483,7 @@ export class SightField {
             1) ===
           1
         ) {
-          this.answers.delete(key);
-          if (answer === this.current) this.take(null);
-          this.stats.dropped++;
+          this.drop(key, answer);
           break;
         }
       }
@@ -574,6 +595,7 @@ export class SightField {
     this.changes = [];
     this.isAsking = true;
     this.hasOpenedSince = false;
+    this.goneSince = new Set();
     this.stats.asked++;
     const order = this.order++;
     let reply: SightReply | null = null;
@@ -598,7 +620,6 @@ export class SightField {
       return;
     }
     this.stats.lastMs = reply.ms;
-    // The worker rests as long as it worked, so that it never fills a core.
     this.restUntil = this.now + Math.min(reply.ms, 100);
     const answer: Answer = {
       key,
@@ -609,12 +630,12 @@ export class SightField {
       width: reply.width,
       height: reply.height,
       depth: reply.depth,
-      isLoose: false,
+      isLoose: this.changes.some((change) => !("isRemoved" in change)),
+      gone: this.goneSince,
     };
     // Whatever opened while it walked is not in it; what closed only leaves
     // it showing more than it must.
     if (this.hasOpenedSince) return;
-    answer.isLoose = this.changes.length > 0;
     this.answers.delete(key);
     this.answers.set(key, answer);
     this.stats.found++;

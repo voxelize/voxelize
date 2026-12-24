@@ -346,6 +346,95 @@ describe("SightField", () => {
     expect(sight.hasAnswer).toBe(true);
   });
 
+  it("keeps its answers when a chunk leaves, until it comes back", async () => {
+    const { sight, asked, load, rest, sees, at } = field();
+    const isDoor: IsSolid = (x, y, z) =>
+      twoRooms(x, y, z) && !(x >= -1 && x <= 3 && y <= 10 && y >= 8 && z === 7);
+    load(isDoor);
+    const eye: [number, number, number] = [-8.5, 9.3, 7.5];
+    await rest(eye);
+    // Through the door to the far wall of the next room, and no further.
+    expect(sees(12, 9, 7)).toBe(true);
+    expect(sees(20, 9, 7)).toBe(false);
+    const { found } = sight.stats;
+    // The next room's chunk is unloaded behind a walking player.
+    sight.removeChunk(0, 0);
+    expect(sight.hasAnswer).toBe(true);
+    expect(sees(20, 9, 7)).toBe(false);
+    await rest(eye);
+    expect(sight.stats).toMatchObject({ found, dropped: 0 });
+    // It comes back without that wall, and with another section first.
+    const isHall: IsSolid = (x, y, z) =>
+      isDoor(x, y, z) &&
+      !(x >= 4 && x <= 22 && y >= 8 && y <= 13 && z >= 4 && z <= 11);
+    sight.setSolids(0, 0, 1, null, at());
+    expect(sight.hasAnswer).toBe(false);
+    expect(sees(20, 9, 7)).toBe(true);
+    for (const cx of [0, 1]) {
+      sight.setSolids(cx, 0, 0, solidsOf(cx, 0, 0, isHall), at());
+    }
+    await rest(eye);
+    expect(sight.hasAnswer).toBe(true);
+    expect(sees(20, 9, 7)).toBe(true);
+    expect(sees(28, 9, 7)).toBe(false);
+    // The worker heard of all of it.
+    expect(asked.flatMap(({ changes }) => changes)).toContainEqual({
+      cx: 0,
+      cz: 0,
+      isRemoved: true,
+    });
+  });
+
+  it("keeps the answer under way when a chunk leaves, unless it is back before it", async () => {
+    const { sight, asked, frame, load, at } = field();
+    load(twoRooms);
+    const eye: [number, number, number] = [-8.5, 9.3, 7.5];
+    // Asked, and answered in the next frame.
+    sight.update({ x: eye[0], y: eye[1], z: eye[2] }, at());
+    sight.removeChunk(1, 1);
+    await frame(eye);
+    await frame(eye);
+    expect(sight.hasAnswer).toBe(true);
+    // As good as any: what comes next is the first step, not the same again.
+    await frame(eye, 200);
+    expect(asked[1].centre).toEqual([-7.5, 9.5, 7.5]);
+    // Answered for a world in which the chunk was another.
+    sight.clear();
+    load(twoRooms);
+    sight.update({ x: eye[0], y: eye[1], z: eye[2] }, at());
+    sight.removeChunk(1, 1);
+    sight.setSolids(1, 1, 0, null, at());
+    const { found } = sight.stats;
+    await frame(eye);
+    expect(sight.stats.found).toBe(found);
+    await frame(eye);
+    await frame(eye);
+    expect(sight.hasAnswer).toBe(true);
+  });
+
+  it("rests as long as it worked, but not while the eye waits for an answer", async () => {
+    const { sight, asked, frame, load } = field();
+    load(twoRooms);
+    const { ask } = sight["options"];
+    sight["options"].ask = async (job) => {
+      const reply = await ask(job);
+      return reply && { ...reply, ms: 90 };
+    };
+    const eye: [number, number, number] = [-8.5, 9.3, 7.5];
+    await frame(eye);
+    expect(asked).toHaveLength(1);
+    // 90 ms of rest: a step to the side is asked for after them.
+    for (let n = 0; n < 5; n++) await frame(eye);
+    expect(asked).toHaveLength(1);
+    await frame(eye);
+    expect(asked).toHaveLength(2);
+    // Somewhere else, with nothing known about it.
+    await frame([8.5, 9.3, 7.5]);
+    expect(sight.hasAnswer).toBe(false);
+    expect(asked).toHaveLength(3);
+    expect(asked[2].centre).toEqual([8.5, 9.5, 7.5]);
+  });
+
   it("lets a new wall hide nothing until it has settled", async () => {
     const { sight, frame, load, rest, sees } = field(1500);
     load(twoRooms);
