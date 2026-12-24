@@ -75,6 +75,8 @@ const critterPool = critters.install({
 });
 critterPool.sleepEmptyVariants = true;
 critterPool.managesInstanceVisibility = true;
+// a variant with nobody in the picture is not drawn, its shadows stay
+world.addViewListener((camera) => roster.cullTo(camera, world));
 
 // before letting the player in: bake every variant now, not on first sight
 await roster.warm({ budgetMs: 40 });
@@ -99,6 +101,12 @@ attach other objects to the pool. Turning it off shows the group and hands
 the meshes back to the next roster update. This works independently of
 `sleepEmptyVariants`.
 
+One draw holds every living body of a variant, wherever it stands, so
+without `roster.cullTo` a herd behind the camera costs what one in front of
+it does. `addViewListener` runs before every picture of the world with the
+camera that takes it, not for shadow maps. A variant draws in its first 120
+pictures either way, to have its program built before anybody looks. Leave
+the world out (`roster.cullTo(camera)`) to go by the camera alone.
 
 `lightAt` is what lights each instance like the block it stands on (`LightShined.lightAt`). Leave it out and instances render at full white. A pool holds 128 instances per variant by default (`maxPerVariant`); past that `allocate` returns -1 and warns once.
 

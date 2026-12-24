@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import * as THREE from "three/webgpu";
 import { describe, it, vi } from "vitest";
 
+import { markShadowView } from "../../core/world/shadow-casters";
+
 import { BoneTextureManager } from "./bone-texture-manager";
 import { defineSkinnedFamily } from "./define-skinned-family";
 import { InstancedEntityRoster } from "./instanced-entity-roster";
@@ -297,6 +299,75 @@ describe("SkinnedInstancePool", () => {
     pool.free(slot);
     assert.equal(pool.getInstanceReach(slot), 0, "a freed slot draws nothing");
     pool.dispose();
+  });
+
+  it("draws a variant only where somebody of it is in the picture", () => {
+    const roster = new InstancedEntityRoster();
+    const pool = roster.register(
+      new SkinnedInstancePool(testConfig({ hasBabies: false }), 4),
+      null,
+    );
+    const place = (variant: "a" | "b", x: number, z: number, scale = 1) => {
+      const slot = pool.allocate(variant);
+      const matrix = new THREE.Matrix4().makeScale(scale, scale, scale);
+      pool.setInstanceMatrix(slot, matrix.setPosition(x, 0, z));
+      return slot;
+    };
+    place("a", 0, -20);
+    const behind = place("b", 0, 20);
+    const meshes = [...pool.listVariantMeshes().values()];
+    const seenBy = ({ layers }: THREE.Camera) =>
+      meshes
+        .filter((mesh) => mesh.layers.test(layers))
+        .map(({ name }) => name.slice(-1))
+        .join("");
+    let hasWall = false;
+    const sight = { isBoxInSight: () => !hasWall };
+    const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 500);
+    const look = (yaw: number) => {
+      camera.rotation.y = yaw;
+      camera.updateMatrixWorld();
+      roster.cullTo(camera, sight);
+      return seenBy(camera);
+    };
+
+    // Both at first, so that both programs are built.
+    for (let n = 0; n < 120; n++) assert.equal(look(0), "ab");
+    assert.equal(look(0), "a");
+    assert.equal(look(Math.PI), "b");
+    assert.equal(seenBy(markShadowView(new THREE.OrthographicCamera())), "ab");
+    // Neither in front nor behind.
+    assert.equal(look(Math.PI / 2), "");
+
+    // Anybody brings the whole variant in, unless hidden or gone again.
+    const second = place("b", 3, -20);
+    assert.equal(look(0), "ab");
+    pool.free(second);
+    assert.equal(look(0), "a");
+    place("b", 3, -20, 0);
+    assert.equal(look(0), "a");
+    // A limb that reaches in from behind counts, however short at rest.
+    const limb = new THREE.Matrix4();
+    pool.setBoneMatrix(behind, 1, limb.setPosition(0, 0, -17));
+    assert.equal(look(0), "a");
+    pool.setBoneMatrix(behind, 1, limb.setPosition(0, 0, -21));
+    assert.equal(look(0), "ab");
+    pool.setBoneMatrix(behind, 1, limb.makeScale(1, 1, 200));
+    assert.equal(look(0), "ab");
+    pool.setBoneMatrix(behind, 1, limb.identity());
+    assert.equal(look(0), "a");
+    // Half the view is 11.5 blocks wide out there: a body past the edge
+    // still reaches in when it is large enough.
+    const giant = place("b", 16, -20, 1);
+    assert.equal(look(0), "a");
+    const matrix = new THREE.Matrix4().makeScale(5, 5, 5);
+    pool.setInstanceMatrix(giant, matrix.setPosition(16, 0, -20));
+    assert.equal(look(0), "ab");
+    hasWall = true;
+    assert.equal(look(0), "");
+    roster.cullTo(camera);
+    assert.equal(seenBy(camera), "ab");
+    roster.dispose();
   });
 
   it("seeds and toggles the emissive attribute", () => {

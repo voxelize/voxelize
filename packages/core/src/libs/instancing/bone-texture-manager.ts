@@ -23,6 +23,7 @@ const IDENTITY_MATRIX_HALF_FLOATS = Uint16Array.from(
 
 /** The half-float typed array, where the browser has one. */
 type HalfFloatArray = {
+  readonly [index: number]: number;
   set(values: ArrayLike<number>, offset?: number): void;
 };
 const HalfFloatArray = (
@@ -159,6 +160,42 @@ export class BoneTextureManager {
 
     this.setMatrixData(dataOffset, matrix.elements);
     this.markDirty(instanceIndex, boneIndex);
+  }
+
+  /// How far from its origin the pose of `instanceIndex` may reach, in mesh
+  /// units and never too short, by its bones as last written and the `limbs`
+  /// of its mesh (`measureLimbs`): a folded wing reaches further than at
+  /// rest once it is spread. A bone's matrix turns, scales and moves its
+  /// vertices about its pivot, so none of them ends up farther out than the
+  /// pivot, the move and its own limb laid end to end.
+  poseReach(instanceIndex: number, limbs: Float32Array): number {
+    let reach = 0;
+    for (let bone = 0; bone < this.bonesPerInstance; bone++) {
+      const length = limbs[bone * 2 + 1];
+      // No vertex follows it.
+      if (length === 0) continue;
+      const at = (instanceIndex * this.bonesPerInstance + bone) * 16;
+      const scale = Math.max(
+        this.columnLength(at),
+        this.columnLength(at + 4),
+        this.columnLength(at + 8),
+      );
+      reach = Math.max(
+        reach,
+        limbs[bone * 2] + this.columnLength(at + 12) + length * scale,
+      );
+    }
+    return reach;
+  }
+
+  private columnLength(at: number): number {
+    const { data, halves } = this;
+    let sum = 0;
+    for (let i = at; i < at + 3; i++) {
+      const value = halves ? halves[i] : THREE.DataUtils.fromHalfFloat(data[i]);
+      sum += value * value;
+    }
+    return Math.sqrt(sum);
   }
 
   // Upload the changed pixels in one rectangle. Most poses touch a small

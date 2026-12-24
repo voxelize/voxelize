@@ -1823,6 +1823,7 @@ const critterPool = critters.install({
 });
 critterPool.sleepEmptyVariants = true;
 critterPool.managesInstanceVisibility = true;
+world.addViewListener((view) => roster.cullTo(view, world));
 
 world.add(entities);
 

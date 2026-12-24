@@ -1,5 +1,7 @@
 import * as THREE from "three/webgpu";
 
+import type { World } from "../../core/world";
+import type { Coords3 } from "../../types";
 import { updateShownMatrixWorld } from "../../utils/shown-matrix-walk";
 
 import {
@@ -8,6 +10,7 @@ import {
   createBudgetedDrain,
 } from "./frame-budget";
 import { WarmablePool, isWarmablePool } from "./pool-warmup";
+import type { InPictureTest } from "./skinned-instance-pool";
 
 /// A pool's per-frame advance. Pools whose own `update` takes other
 /// arguments register with an adapter instead.
@@ -20,6 +23,8 @@ export type RosterPool = THREE.Object3D & {
   /** Own visibility for every instance mesh in this subtree. The roster
    * will skip the count walk while this is true. Updates still run. */
   readonly managesInstanceVisibility?: boolean;
+  /** Leaves out of a picture what is not in it ({@link InstancedEntityRoster.cullTo}). */
+  cullTo?(isInPicture: InPictureTest): void;
   dispose(): void;
 };
 
@@ -187,6 +192,51 @@ export class InstancedEntityRoster extends THREE.Group {
     this.hideEmptyInstanceMeshes();
   }
 
+  private readonly pictureMatrix = new THREE.Matrix4();
+  private readonly pictureFrustum = new THREE.Frustum();
+  private readonly bodySphere = new THREE.Sphere();
+  private readonly bodyMin: Coords3 = [0, 0, 0];
+  private readonly bodyMax: Coords3 = [0, 0, 0];
+  private sight: Pick<World, "isBoxInSight"> | null = null;
+
+  /**
+   * Leaves out of the picture `camera` is about to draw every variant with
+   * no living body in it, and, given the world, every variant whose bodies
+   * its walls hide ({@link World.isBoxInSight}). Their shadows stay. Call
+   * it before each picture, not once a frame: the answer is for one camera.
+   * @example
+   * world.addViewListener((camera) => roster.cullTo(camera, world));
+   */
+  cullTo(
+    camera: THREE.Camera,
+    sight: Pick<World, "isBoxInSight"> | null = null,
+  ): void {
+    this.sight = sight;
+    this.pictureFrustum.setFromProjectionMatrix(
+      this.pictureMatrix.multiplyMatrices(
+        camera.projectionMatrix,
+        camera.matrixWorldInverse,
+      ),
+      camera.coordinateSystem,
+      camera.reversedDepth,
+    );
+    for (const { pool } of this.entries) pool.cullTo?.(this.isInPicture);
+  }
+
+  private readonly isInPicture: InPictureTest = (x, y, z, radius) => {
+    const { bodyMax: max, bodyMin: min, bodySphere, sight } = this;
+    bodySphere.center.set(x, y, z);
+    bodySphere.radius = radius;
+    if (!this.pictureFrustum.intersectsSphere(bodySphere)) return false;
+    if (!sight) return true;
+    min[0] = x - radius;
+    min[1] = y - radius;
+    min[2] = z - radius;
+    max[0] = x + radius;
+    max[1] = y + radius;
+    max[2] = z + radius;
+    return sight.isBoxInSight(min, max);
+  };
 
   /**
    * Every pool that is a group, for the shadow passes. Derived from the

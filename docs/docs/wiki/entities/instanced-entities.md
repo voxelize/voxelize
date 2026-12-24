@@ -82,6 +82,15 @@ attach other objects to the pool. Turning it off shows the group and hands
 the meshes back to the next roster update. This works independently of
 `sleepEmptyVariants`.
 
+### Leave out who is not in the picture
+
+One draw holds every living body of a variant, so a herd behind the camera costs what one in front of it does. Ask before each picture:
+
+```ts title="main.ts"
+world.addViewListener((camera) => roster.cullTo(camera, world));
+```
+
+A variant is then drawn only while one of its bodies may be in the picture. Given the world, one that stands [behind walls](../rendering/sight-culling.md) is not. Shadows keep everybody, and a variant draws in its first couple of seconds wherever it is, so that its program is built before anyone looks.
 
 ## Spawn it from the server
 

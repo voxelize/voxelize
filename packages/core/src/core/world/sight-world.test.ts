@@ -389,6 +389,24 @@ describe("isCullingChunksBySight", () => {
     expect(isDrawn()).toEqual([true, true]);
   });
 
+  it("says when a picture is about to be drawn, and not of a shadow map", async () => {
+    const { world, camera, draw } = await roomyWorld({
+      isCullingChunksBySight: false,
+    });
+    const seen: Camera[] = [];
+    const stop = world.addViewListener((view) => seen.push(view));
+    const elsewhere = new PerspectiveCamera();
+    elsewhere.layers.enable(OUT_OF_SIGHT_LAYER);
+    draw();
+    draw(markShadowView(new PerspectiveCamera()));
+    draw(elsewhere);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toBe(camera);
+    stop();
+    draw();
+    expect(seen).toHaveLength(1);
+  });
+
   it("can be flipped while the world runs", async () => {
     const { world, camera, frames } = await roomyWorld();
     await frames(5);

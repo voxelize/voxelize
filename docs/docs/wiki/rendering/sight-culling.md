@@ -45,6 +45,8 @@ const entities = new VOXELIZE.Entities({
 });
 ```
 
+An [instanced roster](../entities/instanced-entities.md) leaves out the variants nobody of whom is in sight with `world.addViewListener((camera) => roster.cullTo(camera, world))`.
+
 The answers do not depend on where the camera looks, so a quick turn never catches them out. They are `true` whenever it is not known.
 
 ## What It Promises

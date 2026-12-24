@@ -59,6 +59,23 @@ export function isShadowView(camera: Camera): boolean {
   return shadowViews.has(camera);
 }
 
+const EVERY_VIEW = 1;
+const SHADOW_VIEWS = 1 << OUT_OF_SIGHT_LAYER;
+
+/**
+ * Takes `object`, without what hangs under it, out of every view but the
+ * shadow ones. What is on a layer of its own (a label drawn over the scene)
+ * stays there.
+ */
+export function leaveToShadowViews({ layers }: Object3D): void {
+  if (layers.mask === EVERY_VIEW) layers.mask = SHADOW_VIEWS;
+}
+
+/** Undoes {@link leaveToShadowViews}. */
+export function returnToEveryView({ layers }: Object3D): void {
+  if (layers.mask === SHADOW_VIEWS) layers.mask = EVERY_VIEW;
+}
+
 export class BorrowedCasterScene {
   readonly scene = new Scene();
 

@@ -1,5 +1,10 @@
 import * as THREE from "three/webgpu";
 
+import {
+  leaveToShadowViews,
+  returnToEveryView,
+} from "../../core/world/shadow-casters";
+
 import { BoneTextureManager } from "./bone-texture-manager";
 import { atlasSurface, EntitySurfaceOptions } from "./entity-surface";
 import {
@@ -15,7 +20,7 @@ import {
   InstancedSkinnedMaterialOptions,
 } from "./instanced-skinned-material";
 import { measureLegLength } from "./leg-length";
-import { measureMeshReach } from "./mesh-reach";
+import { measureLimbs, measureMeshReach } from "./mesh-reach";
 import { measureMeshTop } from "./mesh-top";
 import {
   noteLazyBake,
@@ -133,6 +138,17 @@ export interface SkinnedRigInfo {
   reach: number;
 }
 
+/**
+ * Whether any of a ball, in world blocks, may be in the picture about to be
+ * drawn. See {@link SkinnedInstancePool.cullTo}.
+ */
+export type InPictureTest = (
+  x: number,
+  y: number,
+  z: number,
+  radius: number,
+) => boolean;
+
 interface InstanceSlot {
   localIndex: number;
   boneOffset: number;
@@ -150,6 +166,7 @@ interface VariantPool {
   geometry: THREE.BufferGeometry;
   texture: THREE.Texture;
   rigInfo: SkinnedRigInfo;
+  limbs: Float32Array;
   slots: Map<number, InstanceSlot>;
   freeIndices: number[];
   instanceBoneOffsetAttr: InstanceAttribute;
@@ -158,7 +175,19 @@ interface VariantPool {
   instanceTintAttr: InstanceAttribute;
   instanceEmissiveAttr: InstanceAttribute | null;
   emissiveDefault: number;
+  /** Pictures still to draw it in whoever is in them ({@link PICTURES_FIRST}). */
+  picturesFirst: number;
 }
+
+/**
+ * How many pictures draw a variant wherever its bodies are, once it has one:
+ * its program and its buffers are then made while nobody looks, and not in
+ * the frame somebody turns to it.
+ */
+const PICTURES_FIRST = 120;
+
+const bodyMatrix = new THREE.Matrix4();
+const bodyOrigin = new THREE.Vector3();
 
 const HIT_EFFECT_DURATION_MS = 300;
 const DEFAULT_HIT_EFFECT_INTENSITY = 0.5;
@@ -319,6 +348,7 @@ export class SkinnedInstancePool<
     const rigInfo = config.rigInfo
       ? { ...measured, ...config.rigInfo(variant, isBaby, measured) }
       : measured;
+    const limbs = measureLimbs(geometry, boneCount);
     const texture = this.textureSource.acquire(
       config.family,
       variant,
@@ -430,6 +460,7 @@ export class SkinnedInstancePool<
       geometry,
       texture,
       rigInfo,
+      limbs,
       slots: new Map(),
       freeIndices,
       instanceBoneOffsetAttr: attributeOf("instanceBoneOffset"),
@@ -440,6 +471,7 @@ export class SkinnedInstancePool<
         ? attributeOf("instanceEmissive")
         : null,
       emissiveDefault,
+      picturesFirst: PICTURES_FIRST,
     };
 
     this.variantPools.set(key, pool);
@@ -704,6 +736,41 @@ export class SkinnedInstancePool<
         scheduled.delete(pool);
       }
     }
+  }
+
+  /**
+   * Leaves the variants nobody of whom is in the picture about to be drawn
+   * to the shadow views. One draw holds every living body of a variant, so
+   * without this a herd behind the camera costs what one in front of it
+   * does. Call it for every picture, or through
+   * {@link InstancedEntityRoster.cullTo}; a variant draws in its first
+   * couple of seconds either way, so that its program is built.
+   */
+  cullTo(isInPicture: InPictureTest): void {
+    for (const pool of this.variantPools.values()) {
+      if (pool.slots.size === 0) continue;
+      if (pool.picturesFirst > 0) pool.picturesFirst--;
+      else if (this.isAnyInPicture(pool, isInPicture))
+        returnToEveryView(pool.mesh);
+      else leaveToShadowViews(pool.mesh);
+    }
+  }
+
+  private isAnyInPicture(
+    { boneManager, limbs, mesh, slots }: VariantPool,
+    isInPicture: InPictureTest,
+  ): boolean {
+    for (const { boneOffset, localIndex } of slots.values()) {
+      mesh.getMatrixAt(localIndex, bodyMatrix);
+      bodyMatrix.premultiply(mesh.matrixWorld);
+      const scale = bodyMatrix.getMaxScaleOnAxis();
+      // Hidden.
+      if (scale === 0) continue;
+      const { x, y, z } = bodyOrigin.setFromMatrixPosition(bodyMatrix);
+      const reach = boneManager.poseReach(boneOffset, limbs) * scale;
+      if (isInPicture(x, y, z, reach)) return true;
+    }
+    return false;
   }
 
   // Walking the slots of every warmed variant created a map iterator per

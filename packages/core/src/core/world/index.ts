@@ -274,7 +274,6 @@ import {
   textureTexelClasses,
 } from "./see-through-texels";
 import { ShaderClock, windAt } from "./shader-clock";
-import { OUT_OF_SIGHT_LAYER } from "./shadow-casters";
 import { OPEN_SIGHT, type SectionSight, SightField } from "./sight-field";
 import { SIGHT_CELL } from "./sight-walk";
 import { WATER_DEPTH_BIAS_BLOCKS } from "./shaders";
@@ -302,7 +301,12 @@ import {
   applyTransmittanceBlending,
 } from "./shading/transmittance-blending";
 import { slotStandIn } from "./shading/uniforms";
-import { isShadowView } from "./shadow-casters";
+import {
+  isShadowView,
+  leaveToShadowViews,
+  OUT_OF_SIGHT_LAYER,
+  returnToEveryView,
+} from "./shadow-casters";
 import { singlePassWhenOneFacing } from "./single-pass-sides";
 import { getSunDiscDirection, getVisibleDiscDirection, Sky } from "./sky";
 import { ResidentChunks, StreamCorridor } from "./stream-corridor";
@@ -549,15 +553,6 @@ type PendingMeshResult = {
 };
 /** How long a new wall hides nothing yet: until its mesh is sure to draw. */
 const SIGHT_SETTLE_MS = 1000;
-const IN_SIGHT_MASK = 1;
-const OUT_OF_SIGHT_MASK = 1 << OUT_OF_SIGHT_LAYER;
-// What is on a layer of its own (a label drawn over the scene) stays there.
-const hideFromEye = ({ layers }: Object3D) => {
-  if (layers.mask === IN_SIGHT_MASK) layers.mask = OUT_OF_SIGHT_MASK;
-};
-const showEye = ({ layers }: Object3D) => {
-  if (layers.mask === OUT_OF_SIGHT_MASK) layers.mask = IN_SIGHT_MASK;
-};
 /** A mesh dispatch window (`maxMeshesPerUpdate` sections), about a frame. */
 const MESH_DISPATCH_WINDOW_MS = 16;
 /** Request the centre and its shared edges before the corners. */
@@ -682,6 +677,9 @@ export type BlockUpdateListener = (args: {
   voxel: Coords3;
   source: "client" | "server";
 }) => void;
+
+/** See {@link World.addViewListener}. */
+export type ViewListener = (camera: Camera) => void;
 
 export type BlockEntityUpdateData<T> = {
   id: string;
@@ -2798,6 +2796,7 @@ export class World<T = any> extends Scene implements NetIntercept {
   private fallbackOwnFaceKeys = new Set<string>();
 
   private blockUpdateListeners = new Set<BlockUpdateListener>();
+  private readonly viewListeners = new Set<ViewListener>();
 
   /**
    * The JSON data received from the world. Call `initialize` to initialize.
@@ -3240,7 +3239,10 @@ export class World<T = any> extends Scene implements NetIntercept {
         this.lightGridRenderer = active;
       active.getDrawingBufferSize(drawingBuffer);
       this.localLights.setRenderPixels(drawingBuffer.x * drawingBuffer.y);
+      // Shadow views, and a host's own view from somewhere else, draw it all.
+      if (camera.layers.isEnabled(OUT_OF_SIGHT_LAYER)) return;
       this.lookFrom(camera);
+      for (const listener of this.viewListeners) listener(camera);
     };
 
     this.stopStatsSync = setWorkerInterval(() => {
@@ -5858,6 +5860,24 @@ export class World<T = any> extends Scene implements NetIntercept {
 
     return () => {
       this.blockEntityUpdateListeners.delete(listener);
+    };
+  };
+
+  /**
+   * Calls `listener` before each picture of the world is drawn, once its
+   * camera stands where it is drawn from and {@link isBoxInSight} answers
+   * for it: the place to leave out of the picture what is not in it. Shadow
+   * views, and cameras that see `OUT_OF_SIGHT_LAYER`, draw everything and
+   * are not announced.
+   * @returns Stops the calls.
+   * @example
+   * world.addViewListener((camera) => roster.cullTo(camera, world));
+   */
+  addViewListener = (listener: ViewListener) => {
+    this.viewListeners.add(listener);
+
+    return () => {
+      this.viewListeners.delete(listener);
     };
   };
 
@@ -13954,8 +13974,7 @@ export class World<T = any> extends Scene implements NetIntercept {
    */
   private lookFrom(camera: Camera) {
     const { sightField } = this;
-    // Shadow views, and a host's own view from somewhere else, draw it all.
-    if (!sightField || camera.layers.isEnabled(OUT_OF_SIGHT_LAYER)) return;
+    if (!sightField) return;
     const perspective = camera as PerspectiveCamera;
     // Any other lens does not look out of one point.
     if (
@@ -14003,14 +14022,14 @@ export class World<T = any> extends Scene implements NetIntercept {
         // An animated block may be on its way out of a pose the section's
         // report does not cover.
         if (mesh.userData.animatedAt) continue;
-        mesh.traverse(isHidden ? hideFromEye : showEye);
+        mesh.traverse(isHidden ? leaveToShadowViews : returnToEveryView);
       }
     }
   };
 
   private putInSight(object: Object3D) {
     this.outOfSight.delete(object);
-    object.traverse(showEye);
+    object.traverse(returnToEveryView);
   }
 
   /**
@@ -14064,7 +14083,7 @@ export class World<T = any> extends Scene implements NetIntercept {
       }
     } else {
       this.outOfSight.set(object, { min: [...min], max: [...max] });
-      object.traverse(hideFromEye);
+      object.traverse(leaveToShadowViews);
     }
     return false;
   }
