@@ -182,7 +182,7 @@ describe("BoneTextureManager", () => {
     }
   });
 
-  it("refuses a flat pose that does not fit the skeleton", () => {
+  it("refuses a flat pose that does not fit the bones", () => {
     const manager = new BoneTextureManager(4, 3);
     const before = (manager.getTexture().image.data as Uint16Array).slice();
     for (const length of [4 * 16, 24]) {
