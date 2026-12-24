@@ -1,5 +1,6 @@
 import { context, vec4 } from "three/tsl";
 import {
+  type Box2,
   type BufferAttribute,
   type Camera,
   Color,
@@ -12,6 +13,8 @@ import {
   PerspectiveCamera,
   type Renderer,
   Scene,
+  type Texture,
+  type Vector2,
   Vector3,
   Vector4,
   WGSLNodeBuilder,
@@ -59,14 +62,33 @@ afterAll(() => {
 type Copy = { from: object; x: number; y: number; level: number };
 
 let copies: Copy[] = [];
+
+/** The graphics chip throws on a copy that is not inside both textures. */
+function expectInside(texture: Texture, at: Vector2, size: Vector2, n: number) {
+  const { width, height } = texture.image as { width: number; height: number };
+  for (const value of [at.x, at.y, size.x, size.y]) {
+    expect(Number.isInteger(value)).toBe(true);
+    expect(value).toBeGreaterThanOrEqual(0);
+  }
+  expect(size.x * size.y).toBeGreaterThan(0);
+  expect(at.x + size.x).toBeLessThanOrEqual(width >> n);
+  expect(at.y + size.y).toBeLessThanOrEqual(height >> n);
+}
+
 const renderer = {
   copyTextureToTexture: (
-    from: object,
-    _to: object,
-    _region: object,
-    { x, y }: { x: number; y: number },
-    level: number,
-  ) => copies.push({ from, x, y, level }),
+    from: Texture,
+    to: Texture,
+    region: Box2,
+    at: Vector2,
+    fromLevel: number,
+    toLevel: number,
+  ) => {
+    const size = region.max.clone().sub(region.min);
+    expectInside(from, region.min, size, fromLevel);
+    expectInside(to, at, size, toLevel);
+    copies.push({ from, x: at.x, y: at.y, level: fromLevel });
+  },
 } as unknown as Renderer;
 
 let scene: Scene;

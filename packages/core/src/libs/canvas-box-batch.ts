@@ -141,7 +141,8 @@ class PaintSheet {
 
   private readonly rows: { y: number; height: number; end: number }[] = [];
   private readonly freed = new Map<string, Place[]>();
-  private readonly region = new Box2();
+  // Without corners a Box2 starts at infinity.
+  private readonly region = new Box2(new Vector2(), new Vector2());
   private readonly corner = new Vector2();
   private bottom = 0;
   /** The texture the sheet grew out of, until its paint is copied over. */
