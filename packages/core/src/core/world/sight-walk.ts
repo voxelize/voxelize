@@ -26,8 +26,12 @@ const SIGHT_CELL_SHIFT = 2;
 /** Cones are tiles of this many by this many over the two shorter axes. */
 const TILES = 4;
 
-/** How far out, in blocks, cells of one and of two blocks a side are used. */
-const REACH_OF_LEVEL = [32, 96, Infinity];
+/**
+ * How far out, in blocks, cells of one and of two blocks a side are used.
+ * Twice as far costs twice the visits in the open, for a few percent fewer
+ * cells in the answer.
+ */
+const REACH_OF_LEVEL = [16, 48, Infinity];
 const LEVELS = REACH_OF_LEVEL.length;
 
 /** Stands in for the ratio to a distance of zero. */
