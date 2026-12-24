@@ -233,6 +233,7 @@ import {
 import { Loader } from "./loader";
 import { LocalLights } from "./local-lights";
 import { installMaterialRenderHooks } from "./material-render-hooks";
+import { installMatrixColumnReads } from "./matrix-column-reads";
 import { MemoryPressureMonitor, MemoryPressureStatus } from "./memory-pressure";
 import { applyMeshReveal } from "./mesh-reveal";
 import { SEPARATOR_BIAS_KEY } from "./oit-covering";
@@ -3141,6 +3142,8 @@ export class World<T = any> extends Scene implements NetIntercept {
     // Material hooks (lazy face animation, display copies following their
     // face material) only fire under WebGPU once this is installed.
     installMaterialRenderHooks();
+    // The controls read their body's matrix a column at a time every frame.
+    installMatrixColumnReads();
 
     // The world scene sits at the origin and never moves, and leaving its
     // matrix on auto is not free: `Object3D.updateMatrix` unconditionally
