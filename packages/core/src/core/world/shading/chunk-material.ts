@@ -688,8 +688,7 @@ export class ChunkMaterial extends NodeMaterial {
     // by this alone (the solid half of a see-through split) built the same
     // graph a second time, ~20 ms each. Kept out of that walk, the two share
     // one build; each still gets its own pipelines, which key on the side
-    // drawn. A fluid's program reads its side, so the world's option leaves
-    // its passes alone.
+    // drawn. The world's option is for blocks, a fluid keeps its passes.
     Object.defineProperty(this, "forceSinglePass", {
       configurable: true,
       enumerable: false,
@@ -838,18 +837,16 @@ export class ChunkMaterial extends NodeMaterial {
   }
 
   /**
-   * Whether the program never reads the side it draws, so one program
-   * serves every side: a three patched to honour it leaves the side out of
-   * the program key, and the back and front passes of a double-sided
-   * see-through draw share one build instead of building the same code
-   * twice (unpatched three ignores it). The fluid surface reads
-   * `frontFacing` (in air only its outward face draws), so a fluid's sides
-   * are two programs. The patch throws if a material that says so reads its
-   * side.
+   * No program here is written for one side, so one serves every side: a
+   * three patched to honour it leaves the side out of the program key, the
+   * back and front passes of a double-sided see-through draw share one build
+   * instead of building the same code twice, and water that turns with the
+   * camera (`setFluidMaterialSides`) keeps its program (unpatched three
+   * ignores it). The fluid surface does tell its sides apart, by a value
+   * read before each draw (`outwardFacing`). The patch throws if a program
+   * reads the side itself.
    */
-  get isSideAgnosticProgram(): boolean {
-    return this.variant.kind !== "fluid";
-  }
+  readonly isSideAgnosticProgram = true;
 
   /**
    * Rebuild this material's program for another kind, sway or hooks (a

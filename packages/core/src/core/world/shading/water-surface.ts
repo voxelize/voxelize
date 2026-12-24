@@ -16,7 +16,6 @@ import {
   float,
   floor,
   Fn,
-  frontFacing,
   If,
   length,
   log2,
@@ -65,6 +64,7 @@ import type { ChunkVaryings } from "./chunk-vertex";
 import { ndcToTargetUv, perspectiveDepthToViewZ } from "./conventions";
 import type { LocalLightShading } from "./local-lights";
 import { simplexNoise3Node } from "./noise";
+import { outwardFacing } from "./outward-face";
 import { type SkyFogShading, underwaterInScatterNode } from "./sky-fog";
 import type { SurfaceWeatherShading } from "./surface-weather";
 import type { FloatNode, Vec2Node, Vec3Node, Vec4Node } from "./types";
@@ -348,8 +348,10 @@ export function waterSurface(deps: WaterSurfaceDeps) {
     // In air, only the outward water face draws: the near wall, its back,
     // the far wall and the surface's underside would otherwise stack into
     // a milky pane. Under water both sides keep, so the surface shows from
-    // below.
-    If(submersion.lessThan(0.5).and(frontFacing.not()), () => {
+    // below. Which side a draw shows is read per draw (`outwardFacing`): the
+    // eye goes under and comes up again without a program being built.
+    const isOutward = outwardFacing.toVar("waterOutward");
+    If(submersion.lessThan(0.5).and(isOutward.not()), () => {
       Discard();
     });
     // While the view is split both sides draw (`setFluidMaterialSides`):
@@ -359,7 +361,7 @@ export function waterSurface(deps: WaterSurfaceDeps) {
       view.isLive
         .greaterThan(0.5)
         .and(submersion.greaterThanEqual(0.5))
-        .and(frontFacing),
+        .and(isOutward),
       () => {
         Discard();
       },

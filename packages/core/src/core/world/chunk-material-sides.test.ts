@@ -26,16 +26,12 @@ describe("chunk material sides", () => {
     );
   });
 
-  it("says every kind but the fluid builds one program for all sides", () => {
-    for (const kind of ["opaque", "cutout", "seeThrough"] as const) {
+  it("says every kind builds one program for all sides, the fluid too", () => {
+    for (const kind of ["opaque", "cutout", "seeThrough", "fluid"] as const) {
       expect(new ChunkMaterial(world, { kind }).isSideAgnosticProgram).toBe(
         true,
       );
     }
-    // In air only the water's outward face draws (`frontFacing`).
-    expect(
-      new ChunkMaterial(world, { kind: "fluid" }).isSideAgnosticProgram,
-    ).toBe(false);
   });
 
   // three keys a material's graph by its enumerable properties. How many
@@ -80,17 +76,9 @@ describe("chunk material sides", () => {
         Object.keys(new ChunkMaterial(world, { kind })),
       );
     }
-    // The fluid's program reads which side it draws.
+    // The option is for blocks.
     expect(new ChunkMaterial(once, { kind: "fluid" }).forceSinglePass).toBe(
       false,
     );
-  });
-
-  it("follows the kind a material is rebuilt for", () => {
-    const material = new ChunkMaterial(world, { kind: "seeThrough" });
-    material.setVariant({ kind: "fluid" });
-    expect(material.isSideAgnosticProgram).toBe(false);
-    material.setVariant({ kind: "cutout" });
-    expect(material.isSideAgnosticProgram).toBe(true);
   });
 });
