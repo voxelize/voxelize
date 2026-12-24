@@ -1,11 +1,14 @@
 import {
   attribute,
   ceil,
+  clamp,
   diffuseColor,
   float,
   floor,
   If,
   mat3,
+  max,
+  min,
   mix,
   mod,
   modelWorldMatrix,
@@ -88,12 +91,12 @@ import { sharedLightCones } from "./instancing/instanced-skinned-material";
  */
 const LEVELS = 4;
 
-/** The faces of a layer that are as wide as the box; the last two are as wide
- * as it is deep (`CANVAS_BOX_GROUP_FACES`). */
-const WIDE_FACES = 4;
-
 /** A texel count in the packed words below has to stay under this. */
 const MOST_TEXELS = 256;
+/** Added to a box's depth in texels: its clear texels are cut out. */
+const CUT = MOST_TEXELS;
+/** Added to it as well: the box is a turned one ({@link facesOf}). */
+const TURNED = MOST_TEXELS * 2;
 /** The sheet's columns of eight texels have to stay under this. */
 const MOST_COLUMNS = 512;
 
@@ -102,21 +105,37 @@ const cellOf = (texels: number) =>
   CANVAS_BOX_ATLAS_GUTTER;
 
 /**
+ * The canvas of each face, in texels, in the order the geometry draws them.
+ * As `CanvasBox` builds a box, its caps are painted on canvases as large as
+ * the front's. A turned one has its depth along x and its width along z, and
+ * caps painted at their own size.
+ */
+function facesOf(
+  { widthSegments: wide, heightSegments: tall, depthSegments: deep }: BoxLayer,
+  isTurned: boolean,
+): [number, number][] {
+  const cap: [number, number] = isTurned ? [deep, wide] : [wide, tall];
+  return [[wide, tall], [wide, tall], cap, cap, [deep, tall], [deep, tall]];
+}
+
+/**
  * Whether a layer's atlas lies the way the batch's shader works it out from
  * the box's texels alone: six cells in a row, each with its own gutter.
  */
-function isPlainLayout(
+function isLaidOutAs(
   layout: CanvasBoxAtlasLayout,
-  { widthSegments, heightSegments, depthSegments }: BoxLayer,
+  faces: [number, number][],
 ): boolean {
-  if (layout.height !== cellOf(heightSegments)) return false;
+  if (layout.height !== cellOf(Math.max(...faces.map(([, tall]) => tall)))) {
+    return false;
+  }
   let cellX = 0;
   for (let i = 0; i < CANVAS_BOX_GROUP_FACES.length; i++) {
     const rect = layout.rects[CANVAS_BOX_GROUP_FACES[i]];
-    const width = i < WIDE_FACES ? widthSegments : depthSegments;
+    const [width, height] = faces[i];
     if (
       rect.width !== width ||
-      rect.height !== heightSegments ||
+      rect.height !== height ||
       rect.cellX !== cellX ||
       rect.cellWidth !== cellOf(width)
     ) {
@@ -125,6 +144,21 @@ function isPlainLayout(
     cellX += rect.cellWidth;
   }
   return layout.width === cellX;
+}
+
+/** Whether a box is a turned one, or null where it is neither. */
+function turnOf(layer: BoxLayer): boolean | null {
+  const layout = layer.atlas?.layout;
+  if (!layout) return null;
+  for (const isTurned of [false, true]) {
+    if (
+      isLaidOutAs(layout, facesOf(layer, isTurned)) &&
+      standsAs(layer, isTurned)
+    ) {
+      return isTurned;
+    }
+  }
+  return null;
 }
 
 type Place = { x: number; y: number; width: number; height: number };
@@ -296,6 +330,7 @@ type Slot = {
   place: Place;
   /** The paint last copied (the atlas texture's version). */
   painted: number;
+  isTurned: boolean;
   geometry: BufferGeometry;
   material: MeshBasicNodeMaterial;
   colorNode: MeshBasicNodeMaterial["colorNode"];
@@ -311,7 +346,8 @@ const LIGHT = 0;
 const BOUNDS = 4;
 /** Tint (3) and its amount. */
 const TINT = 8;
-/** The paint's corner, the box's texels across, up and deep, and its cut. */
+/** The paint's corner, and the box's texels across, up and deep, the last
+ * with {@link CUT} and {@link TURNED}. */
 const PAINT = 12;
 
 const NO_SHADOW = -1;
@@ -370,26 +406,34 @@ class CanvasBoxBatchMaterial extends MeshBasicNodeMaterial {
     const gutter = CANVAS_BOX_ATLAS_GUTTER;
     const { y: wide, z: tall } = paint;
     const deep = mod(paint.w, MOST_TEXELS);
-    const isEnd = corner.z.greaterThan(WIDE_FACES - 0.5);
-    const cellX = select(
-      isEnd,
-      cell(wide)
-        .mul(WIDE_FACES)
-        .add(corner.z.sub(WIDE_FACES).mul(cell(deep))),
-      cell(wide).mul(corner.z),
+    const isTurned = paint.w.greaterThan(TURNED - 0.5);
+    // Two faces of the box's width, two caps, two ends (`facesOf`).
+    const { z: face } = corner;
+    const isCap = face.greaterThan(1.5).and(face.lessThan(3.5));
+    const capAcross = select(isTurned, deep, wide);
+    const capUp = select(isTurned, wide, tall);
+    const across = select(
+      face.greaterThan(3.5),
+      deep,
+      select(isCap, capAcross, wide),
     );
+    const up = select(isCap, capUp, tall);
+    const cellX = min(face, 2)
+      .mul(cell(wide))
+      .add(clamp(face.sub(2), 0, 2).mul(cell(capAcross)))
+      .add(max(face.sub(4), 0).mul(cell(deep)));
     const texel = vec2(
       mod(paint.x, MOST_COLUMNS)
         .mul(gutter)
         .add(cellX)
         .add(gutter)
-        .add(corner.x.mul(select(isEnd, deep, wide))),
+        .add(corner.x.mul(across)),
       floor(paint.x.div(MOST_COLUMNS))
         .mul(gutter)
-        .add(cell(tall))
+        .add(cell(max(tall, capUp)))
         .sub(gutter)
-        .sub(tall)
-        .add(corner.y.mul(tall)),
+        .sub(up)
+        .add(corner.y.mul(up)),
     );
     vPaint.assign(texel.div(materialValue("sheetSize", "vec2")));
 
@@ -398,7 +442,7 @@ class CanvasBoxBatchMaterial extends MeshBasicNodeMaterial {
     vNormal.assign(
       normalize(mat3(modelWorldMatrix).mul(mat3(matrix).mul(normalGeometry))),
     );
-    vLight.assign(vec4(light.xyz, floor(paint.w.div(MOST_TEXELS))));
+    vLight.assign(vec4(light.xyz, mod(floor(paint.w.div(CUT)), 2)));
     vBounds.assign(attribute("boxBounds", "vec4"));
     vTint.assign(attribute("boxTint", "vec4"));
 
@@ -476,9 +520,9 @@ const isWhite = ({ r, g, b }: Color) => r === 1 && g === 1 && b === 1;
  * they are one instanced mesh with one texture. The bodies stay as they are:
  * move, pose, paint, light and hide them as before.
  *
- * Boxes join when they are built with `mergeFaces`, opaque or cut out, and
- * lit by `LightShined`. Any other box, and everything else a body carries,
- * goes on drawing itself.
+ * Boxes join when they are built with `mergeFaces` (`mergeBoxFaces` on a
+ * `Character`), opaque or cut out, and lit by `LightShined`. Any other box,
+ * and everything else a body carries, goes on drawing itself.
  *
  * @example
  * ```ts
@@ -489,7 +533,7 @@ const isWhite = ({ r, g, b }: Color) => r === 1 && g === 1 && b === 1;
  * // Each frame, after everything has moved:
  * world.updateMatrixWorld();
  * bodies.update(renderer);
- * world.renderShadowMaps(renderer, entities, undefined, [bodies]);
+ * world.renderShadowMaps(renderer, entities, [bodies]);
  * ```
  *
  * To hide a body or a part of one, set its `visible`, or its layers from the
@@ -684,8 +728,7 @@ export class CanvasBoxBatch extends Group {
         layer.heightSegments,
         layer.depthSegments,
       ) >= MOST_TEXELS ||
-      !isPlainLayout(atlas.layout, layer) ||
-      !isPlainBox(layer)
+      turnOf(layer) === null
     ) {
       return false;
     }
@@ -733,6 +776,7 @@ export class CanvasBoxBatch extends Group {
       body,
       place,
       painted: -1,
+      isTurned: turnOf(layer) === true,
       geometry: layer.geometry,
       material,
       colorNode: material.colorNode,
@@ -814,13 +858,14 @@ export class CanvasBoxBatch extends Group {
     }
   }
 
-  private writeMatrix({ layer, index }: Slot) {
+  private writeMatrix({ layer, index, isTurned }: Slot) {
     const { placing } = this;
     const { elements } = layer.matrixWorld;
+    const [x, y, z] = extentOf(layer, isTurned);
     for (let i = 0; i < 4; i++) {
-      placing[i] = elements[i] * layer.width;
-      placing[4 + i] = elements[4 + i] * layer.height;
-      placing[8 + i] = elements[8 + i] * layer.depth;
+      placing[i] = elements[i] * x;
+      placing[4 + i] = elements[4 + i] * y;
+      placing[8 + i] = elements[8 + i] * z;
       placing[12 + i] = elements[12 + i];
     }
     const { instanceMatrix } = this.mesh;
@@ -830,7 +875,7 @@ export class CanvasBoxBatch extends Group {
       markInstanceChanged(instanceMatrix, index);
   }
 
-  private writeWords({ layer, material, index, place }: Slot) {
+  private writeWords({ layer, material, index, place, isTurned }: Slot) {
     const { wording: row, words } = this;
     const { shadowBody, entityLight } = material.userData as {
       shadowBody?: EntityShadowBody;
@@ -862,7 +907,10 @@ export class CanvasBoxBatch extends Group {
       (place.y / CANVAS_BOX_ATLAS_GUTTER) * MOST_COLUMNS;
     row[PAINT + 1] = layer.widthSegments;
     row[PAINT + 2] = layer.heightSegments;
-    row[PAINT + 3] = layer.depthSegments + (layer.isCutout ? MOST_TEXELS : 0);
+    row[PAINT + 3] =
+      layer.depthSegments +
+      (layer.isCutout ? CUT : 0) +
+      (isTurned ? TURNED : 0);
     if (copyIfChanged(row, words, index * WORDS)) this.markWords(index);
   }
 
@@ -920,11 +968,19 @@ function isShown(body: Object3D, root: Object3D): boolean {
   return object === root && object.visible;
 }
 
+/** A layer's size along the axes of its geometry ({@link facesOf}). */
+const extentOf = (
+  { width, height, depth }: BoxLayer,
+  isTurned: boolean,
+): [number, number, number] =>
+  isTurned ? [depth, height, width] : [width, height, depth];
+
 /** Whether nobody moved a corner of the layer's box. */
-function isPlainBox({ geometry, width, height, depth }: BoxLayer): boolean {
+function standsAs(layer: BoxLayer, isTurned: boolean): boolean {
+  const { geometry } = layer;
   if (geometry.type !== "BoxGeometry") return false;
   const { array } = geometry.getAttribute("position");
-  const half = [width / 2, height / 2, depth / 2].map(Math.fround);
+  const half = extentOf(layer, isTurned).map((size) => Math.fround(size / 2));
   for (let i = 0; i < array.length; i++)
     if (Math.abs(array[i]) !== half[i % 3]) return false;
   return array.length === 72;

@@ -1,6 +1,7 @@
 import { context, vec4 } from "three/tsl";
 import {
   type Box2,
+  BoxGeometry,
   type BufferAttribute,
   type Camera,
   Color,
@@ -124,6 +125,26 @@ const limb = (options: ConstructorParameters<typeof CanvasBox>[0] = {}) =>
     ...options,
   });
 
+/**
+ * A box as a game may turn it: its depth along x, and caps that are painted at
+ * their own size.
+ */
+function turned(options: ConstructorParameters<typeof CanvasBox>[0] = {}) {
+  const box = limb(options);
+  for (const layer of box.boxLayers) {
+    const { width, height, depth, widthSegments, depthSegments } = layer;
+    layer.geometry.dispose();
+    layer.geometry = new BoxGeometry(depth, height, width);
+    for (const cap of ["top", "bottom"]) {
+      const canvas = layer.materials.get(cap)?.map?.image as HTMLCanvasElement;
+      canvas.width = depthSegments;
+      canvas.height = widthSegments;
+    }
+    layer.syncAtlas();
+  }
+  return box;
+}
+
 /** A body of lit limbs, standing in the scene. */
 function bodyOf(...boxes: CanvasBox[]) {
   const body = new Group();
@@ -162,20 +183,23 @@ describe("a batch of canvas boxes", () => {
   it("draws every box of a body where the box stands, and none twice", () => {
     const arm = limb();
     const hood = limb({ layers: 2, gap: 0.05, cutoutLayers: true });
+    const hat = turned();
     arm.position.set(3, 1, -2);
     arm.rotation.set(0.4, 1.1, -0.3);
     hood.position.set(-1, 2, 0);
-    const body = bodyOf(arm, hood);
+    hat.position.set(0, 3, 0);
+    const body = bodyOf(arm, hood, hat);
     body.position.set(10, 20, 30);
     step();
 
-    expect(batch.mesh.count).toBe(3);
-    const layers = [...arm.boxLayers, ...hood.boxLayers];
+    expect(batch.mesh.count).toBe(4);
+    const layers = [arm, hood, hat].flatMap(({ boxLayers }) => boxLayers);
     layers.forEach((layer, i) => {
       expect(drawsItself(layer)).toBe(false);
       // The far corner of the box, by its own matrix and by the batch's.
-      const own = new Vector3(layer.width, layer.height, layer.depth)
-        .multiplyScalar(0.5)
+      layer.geometry.computeBoundingBox();
+      const own = (layer.geometry.boundingBox?.max ?? new Vector3())
+        .clone()
         .applyMatrix4(layer.matrixWorld);
       const matrix = layer.matrixWorld.clone();
       batch.mesh.getMatrixAt(i, matrix);
@@ -479,7 +503,7 @@ function sheetTexelBy(vertexShader: string) {
     .replace(/vec2<f32>/g, "pair");
   const names = [...new Set(flow.match(/nodeVar\d+/g))];
   const run = new Function(
-    "boxPaint, boxCorner, floor, ceil, tsl_mod_float, pair",
+    "boxPaint, boxCorner, floor, ceil, min, max, clamp, tsl_mod_float, pair",
     `let ${names.join(", ")};\n${flow}`,
   );
   return (paint: Axes, corner: Axes): [number, number] =>
@@ -488,32 +512,50 @@ function sheetTexelBy(vertexShader: string) {
       corner,
       Math.floor,
       Math.ceil,
+      Math.min,
+      Math.max,
+      (x: number, low: number, high: number) =>
+        Math.min(Math.max(x, low), high),
       (x: number, y: number) => x - y * Math.floor(x / y),
       (x: number, y: number) => [x, y],
     );
 }
 
+/** Whether the vertex program has a box's clear texels cut out: 0 or 1. */
+function cutBy(vertexShader: string) {
+  const [, word] =
+    vertexShader.match(/vBoxLight = vec4<f32>\( boxLight\.xyz, (.*) \);/) ?? [];
+  const run = new Function("boxPaint, floor, tsl_mod_float", `return ${word}`);
+  return (paint: Axes): number =>
+    run(paint, Math.floor, (x: number, y: number) => x - y * Math.floor(x / y));
+}
+
 describe("the program of a batch", () => {
-  it("finds on the sheet the texel each corner had on the box's own atlas", () => {
+  it("reads each corner's texel off the box's own part of the sheet", () => {
     const sizes = [
       [8, 18, 4],
       [13, 21, 5],
       [16, 16, 16],
       [1, 7, 40],
+      [20, 3, 9],
     ];
-    const boxes = sizes.map(([widthSegments, heightSegments, depthSegments]) =>
-      limb({
-        widthSegments,
-        heightSegments,
-        depthSegments,
-        layers: 2,
-        cutoutLayers: true,
-      }),
+    // Both ways a box can stand, each with an outer layer cut out of it.
+    const boxes = [limb, turned].flatMap((make) =>
+      sizes.map(([widthSegments, heightSegments, depthSegments]) =>
+        make({
+          widthSegments,
+          heightSegments,
+          depthSegments,
+          layers: 2,
+          cutoutLayers: true,
+        }),
+      ),
     );
     bodyOf(...boxes);
     step();
     const { vertexShader } = programOf(batch.mesh, batch.mesh.material);
     const texelOf = sheetTexelBy(vertexShader);
+    const isCutBy = cutBy(vertexShader);
 
     const corners = attributeOf("boxCorner");
     const layers = boxes.flatMap(({ boxLayers }) => boxLayers);
@@ -524,6 +566,7 @@ describe("the program of a batch", () => {
       if (!layout) throw new Error("no atlas");
       const place = copies.find(({ from }) => from === atlas.texture);
       if (!place) throw new Error("not painted");
+      expect(isCutBy(word("boxPaint", box))).toBe(layer.isCutout ? 1 : 0);
       const uv = layer.geometry.getAttribute("uv");
       for (let i = 0; i < corners.count; i++) {
         const [x, y] = texelOf(
