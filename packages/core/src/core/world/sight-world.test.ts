@@ -138,6 +138,7 @@ async function roomyWorld(options: Partial<WorldClientOptions> = {}) {
       blocks: {
         Air: block(0, "Air", { isEmpty: true, aabbs: [], faces: [] }),
         Stone: block(1, "Stone", {}),
+        Gate: block(2, "Gate", { isAnimated: true, isOpaque: false }),
       },
       items: [],
       options: SHAPE,
@@ -174,6 +175,14 @@ async function roomyWorld(options: Partial<WorldClientOptions> = {}) {
   return { world, camera, frames };
 }
 
+const quad = (voxel: number) => ({
+  voxel,
+  positions: new Float32Array([0, 1, 0, 1, 1, 0, 1, 1, 1, 0, 1, 1]),
+  uvs: new Float32Array(8),
+  lights: new Uint32Array(4),
+  indices: new Uint32Array([0, 2, 1, 2, 0, 3]),
+});
+
 function mesh(
   world: World,
   cx: number,
@@ -181,14 +190,7 @@ function mesh(
   level: number,
   isSolid: IsSolid,
 ) {
-  const quad = {
-    voxel: 1,
-    positions: new Float32Array([0, 1, 0, 1, 1, 0, 1, 1, 1, 0, 1, 1]),
-    uvs: new Float32Array(8),
-    lights: new Uint32Array(4),
-    indices: new Uint32Array([0, 2, 1, 2, 0, 3]),
-  };
-  world["applyMeshResult"](cx, cz, level, [quad], 0, undefined, {
+  world["applyMeshResult"](cx, cz, level, [quad(1)], 0, undefined, {
     sight: sightOf(cx, cz, level, isSolid),
   });
 }
@@ -267,6 +269,20 @@ describe("isCullingChunksBySight", () => {
     expect(after).not.toBe(before);
     await frames(1);
     expect(after.layers.test(camera.layers)).toBe(false);
+  });
+
+  it("keeps drawing a block that moves: its section reports where it rests", async () => {
+    const { world, camera, frames } = await roomyWorld();
+    const sight = sightOf(0, 0, 0, twoRooms);
+    const parts = [1, 2].map((voxel) => ({
+      ...quad(voxel),
+      ...(voxel === 2 && { at: [7, 8, 7] as [number, number, number] }),
+    }));
+    world["applyMeshResult"](0, 0, 0, parts, 0, undefined, { sight });
+    await frames(5);
+    const [stone, gate] = world.getChunkByCoords(0, 0)?.meshes.get(0) ?? [];
+    expect(stone.layers.test(camera.layers)).toBe(false);
+    expect(gate.layers.test(camera.layers)).toBe(true);
   });
 
   it("shows the next room in the frame a door opens to it", async () => {

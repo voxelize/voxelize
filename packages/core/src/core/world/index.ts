@@ -13958,8 +13958,12 @@ export class World<T = any> extends Scene implements NetIntercept {
       );
       if (isHidden === ((chunk.outOfSightMask & bit) !== 0)) continue;
       chunk.outOfSightMask ^= bit;
-      for (const mesh of meshes)
+      for (const mesh of meshes) {
+        // An animated block may be on its way out of a pose the section's
+        // report does not cover.
+        if (mesh.userData.animatedAt) continue;
         mesh.traverse(isHidden ? hideFromEye : showEye);
+      }
     }
   }
 
