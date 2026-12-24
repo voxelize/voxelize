@@ -1,3 +1,5 @@
+import type { SectionSight } from "./sight-field";
+
 /**
  * Finished re-meshes waiting to be swapped in until the chunks around them
  * are on screen.
@@ -21,6 +23,7 @@ export type HeldMeshResult<G> = {
   heldAt: number;
   outputBytes?: number;
   waitedForBytes?: boolean;
+  sight?: SectionSight;
 };
 
 export class BorderSwapHold<G> {

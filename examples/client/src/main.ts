@@ -197,6 +197,10 @@ const world = new VOXELIZE.World({
   },
   // The sorted pipeline draws foliage and glass once, not back then front.
   singlePassSeeThrough: true,
+  // `?culling=sight` draws every section as a mesh of its own, as a phone
+  // would, and leaves out the ones behind walls.
+  ...(new URLSearchParams(window.location.search).get("culling") ===
+    "sight" && { regionArenas: null, isCullingChunksBySight: true }),
   // `?transparency=sorted` draws the sorted pipeline instead, for A/B.
   orderIndependentTransparency:
     new URLSearchParams(window.location.search).get("transparency") === "sorted"

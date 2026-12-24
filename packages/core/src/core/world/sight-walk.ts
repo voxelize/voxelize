@@ -78,15 +78,6 @@ function isSolidAt(grid: SightGrid, x: number, y: number, z: number) {
   );
 }
 
-/** Every pair of bits of `word` as one, in the lower half. */
-function pairs(word: number): number {
-  let bits = (word | (word >>> 1)) & 0x55555555;
-  bits = (bits | (bits >>> 1)) & 0x33333333;
-  bits = (bits | (bits >>> 2)) & 0x0f0f0f0f;
-  bits = (bits | (bits >>> 4)) & 0x00ff00ff;
-  return (bits | (bits >>> 8)) & 0x0000ffff;
-}
-
 /** Per axis, direction and level: the distances of a cell's near side from
  * the eye's cube, and what adding the cell to an index means. */
 type Ruler = {
@@ -111,8 +102,6 @@ type Ruler = {
 
 export class SightWalk {
   private grid: SightGrid | null = null;
-  /** Per level above the first, a bit per cell that holds a solid block. */
-  private filled: Uint32Array[] = [];
   private rulers: Ruler[] = [];
   /** Cells a layer can be wide. */
   private stride = 0;
@@ -125,10 +114,6 @@ export class SightWalk {
   /** Takes a new grid, or the one it has after its blocks changed. */
   setGrid(grid: SightGrid) {
     this.grid = grid;
-    this.filled = [grid.solids];
-    for (let level = 1; level < LEVELS; level++) {
-      this.filled.push(this.coarser(grid, this.filled[level - 1], level));
-    }
     // A cone is at most as wide as it is deep, plus the cube's own width.
     let widest = 0;
     let from = 0;
@@ -144,30 +129,6 @@ export class SightWalk {
       this.stamps = [0, 1].map(() => new Int32Array(widest * widest));
       this.stamp = 1;
     }
-  }
-
-  private coarser(grid: SightGrid, finer: Uint32Array, level: number) {
-    const width = grid.width >> level;
-    const depth = grid.depth >> level;
-    const words = Math.ceil((grid.height >> level) / 32);
-    const finerWords = Math.ceil((grid.height >> (level - 1)) / 32);
-    const cells = new Uint32Array(width * depth * words);
-    for (let x = 0; x < width; x++) {
-      for (let z = 0; z < depth; z++) {
-        const at = (x * depth + z) * words;
-        const from = (2 * x * (2 * depth) + 2 * z) * finerWords;
-        const beside = from + 2 * depth * finerWords;
-        for (let w = 0; w < finerWords; w++) {
-          const bits =
-            finer[from + w] |
-            finer[from + finerWords + w] |
-            finer[beside + w] |
-            finer[beside + finerWords + w];
-          if (bits !== 0) cells[at + (w >> 1)] |= pairs(bits) << ((w & 1) * 16);
-        }
-      }
-    }
-    return cells;
   }
 
   /**

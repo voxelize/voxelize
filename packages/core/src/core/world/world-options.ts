@@ -355,6 +355,38 @@ export type WorldClientOptions = {
   isCullingSpectatorByOcclusion: boolean;
 
   /**
+   * Whether to leave out what is behind walls, floors and corners as seen
+   * from the very block the camera is in, whichever way it looks. A worker
+   * follows every line of sight out of that block through the loaded world,
+   * by the solid blocks each section's mesh reports, and a section none of
+   * whose shapes they reach is not drawn. It hides far more than
+   * {@link isCullingChunksByOcclusion}, whose question is only whether air
+   * leads somewhere: from a room inside a large building that is nearly all
+   * of the building.
+   *
+   * What was in sight is remembered by block, so a walk through known rooms
+   * asks nothing anew. Until an answer is there, and while the near plane is
+   * inside a solid block, everything is drawn as without it; a wall that
+   * opens shows what is behind it in the same frame. Shadows keep every
+   * section: what is out of sight still shades what is not. Ask
+   * {@link World.isBoxInSight} about anything else that stands in the world.
+   *
+   * It acts on sections drawn as meshes of their own
+   * ({@link regionArenas} `null`, or a bucket that is not batched), in worlds
+   * with {@link clientOnlyMeshing}, and needs a chunk size divisible by 4 and
+   * a height divisible by 32. Requires {@link isCullingChunksByFrustum}. Read
+   * every frame once it was on at the world's start, so it can be flipped
+   * for A/B timing. Off by default.
+   * @example
+   * // Many rooms on a phone: only the ones in sight cost draw calls.
+   * const world = new World({
+   *   regionArenas: null,
+   *   isCullingChunksBySight: true,
+   * });
+   */
+  isCullingChunksBySight: boolean;
+
+  /**
    * Whether the occlusion walk also prunes sections past the fog's far edge,
    * where every fragment already resolves to pure fog color.
    */
@@ -1254,6 +1286,7 @@ export const defaultWorldClientOptions: WorldClientOptions = {
   isCullingChunksByOcclusion: true,
   isOcclusionOpenAtPendingChunks: true,
   isCullingSpectatorByOcclusion: true,
+  isCullingChunksBySight: false,
   isCullingChunksByFog: true,
   fogCullSlack: 16,
   plantDetailDistance: null,

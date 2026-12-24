@@ -1,9 +1,10 @@
-import { Matrix4, PerspectiveCamera, Vector3 } from "three/webgpu";
+import { Box3, Matrix4, PerspectiveCamera, Vector3 } from "three/webgpu";
 import { describe, expect, it, vi } from "vitest";
 
 import {
   CONNECTIVITY_FULL,
   isEyeInOpaqueVoxel,
+  nearPlaneBox,
   nearPlaneReach,
   SectionVisibilityGraph,
 } from "./section-visibility";
@@ -339,6 +340,39 @@ describe("noclip eye probe", () => {
     // 90 deg vertical fov at 16:9 and near 0.1: half extents 0.1 x 0.178.
     const reach = nearPlaneReach(90, 16 / 9, 0.1);
     expect(reach).toBeCloseTo(0.1 * Math.sqrt(1 + 1 + (16 / 9) ** 2), 6);
+  });
+
+  it("boxes in exactly what lies between the eye and its near plane", () => {
+    const camera = new PerspectiveCamera(100, 2.17, 0.1, 500);
+    const reach = nearPlaneReach(100, 2.17, 0.1);
+    const box = new Box3();
+    let widest = 0;
+    for (let turn = 0; turn < 64; turn++) {
+      camera.position.set(4.7, 9.3, -7.2);
+      camera.rotation.set(
+        ((turn % 8) - 3.5) * 0.4,
+        turn * 0.37,
+        turn % 3 === 0 ? 0.2 : 0,
+        "YXZ",
+      );
+      camera.updateMatrixWorld();
+      nearPlaneBox(camera, box);
+      const corners = [-1, 1].flatMap((x) =>
+        [-1, 1].map((y) => new Vector3(x, y, -1).unproject(camera)),
+      );
+      const around = new Box3().setFromPoints([...corners, camera.position]);
+      for (const side of ["min", "max"] as const) {
+        for (const axis of ["x", "y", "z"] as const) {
+          expect(box[side][axis]).toBeCloseTo(around[side][axis], 5);
+        }
+      }
+      widest = Math.max(widest, box.max.x - 4.7, 4.7 - box.min.x);
+    }
+    // Never further than the farthest corner, and mostly well short of it.
+    expect(widest).toBeLessThanOrEqual(reach + 1e-6);
+    camera.rotation.set(0, 0, 0);
+    camera.updateMatrixWorld();
+    expect(nearPlaneBox(camera, box).max.x - 4.7).toBeLessThan(0.26);
   });
 
   it("calls an eye in open air clear, even a noclip one", () => {

@@ -41,6 +41,7 @@ Notes for agents:
 - [Water](https://docs.voxelize.io/wiki/rendering/water)
 - [Far terrain](https://docs.voxelize.io/wiki/rendering/far-terrain)
 - [Order-independent transparency](https://docs.voxelize.io/wiki/rendering/order-independent-transparency)
+- [What walls hide](https://docs.voxelize.io/wiki/rendering/sight-culling)
 
 ## Optional
 

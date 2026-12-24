@@ -10,6 +10,8 @@ sources:
   - docs/docs/wiki/blocks/chunk-meshing.md
   - packages/core/src/core/network/workers/decode-utils.ts
   - packages/core/src/core/world/world-options.ts
+  - packages/core/src/core/world/sight-field.ts
+  - docs/docs/wiki/rendering/sight-culling.md
   - packages/core/src/core/world/workers/mesh-transfer.ts
   - packages/core/src/core/world/stream-corridor.ts
   - packages/physics-engine/src/rigid-body.ts
@@ -437,6 +439,18 @@ quads are sorted, so one pass shows the same picture with half the draws.
 Water keeps its sides. Compare `renderer.info.render.drawCalls` in a view
 full of plants. The demo sets it; open it with `?transparency=sorted`.
 
+## Leave out what walls hide on a phone
+
+A building with open doors is drawn whole from every room, because air
+leads everywhere. Set `isCullingChunksBySight: true` with
+`regionArenas: null` and only what can be seen from the camera's block is
+drawn, whichever way it looks. A worker finds that out; until it has,
+everything is drawn. Shadows keep every section. The server's world needs
+`client_only_meshing(true)`. Ask `world.isBoxInSight(min, max)` before you
+pose or draw your own creature or sign, and give a second camera
+`camera.layers.enable(OUT_OF_SIGHT_LAYER)`. The demo turns it on with
+`?culling=sight`. Compare draw calls from inside a closed room; open ground
+hides little.
 
 ## Flying through meshed clouds
 

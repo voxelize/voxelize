@@ -1,0 +1,350 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const { SilentWorker } = vi.hoisted(() => {
+  /** Takes every job and never answers: these tests run no worker. */
+  class SilentWorker extends EventTarget {
+    onmessage: unknown = null;
+
+    postMessage(): void {}
+
+    terminate(): void {}
+  }
+  return { SilentWorker };
+});
+
+vi.mock("./workers/light-worker.ts?worker", () => ({ default: SilentWorker }));
+vi.mock("./workers/mesh-worker.ts?worker", () => ({ default: SilentWorker }));
+vi.mock("./workers/clouds-worker.ts?worker&inline", () => ({
+  default: SilentWorker,
+}));
+vi.mock("./workers/far-terrain-worker.ts?worker&inline", () => ({
+  default: SilentWorker,
+}));
+vi.mock("../../libs/workers/cull-worker.ts?worker&inline", () => ({
+  default: SilentWorker,
+}));
+vi.mock("../../libs/workers/timeout-worker?worker&inline", () => ({
+  default: SilentWorker,
+}));
+vi.mock("../../libs/workers/interval-worker?worker&inline", () => ({
+  default: SilentWorker,
+}));
+// The real walk, answering a moment later as a worker does.
+vi.mock("./workers/sight-worker.ts?worker&inline", async () => {
+  const { SightJobs } = await import("./workers/sight-worker");
+  return {
+    default: class extends EventTarget {
+      private readonly jobs = new SightJobs();
+
+      postMessage(job: Parameters<typeof this.jobs.run>[0]) {
+        const data = this.jobs.run(structuredClone(job));
+        queueMicrotask(() =>
+          this.dispatchEvent(new MessageEvent("message", { data })),
+        );
+      }
+
+      terminate() {}
+    },
+  };
+});
+
+import { type Mesh, PerspectiveCamera } from "three/webgpu";
+
+import { Chunk } from "./chunk";
+import { markShadowView, OUT_OF_SIGHT_LAYER } from "./shadow-casters";
+import type { SectionSight } from "./sight-field";
+import type { WorldClientOptions } from "./world-options";
+
+import { World } from "./index";
+
+const SHAPE = { chunkSize: 16, maxHeight: 64, subChunks: 2 };
+const ROWS = SHAPE.maxHeight / SHAPE.subChunks;
+
+const block = (id: number, name: string, extra: Record<string, unknown>) => ({
+  id,
+  name,
+  faces: [
+    {
+      name: "py",
+      independent: false,
+      isolated: false,
+      textureGroup: null,
+      dir: [0, 1, 0],
+      corners: [],
+      range: { startU: 0, endU: 1, startV: 0, endV: 1 },
+    },
+  ],
+  aabbs: [{ minX: 0, minY: 0, minZ: 0, maxX: 1, maxY: 1, maxZ: 1 }],
+  isDynamic: false,
+  isFluid: false,
+  isSeeThrough: false,
+  transparentStandalone: false,
+  isOpaque: true,
+  isTransparent: [false, false, false, false, false, false],
+  ...extra,
+});
+
+type IsSolid = (x: number, y: number, z: number) => boolean;
+
+/** Two rooms side by side in solid ground. */
+const twoRooms: IsSolid = (x, y, z) => {
+  const isInside = y >= 8 && y <= 13 && z >= 4 && z <= 11;
+  return !(isInside && ((x >= -14 && x <= -2) || (x >= 4 && x <= 14)));
+};
+
+/** What the mesher reports of a section: its solid blocks, and shapes in
+ * every cell that holds both something solid and something open. */
+function sightOf(
+  cx: number,
+  cz: number,
+  level: number,
+  isSolid: IsSolid,
+): SectionSight {
+  const size = SHAPE.chunkSize;
+  const solids = new Uint32Array(size * size);
+  const across = size / 4 + 2;
+  const footprint = new Uint32Array(across * across * 1);
+  const open = new Set<string>();
+  for (let x = 0; x < size; x++) {
+    for (let z = 0; z < size; z++) {
+      for (let y = 0; y < ROWS; y++) {
+        const cell = [x >> 2, y >> 2, z >> 2] as const;
+        if (isSolid(cx * size + x, level * ROWS + y, cz * size + z)) {
+          solids[x * size + z] |= 1 << y;
+        } else {
+          open.add(cell.join());
+        }
+      }
+    }
+  }
+  for (const cell of open) {
+    const [x, y, z] = cell.split(",").map(Number);
+    footprint[(x + 1) * across + z + 1] |= 1 << (y + 1);
+  }
+  return { solids, footprint };
+}
+
+let now = 5000;
+
+async function roomyWorld(options: Partial<WorldClientOptions> = {}) {
+  const world = new World({
+    regionArenas: null,
+    isCullingChunksBySight: true,
+    ...options,
+  });
+  world.onMessage({
+    type: "INIT",
+    json: {
+      blocks: {
+        Air: block(0, "Air", { isEmpty: true, aabbs: [], faces: [] }),
+        Stone: block(1, "Stone", {}),
+      },
+      items: [],
+      options: SHAPE,
+      stats: { time: 0 },
+      registryDigest: "0123456789abcdef0123456789abcdef-1",
+    },
+  } as never);
+  await world.initialize();
+  for (let cx = -1; cx <= 1; cx++) {
+    for (let cz = -1; cz <= 1; cz++) {
+      const chunk = new Chunk(`${cx},${cz}`, [cx, cz], {
+        size: SHAPE.chunkSize,
+        maxHeight: SHAPE.maxHeight,
+        maxLightLevel: 15,
+        subChunks: SHAPE.subChunks,
+      });
+      world.chunkPipeline.markLoaded([cx, cz], chunk);
+      for (let level = 0; level < SHAPE.subChunks; level++) {
+        mesh(world, cx, cz, level, twoRooms);
+      }
+    }
+  }
+  const camera = new PerspectiveCamera(75, 16 / 9, 0.1, 500);
+  camera.position.set(-8.3, 9.3, 7.3);
+  /** Frames, until the walk has answered for where the camera stands. */
+  const frames = async (count = 3) => {
+    for (let n = 0; n < count; n++) {
+      now += 600;
+      world["updateChunkVisibility"](camera);
+      await Promise.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+  };
+  return { world, camera, frames };
+}
+
+function mesh(
+  world: World,
+  cx: number,
+  cz: number,
+  level: number,
+  isSolid: IsSolid,
+) {
+  const quad = {
+    voxel: 1,
+    positions: new Float32Array([0, 1, 0, 1, 1, 0, 1, 1, 1, 0, 1, 1]),
+    uvs: new Float32Array(8),
+    lights: new Uint32Array(4),
+    indices: new Uint32Array([0, 2, 1, 2, 0, 3]),
+  };
+  world["applyMeshResult"](cx, cz, level, [quad], 0, undefined, {
+    sight: sightOf(cx, cz, level, isSolid),
+  });
+}
+
+const meshOf = (world: World, cx: number, cz: number, level: number): Mesh => {
+  const [first] = world.getChunkByCoords(cx, cz)?.meshes.get(level) ?? [];
+  if (!first) throw new Error(`no mesh at ${cx},${cz} level ${level}`);
+  return first;
+};
+
+beforeEach(() => {
+  now = 5000;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  const makeCanvas = () => {
+    const canvas: Record<string, unknown> = { width: 0, height: 0, style: {} };
+    const context = new Proxy({} as Record<string | symbol, unknown>, {
+      get: (target, key) =>
+        key === "canvas"
+          ? canvas
+          : key in target
+            ? target[key]
+            : () => ({ data: new Uint8ClampedArray(4) }),
+    });
+    canvas.getContext = () => context;
+    return canvas;
+  };
+  vi.stubGlobal("document", { createElement: makeCanvas });
+  vi.stubGlobal("window", {
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+    navigator: { hardwareConcurrency: 4 },
+    devicePixelRatio: 1,
+  });
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe("isCullingChunksBySight", () => {
+  it("draws the room the camera is in and leaves the next one to shadows", async () => {
+    const { world, camera, frames } = await roomyWorld();
+    const shadows = markShadowView(new PerspectiveCamera());
+    const own = () => meshOf(world, -1, 0, 0);
+    const next = () => meshOf(world, 0, 0, 0);
+    // Everything, until it knows better: the walls have to settle first.
+    world["updateChunkVisibility"](camera);
+    expect(next().layers.test(camera.layers)).toBe(true);
+    await frames(5);
+    expect(world.sightStats).toMatchObject({ hasAnswer: true });
+    expect(own().layers.test(camera.layers)).toBe(true);
+    expect(next().layers.test(camera.layers)).toBe(false);
+    expect(next().layers.test(shadows.layers)).toBe(true);
+    expect(own().layers.test(shadows.layers)).toBe(true);
+    // A camera that is told to sees it too.
+    const elsewhere = new PerspectiveCamera();
+    expect(next().layers.test(elsewhere.layers)).toBe(false);
+    elsewhere.layers.enable(OUT_OF_SIGHT_LAYER);
+    expect(next().layers.test(elsewhere.layers)).toBe(true);
+    // Whichever way it looks.
+    camera.rotation.y = 2;
+    await frames(1);
+    expect(next().layers.test(camera.layers)).toBe(false);
+    // The same question for whatever else stands there.
+    expect(world.isBoxInSight([7, 9, 7], [8, 10, 8])).toBe(false);
+    expect(world.isBoxInSight([-6, 9, 7], [-5, 10, 8])).toBe(true);
+  });
+
+  it("puts a section meshed again out of sight before it is drawn", async () => {
+    const { world, camera, frames } = await roomyWorld();
+    await frames(5);
+    const before = meshOf(world, 0, 0, 0);
+    mesh(world, 0, 0, 0, twoRooms);
+    const after = meshOf(world, 0, 0, 0);
+    expect(after).not.toBe(before);
+    await frames(1);
+    expect(after.layers.test(camera.layers)).toBe(false);
+  });
+
+  it("shows the next room in the frame a door opens to it", async () => {
+    const { world, camera, frames } = await roomyWorld();
+    await frames(5);
+    const isDoor: IsSolid = (x, y, z) =>
+      twoRooms(x, y, z) && !(x >= -1 && x <= 3 && y <= 10 && y >= 8 && z === 7);
+    mesh(world, -1, 0, 0, isDoor);
+    mesh(world, 0, 0, 0, isDoor);
+    world["updateChunkVisibility"](camera);
+    expect(meshOf(world, 0, 0, 0).layers.test(camera.layers)).toBe(true);
+    await frames(3);
+    expect(world.sightStats).toMatchObject({ hasAnswer: true });
+    // In sight now, through the door; what is under both rooms is not.
+    expect(meshOf(world, 0, 0, 0).layers.test(camera.layers)).toBe(true);
+    expect(world.isBoxInSight([10, 9, 7], [11, 10, 8])).toBe(true);
+    expect(world.isBoxInSight([10, 2, 7], [11, 3, 8])).toBe(false);
+  });
+
+  it("can be flipped while the world runs", async () => {
+    const { world, camera, frames } = await roomyWorld();
+    await frames(5);
+    const next = meshOf(world, 0, 0, 0);
+    expect(next.layers.test(camera.layers)).toBe(false);
+    world.options.isCullingChunksBySight = false;
+    await frames(1);
+    expect(next.layers.test(camera.layers)).toBe(true);
+    expect(world.isBoxInSight([7, 9, 7], [8, 10, 8])).toBe(true);
+    world.options.isCullingChunksBySight = true;
+    await frames(1);
+    expect(next.layers.test(camera.layers)).toBe(false);
+  });
+
+  it("asks the mesher only while it is on", async () => {
+    for (const isCullingChunksBySight of [true, false]) {
+      const { world, frames } = await roomyWorld({ isCullingChunksBySight });
+      const chunk = world.getChunkByCoords(0, 0);
+      if (!chunk) throw new Error("no chunk");
+      chunk.voxels.data = new Uint32Array(16 * 16 * SHAPE.maxHeight);
+      chunk.lights.data = new Uint32Array(16 * 16 * SHAPE.maxHeight);
+      // An all-air section never reaches a worker, and says it is open.
+      const air = await world["dispatchMeshWorker"](0, 0, 1);
+      expect(air?.geometries).toEqual([]);
+      expect(air?.sight).toEqual(
+        isCullingChunksBySight
+          ? { solids: new Uint32Array(0), footprint: new Uint32Array(0) }
+          : undefined,
+      );
+      chunk.setRawValue(5, 5, 5, 1);
+      const addJob = vi.spyOn(world["meshWorkerPool"], "addJob");
+      void world["dispatchMeshWorker"](0, 0, 0);
+      expect(addJob).toHaveBeenCalledTimes(1);
+      const { message } = addJob.mock.calls[0][0];
+      expect(message.wantsSight).toBe(
+        isCullingChunksBySight ? true : undefined,
+      );
+      await frames(2);
+      expect(world.sightStats === null).toBe(!isCullingChunksBySight);
+    }
+  });
+
+  it("stays off, and says why, where the grid does not fit", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const world = new World({ isCullingChunksBySight: true });
+    world.onMessage({
+      type: "INIT",
+      json: {
+        blocks: { Air: block(0, "Air", { isEmpty: true, faces: [] }) },
+        items: [],
+        options: { chunkSize: 10, maxHeight: 60, subChunks: 2 },
+        stats: { time: 0 },
+        registryDigest: "0123456789abcdef0123456789abcdef-1",
+      },
+    } as never);
+    await world.initialize();
+    expect(world.sightStats).toBeNull();
+    expect(warn.mock.calls.flat().join("\n")).toContain(
+      "isCullingChunksBySight stays off",
+    );
+  });
+});

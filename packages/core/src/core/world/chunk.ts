@@ -99,6 +99,20 @@ export class Chunk extends RawChunk {
    */
   public sectionVisibleMask: number | null = null;
 
+  /**
+   * Per level, the cells the section's shapes lie in, as its mesh reported
+   * them ({@link WorldClientOptions.isCullingChunksBySight}).
+   */
+  public footprints: (Uint32Array | undefined)[] = [];
+
+  /**
+   * Bit-per-level mask of the sections that are out of the main camera's
+   * sight, and the answer it was read from (`SightField.revision`; null to
+   * read it again).
+   */
+  public outOfSightMask = 0;
+  public sightRevision: number | null = null;
+
   private snapshotId?: object;
 
   /** @internal Valid only until the arrival batch relights or a voxel changes. */

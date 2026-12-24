@@ -270,6 +270,29 @@ describe("SightField", () => {
     expect(sees(8, 9, 8)).toBe(false);
   });
 
+  it("hides nothing while the near plane is in a solid block", async () => {
+    const { sight, load, rest, sees, at } = field();
+    load(twoRooms);
+    // The room ends at x -14; a block's width of near plane from its wall.
+    const eye = { x: -13.7, y: 9.3, z: 7.5 };
+    await rest([eye.x, eye.y, eye.z]);
+    const near = (reach: number) => ({
+      min: { x: eye.x - reach, y: eye.y - 0.1, z: eye.z - 0.1 },
+      max: { x: eye.x + 0.05, y: eye.y + 0.1, z: eye.z + 0.1 },
+    });
+    sight.update(eye, at() + 16, near(0.29));
+    expect(sees(8, 9, 8)).toBe(false);
+    const { revision } = sight;
+    sight.update(eye, at() + 32, near(0.31));
+    expect(sight.hasAnswer).toBe(false);
+    expect(sees(8, 9, 8)).toBe(true);
+    expect(sight.revision).toBe(revision + 1);
+    sight.update(eye, at() + 48, near(0.29));
+    expect(sees(8, 9, 8)).toBe(false);
+    sight.pause();
+    expect(sees(8, 9, 8)).toBe(true);
+  });
+
   it("starts over with a worker that was lost, and with another world", async () => {
     const { sight, asked, frame, load, sees } = field();
     load(twoRooms);

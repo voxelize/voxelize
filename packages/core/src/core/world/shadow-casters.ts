@@ -33,12 +33,24 @@ import {
 const shadowViews = new WeakSet<Camera>();
 
 /**
+ * The layer of whatever the main camera cannot see from where it is
+ * ({@link WorldClientOptions.isCullingChunksBySight}) and only shadow views
+ * draw. A camera of your own that looks at the world from somewhere else
+ * must enable it, or it misses what the main camera cannot see:
+ * `camera.layers.enable(OUT_OF_SIGHT_LAYER)`.
+ */
+export const OUT_OF_SIGHT_LAYER = 29;
+
+/**
  * Marks a camera that draws shadow depth (a sun cascade, a torch's face).
  * GPU-drawn terrain keeps a packed list of its own for such views, so the
- * main view's list outlives a cascade drawn between two frames of it.
+ * main view's list outlives a cascade drawn between two frames of it. It
+ * draws what is out of the main camera's sight as well: that still shades
+ * what is not.
  */
 export function markShadowView<T extends Camera>(camera: T): T {
   shadowViews.add(camera);
+  camera.layers.enable(OUT_OF_SIGHT_LAYER);
   return camera;
 }
 

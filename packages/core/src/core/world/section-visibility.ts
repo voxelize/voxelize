@@ -1,4 +1,9 @@
-import { Frustum, Vector3 } from "three/webgpu";
+import {
+  type Box3,
+  Frustum,
+  type PerspectiveCamera,
+  Vector3,
+} from "three/webgpu";
 
 /**
  * Face order for connectivity bits: -X, +X, -Y, +Y, -Z, +Z. Mirrors
@@ -57,6 +62,33 @@ export const nearPlaneReach = (
 ) => {
   const tan = Math.tan((fovDegrees * Math.PI) / 360);
   return near * Math.sqrt(1 + tan * tan * (1 + aspect * aspect));
+};
+
+/**
+ * The box round a perspective camera's eye and its near plane, in world
+ * blocks: what lies in it the camera can look through, since it draws only
+ * from the near plane on. Reads the camera's matrices, so update them first.
+ */
+export const nearPlaneBox = (camera: PerspectiveCamera, box: Box3): Box3 => {
+  const { elements: world } = camera.matrixWorld;
+  const { elements: lens } = camera.projectionMatrix;
+  const { near } = camera;
+  // Half its size, and how far a shifted lens moves it off the middle.
+  const wide = (near * (1 + Math.abs(lens[8]))) / lens[0];
+  const high = (near * (1 + Math.abs(lens[9]))) / lens[5];
+  const min = [0, 0, 0];
+  const max = [0, 0, 0];
+  for (let axis = 0; axis < 3; axis++) {
+    const eye = world[12 + axis];
+    const middle = eye - world[8 + axis] * near;
+    const half =
+      Math.abs(world[axis]) * wide + Math.abs(world[4 + axis]) * high;
+    min[axis] = Math.min(eye, middle - half);
+    max[axis] = Math.max(eye, middle + half);
+  }
+  box.min.fromArray(min);
+  box.max.fromArray(max);
+  return box;
 };
 
 /**

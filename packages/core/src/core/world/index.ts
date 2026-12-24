@@ -261,6 +261,7 @@ import { SceneDepthCopy } from "./scene-depth-copy";
 import {
   CONNECTIVITY_FULL,
   isEyeInOpaqueVoxel,
+  nearPlaneBox,
   nearPlaneReach,
   SectionVisibilityGraph,
 } from "./section-visibility";
@@ -273,6 +274,9 @@ import {
   textureTexelClasses,
 } from "./see-through-texels";
 import { ShaderClock, windAt } from "./shader-clock";
+import { OUT_OF_SIGHT_LAYER } from "./shadow-casters";
+import { OPEN_SIGHT, type SectionSight, SightField } from "./sight-field";
+import { SIGHT_CELL } from "./sight-walk";
 import { WATER_DEPTH_BIAS_BLOCKS } from "./shaders";
 import {
   type ChunkMaterialOptions,
@@ -385,6 +389,7 @@ import {
 import { lightJobOptions, meshJobOptions } from "./workers/job-options";
 import LightWorker from "./workers/light-worker.ts?worker";
 import MeshWorker from "./workers/mesh-worker.ts?worker";
+import SightWorker from "./workers/sight-worker.ts?worker&inline";
 import { WORKER_READY_MESSAGE_TYPE } from "./workers/worker-ready";
 import {
   advanceWorldClock,
@@ -433,6 +438,7 @@ export * from "./registry";
 export * from "./section-visibility";
 export * from "./see-through-texels";
 export * from "./shader-clock";
+export { OUT_OF_SIGHT_LAYER } from "./shadow-casters";
 export * from "./shaders";
 export * from "./sky";
 export * from "./shading";
@@ -538,7 +544,12 @@ type PendingMeshResult = {
   heldAt?: number;
   /** An expired border reservation cannot wait on that neighbour again. */
   borderExpired?: boolean;
+  sight?: SectionSight;
 };
+/** How long a new wall hides nothing yet: until its mesh is sure to draw. */
+const SIGHT_SETTLE_MS = 1000;
+const hideFromEye = (object: Object3D) => object.layers.set(OUT_OF_SIGHT_LAYER);
+const showEye = (object: Object3D) => object.layers.set(0);
 /** A mesh dispatch window (`maxMeshesPerUpdate` sections), about a frame. */
 const MESH_DISPATCH_WINDOW_MS = 16;
 /** Request the centre and its shared edges before the corners. */
@@ -2870,6 +2881,14 @@ export class World<T = any> extends Scene implements NetIntercept {
   private sectionVisibility: SectionVisibilityGraph | null = null;
 
   /**
+   * What can be seen from the block the camera is in; null unless
+   * {@link WorldClientOptions.isCullingChunksBySight} was on at the start.
+   * Its worker starts with the first question.
+   */
+  private sightField: SightField | null = null;
+  private sightWorkerPool: WorkerPool | null = null;
+
+  /**
    * Fixed-point position scale for quantized chunk geometry, derived from
    * the server's section extent once options merge. Every consumer — mesh
    * placement, arena instance matrices, material defines — must agree with
@@ -3266,6 +3285,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     this.meshWorkerPool.terminate();
     this.urgentMeshWorkerPool.terminate();
     this.lightWorkerPool.terminate();
+    this.sightWorkerPool?.terminate();
     this.memoryPressureMonitor.stop();
     this.clouds.dispose();
     this.volumetricClouds?.dispose();
@@ -3301,6 +3321,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     this.arenaSets.clear();
     this.sectionReveals.clear();
     this.sectionVisibility?.clear();
+    this.sightField?.clear();
     this.borderSwapHold.clear();
     this.pendingMeshResults.length = 0;
     this.pendingFreshMeshResults.length = 0;
@@ -3434,6 +3455,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     geometries: GeometryProtocol[];
     connectivity: number;
     outputBytes: number;
+    sight?: SectionSight;
   } | null> {
     return this.dispatchMeshWorkerMeasured(cx, cz, level, {
       isRecordingStats: true,
@@ -3453,6 +3475,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     workerMs: number;
     inputBytes: number;
     outputBytes: number;
+    sight?: SectionSight;
   } | null> {
     const serializeStart = performance.now();
     const centerChunk = this.getChunkByCoords(cx, cz);
@@ -3474,6 +3497,9 @@ export class World<T = any> extends Scene implements NetIntercept {
       min[2],
     ];
     const subChunkMax = [max[0], heightPerSubChunk * (level + 1), max[2]];
+    // The part under a cull line says nothing about itself: not known.
+    const wantsSight =
+      this.sightField !== null && subChunkMin[1] === heightPerSubChunk * level;
 
     if (
       subChunkMin[1] >= subChunkMax[1] ||
@@ -3496,6 +3522,7 @@ export class World<T = any> extends Scene implements NetIntercept {
         workerMs: 0,
         inputBytes: 0,
         outputBytes: 0,
+        ...(wantsSight && { sight: OPEN_SIGHT }),
       };
     }
 
@@ -3547,6 +3574,7 @@ export class World<T = any> extends Scene implements NetIntercept {
       ...(this.options.compactMeshTransfers && {
         compactMeshTransfers: this.options.compactMeshTransfers,
       }),
+      ...(wantsSight && { wantsSight }),
       min: subChunkMin,
       max: subChunkMax,
     };
@@ -3558,6 +3586,8 @@ export class World<T = any> extends Scene implements NetIntercept {
     const workerResult = await new Promise<{
       geometries: GeometryProtocol[] | null;
       connectivity?: number;
+      solids?: Uint32Array;
+      footprint?: Uint32Array;
     } | null>((resolve) => {
       meshWorkerPool.addJob({
         message: data,
@@ -3572,7 +3602,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     if (!workerResult || !workerResult.geometries) {
       return null;
     }
-    const { geometries } = workerResult;
+    const { geometries, solids, footprint } = workerResult;
     const workerMs = performance.now() - workerStart;
     const outputBytes = this.estimateGeometryProtocolBytes(geometries);
 
@@ -3599,6 +3629,7 @@ export class World<T = any> extends Scene implements NetIntercept {
       workerMs,
       inputBytes,
       outputBytes,
+      ...(solids && footprint && { sight: { solids, footprint } }),
     };
   }
 
@@ -4128,7 +4159,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     generation?: number,
     upload?: Pick<
       PendingMeshResult,
-      "outputBytes" | "waitedForBytes" | "heldAt"
+      "outputBytes" | "waitedForBytes" | "heldAt" | "sight"
     >,
     canHold = true,
   ) {
@@ -4162,6 +4193,7 @@ export class World<T = any> extends Scene implements NetIntercept {
           : performance.now(),
         outputBytes: upload?.outputBytes,
         waitedForBytes: upload?.waitedForBytes,
+        sight: upload?.sight,
       });
       return;
     }
@@ -4184,7 +4216,7 @@ export class World<T = any> extends Scene implements NetIntercept {
       connectivity,
     };
 
-    this.buildChunkMesh(cx, cz, mesh, upload?.outputBytes);
+    this.buildChunkMesh(cx, cz, mesh, upload?.outputBytes, upload?.sight);
 
     if (!wasDrawn && this.isChunkDrawn(cx, cz)) {
       this.releaseBorderSwaps(cx, cz);
@@ -7763,6 +7795,7 @@ export class World<T = any> extends Scene implements NetIntercept {
           maxHeight: this.options.maxHeight,
         })
       : null;
+    this.sightField = this.makeSightField();
 
     if (typeof this.options.waterLevel === "number") {
       this.chunkRenderer.shaderLightingUniforms.waterLevel.value =
@@ -9469,6 +9502,7 @@ export class World<T = any> extends Scene implements NetIntercept {
         // re-sends them for a chunk that comes back, so the map keeps them.
         for (const arenas of this.arenaSets.values()) arenas.clearChunk(x, z);
         this.sectionVisibility?.removeChunk(x, z);
+        this.sightField?.removeChunk(x, z);
         this.localLights.handleChunkUnloaded(x, z);
         this.wideBlocks.handleChunkUnloaded(x, z);
         // A compact level can still be fading after an edit has removed
@@ -10536,9 +10570,10 @@ export class World<T = any> extends Scene implements NetIntercept {
     cz: number,
     data: MeshProtocol,
     outputBytes?: number,
+    sight?: SectionSight,
   ) {
     const applyStart = performance.now();
-    this.buildChunkMeshTimed(cx, cz, data);
+    this.buildChunkMeshTimed(cx, cz, data, sight);
     const applyMs = performance.now() - applyStart;
     this.meshApplyStats.count += 1;
     this.meshApplyStats.totalMs += applyMs;
@@ -10733,7 +10768,12 @@ export class World<T = any> extends Scene implements NetIntercept {
     mesh.matrixAutoUpdate = false;
   }
 
-  private buildChunkMeshTimed(cx: number, cz: number, data: MeshProtocol) {
+  private buildChunkMeshTimed(
+    cx: number,
+    cz: number,
+    data: MeshProtocol,
+    sight?: SectionSight,
+  ) {
     const chunk = this.getChunkByCoords(cx, cz);
     if (!chunk) return;
 
@@ -10750,6 +10790,18 @@ export class World<T = any> extends Scene implements NetIntercept {
       level,
       data.connectivity ?? CONNECTIVITY_FULL,
     );
+    if (this.sightField) {
+      chunk.footprints[level] = sight?.footprint;
+      chunk.outOfSightMask &= ~(1 << level);
+      chunk.sightRevision = null;
+      this.sightField.setSolids(
+        cx,
+        cz,
+        level,
+        sight?.solids ?? null,
+        performance.now(),
+      );
+    }
     // A replacement can land between the visibility walk and the draw.
     // While using the previous answer, applyArenaSectionGeometry installs
     // it on new slots and we do the same for individual meshes below.
@@ -12601,6 +12653,7 @@ export class World<T = any> extends Scene implements NetIntercept {
       geometries: GeometryProtocol[];
       connectivity: number;
       outputBytes?: number;
+      sight?: SectionSight;
     } | null,
   ) {
     if (this.isDisposed) return;
@@ -12660,6 +12713,7 @@ export class World<T = any> extends Scene implements NetIntercept {
         connectivity: result.connectivity,
         outputBytes: result.outputBytes,
         generation,
+        sight: result.sight,
       });
       this.scheduleMeshResultDrain();
     }
@@ -13823,6 +13877,125 @@ export class World<T = any> extends Scene implements NetIntercept {
     return this.getBlockByIdSafe(chunk.getVoxel(vx, vy, vz))?.isOpaque === true;
   };
 
+  private makeSightField(): SightField | null {
+    const {
+      chunkSize,
+      isCullingChunksBySight,
+      isCullingChunksByFrustum,
+      maxHeight,
+      subChunks,
+    } = this.options;
+    if (!isCullingChunksBySight || !isCullingChunksByFrustum) return null;
+    if (
+      chunkSize % SIGHT_CELL !== 0 ||
+      maxHeight % 32 !== 0 ||
+      (maxHeight / subChunks) % SIGHT_CELL !== 0
+    ) {
+      console.warn(
+        `[world] isCullingChunksBySight stays off: it needs chunks a multiple ` +
+          `of ${SIGHT_CELL} blocks wide in sections a multiple of ` +
+          `${SIGHT_CELL} high and a world height a multiple of 32, and this ` +
+          `world has ${chunkSize}, ${maxHeight / subChunks} and ${maxHeight}.`,
+      );
+      return null;
+    }
+    return new SightField({
+      chunkSize,
+      maxHeight,
+      subChunks,
+      settleMs: SIGHT_SETTLE_MS,
+      ask: (job) => {
+        this.sightWorkerPool ??= new WorkerPool(SightWorker, {
+          maxWorker: 1,
+          name: "sight-worker",
+        });
+        const pool = this.sightWorkerPool;
+        return new Promise((resolve) => {
+          pool.addJob({
+            message: job,
+            timeoutMs: this.options.meshJobTimeoutMs,
+            resolve,
+          });
+        });
+      },
+    });
+  }
+
+  private updateSight(camera: Camera) {
+    const { sightField } = this;
+    if (!sightField) return;
+    if (
+      !this.options.isCullingChunksBySight ||
+      // Any other lens does not look out of one point.
+      !(camera as PerspectiveCamera).isPerspectiveCamera
+    ) {
+      sightField.pause();
+      return;
+    }
+    sightField.update(
+      this.chunkCullCameraPosition.setFromMatrixPosition(camera.matrixWorld),
+      performance.now(),
+      nearPlaneBox(camera as PerspectiveCamera, this.chunkCullBox),
+    );
+  }
+
+  /**
+   * Takes the sections of a chunk that are out of the camera's sight out of
+   * its pictures: their meshes go to a layer only shadow views draw.
+   */
+  private applySight(chunk: Chunk) {
+    const { sightField } = this;
+    if (!sightField || chunk.sightRevision === sightField.revision) return;
+    chunk.sightRevision = sightField.revision;
+    const [cx, cz] = chunk.coords;
+    for (const [level, meshes] of chunk.meshes) {
+      const bit = 1 << level;
+      const isHidden = !sightField.isSectionInSight(
+        cx,
+        cz,
+        level,
+        chunk.footprints[level],
+      );
+      if (isHidden === ((chunk.outOfSightMask & bit) !== 0)) continue;
+      chunk.outOfSightMask ^= bit;
+      for (const mesh of meshes)
+        mesh.traverse(isHidden ? hideFromEye : showEye);
+    }
+  }
+
+  /**
+   * Whether any part of a box, in world blocks, can be seen from where the
+   * camera is, whichever way it looks: false only where walls, floors or
+   * corners hide all of it. For what a game draws itself, a creature or a
+   * sign: skip its work while this says no. Always true without
+   * {@link WorldClientOptions.isCullingChunksBySight}, and while the answer
+   * is not known yet.
+   * @example
+   * creature.visible = world.isBoxInSight(
+   *   [x - 0.5, y, z - 0.5],
+   *   [x + 0.5, y + 2, z + 0.5],
+   * );
+   */
+  isBoxInSight(min: Coords3, max: Coords3): boolean {
+    return (
+      this.sightField?.isBoxInSight(
+        min[0],
+        min[1],
+        min[2],
+        max[0],
+        max[1],
+        max[2],
+      ) ?? true
+    );
+  }
+
+  /** What the search for what is in sight has done, or null without it. */
+  get sightStats() {
+    const { sightField } = this;
+    if (!sightField) return null;
+    return { ...sightField.stats, hasAnswer: sightField.hasAnswer };
+  }
+
   private updateChunkVisibility(camera: Camera, isSpectating = false) {
     const {
       isCullingChunksByFrustum,
@@ -13875,6 +14048,8 @@ export class World<T = any> extends Scene implements NetIntercept {
       // nothing; fall back to frustum-only culling rather than hide the world.
       if (this.sectionVisibility.isComplete) graph = this.sectionVisibility;
     }
+
+    this.updateSight(camera);
 
     const [centerX, centerZ] = this.centerChunk;
     const shadowSafeSquared = (chunkCullShadowSafeDistance / chunkSize) ** 2;
@@ -13933,6 +14108,7 @@ export class World<T = any> extends Scene implements NetIntercept {
         : allVisibleMask;
 
       this.applySectionVisibility(chunk, sectionMask);
+      this.applySight(chunk);
 
       if (isShadowSafe) {
         chunk.group.visible = graph ? sectionMask !== 0 : true;

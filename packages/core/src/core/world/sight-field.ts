@@ -24,9 +24,25 @@ const STANDING = 0.5;
  */
 const MAX_VISITS = 700_000;
 
+/** What a section's mesh says about lines of sight; both arrays as the
+ * mesher packs them (`SectionSight` in `crates/mesher`). */
+export type SectionSight = {
+  /** A bit per block that shuts out what is behind it; empty for none. */
+  solids: Uint32Array;
+  /** A bit per cell of four blocks its shapes lie in; empty if not known. */
+  footprint: Uint32Array;
+};
+
+/** What an all-air section says. */
+export const OPEN_SIGHT: SectionSight = {
+  solids: new Uint32Array(0),
+  footprint: new Uint32Array(0),
+};
+
+type Point = { x: number; y: number; z: number };
+
 type Answer = {
   key: string;
-  centre: [number, number, number];
   /** Null where the walk had none: everything counts as in sight. */
   cells: Uint32Array | null;
   originX: number;
@@ -34,8 +50,6 @@ type Answer = {
   width: number;
   height: number;
   depth: number;
-  /** Something that shut out light has gone since where it looked. */
-  isWrong: boolean;
   /** Walls were added since: still right, but shows more than it must. */
   isLoose: boolean;
 };
@@ -82,8 +96,7 @@ export class SightField {
   private hasOpenedSince = false;
   private now = 0;
   private restUntil = 0;
-  private lastEye: { x: number; y: number; z: number; at: number } | null =
-    null;
+  private lastEye: (Point & { at: number }) | null = null;
   private readonly velocity = { x: 0, y: 0, z: 0 };
   /** Counts the changes of what is in sight, for whoever keeps a result. */
   revision = 0;
@@ -160,21 +173,59 @@ export class SightField {
   }
 
   /**
-   * Once a frame, with where the camera is: takes the answer that covers it
-   * and asks for the ones that will be needed next.
+   * Once a frame, with where the camera is and the box its near plane lies
+   * in (`nearPlaneBox`): takes the answer that covers the eye and asks for
+   * the ones that will be needed next. A camera whose near plane is in a
+   * solid block looks through it, so everything is in sight then.
    */
-  update(eye: { x: number; y: number; z: number }, now: number) {
+  update(eye: Point, now: number, near?: { min: Point; max: Point }) {
     this.now = now;
     this.settle(now);
     this.measureSpeed(eye, now);
-    const current = this.answerFor(eye);
-    if (current !== this.current) {
-      this.current = current;
-      this.revision++;
-    }
+    this.take(
+      near && this.isAnySolidIn(near.min, near.max)
+        ? null
+        : this.answerFor(eye),
+    );
     if (this.isAsking || now < this.restUntil) return;
     const next = this.nextToAsk(eye);
     if (next) void this.ask(next);
+  }
+
+  /** Counts everything as in sight until the next {@link update}. */
+  pause() {
+    this.take(null);
+  }
+
+  private take(answer: Answer | null) {
+    if (answer === this.current) return;
+    this.current = answer;
+    this.revision++;
+  }
+
+  private isAnySolidIn(min: Point, max: Point) {
+    for (let x = Math.floor(min.x); x <= Math.floor(max.x); x++) {
+      for (let y = Math.floor(min.y); y <= Math.floor(max.y); y++) {
+        for (let z = Math.floor(min.z); z <= Math.floor(max.z); z++) {
+          if (this.isSolidAt(x, y, z)) return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private isSolidAt(x: number, y: number, z: number): boolean {
+    const { chunkSize, maxHeight, subChunks } = this.options;
+    const rows = maxHeight / subChunks;
+    const cx = Math.floor(x / chunkSize);
+    const cz = Math.floor(z / chunkSize);
+    const level = Math.floor(y / rows);
+    const solids = this.sections.get(`${cx}|${cz}|${level}`)?.solids;
+    if (!solids) return false;
+    const words = Math.ceil(rows / 32);
+    const row = y - level * rows;
+    const column = (x - cx * chunkSize) * chunkSize + z - cz * chunkSize;
+    return ((solids[column * words + (row >> 5)] >>> (row & 31)) & 1) === 1;
   }
 
   /** Whether an answer covers the eye: without one everything is in sight. */
@@ -379,20 +430,16 @@ export class SightField {
             1) ===
           1
         ) {
-          answer.isWrong = true;
           this.answers.delete(key);
+          if (answer === this.current) this.take(null);
           this.stats.dropped++;
           break;
         }
       }
     }
-    if (this.current?.isWrong) {
-      this.current = null;
-      this.revision++;
-    }
   }
 
-  private measureSpeed(eye: { x: number; y: number; z: number }, now: number) {
+  private measureSpeed(eye: Point, now: number) {
     const last = this.lastEye;
     if (last && now > last.at) {
       const seconds = (now - last.at) / 1000;
@@ -411,8 +458,9 @@ export class SightField {
     this.lastEye = { x: eye.x, y: eye.y, z: eye.z, at: now };
   }
 
-  /** The kept answer whose cube holds the eye, the nearest of them. */
-  private answerFor(eye: { x: number; y: number; z: number }): Answer | null {
+  /** The kept answer that covers the eye: its own block's, or one beside it
+   * whose margin still holds the eye. */
+  private answerFor(eye: Point): Answer | null {
     const own = this.answers.get(keyAt(eye.x, eye.y, eye.z));
     if (own) {
       // Used last, dropped last.
@@ -420,21 +468,21 @@ export class SightField {
       this.answers.set(own.key, own);
       return own;
     }
-    const { current } = this;
-    if (!current || current.isWrong) return null;
-    const isInside =
-      Math.abs(eye.x - current.centre[0]) <= HALF &&
-      Math.abs(eye.y - current.centre[1]) <= HALF &&
-      Math.abs(eye.z - current.centre[2]) <= HALF;
-    return isInside ? current : null;
+    for (let corner = 0; corner < 8; corner++) {
+      const beside = this.answers.get(
+        keyAt(
+          eye.x + (corner & 1 ? MARGIN : -MARGIN),
+          eye.y + (corner & 2 ? MARGIN : -MARGIN),
+          eye.z + (corner & 4 ? MARGIN : -MARGIN),
+        ),
+      );
+      if (beside) return beside;
+    }
+    return null;
   }
 
   /** The block to ask about next: the eye's own, then those it moves to. */
-  private nextToAsk(eye: {
-    x: number;
-    y: number;
-    z: number;
-  }): [number, number, number] | null {
+  private nextToAsk(eye: Point): [number, number, number] | null {
     if (this.sections.size === 0) return null;
     const x = Math.floor(eye.x);
     const y = Math.floor(eye.y);
@@ -504,14 +552,12 @@ export class SightField {
     const key = block.join("|");
     const answer: Answer = {
       key,
-      centre,
       cells: reply.cells,
       originX: reply.originX,
       originZ: reply.originZ,
       width: reply.width,
       height: reply.height,
       depth: reply.depth,
-      isWrong: false,
       isLoose: false,
     };
     // Whatever opened while it walked is not in it; what closed only leaves
