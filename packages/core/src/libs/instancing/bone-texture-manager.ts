@@ -114,7 +114,7 @@ export class BoneTextureManager {
       this.halves.set(elements, dataOffset);
       return;
     }
-    for (let i = 0; i < 16; i++) {
+    for (let i = 0; i < elements.length; i++) {
       this.data[dataOffset + i] = THREE.DataUtils.toHalfFloat(elements[i]);
     }
   }
@@ -160,6 +160,22 @@ export class BoneTextureManager {
 
     this.setMatrixData(dataOffset, matrix.elements);
     this.markDirty(instanceIndex, boneIndex);
+  }
+
+  /// Bone 0 and up of one instance, sixteen numbers a bone in the order of
+  /// `Matrix4.elements`, in one copy.
+  setBones(instanceIndex: number, bones: Float32Array): void {
+    if (instanceIndex < 0 || instanceIndex >= this.maxInstances) return;
+    const count = bones.length / 16;
+    if (!Number.isInteger(count) || count > this.bonesPerInstance) {
+      throw new RangeError(
+        `setBones takes 16 numbers for each of up to ${this.bonesPerInstance} bones, got ${bones.length}`,
+      );
+    }
+    if (count === 0) return;
+    this.setMatrixData(instanceIndex * this.bonesPerInstance * 16, bones);
+    this.markDirty(instanceIndex, 0);
+    this.markDirty(instanceIndex, count - 1);
   }
 
   /// How far from its origin the pose of `instanceIndex` may reach, in mesh

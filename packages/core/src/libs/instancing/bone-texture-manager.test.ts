@@ -154,4 +154,45 @@ describe("BoneTextureManager", () => {
       assert.ok(Math.abs(written - reference) <= step);
     }
   });
+
+  it("writes a whole pose from one flat array, as bone by bone would", () => {
+    const pose = Array.from({ length: 3 }, (_, bone) =>
+      new THREE.Matrix4()
+        .makeRotationFromEuler(new THREE.Euler(bone * 0.7, -0.3, 1.1))
+        .setPosition(bone, -0.25, 7),
+    );
+    const flat = Float32Array.from(pose.flatMap((bone) => bone.elements));
+    // Two of the three bones: the last keeps what it had.
+    for (const count of [3, 2]) {
+      const one = new BoneTextureManager(4, 3);
+      const all = new BoneTextureManager(4, 3);
+      const renderer = { backend: {} } as THREE.Renderer;
+      one.upload(renderer);
+      all.upload(renderer);
+      for (let bone = 0; bone < count; bone++) {
+        one.setBoneMatrix(2, bone, pose[bone]);
+      }
+      all.setBones(2, flat.subarray(0, count * 16));
+      assert.deepEqual(
+        all.getTexture().image.data,
+        one.getTexture().image.data,
+      );
+      assert.deepEqual(dirtyRange(all), [24, 24 + count * 4 - 1]);
+      assert.deepEqual(dirtyRange(all), dirtyRange(one));
+    }
+  });
+
+  it("refuses a flat pose that does not fit the skeleton", () => {
+    const manager = new BoneTextureManager(4, 3);
+    const before = (manager.getTexture().image.data as Uint16Array).slice();
+    for (const length of [4 * 16, 24]) {
+      assert.throws(
+        () => manager.setBones(0, new Float32Array(length)),
+        /16 numbers for each of up to 3 bones/,
+      );
+    }
+    manager.setBones(9, new Float32Array(3 * 16)); // no such instance
+    manager.setBones(0, new Float32Array(0));
+    assert.deepEqual(manager.getTexture().image.data, before);
+  });
 });

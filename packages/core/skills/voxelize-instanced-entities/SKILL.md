@@ -154,6 +154,15 @@ critters.install({ entities, roster, world, lightAt, entity: Critter });
 
 Or subclass `InstancedEntity` directly with your own `SkinnedInstancePool` and `animate(time, deltaTime)` using `setBone(index, matrix)`. Override `resolveMotion` to attach to a rider, `bodyPitch`/`bodyRoll` to bank, `readVariant` if the variant lives under another key. `markHit()` flashes the instance.
 
+A body of many joints (tentacles, a long tail) is cheaper to pose in plain numbers than with a `Matrix4` per joint. Keep one flat array per entity and hand it over whole:
+
+```ts
+// Sixteen numbers a bone, in the order of Matrix4.elements.
+const bones = new Float32Array(boneCount * 16);
+// ...turn the joints, write their columns...
+pool.setBones(slot, bones);
+```
+
 ### No two alike: per-individual tint
 
 A herd baked from one atlas per variant can still hold darker, paler or warmer animals. Give the family a `tint` and each individual wears its own RGB multiplier over the paint, at no extra texture or draw call:

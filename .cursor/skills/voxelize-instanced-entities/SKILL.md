@@ -15,7 +15,7 @@ Many entities of one kind draw as one `THREE.InstancedMesh` per part, skinned on
 | `WarmablePool` | The pool contract for load-phase baking: `warmNextVariant()` bakes one unbuilt variant and reports whether there was one; `warmableVariantCount()` counts adults and babies. Helpers: `warmNextRosterEntry`, `warmableRosterCount`, `isWarmablePool`. |
 | Late-work ledger | `noteLazyBake(pool, variant)` / `noteLazyWork(kind, label)` record on-demand construction; after `markPlayInteractive()` each one warns. `readLazyWork()`, `readLazyWorkAfterInteractive()`, `resetLazyWorkLedger()` (tests). |
 | `createBudgetedDrain` | Runs unsplittable units a slice per frame until the budget is spent (checked after each unit), survives hidden tabs through `setHiddenTabTicker`, stops after 5 consecutive throws. |
-| `BoneTextureManager` | Flat bones in a half-float data texture: slot allocation, per-bone matrices, dirty-range uploads. |
+| `BoneTextureManager` | Flat bones in a half-float data texture: slot allocation, per-bone matrices or a whole pose from one flat array (`setBones`), dirty-range uploads. |
 | `writeInstanceMatrix` / `writeInstanceColor` | Compare before writing, so idle instances never re-upload an unchanged buffer. |
 | `TexelDensity` + `paintPartFacesAtDensity`, `faceTexelSize`, `partAtlasCellSize`, `faceWorldSize`, `texelsForBlocks` | Paint every face of every part at one texels-per-block, nearest-upscaled into a uniform atlas cell. |
 

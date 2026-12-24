@@ -245,6 +245,27 @@ describe("SkinnedInstancePool", () => {
     pool.dispose();
   });
 
+  it("takes a pose as matrices or as one flat array", () => {
+    const pose = [0.2, 0.9, -1.4].map((angle) =>
+      new THREE.Matrix4().makeRotationX(angle).setPosition(0, angle, 1),
+    );
+    const flat = Float32Array.from(pose.flatMap((bone) => bone.elements));
+    const [matrices, numbers] = [false, true].map((isFlat) => {
+      const pool = new SkinnedInstancePool(testConfig(), 4);
+      const first = pool.allocate("a");
+      const second = pool.allocate("a");
+      if (isFlat) pool.setBones(second, flat);
+      else pool.setBoneMatrices(second, pose);
+      pool.free(first);
+      pool.setBones(first, flat); // a freed slot poses nobody
+      const { boneManager } = pool["variantPools"].get("a")!;
+      const { data } = boneManager.getTexture().image;
+      pool.dispose();
+      return data;
+    });
+    assert.deepEqual(numbers, matrices);
+  });
+
   it("warms every adult and baby variant, in roster order", () => {
     const pool = new SkinnedInstancePool(testConfig(), 4);
     const keys: string[] = [];

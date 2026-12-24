@@ -111,5 +111,6 @@ world
 - `tint: ({ id, variant, isBaby }) => [r, g, b] | null` in the definition gives each individual its own colouring over its variant's paint (a darker, paler or warmer animal), with no extra texture or draw call; derive it from the id so every client sees the same animal. Near-white texels (teeth, claws, eye glints) keep their paint. `InstancedEntity` subclasses override `instanceTint()`; a bare pool takes `setInstanceTint(slot, r, g, b)`.
 - `InstancedEntity` is the base class, for families with their own `SkinnedInstancePool` and `animate(time, deltaTime)`.
 - `SkinnedFamilyConfig` takes per-variant bone counts, surfaces, material options, emissive faces, alpha-cut shadows and a custom texture source.
+- A body of many joints (tentacles, a long tail) can work its pose out in plain numbers. Fill one `Float32Array`, sixteen numbers a bone in the order of `Matrix4.elements`, and call `pool.setBones(slot, bones)`: one copy instead of a `Matrix4` and a write per joint.
 
 The working version of everything on this page is `examples/client/src/critters.ts` and the `spawn-critter` method in `examples/server/worlds/shared/methods.rs`. Run `pnpm demo` and call `spawnCritters(x, y, z, 50)` in the console.

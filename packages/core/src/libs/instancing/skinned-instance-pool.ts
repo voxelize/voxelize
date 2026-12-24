@@ -665,6 +665,15 @@ export class SkinnedInstancePool<
     }
   }
 
+  /// The same from one flat array, sixteen numbers a bone in the order of
+  /// `Matrix4.elements`: for a body of many joints, which can work its pose
+  /// out in plain numbers and skip a `Matrix4` and a write per joint.
+  setBones(globalSlot: number, bones: Float32Array): void {
+    const resolved = this.resolve(globalSlot);
+    if (!resolved) return;
+    resolved.pool.boneManager.setBones(resolved.slot.boneOffset, bones);
+  }
+
   markHit(globalSlot: number): void {
     const resolved = this.resolve(globalSlot);
     if (!resolved) return;
