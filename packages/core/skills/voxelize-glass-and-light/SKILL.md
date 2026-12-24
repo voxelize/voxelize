@@ -446,8 +446,10 @@ leads everywhere. Set `isCullingChunksBySight: true` with
 `regionArenas: null` and only what can be seen from the camera's block is
 drawn, whichever way it looks. A worker finds that out; until it has,
 everything is drawn. Shadows keep every section. The server's world needs
-`client_only_meshing(true)`. Ask `world.isBoxInSight(min, max)` before you
-pose or draw your own creature or sign, and give a second camera
+`client_only_meshing(true)`. Call `world.cullBySight(object, min, max)` each
+frame for a character or machine of your own, and pass
+`isInSight: (min, max) => world.isBoxInSight(min, max)` to `Entities` so that
+hidden animals are posed less often. A second camera needs
 `camera.layers.enable(OUT_OF_SIGHT_LAYER)`. The demo turns it on with
 `?culling=sight`. Compare draw calls from inside a closed room; open ground
 hides little.

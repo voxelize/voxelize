@@ -167,6 +167,7 @@ Derive it from the entity id (or anything else every client shares) so every pla
 
 - **Where.** The entity's own `position`. A class that leaves its group at the origin and poses a child in world space is judged by the position the server last sent.
 - **How big.** An `InstancedEntity` bounds itself: its variant's measured reach (`rig.reach`, the farthest rest-pose vertex from the origin) times its `size`. Any other class gets two blocks unless it sets `offscreenRadius`, or the game answers for all its classes in one place with the `offscreenRadiusOf` option (`pool.getInstanceReach(slot)` is a pooled body's reach at the scale it was last drawn).
+- **Behind walls.** With `isInSight: (min, max) => world.isBoxInSight(min, max)` (and the world's `isCullingChunksBySight` on) an entity none of whose sphere's box can be seen past walls and floors counts as out of view too, even beside the camera.
 - **Never.** An entity that must move every frame wherever it is (a carried light, a projectile) sets `offscreenUpdateInterval = 1`.
 
 A body bigger than its sphere is posed at a quarter of the frame rate while its far end is on screen: it reads as a stutter in a wing or a tail at the edge of the view.

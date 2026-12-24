@@ -16,6 +16,7 @@ import {
 } from "three/webgpu";
 
 import { SpriteText } from "../libs/sprite-text";
+import type { Coords3 } from "../types";
 import { releaseObject } from "../utils/three-utils";
 
 import { EntityLivenessTracker } from "./entity-liveness";
@@ -412,6 +413,23 @@ export type EntitiesOptions = {
    * {@link OFFSCREEN_DEFAULT_RADIUS}, or none, leaves the default.
    */
   offscreenRadiusOf?: (entity: Entity) => number | undefined;
+
+  /**
+   * Whether any part of a box can be seen past the walls between, usually
+   * {@link World.isBoxInSight}. An entity whose bounds cannot be counts as
+   * outside the camera's view, however near it is and wherever the camera
+   * looks: one update in {@link offscreenUpdateInterval}. Without it only
+   * the camera's view decides.
+   *
+   * @example
+   * ```ts
+   * const entities = new VOXELIZE.Entities({
+   *   offscreenUpdateInterval: 4,
+   *   isInSight: (min, max) => world.isBoxInSight(min, max),
+   * });
+   * ```
+   */
+  isInSight?: (min: Coords3, max: Coords3) => boolean;
 
   /**
    * The physics engine to keep entities' replicated colliders in, usually
@@ -852,6 +870,8 @@ export class Entities extends Group implements NetIntercept {
     phases: new WeakMap<Entity, number>(),
     nextPhase: 0,
     askedRadii: new WeakMap<Entity, number>(),
+    low: [0, 0, 0] as Coords3,
+    high: [0, 0, 0] as Coords3,
   };
 
   /**
@@ -919,17 +939,31 @@ export class Entities extends Group implements NetIntercept {
       return false;
     }
     const radius = this.boundOf(entity, false);
+    const place = this.placeOf(entity);
+    if (this.isBehindWalls(place, radius)) return true;
     // Near is measured to the body, not its middle: a long one counts as
     // close while any of it is.
     const near =
       OFFSCREEN_NEAR_DISTANCE + Math.max(0, radius - OFFSCREEN_DEFAULT_RADIUS);
-    const place = this.placeOf(entity);
     if (place.distanceToSquared(cameraPos) < near * near) {
       return false;
     }
     view.sphere.center.copy(place);
     view.sphere.radius = radius + OFFSCREEN_MARGIN;
     return !view.frustum.intersectsSphere(view.sphere);
+  }
+
+  private isBehindWalls({ x, y, z }: Vector3, radius: number): boolean {
+    const { isInSight } = this.options;
+    if (!isInSight) return false;
+    const { low, high } = this.view;
+    low[0] = x - radius;
+    low[1] = y - radius;
+    low[2] = z - radius;
+    high[0] = x + radius;
+    high[1] = y + radius;
+    high[2] = z + radius;
+    return !isInSight(low, high);
   }
 
   update = (cameraPos?: Vector3, renderDistance?: number, camera?: Camera) => {

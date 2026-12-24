@@ -25,16 +25,27 @@ In the demo, `?culling=sight` turns it on. Stand in a closed room and compare `r
 
 ## Other Things That Stand Behind Walls
 
-The world only hides its own sections. Ask it about a creature, a sign or a lamp:
+The world only hides its own sections. Hand it what you draw in many parts, with a box round it:
 
-```ts title="Skip what is out of sight"
-creature.visible = world.isBoxInSight(
-  [x - 0.5, y, z - 0.5],
-  [x + 0.5, y + 2, z + 0.5],
-);
+```ts title="A crowd in the next room"
+for (const npc of npcs) {
+  const { x, y, z } = npc.position;
+  world.cullBySight(npc, [x - 1, y - 2, z - 1], [x + 1, y + 1, z + 1]);
+}
 ```
 
-The answer does not depend on where the camera looks, so a quick turn never catches it out. It is `true` whenever it is not known.
+It is left to shadow views while none of the box can be seen, and is back in the frame it can. `cullBySight` returns whether it is in sight, and `world.isBoxInSight(min, max)` only answers.
+
+Let the entities you pose every frame ask as well. One that is behind a wall then updates as rarely as one off screen:
+
+```ts title="Animals in a tank two rooms away"
+const entities = new VOXELIZE.Entities({
+  offscreenUpdateInterval: 4,
+  isInSight: (min, max) => world.isBoxInSight(min, max),
+});
+```
+
+The answers do not depend on where the camera looks, so a quick turn never catches them out. They are `true` whenever it is not known.
 
 ## What It Promises
 

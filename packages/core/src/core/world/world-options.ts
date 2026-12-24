@@ -374,9 +374,8 @@ export type WorldClientOptions = {
    * It acts on sections drawn as meshes of their own
    * ({@link regionArenas} `null`, or a bucket that is not batched), in worlds
    * with {@link clientOnlyMeshing}, and needs a chunk size divisible by 4 and
-   * a height divisible by 32. Requires {@link isCullingChunksByFrustum}. Read
-   * every frame once it was on at the world's start, so it can be flipped
-   * for A/B timing. Off by default.
+   * a height divisible by 32. Read every frame once it was on at the world's
+   * start, so it can be flipped for A/B timing. Off by default.
    * @example
    * // Many rooms on a phone: only the ones in sight cost draw calls.
    * const world = new World({

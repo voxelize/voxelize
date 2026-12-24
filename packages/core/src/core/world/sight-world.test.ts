@@ -48,7 +48,15 @@ vi.mock("./workers/sight-worker.ts?worker&inline", async () => {
   };
 });
 
-import { type Mesh, PerspectiveCamera } from "three/webgpu";
+import {
+  type Camera,
+  Group,
+  type Mesh,
+  PerspectiveCamera,
+  type Vector2,
+} from "three/webgpu";
+
+import type { Coords3 } from "../../types";
 
 import { Chunk } from "./chunk";
 import { markShadowView, OUT_OF_SIGHT_LAYER } from "./shadow-casters";
@@ -163,16 +171,26 @@ async function roomyWorld(options: Partial<WorldClientOptions> = {}) {
   }
   const camera = new PerspectiveCamera(75, 16 / 9, 0.1, 500);
   camera.position.set(-8.3, 9.3, 7.3);
+  /** What the renderer does before it draws the world. */
+  const draw = (view: Camera = camera) => {
+    view.updateMatrixWorld();
+    const renderer = { getDrawingBufferSize: (size: Vector2) => size };
+    world.onBeforeRender(
+      ...([renderer, world, view, null] as unknown as Parameters<
+        World["onBeforeRender"]
+      >),
+    );
+  };
   /** Frames, until the walk has answered for where the camera stands. */
   const frames = async (count = 3) => {
     for (let n = 0; n < count; n++) {
       now += 600;
-      world["updateChunkVisibility"](camera);
+      draw();
       await Promise.resolve();
       await new Promise((resolve) => setTimeout(resolve, 0));
     }
   };
-  return { world, camera, frames };
+  return { world, camera, frames, draw };
 }
 
 const quad = (voxel: number) => ({
@@ -233,12 +251,12 @@ afterEach(() => {
 
 describe("isCullingChunksBySight", () => {
   it("draws the room the camera is in and leaves the next one to shadows", async () => {
-    const { world, camera, frames } = await roomyWorld();
+    const { world, camera, frames, draw } = await roomyWorld();
     const shadows = markShadowView(new PerspectiveCamera());
     const own = () => meshOf(world, -1, 0, 0);
     const next = () => meshOf(world, 0, 0, 0);
     // Everything, until it knows better: the walls have to settle first.
-    world["updateChunkVisibility"](camera);
+    draw();
     expect(next().layers.test(camera.layers)).toBe(true);
     await frames(5);
     expect(world.sightStats).toMatchObject({ hasAnswer: true });
@@ -258,16 +276,40 @@ describe("isCullingChunksBySight", () => {
     // The same question for whatever else stands there.
     expect(world.isBoxInSight([7, 9, 7], [8, 10, 8])).toBe(false);
     expect(world.isBoxInSight([-6, 9, 7], [-5, 10, 8])).toBe(true);
+    // A shadow view, or another that sees all, asks nothing of its own.
+    const { asked } = world.sightStats ?? { asked: -1 };
+    draw(shadows);
+    draw(elsewhere);
+    expect(world.sightStats).toMatchObject({ asked, hasAnswer: true });
+    expect(next().layers.test(camera.layers)).toBe(false);
+  });
+
+  it("goes by the camera that draws, wherever the host has moved it", async () => {
+    const { world, camera, frames, draw } = await roomyWorld();
+    await frames(5);
+    // A lens on the other room, for one shot: no answer from there yet.
+    camera.position.set(9.5, 9.5, 7.5);
+    draw();
+    expect(meshOf(world, 0, 0, 0).layers.test(camera.layers)).toBe(true);
+    expect(meshOf(world, -1, 0, 0).layers.test(camera.layers)).toBe(true);
+    await frames(3);
+    expect(meshOf(world, 0, 0, 0).layers.test(camera.layers)).toBe(true);
+    expect(meshOf(world, -1, 0, 0).layers.test(camera.layers)).toBe(false);
+    // Back again: known, so the same frame has it right.
+    camera.position.set(-8.3, 9.3, 7.3);
+    draw();
+    expect(meshOf(world, 0, 0, 0).layers.test(camera.layers)).toBe(false);
+    expect(meshOf(world, -1, 0, 0).layers.test(camera.layers)).toBe(true);
   });
 
   it("puts a section meshed again out of sight before it is drawn", async () => {
-    const { world, camera, frames } = await roomyWorld();
+    const { world, camera, frames, draw } = await roomyWorld();
     await frames(5);
     const before = meshOf(world, 0, 0, 0);
     mesh(world, 0, 0, 0, twoRooms);
     const after = meshOf(world, 0, 0, 0);
     expect(after).not.toBe(before);
-    await frames(1);
+    draw();
     expect(after.layers.test(camera.layers)).toBe(false);
   });
 
@@ -286,13 +328,13 @@ describe("isCullingChunksBySight", () => {
   });
 
   it("shows the next room in the frame a door opens to it", async () => {
-    const { world, camera, frames } = await roomyWorld();
+    const { world, camera, frames, draw } = await roomyWorld();
     await frames(5);
     const isDoor: IsSolid = (x, y, z) =>
       twoRooms(x, y, z) && !(x >= -1 && x <= 3 && y <= 10 && y >= 8 && z === 7);
     mesh(world, -1, 0, 0, isDoor);
     mesh(world, 0, 0, 0, isDoor);
-    world["updateChunkVisibility"](camera);
+    draw();
     expect(meshOf(world, 0, 0, 0).layers.test(camera.layers)).toBe(true);
     await frames(3);
     expect(world.sightStats).toMatchObject({ hasAnswer: true });
@@ -300,6 +342,49 @@ describe("isCullingChunksBySight", () => {
     expect(meshOf(world, 0, 0, 0).layers.test(camera.layers)).toBe(true);
     expect(world.isBoxInSight([10, 9, 7], [11, 10, 8])).toBe(true);
     expect(world.isBoxInSight([10, 2, 7], [11, 3, 8])).toBe(false);
+  });
+
+  it("takes a game's own object out while its box is behind a wall", async () => {
+    const { world, camera, frames, draw } = await roomyWorld();
+    await frames(5);
+    const npc = new Group();
+    const body = new Group();
+    const label = new Group();
+    label.layers.set(11);
+    npc.add(body, label);
+    world.add(npc);
+    const isDrawn = () =>
+      [npc, body].map((part) => part.layers.test(camera.layers));
+    // Next door, then beside the camera, then next door again.
+    expect(world.cullBySight(npc, [7, 8, 7], [8, 10, 8])).toBe(false);
+    expect(isDrawn()).toEqual([false, false]);
+    expect(body.layers.isEnabled(OUT_OF_SIGHT_LAYER)).toBe(true);
+    expect(world.cullBySight(npc, [-7, 8, 7], [-6, 10, 8])).toBe(true);
+    expect(isDrawn()).toEqual([true, true]);
+    // The box is taken as it is now, whatever the game does with it later.
+    const min: Coords3 = [7, 8, 7];
+    const max: Coords3 = [8, 10, 8];
+    world.cullBySight(npc, min, max);
+    min.fill(400);
+    max.fill(400);
+    draw();
+    expect(isDrawn()).toEqual([false, false]);
+    // The camera cuts to that room: there in the same frame, before the
+    // game has asked again.
+    camera.position.set(9.5, 9.5, 7.5);
+    draw();
+    expect(isDrawn()).toEqual([true, true]);
+    // A label over the scene kept its own layer through all of it.
+    expect(label.layers.mask).toBe(1 << 11);
+    camera.position.set(-8.3, 9.3, 7.3);
+    draw();
+    world.cullBySight(npc, [7, 8, 7], [8, 10, 8]);
+    // Without the option everything is in sight again.
+    world.options.isCullingChunksBySight = false;
+    draw();
+    expect(isDrawn()).toEqual([true, true]);
+    expect(world.cullBySight(npc, [7, 8, 7], [8, 10, 8])).toBe(true);
+    expect(isDrawn()).toEqual([true, true]);
   });
 
   it("can be flipped while the world runs", async () => {

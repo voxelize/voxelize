@@ -903,6 +903,41 @@ describe("Entities off-screen updates", () => {
     expect(behind.frames).toBe(4);
   });
 
+  it("counts what stands behind a wall as out of view, however near it is", () => {
+    let wallAt = -10;
+    const asked: number[][] = [];
+    const entities = new Entities({
+      offscreenUpdateInterval: 4,
+      isInSight: (min, max) => {
+        asked.push([...min, ...max]);
+        return max[2] > wallAt;
+      },
+    });
+    entities.setClass("probe", FrameProbe);
+    const camera = new PerspectiveCamera(70, 1, 0.1, 500);
+    camera.updateMatrixWorld();
+    const before = place(entities, "before", -6);
+    // Straight ahead and close, but past the wall.
+    const past = place(entities, "past", -13);
+    // Its body reaches back through the wall's plane: some of it is seen.
+    const long = place(entities, "long", -14);
+    long.offscreenRadius = 5;
+    const pinned = place(entities, "pinned", -20);
+    pinned.offscreenUpdateInterval = 1;
+
+    const cameraPos = new Vector3();
+    for (let i = 0; i < 12; i++) entities.update(cameraPos, 1000, camera);
+    expect(before.frames).toBe(12);
+    expect(long.frames).toBe(12);
+    expect(pinned.frames).toBe(12);
+    expect(past.frames).toBe(3);
+    expect(asked).toContainEqual([-2, -2, -15, 2, 2, -11]);
+    // The wall opens: posed in the very next frame, and in every one after.
+    wallAt = -100;
+    for (let i = 0; i < 4; i++) entities.update(cameraPos, 1000, camera);
+    expect(past.frames).toBe(7);
+  });
+
   it("judges an entity that poses a child, its group left at the origin, by where the server put it", () => {
     const entities = new Entities({ offscreenUpdateInterval: 4 });
     entities.setClass("probe", FrameProbe);

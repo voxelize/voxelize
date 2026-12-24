@@ -548,8 +548,15 @@ type PendingMeshResult = {
 };
 /** How long a new wall hides nothing yet: until its mesh is sure to draw. */
 const SIGHT_SETTLE_MS = 1000;
-const hideFromEye = (object: Object3D) => object.layers.set(OUT_OF_SIGHT_LAYER);
-const showEye = (object: Object3D) => object.layers.set(0);
+const IN_SIGHT_MASK = 1;
+const OUT_OF_SIGHT_MASK = 1 << OUT_OF_SIGHT_LAYER;
+// What is on a layer of its own (a label drawn over the scene) stays there.
+const hideFromEye = ({ layers }: Object3D) => {
+  if (layers.mask === IN_SIGHT_MASK) layers.mask = OUT_OF_SIGHT_MASK;
+};
+const showEye = ({ layers }: Object3D) => {
+  if (layers.mask === OUT_OF_SIGHT_MASK) layers.mask = IN_SIGHT_MASK;
+};
 /** A mesh dispatch window (`maxMeshesPerUpdate` sections), about a frame. */
 const MESH_DISPATCH_WINDOW_MS = 16;
 /** Request the centre and its shared edges before the corners. */
@@ -2887,6 +2894,14 @@ export class World<T = any> extends Scene implements NetIntercept {
    */
   private sightField: SightField | null = null;
   private sightWorkerPool: WorkerPool | null = null;
+  /** The answer the loaded chunks show, or null when a mesh has landed. */
+  private sightRevision: number | null = null;
+  /** The host's own objects that {@link cullBySight} has taken out, and the
+   * box each is looked for in. */
+  private readonly outOfSight = new Map<
+    Object3D,
+    { min: Coords3; max: Coords3 }
+  >();
 
   /**
    * Fixed-point position scale for quantized chunk geometry, derived from
@@ -3218,6 +3233,7 @@ export class World<T = any> extends Scene implements NetIntercept {
         this.lightGridRenderer = active;
       active.getDrawingBufferSize(drawingBuffer);
       this.localLights.setRenderPixels(drawingBuffer.x * drawingBuffer.y);
+      this.lookFrom(camera);
     };
 
     this.stopStatsSync = setWorkerInterval(() => {
@@ -3322,6 +3338,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     this.sectionReveals.clear();
     this.sectionVisibility?.clear();
     this.sightField?.clear();
+    this.outOfSight.clear();
     this.borderSwapHold.clear();
     this.pendingMeshResults.length = 0;
     this.pendingFreshMeshResults.length = 0;
@@ -10794,6 +10811,7 @@ export class World<T = any> extends Scene implements NetIntercept {
       chunk.footprints[level] = sight?.footprint;
       chunk.outOfSightMask &= ~(1 << level);
       chunk.sightRevision = null;
+      this.sightRevision = null;
       this.sightField.setSolids(
         cx,
         cz,
@@ -13878,14 +13896,9 @@ export class World<T = any> extends Scene implements NetIntercept {
   };
 
   private makeSightField(): SightField | null {
-    const {
-      chunkSize,
-      isCullingChunksBySight,
-      isCullingChunksByFrustum,
-      maxHeight,
-      subChunks,
-    } = this.options;
-    if (!isCullingChunksBySight || !isCullingChunksByFrustum) return null;
+    const { chunkSize, isCullingChunksBySight, maxHeight, subChunks } =
+      this.options;
+    if (!isCullingChunksBySight) return null;
     if (
       chunkSize % SIGHT_CELL !== 0 ||
       maxHeight % 32 !== 0 ||
@@ -13921,29 +13934,40 @@ export class World<T = any> extends Scene implements NetIntercept {
     });
   }
 
-  private updateSight(camera: Camera) {
+  /**
+   * Takes what `camera` cannot see from where it is out of the picture it is
+   * about to draw. Asked at the draw and not in {@link update}: a host may
+   * move its camera in between.
+   */
+  private lookFrom(camera: Camera) {
     const { sightField } = this;
-    if (!sightField) return;
+    // Shadow views, and a host's own view from somewhere else, draw it all.
+    if (!sightField || camera.layers.isEnabled(OUT_OF_SIGHT_LAYER)) return;
+    const perspective = camera as PerspectiveCamera;
+    // Any other lens does not look out of one point.
     if (
-      !this.options.isCullingChunksBySight ||
-      // Any other lens does not look out of one point.
-      !(camera as PerspectiveCamera).isPerspectiveCamera
+      this.options.isCullingChunksBySight &&
+      perspective.isPerspectiveCamera
     ) {
+      sightField.update(
+        this.chunkCullCameraPosition.setFromMatrixPosition(camera.matrixWorld),
+        performance.now(),
+        nearPlaneBox(perspective, this.chunkCullBox),
+      );
+    } else {
       sightField.pause();
-      return;
     }
-    sightField.update(
-      this.chunkCullCameraPosition.setFromMatrixPosition(camera.matrixWorld),
-      performance.now(),
-      nearPlaneBox(camera as PerspectiveCamera, this.chunkCullBox),
-    );
+    if (this.sightRevision === sightField.revision) return;
+    this.sightRevision = sightField.revision;
+    this.chunkPipeline.forEachLoaded(this.applySight);
+    for (const [object, { min, max }] of this.outOfSight) {
+      if (!object.parent || this.isBoxInSight(min, max))
+        this.putInSight(object);
+    }
   }
 
-  /**
-   * Takes the sections of a chunk that are out of the camera's sight out of
-   * its pictures: their meshes go to a layer only shadow views draw.
-   */
-  private applySight(chunk: Chunk) {
+  /** Leaves the sections of a chunk that are out of sight to shadow views. */
+  private applySight = (chunk: Chunk) => {
     const { sightField } = this;
     if (!sightField || chunk.sightRevision === sightField.revision) return;
     chunk.sightRevision = sightField.revision;
@@ -13965,6 +13989,11 @@ export class World<T = any> extends Scene implements NetIntercept {
         mesh.traverse(isHidden ? hideFromEye : showEye);
       }
     }
+  };
+
+  private putInSight(object: Object3D) {
+    this.outOfSight.delete(object);
+    object.traverse(showEye);
   }
 
   /**
@@ -13991,6 +14020,36 @@ export class World<T = any> extends Scene implements NetIntercept {
         max[2],
       ) ?? true
     );
+  }
+
+  /**
+   * Takes an object of your own out of the camera's picture while none of a
+   * box round it, in world blocks, can be seen past the walls between, and
+   * puts it back in the frame it can. Shadows keep it. Call it every frame
+   * for what is drawn in many parts, such as a character: a crowd in the
+   * next room then costs nothing to draw.
+   * @returns Whether it is in sight.
+   * @example
+   * const { x, y, z } = npc.position;
+   * world.cullBySight(npc, [x - 1, y - 2, z - 1], [x + 1, y + 1, z + 1]);
+   */
+  cullBySight(object: Object3D, min: Coords3, max: Coords3): boolean {
+    const isInSight = this.isBoxInSight(min, max);
+    if (isInSight) {
+      if (this.outOfSight.has(object)) this.putInSight(object);
+      return true;
+    }
+    const held = this.outOfSight.get(object);
+    if (held) {
+      for (let axis = 0; axis < 3; axis++) {
+        held.min[axis] = min[axis];
+        held.max[axis] = max[axis];
+      }
+    } else {
+      this.outOfSight.set(object, { min: [...min], max: [...max] });
+      object.traverse(hideFromEye);
+    }
+    return false;
   }
 
   /** What the search for what is in sight has done, or null without it. */
@@ -14053,8 +14112,6 @@ export class World<T = any> extends Scene implements NetIntercept {
       if (this.sectionVisibility.isComplete) graph = this.sectionVisibility;
     }
 
-    this.updateSight(camera);
-
     const [centerX, centerZ] = this.centerChunk;
     const shadowSafeSquared = (chunkCullShadowSafeDistance / chunkSize) ** 2;
     const { maxHeight } = this.options;
@@ -14112,7 +14169,6 @@ export class World<T = any> extends Scene implements NetIntercept {
         : allVisibleMask;
 
       this.applySectionVisibility(chunk, sectionMask);
-      this.applySight(chunk);
 
       if (isShadowSafe) {
         chunk.group.visible = graph ? sectionMask !== 0 : true;
