@@ -442,22 +442,30 @@ For a busy frame on a fast display, pass an optional `nearShadowGrace` to
 `renderShadowMaps`. A small interval keeps this off for slower displays.
 
 ```ts
-const grace = { intervalMs: 12, maxTravel: 0.4 };
+const grace = { intervalMs: 12, maxTravel: 0.4, allowFarOnly: true };
 // In the animation callback after updating the scene
 world.renderShadowMaps(renderer, entities, instancePools, {
   nearShadowGrace: performance.now() - frameStart > 4 ? grace : undefined,
 });
 ```
 
-If only the nearest cascade needs a pass, its current map and matrix can
-stay paired for one more frame. Both limits start at the last draw.
+The nearest cascade can keep its current map and matrix paired for one
+more frame. Both limits start at the last draw.
 The example needs an age below 12 ms and travel below 0.4 blocks.
 Pending changes survive and the next requested draw goes ahead even
-on another busy frame. First draws, explicit invalidations, forced frames
-and passes shared with eligible outer maps always proceed. Omission,
-nonpositive limits and nonfinite limits preserve the normal schedule.
+on another busy frame. First draws, explicit invalidations and forced
+frames always proceed. Omitting `nearShadowGrace` or passing nonpositive
+or nonfinite limits preserves the normal schedule.
 This can delay a moving shadow by one frame. Check the nearest feet
 and shadows of fast objects when choosing limits.
+
+By default only an isolated nearest update can wait. In this example,
+`allowFarOnly` also lets the third or a more distant map draw on its own
+when selected by `outerShadowRefresh`. Those maps use only the distant
+depth pass, so both glass projections stay paired with their original
+depth maps. When the second map is selected, both near updates proceed
+as usual. If the local light budget denies the distant draw, both pending
+updates survive and the nearest one still has priority on the next draw.
 
 ### Reusing static window shadows
 

@@ -354,11 +354,14 @@ See `examples/client/src/main.ts` for a choice based on elapsed frame time.
 
 To absorb a short spike on a fast display, try passing
 `nearShadowGrace: { intervalMs: 12, maxTravel: 0.4 }` to
-`renderShadowMaps` on that call. Only an isolated nearest update may
-wait, at most once, while both limits hold since the previous draw.
-The map and fit stay paired. Forced frames, explicit invalidations and
-eligible outer passes bypass it. Omit for the normal rate. Watch nearby
-moving shadows for a one-frame lag. Use positive finite limits.
+`renderShadowMaps` on that call. By default only an isolated nearest
+update can wait. With `outerShadowRefresh` configured, try
+`nearShadowGrace: { intervalMs: 12, maxTravel: 0.4, allowFarOnly: true }`
+to let the third or a farther map draw alone. A second-map update still
+refreshes the shared glass atlas. The nearest map and fit stay paired
+for at most one extra draw while both limits hold. Forced frames and
+explicit invalidations bypass the wait. Omit for the normal rate. Watch
+nearby moving shadows for a one-frame lag. Use positive finite limits.
 
 ## Skip zero-share block handles
 

@@ -9,6 +9,25 @@ export interface ShadowRefresh {
 }
 
 /**
+ * A one-frame allowance for the nearest map on a busy draw. Use positive
+ * limits measured from its last redraw, in milliseconds and blocks.
+ * @example
+ * const grace: NearShadowGrace = {
+ *   intervalMs: 12, maxTravel: 0.4, allowFarOnly: true,
+ * };
+ * world.renderShadowMaps(renderer, entities, pools, { nearShadowGrace: grace });
+ */
+export interface NearShadowGrace extends ShadowRefresh {
+  /**
+   * Also allow the nearest map to wait when `outerShadowRefresh` picks
+   * a distant map outside the two cascades that share actor and glass
+   * passes. The distant map still needs its usual budget grant.
+   * Defaults to false, so only a lone nearest update can wait.
+   */
+  allowFarOnly?: boolean;
+}
+
+/**
  * This queue schedules only the outer maps. For these there is
  * one grant per frame. Pick the oldest eligible map, even when every
  * fit changes on every frame. Waiting does not commit a new camera,

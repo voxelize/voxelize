@@ -19,6 +19,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { CSMRenderer, shadowReachOf } from "./csm-renderer";
 import { GpuTerrainBucket, GpuTerrainCulls } from "./gpu-terrain-bucket";
+import type { NearShadowGrace } from "./outer-shadows";
 import {
   BorrowedCasterScene,
   isMarkedNeverCaster,
@@ -302,12 +303,15 @@ describe("CSMRenderer outer shadow refresh", () => {
     drain(csm, scene, counter, initialSlackMs);
     const initial = csm.getDebugState().cascadeDrawCounts;
     expect(initial.every((count) => count > 0)).toBe(true);
+    const actors: Object3D[] = [];
+    const pools: Group[] = [];
+    const bounds: null[] = [];
     const draw = (
       ms: number,
       x = 0,
       sun = SUN,
       slackMs = initialSlackMs,
-      grace?: { intervalMs: number; maxTravel: number },
+      grace?: NearShadowGrace,
       renderDelayMs = 0,
     ) => {
       now = 1000 + ms;
@@ -317,10 +321,10 @@ describe("CSMRenderer outer shadow refresh", () => {
       csm.render(
         counter.renderer,
         scene,
-        [],
+        actors,
         32,
-        [],
-        undefined,
+        pools,
+        bounds,
         slackMs,
         grace,
       );
@@ -328,7 +332,7 @@ describe("CSMRenderer outer shadow refresh", () => {
         .getDebugState()
         .cascadeDrawCounts.map((n, i) => n - initial[i]);
     };
-    return { csm, draw };
+    return { csm, draw, actors, pools, bounds };
   };
 
   it("counts a delay between update and render against near shadow grace", () => {
@@ -340,6 +344,77 @@ describe("CSMRenderer outer shadow refresh", () => {
     csm.markAllCascadesForRender("terrain");
     expect(draw(27, 0.25, SUN, 0, grace)).toEqual([1, 0, 0]);
     expect(draw(28, 0.25, SUN, 0, grace)).toEqual([2, 0, 0]);
+  });
+
+  it.each(["default", "opt-in", "forced", "immediate", "travel", "age"])(
+    "holds the nearest fit only for a permitted far pass (%s)",
+    (mode) => {
+      const { csm, draw } = fixture();
+      const grace = { intervalMs: 14, maxTravel: 0.5 };
+      const rule = mode === "default" ? grace : { ...grace, allowFarOnly: true };
+      csm.markAllCascadesForRender("terrain");
+      expect(draw(73, 0.25)).toEqual([1, 1, 0]);
+      const near = csm.getCascadeMatrix(0)!.clone();
+      csm.markAllCascadesForRender(mode === "immediate" ? "immediate" : "terrain");
+      if (mode === "forced") csm.forceRender();
+      const x = mode === "travel" ? 0.75 : 0.5;
+      const at = mode === "age" ? 87 : 80;
+      const held = mode === "opt-in";
+      expect(draw(at, x, SUN, 0, rule)).toEqual([held ? 1 : 2, 1, 1]);
+      expect(csm.getCascadeMatrix(0)!.equals(near)).toBe(held);
+      if (held) {
+        expect(draw(at + 1, x, SUN, 0, rule)).toEqual([2, 1, 1]);
+        expect(csm.getCascadeMatrix(0)!.equals(near)).toBe(false);
+      }
+    },
+  );
+
+  it("omits actor traversal and pool culling for the far-only pass", () => {
+    const { csm, draw, actors, pools, bounds } = fixture();
+    const grace = { intervalMs: 14, maxTravel: 0.5, allowFarOnly: true };
+    csm.markAllCascadesForRender("terrain");
+    expect(draw(73, 0.25)).toEqual([1, 1, 0]);
+    const actor = new Group();
+    actor.userData.castsShadow = false;
+    const visit = vi.spyOn(actor, "traverse");
+    let reads = 0;
+    Object.defineProperty(bounds, 0, {
+      get: () => {
+        reads++;
+        return null;
+      },
+    });
+    actors.push(actor);
+    pools.push(new Group());
+    expect(draw(80, 0.5, SUN, 0, grace)).toEqual([1, 1, 1]);
+    expect(visit).not.toHaveBeenCalled();
+    expect(reads).toBe(0);
+    expect(actor.visible && pools[0].visible).toBe(true);
+    expect(draw(81, 0.5, SUN, 0, grace)).toEqual([2, 1, 1]);
+    expect(visit).toHaveBeenCalled();
+    expect(reads).toBe(1);
+  });
+
+  it("keeps both draws pending when the ledger denies a far-only pass", () => {
+    const { csm, draw } = fixture();
+    const grace = { intervalMs: 14, maxTravel: 0.5, allowFarOnly: true };
+    csm.markAllCascadesForRender("terrain");
+    expect(draw(73, 0.25)).toEqual([1, 1, 0]);
+    const charges: string[] = [];
+    let grant = false;
+    csm.attachShadowLedger({
+      chargeCsmNear: () => charges.push("near"),
+      requestCsmFar: () => {
+        charges.push("far");
+        return grant;
+      },
+    });
+    csm.markAllCascadesForRender("terrain");
+    expect(draw(80, 0.5, SUN, 0, grace)).toEqual([1, 1, 0]);
+    expect(charges).toEqual(["far"]);
+    grant = true;
+    expect(draw(81, 0.5, SUN, 0, grace)).toEqual([2, 1, 1]);
+    expect(charges).toEqual(["far", "near", "far"]);
   });
 
   it("keeps the last near map and projection paired for at most one busy pass", () => {
@@ -1200,6 +1275,54 @@ describe("CSMRenderer translucent caster layer", () => {
     mesh.name = name;
     return mesh;
   };
+
+  it("keeps both glass projections attached to their maps on a far-only draw", () => {
+    let now = 1000;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+    const csm = new CSMRenderer({
+      outerShadowRefresh: [
+        { intervalMs: 32, maxTravel: 2 },
+        { intervalMs: 80, maxTravel: 5 },
+      ],
+      retainOuterTransmittance: true,
+      pairTranslucentPasses: true,
+    });
+    try {
+      const scene = new Scene();
+      scene.add(pane("window"));
+      const { draws, renderer } = makeLayerRenderer();
+      const glass = new MeshBasicNodeMaterial();
+      glass.name = "glass";
+      const lattice = new MeshBasicNodeMaterial();
+      lattice.name = "lattice";
+      csm.setTranslucentCasters({
+        materialFor: () => glass,
+        latticeMaterialFor: () => lattice,
+      });
+      drain(csm, scene, { renderer, count: 0 });
+      const grace = { intervalMs: 14, maxTravel: 0.5, allowFarOnly: true };
+      const frame = (ms: number, hold = true) => {
+        now = 1000 + ms;
+        draws.length = 0;
+        csm.markAllCascadesForRender("terrain");
+        const eye = new Vector3(ms / 100, 40, 0);
+        csm.update(makeCamera(eye, new Vector3(10, 40, 0)), SUN, eye);
+        csm.render(renderer, scene, [], 32, [], undefined, 0, hold ? grace : undefined);
+        return draws.filter((d) => d.object === "window").map((d) => d.material);
+      };
+      // At 32 ms the second map is due. The pair must still draw together.
+      expect(frame(31, false)).toEqual(["glass", "lattice"]);
+      expect(frame(32)).toEqual(["glass", "lattice", "glass", "lattice"]);
+      expect(frame(73)).toEqual(["glass", "lattice", "glass", "lattice"]);
+      expect(frame(80)).toEqual([]);
+      expect(draws.map((d) => d.material)).toEqual(["depth"]);
+      // The next near draw retains the second camera's glass.
+      expect(frame(81)).toEqual(["glass", "lattice"]);
+    } finally {
+      clock.mockRestore();
+      csm.dispose();
+    }
+  });
 
   it.each([
     [true, true],
