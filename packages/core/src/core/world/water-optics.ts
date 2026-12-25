@@ -679,21 +679,23 @@ export const WATER_OPTICS = Object.freeze({
   /**
    * Falling water as a moving, aerated sheet (Water 2.0, `water.falls`), laid
    * in its own frame (across the fall and down it) and running down at
-   * `speed` blocks a second. Air taken in grows with how far the water has
+   * `speed` blocks a second, more churned the further it has fallen.
+   *
+   * Stepped water draws the sheet in overlapping flat-toned ribbons on a thin
+   * film, gathering as it falls on a ramp of its own (`FALLS_ART` in
+   * `shading/water-falls.ts`). Of the numbers here it takes `speed` and
+   * `rapids*` alone.
+   *
+   * Smooth water lays the shared wave tile on it, stretched long down the
+   * fall (`streak*`): streaks of water pouring, turning to whitewater with
+   * the air (`whiteSoftness`), and between them the water's own tinted body,
+   * see-through at `clearAlpha`. The air grows with how far the water has
    * fallen below its column's top
    * (`aerationBase + aerationGain * fallen / aerateBlocks`). Water dropping
    * down a steep fold (a cascade's step, a chute: the surface tilted between
    * `foldTilt[0]` and `foldTilt[1]` of up, eased out toward level by
    * `foldTilt[2..3]`) is churned from the first step, whatever the height of
    * its own short column: it takes at least `foldAeration`.
-   *
-   * Stepped water draws the sheet in torn, flat-toned strands over a thin
-   * film, gathering as it falls on a ramp of its own (`FALLS_ART` in
-   * `shading/water-falls.ts`).
-   * Smooth water lays the shared wave tile on it, stretched long down the
-   * fall (`streak*`): streaks of water pouring, turning to whitewater with
-   * the air (`whiteSoftness`), and between them the water's own tinted body,
-   * see-through at `clearAlpha`.
    */
   falls: Object.freeze({
     speed: 3.2,

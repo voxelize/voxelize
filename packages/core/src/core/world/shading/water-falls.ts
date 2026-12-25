@@ -23,58 +23,73 @@ import type { FloatNode, Vec2Node } from "./types";
  * drawn like the block art beside it: five flat tones on the blocks' own
  * 1/16-block grid, sliding down the fall a whole texel at a time.
  *
- * Three layers of one value noise, each falling at a pace of its own, so the
- * pattern never comes down as one printed roll:
- *  - the sheet, how thick the water is: its thin patches show the rock behind;
- *  - the strands, brighter water pouring down it, pale at the core;
- *  - the tears, smaller, which split the strands and fray their sides.
+ * Four layers of torn ribbons pour over each other, each at a pace of its
+ * own, and a point's tone is how many of them cross it: none is a thin film
+ * that shows the rock behind, all four a pale core. Long ribbons, broad and
+ * narrow, make it pour; the last layer is short and wide and tears them.
  *
- * A strand is broad and torn: it tapers, splits and rejoins, and no side of it
- * runs straight for long. Two looks before it say why. Dashes a texel wide in
- * every column, nearly white, stood on the sheet like sticks pasted over it.
- * Patches five times as tall as wide, on columns a quarter of a block wide,
- * hung there like panes of blue glass. And no strand is white: white is the
- * foam's, where the water lands.
+ * Three looks before it say why. Dashes a texel wide in every column, nearly
+ * white, stood on the sheet like sticks pasted over it. Patches five times as
+ * tall as wide, on columns a quarter of a block wide, hung there like panes
+ * of blue glass. And bright strands straight on the thin film were islands on
+ * a map: an edge here is one small step of tone, so no shape stands alone.
+ * No tone is white: white is the foam's, where the water lands.
  */
 export const FALLS_ART = Object.freeze({
   /** Texels per block, the block art's own grid. */
   texels: 16,
   /**
-   * Each layer's patches: about this many texels across and down, falling at
-   * this share of the fall's speed.
+   * The ribbons. Each layer's are about this many texels across and down and
+   * fall at this share of the fall's speed. They lie where its noise is past
+   * `glassy` in water tipping over an edge (past 1: nowhere), and past
+   * `churned` once it has gathered.
    */
-  sheet: Object.freeze({ across: 10, down: 40, pace: 0.82 }),
-  strand: Object.freeze({ across: 9, down: 30, pace: 1 }),
-  tear: Object.freeze({ across: 5, down: 16, pace: 0.88 }),
-  /** The tears' share of a strand's noise. */
-  tearing: 0.45,
+  ribbons: Object.freeze([
+    Object.freeze({
+      across: 15,
+      down: 37,
+      pace: 0.8,
+      glassy: 0.48,
+      churned: 0.48,
+    }),
+    Object.freeze({
+      across: 10,
+      down: 44,
+      pace: 1,
+      glassy: 0.75,
+      churned: 0.52,
+    }),
+    Object.freeze({
+      across: 6.5,
+      down: 30,
+      pace: 0.9,
+      glassy: 1,
+      churned: 0.54,
+    }),
+    Object.freeze({
+      across: 7,
+      down: 13,
+      pace: 1.1,
+      glassy: 1,
+      churned: 0.49,
+    }),
+  ]),
   /**
-   * A patch never ends in a ruled line: its columns, this many texels wide,
+   * A ribbon never ends in a ruled line: its columns, this many texels wide,
    * hang up to `hang` texels below each other.
    */
   fray: 2,
-  hang: 9,
-  /** The sheet is thin below this share of its noise and thick from this. */
-  thinBelow: 0.4,
-  thickFrom: 0.6,
+  hang: 7,
   /**
-   * Strands gather as the water falls: glassy where it tips over an edge, and
-   * churned this many blocks below its column's top. A fold and the spread
-   * below a fall have none, so a stream down low steps stays clear.
+   * Water gathers into ribbons as it falls: glassy where it tips over an
+   * edge, and churned this many blocks below its column's top. A fold and the
+   * spread below a fall stay glassy, so a stream down low steps is clear.
    */
   gather: 1.5,
   /**
-   * Where a strand starts in its noise: past the most it reaches in glassy
-   * water, and in churned water.
-   */
-  strandGlassy: 1,
-  strandChurned: 0.54,
-  /** How much further into a strand its pale core starts. */
-  core: 0.14,
-  /**
-   * How much of a fold (the surface tipping over an edge) the thicker tones
-   * climb from that edge, and how ragged they start. Above that it is the
-   * thin film of the level water it comes from.
+   * How much of a fold (the surface tipping over an edge) the ribbons climb
+   * from that edge, and how ragged they start. Above that it is the thin film
+   * of the level water it comes from.
    */
   climb: 0.6,
   climbRagged: 0.5,
@@ -84,37 +99,45 @@ export const FALLS_ART = Object.freeze({
    * hue: `tint`), and how solid it is. The film is the level water's own
    * look over a bed, so a stream does not change where it tips over an edge.
    */
-  bright: Object.freeze([1, 1.1, 1.18, 1.28, 1.3] as const),
-  lift: Object.freeze([0, 0.03, 0.06, 0.14, 0.26] as const),
-  alpha: Object.freeze([0.4, 0.5, 0.58, 0.7, 0.75] as const),
+  bright: Object.freeze([1, 1.1, 1.2, 1.3, 1.34] as const),
+  lift: Object.freeze([0, 0.03, 0.09, 0.19, 0.3] as const),
+  alpha: Object.freeze([0.4, 0.5, 0.61, 0.72, 0.78] as const),
   tint: 0.6,
   /**
    * The share of its Fresnel mirror the sheet keeps: churned water scatters,
-   * and a smooth sky laid over the patches washed them out to a pale slab.
+   * and a smooth sky laid over the ribbons washed them out to a pale slab.
    */
   mirror: 0.15,
   /**
-   * Pixels a texel must cover before the patches draw. Below, the sheet takes
+   * Pixels a texel must cover before the ribbons draw. Below, the sheet takes
    * its mean tone, so a fall far off does not flicker.
    */
   detailFrom: 0.2,
   detailTo: 0.45,
   /** The mean of the tones as drawn, in glassy water and in churned water. */
-  farBright: Object.freeze([1.102, 1.19] as const),
-  farLift: Object.freeze([0.033, 0.102] as const),
-  farAlpha: Object.freeze([0.491, 0.577] as const),
+  farBright: Object.freeze([1.08, 1.215] as const),
+  farLift: Object.freeze([0.028, 0.126] as const),
+  farAlpha: Object.freeze([0.472, 0.61] as const),
 });
 
 const A = FALLS_ART;
 
-type Layer = { across: number; down: number; pace: number };
+type Ribbon = {
+  across: number;
+  down: number;
+  pace: number;
+  glassy: number;
+  churned: number;
+};
 
-/** Each layer reads its own part of the lattice. */
-const PLACE = Object.freeze({
-  sheet: [131, 57],
-  strand: [262, 114],
-  tear: [524, 228],
-} as const);
+/** Each layer reads its own part of the noise, and frays in its own way. */
+const PLACE = [
+  [131, 57],
+  [262, 114],
+  [393, 171],
+  [524, 228],
+] as const;
+const FRAY = [1, 7, 13, 29] as const;
 
 /**
  * A hash of a 2D lattice point to 0..1 without a sine (Hoskins' hash12),
@@ -141,35 +164,42 @@ const valueNoiseNode = (p: Vec2Node): FloatNode => {
   ) as FloatNode;
 };
 
-/** A layer's noise at a texel, slid down by whole texels as the water falls. */
-const layerNode = (
-  { across, down, pace }: Layer,
-  [x, y]: readonly [number, number],
+/**
+ * Where a layer's ribbons lie, 0 or 1: its noise at a texel, slid down by
+ * whole texels as the water falls.
+ */
+const ribbonNode = (
+  { across, down, pace, glassy, churned }: Ribbon,
+  k: number,
   column: FloatNode,
   row: FloatNode,
+  ragged: FloatNode,
   run: FloatNode,
-): FloatNode =>
-  valueNoiseNode(
-    vec2(
-      column.div(across).add(x),
-      row
-        .add(floor(run.mul(pace)))
-        .div(down)
-        .add(y),
-    ) as Vec2Node,
-  );
+  air: FloatNode,
+): FloatNode => {
+  const hang = floor(fract(ragged.mul(FRAY[k])).mul(A.hang));
+  const at = vec2(
+    column.div(across).add(PLACE[k][0]),
+    row
+      .add(hang)
+      .add(floor(run.mul(pace)))
+      .div(down)
+      .add(PLACE[k][1]),
+  ) as Vec2Node;
+  return step(mix(glassy, churned, air), valueNoiseNode(at)) as FloatNode;
+};
 
 /**
  * Where a point of the falling body lies on the sheet, in blocks: across it,
  * up it, and the level distance to the edge the water runs over (0 on a
  * wall). A wall reads `x - z` across, the same for every wall that meets at a
  * corner, and its height. A fold (the surface tipping over an edge) is laid
- * out from the edge of its own block, so its patches run on over that edge
+ * out from the edge of its own block, so its ribbons run on over that edge
  * and down the wall below.
  *
  * All of a fold's layout is local to its block. A folded face blends the
  * normals of its two triangles, and a direction read off a blended normal and
- * multiplied by a world position turned the patches to noise a hundred blocks
+ * multiplied by a world position turned the pattern to noise a hundred blocks
  * from the origin.
  */
 export const fallFrameNode = /*@__PURE__*/ Fn(
@@ -220,11 +250,11 @@ export const fallFrameNode = /*@__PURE__*/ Fn(
 );
 
 /**
- * The sheet's tone at a point: 0 the thin film, 1 the body, 2 thick, 3 a
- * strand, 4 a strand's pale core. `across`, `height` and `toEdge` are
- * {@link fallFrameNode}'s, `fallen` is how far the water has come down by now
- * (blocks), `air` how churned it is (0 glassy, 1 churned, a little past it
- * where a world asks for more).
+ * The sheet's tone at a point: how many of its four layers of ribbons cross
+ * there, 0 the thin film to 4 a pale core. `across`, `height` and `toEdge`
+ * are {@link fallFrameNode}'s, `fallen` is how far the water has come down by
+ * now (blocks), `air` how churned it is (0 glassy, 1 churned, a little past
+ * it where a world asks for more).
  */
 export const fallToneNode = /*@__PURE__*/ Fn(
   ([across, height, toEdge, fallen, air]: [
@@ -235,24 +265,18 @@ export const fallToneNode = /*@__PURE__*/ Fn(
     FloatNode,
   ]) => {
     const column = floor(across.mul(A.texels)).toVar();
+    const row = floor(height.mul(A.texels)).toVar();
+    const run = fallen.mul(A.texels).toVar();
     const ragged = hash21Node(
       vec2(floor(column.div(A.fray)), 9) as Vec2Node,
     ).toVar();
-    const row = floor(height.mul(A.texels))
-      .add(floor(ragged.mul(A.hang)))
-      .toVar();
-    const run = fallen.mul(A.texels).toVar();
-    const sheet = layerNode(A.sheet, PLACE.sheet, column, row, run).toVar();
-    const strand = mix(
-      layerNode(A.strand, PLACE.strand, column, row, run),
-      layerNode(A.tear, PLACE.tear, column, row, run),
-      A.tearing,
-    ).toVar();
-    const from = mix(A.strandGlassy, A.strandChurned, air).toVar();
-    const water = step(A.thinBelow, sheet).add(step(A.thickFrom, sheet));
-    const rope = step(from.add(A.core), strand).add(3);
+    const [first, ...rest] = A.ribbons.map((ribbon, k) =>
+      ribbonNode(ribbon, k, column, row, ragged, run, air),
+    );
     const climb = ragged.sub(0.5).mul(A.climbRagged).add(A.climb);
-    return mix(water, rope, step(from, strand)).mul(step(toEdge, climb));
+    return rest
+      .reduce((sum, ribbon) => sum.add(ribbon) as FloatNode, first)
+      .mul(step(toEdge, climb));
   },
   {
     across: "float",
@@ -293,15 +317,15 @@ export const fallLookNode = (tone: FloatNode) => ({
 
 /**
  * {@link fallLookNode} of the whole pattern at once: the mean of its tones.
- * Strands come late and fast (their noise thins out toward its peaks), so the
- * mean follows the third power of the air.
+ * Ribbons gather faster and faster, about halfway between the air and its
+ * square.
  */
 export const fallMeanLookNode = (air: FloatNode) => {
-  const strands = min(air.mul(air).mul(air), 1).toVar();
+  const gathered = air.mul(air.add(1)).mul(0.5).toVar();
   return {
-    bright: mix(...A.farBright, strands) as FloatNode,
-    lift: mix(...A.farLift, strands) as FloatNode,
-    alpha: mix(...A.farAlpha, strands) as FloatNode,
+    bright: mix(...A.farBright, gathered) as FloatNode,
+    lift: mix(...A.farLift, gathered) as FloatNode,
+    alpha: mix(...A.farAlpha, gathered) as FloatNode,
   };
 };
 
@@ -321,16 +345,8 @@ function hash21(x: number, y: number): number {
   return fract1((a + b) * c);
 }
 
-/** {@link layerNode} on the CPU. */
-function layer(
-  { across, down, pace }: Layer,
-  [atX, atY]: readonly [number, number],
-  column: number,
-  row: number,
-  run: number,
-): number {
-  const x = column / across + atX;
-  const y = (row + Math.floor(run * pace)) / down + atY;
+/** {@link valueNoiseNode} on the CPU. */
+function valueNoise(x: number, y: number): number {
   const [cellX, cellY] = [Math.floor(x), Math.floor(y)];
   const ease = (t: number) => t * t * (3 - 2 * t);
   const side = (i: number) =>
@@ -351,17 +367,16 @@ export function fallTone(
   air: number,
 ): number {
   const column = Math.floor(across * A.texels);
+  const row = Math.floor(height * A.texels);
+  const run = fallen * A.texels;
   const ragged = hash21(Math.floor(column / A.fray), 9);
   if (toEdge > (ragged - 0.5) * A.climbRagged + A.climb) return 0;
-  const row = Math.floor(height * A.texels) + Math.floor(ragged * A.hang);
-  const run = fallen * A.texels;
-  const strand = between(
-    layer(A.strand, PLACE.strand, column, row, run),
-    layer(A.tear, PLACE.tear, column, row, run),
-    A.tearing,
-  );
-  const from = between(A.strandGlassy, A.strandChurned, air);
-  if (strand >= from) return strand >= from + A.core ? 4 : 3;
-  const sheet = layer(A.sheet, PLACE.sheet, column, row, run);
-  return (sheet >= A.thinBelow ? 1 : 0) + (sheet >= A.thickFrom ? 1 : 0);
+  return A.ribbons.filter(({ across, down, pace, glassy, churned }, k) => {
+    const hang = Math.floor(fract1(ragged * FRAY[k]) * A.hang);
+    const noise = valueNoise(
+      column / across + PLACE[k][0],
+      (row + hang + Math.floor(run * pace)) / down + PLACE[k][1],
+    );
+    return noise >= between(glassy, churned, air);
+  }).length;
 }

@@ -1263,8 +1263,8 @@ export function waterSurface(deps: WaterSurfaceDeps) {
     // Falling water and rapids (`water.falls`): one moving, aerated sheet of
     // the same water, in the sheet's own frame, across the fall and down it.
     // Air taken in grows with how far the water has fallen below its column's
-    // top. Stepped water draws the sheet in torn, flat-toned strands pouring
-    // down (`water-falls.ts`). Smooth water lays the shared wave tile on it
+    // top. Stepped water draws the sheet in overlapping flat-toned ribbons
+    // (`water-falls.ts`). Smooth water lays the shared wave tile on it
     // (down the flow on water running to a drop), stretched long and running
     // down at the fall's speed: streaks of water pouring, whitewater toward
     // the foot, the water's own tinted body see-through between them.
@@ -1353,10 +1353,11 @@ export function waterSurface(deps: WaterSurfaceDeps) {
         sheetAlpha = mix(F.clearAlpha, 0.97, white) as FloatNode;
       } else {
         // Stepped water draws the sheet as the block art draws running water
-        // (`water-falls.ts`): broad torn strands of a few flat tones, pouring
-        // down a texel at a time. Root cause of the white stripes: every texel
-        // column was a run of dashes of its own, nearly white on a flat blue
-        // body, so a fall seen close was a wall of bars one texel wide.
+        // (`water-falls.ts`): layers of torn ribbons in a few flat tones,
+        // pouring down a texel at a time. Root cause of the white stripes:
+        // every texel column was a run of dashes of its own, nearly white on
+        // a flat blue body, so a fall seen close was a wall of bars one texel
+        // wide.
         const at = fallFrameNode(
           wPos.x,
           wPos.y,
@@ -1367,7 +1368,7 @@ export function waterSurface(deps: WaterSurfaceDeps) {
         ).toVar();
         // `waterSurfaceY` counts whole blocks of water over a wall's point:
         // the texel's own depth in its block carries the drop on between them,
-        // or the strands would widen at every block line. Only a wall falls;
+        // or the ribbons would widen at every block line. Only a wall falls;
         // a fold and a tilted top stay glassy.
         const fallen = drop
           .add(fract(floor(wPos.y.mul(16)).add(0.5).div(16)).oneMinus())
@@ -1377,7 +1378,7 @@ export function waterSurface(deps: WaterSurfaceDeps) {
         const look = fallLookNode(
           fallToneNode(at.x, at.y, at.z, run, air).toVar(),
         );
-        // Far off, where a texel is under a pixel, the strands give way to
+        // Far off, where a texel is under a pixel, the ribbons give way to
         // their mean: no flicker as sub-pixel texels slide by.
         const mean = fallMeanLookNode(air);
         const detail = smoothstep(

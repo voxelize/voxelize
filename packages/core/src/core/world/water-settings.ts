@@ -112,13 +112,13 @@ export type WaterFallsSettings = {
    * Falling water (a waterfall, the front of a step, a stream pouring over a
    * ledge) and water flowing toward a drop are drawn as one moving, aerated
    * sheet of the same water, see-through where it is thin and more churned
-   * the further it has fallen. Texel-stepped water draws it in broad torn
-   * strands of flat tones; smooth water in streaks of the shared wave field. Off, the falling body is the water's plain tinted
-   * colour. Default true.
+   * the further it has fallen. Texel-stepped water draws it in overlapping
+   * flat-toned ribbons; smooth water in streaks of the shared wave field.
+   * Off, the falling body is the water's plain tinted colour. Default true.
    */
   enabled: boolean;
   /**
-   * Scales how churned it is: the brighter strands of stepped water, the
+   * Scales how churned it is: the brighter ribbons of stepped water, the
    * whitewater of smooth water. Range 0..2, default 1.
    */
   foam: number;

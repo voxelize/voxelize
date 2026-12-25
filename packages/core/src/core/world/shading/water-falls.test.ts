@@ -1,4 +1,4 @@
-import { Fn } from "three/tsl";
+import { Fn, vec3 } from "three/tsl";
 import { WGSLNodeBuilder } from "three/webgpu";
 import { describe, expect, it } from "vitest";
 
@@ -7,13 +7,14 @@ import {
   FALLS_ART,
   fallAirNode,
   fallFrameNode,
+  fallMeanLookNode,
   fallTone,
   fallToneNode,
 } from "./water-falls";
 
-// Falling water on the texel-stepped look: flat-toned strands pouring down the
-// fall. The pattern's rules on the CPU twin, and the twin against the shader
-// the GPU compiles.
+// Falling water on the texel-stepped look: layers of flat-toned ribbons
+// pouring down the fall. The pattern's rules on the CPU twin, and the twin
+// against the shader the GPU compiles.
 
 const T = FALLS_ART.texels;
 const WIDE = 192;
@@ -152,6 +153,15 @@ const compiled = {
       return: "float",
     }),
   ),
+  mean: compiledFunction(
+    Fn(
+      ([air]: [FloatNode]) => {
+        const { bright, lift, alpha } = fallMeanLookNode(air);
+        return vec3(bright, lift, alpha);
+      },
+      { air: "float", return: "vec3" },
+    ),
+  ),
 };
 
 /** A repeatable run of numbers in 0..1. */
@@ -235,7 +245,24 @@ function straightSide(tones: number[][], isMark: Picks): number {
   return squares / texels;
 }
 
-const isStrand = (tone: number) => tone >= 3;
+/** The share of the pattern's edges that step by a single tone. */
+function smallSteps(tones: number[][]): number {
+  let edges = 0;
+  let small = 0;
+  for (let row = 0; row + 1 < TALL; row += 1)
+    for (let column = 0; column + 1 < WIDE; column += 1) {
+      const here = tones[row][column];
+      for (const there of [tones[row][column + 1], tones[row + 1][column]]) {
+        if (there === here) continue;
+        edges += 1;
+        small += Number(Math.abs(there - here) === 1);
+      }
+    }
+  return small / edges;
+}
+
+const isThick = (tone: number) => tone >= 2;
+const isBright = (tone: number) => tone >= 3;
 const isPale = (tone: number) => tone >= 4;
 /** Water under the lip, part way to churned, and churned. */
 const AIR = [0.65, 0.85, 1];
@@ -276,14 +303,19 @@ describe("the falling sheet's pixel art", () => {
 
   it.each(AIR)("has no sticks in it at %f air", (air) => {
     const tones = wall(air);
-    expect(stickShare(tones, isStrand)).toBeLessThan(0.15);
+    expect(stickShare(tones, isThick)).toBeLessThan(0.05);
+    expect(stickShare(tones, isBright)).toBeLessThan(0.05);
     if (air >= 0.85) expect(stickShare(tones, isPale)).toBeLessThan(0.1);
   });
 
   it.each(AIR)("has no panes in it at %f air: its sides wander", (air) => {
     const tones = wall(air);
-    expect(straightSide(tones, isStrand)).toBeLessThan(12);
-    expect(straightSide(tones, isPale)).toBeLessThan(12);
+    for (const isMark of [isThick, isBright, isPale])
+      expect(straightSide(tones, isMark)).toBeLessThan(12);
+  });
+
+  it.each(AIR)("has no islands in it at %f air: an edge is one step", (air) => {
+    expect(smallSteps(wall(air))).toBeGreaterThan(0.9);
   });
 
   it("is water from end to end: see-through, no white, no jump between tones", () => {
@@ -302,29 +334,29 @@ describe("the falling sheet's pixel art", () => {
     }
   });
 
-  it("tips over an edge glassy, and gathers into strands as it falls", () => {
-    const strandsAt = (drop: number) =>
-      shareOf(wall(compiled.air({ drop, foam: 1 })[0]), isStrand);
-    const [lip, under, foot, far] = [0, 1, FALLS_ART.gather, 12].map(strandsAt);
+  it("tips over an edge glassy, and gathers into ribbons as it falls", () => {
+    const brightAt = (drop: number) =>
+      shareOf(wall(compiled.air({ drop, foam: 1 })[0]), isBright);
+    const [lip, under, foot, far] = [0, 1, FALLS_ART.gather, 12].map(brightAt);
     expect(lip).toBe(0);
-    expect(under).toBeGreaterThan(0.03);
-    expect(under).toBeLessThan(0.15);
-    expect(foot).toBeGreaterThan(0.3);
+    expect(under).toBeGreaterThan(0.05);
+    expect(under).toBeLessThan(0.2);
+    expect(foot).toBeGreaterThan(0.25);
     expect(far).toBe(foot);
     // The world's own scale: none at all, and more without ever closing.
     expect(compiled.air({ drop: 12, foam: 0 })).toEqual([0]);
     expect(
-      shareOf(wall(compiled.air({ drop: 12, foam: 2 })[0]), isStrand),
-    ).toBeLessThan(0.75);
+      shareOf(wall(compiled.air({ drop: 12, foam: 2 })[0]), isBright),
+    ).toBeLessThan(0.6);
   });
 
   it("shows the rock through its thin patches all the way down", () => {
+    const isClear = (tone: number) => FALLS_ART.alpha[tone] <= 0.5;
     for (const air of [0, ...AIR])
-      expect(shareOf(wall(air), (tone) => tone === 0)).toBeGreaterThan(0.18);
-    expect(shareOf(wall(1), isStrand)).toBeLessThan(0.5);
+      expect(shareOf(wall(air), isClear)).toBeGreaterThan(0.3);
   });
 
-  it("falls: a block of water later, each strand stands a block lower", () => {
+  it("falls: a block of water later, the ribbons stand a block lower", () => {
     const now = wall(1);
     const later = wall(1, 1);
     const agreement = (down: number) => {
@@ -333,22 +365,20 @@ describe("the falling sheet's pixel art", () => {
       for (let row = 0; row + T <= TALL - 1; row += 1)
         for (let column = 0; column < WIDE; column += 1) {
           same += Number(
-            isStrand(later[row][column]) === isStrand(now[row + down][column]),
+            isThick(later[row][column]) === isThick(now[row + down][column]),
           );
           n += 1;
         }
       return same / n;
     };
     // Row 0 is the lowest: what is at a row now came from `T` rows above it.
-    expect(agreement(T)).toBeGreaterThan(0.95);
+    expect(agreement(T)).toBeGreaterThan(0.9);
     expect(agreement(0)).toBeLessThan(agreement(T) - 0.1);
   });
 
   it("comes down in layers of its own paces, never as one printed roll", () => {
-    const paces = [FALLS_ART.sheet, FALLS_ART.strand, FALLS_ART.tear].map(
-      ({ pace }) => pace,
-    );
-    expect(new Set(paces).size).toBe(3);
+    const paces = FALLS_ART.ribbons.map(({ pace }) => pace);
+    expect(new Set(paces).size).toBe(paces.length);
     const now = wall(1);
     const later = wall(1, 6);
     let same = 0;
@@ -377,22 +407,22 @@ describe("the falling sheet's pixel art", () => {
   });
 
   it("fades to the mean of its own tones where a texel is under a pixel", () => {
-    const { bright, lift, alpha, farBright, farLift, farAlpha } = FALLS_ART;
-    [0, 1].forEach((air) => {
+    const { bright, lift, alpha } = FALLS_ART;
+    for (const air of [0, 0.5, ...AIR]) {
       const tones = wall(air).flat();
       const mean = (value: (tone: number) => number) =>
         tones.reduce((sum, tone) => sum + value(tone), 0) / tones.length;
       const solid = mean((tone) => alpha[tone]);
-      expect(Math.abs(farAlpha[air] - solid)).toBeLessThan(0.01);
-      for (const [values, far] of [
-        [bright, farBright],
-        [lift, farLift],
-      ]) {
-        // What shows of a tone's colour is as strong as the tone is solid.
-        const shown = mean((tone) => alpha[tone] * values[tone]) / solid;
-        expect(Math.abs(far[air] - shown)).toBeLessThan(0.015);
-      }
-    });
+      // What shows of a tone's colour is as strong as the tone is solid.
+      const shown = [bright, lift].map(
+        (values) => mean((tone) => alpha[tone] * values[tone]) / solid,
+      );
+      compiled
+        .mean({ air })
+        .forEach((far, k) =>
+          expect(Math.abs(far - [...shown, solid][k])).toBeLessThan(0.015),
+        );
+    }
   });
 });
 
