@@ -23,16 +23,18 @@ import type { FloatNode, Vec2Node } from "./types";
  * drawn like the block art beside it: five flat tones on the blocks' own
  * 1/16-block grid, sliding down the fall a whole texel at a time.
  *
- * Three layers of one value noise, each several texels wide and many times as
- * long, and each falling at a pace of its own, so the pattern never comes
- * down as one printed roll:
+ * Three layers of one value noise, each falling at a pace of its own, so the
+ * pattern never comes down as one printed roll:
  *  - the sheet, how thick the water is: its thin patches show the rock behind;
- *  - the strands, brighter ropes of water running down it, pale at the core;
- *  - the tears, small and quick, which fray the strands' sides and ends.
+ *  - the strands, brighter water pouring down it, pale at the core;
+ *  - the tears, smaller, which split the strands and fray their sides.
  *
- * No bright mark here is narrower than a quarter of a block and none is white:
- * marks a texel or two wide on a flat sheet read as sticks pasted over the
- * water, however few there are. White is the foam's, where the water lands.
+ * A strand is broad and torn: it tapers, splits and rejoins, and no side of it
+ * runs straight for long. Two looks before it say why. Dashes a texel wide in
+ * every column, nearly white, stood on the sheet like sticks pasted over it.
+ * Patches five times as tall as wide, on columns a quarter of a block wide,
+ * hung there like panes of blue glass. And no strand is white: white is the
+ * foam's, where the water lands.
  */
 export const FALLS_ART = Object.freeze({
   /** Texels per block, the block art's own grid. */
@@ -41,42 +43,34 @@ export const FALLS_ART = Object.freeze({
    * Each layer's patches: about this many texels across and down, falling at
    * this share of the fall's speed.
    */
-  sheet: Object.freeze({ across: 9, down: 64, pace: 0.8 }),
-  strand: Object.freeze({ across: 11, down: 48, pace: 1 }),
-  tear: Object.freeze({ across: 6, down: 16, pace: 1.15 }),
-  /** How far a tear moves a strand's edge, as a share of the noise. */
-  tearing: 0.5,
+  sheet: Object.freeze({ across: 10, down: 40, pace: 0.82 }),
+  strand: Object.freeze({ across: 9, down: 30, pace: 1 }),
+  tear: Object.freeze({ across: 5, down: 16, pace: 0.88 }),
+  /** The tears' share of a strand's noise. */
+  tearing: 0.45,
   /**
-   * Strands and their pale cores are this many texels wide at the least.
-   * Bars two texels wide and two blocks tall still read as stripes, however
-   * soft their blue.
-   */
-  broad: 4,
-  /**
-   * A patch ends in a ragged edge and never in a ruled line: its columns, this
-   * many texels wide, hang up to `comb` texels (short of it) below each other.
-   * A texel wide, they were the teeth of a comb, the same at every end.
+   * A patch never ends in a ruled line: its columns, this many texels wide,
+   * hang up to `hang` texels below each other.
    */
   fray: 2,
-  comb: 3,
+  hang: 9,
   /** The sheet is thin below this share of its noise and thick from this. */
-  thinBelow: 0.42,
-  thickFrom: 0.62,
+  thinBelow: 0.4,
+  thickFrom: 0.6,
   /**
    * Strands gather as the water falls: glassy where it tips over an edge, and
    * churned this many blocks below its column's top. A fold and the spread
-   * below a fall have none, a step of one block next to none: strands cut off
-   * at each of their block lines stood on them like panes of blue glass.
+   * below a fall have none, so a stream down low steps stays clear.
    */
-  gather: 3,
+  gather: 1.5,
   /**
    * Where a strand starts in its noise: past the most it reaches in glassy
    * water, and in churned water.
    */
-  strandGlassy: 1.25,
-  strandChurned: 0.55,
+  strandGlassy: 1,
+  strandChurned: 0.54,
   /** How much further into a strand its pale core starts. */
-  core: 0.2,
+  core: 0.14,
   /**
    * How much of a fold (the surface tipping over an edge) the thicker tones
    * climb from that edge, and how ragged they start. Above that it is the
@@ -90,9 +84,9 @@ export const FALLS_ART = Object.freeze({
    * hue: `tint`), and how solid it is. The film is the level water's own
    * look over a bed, so a stream does not change where it tips over an edge.
    */
-  bright: Object.freeze([1, 1.08, 1.16, 1.25, 1.25] as const),
-  lift: Object.freeze([0, 0.03, 0.07, 0.14, 0.28] as const),
-  alpha: Object.freeze([0.4, 0.47, 0.56, 0.66, 0.74] as const),
+  bright: Object.freeze([1, 1.1, 1.18, 1.28, 1.3] as const),
+  lift: Object.freeze([0, 0.03, 0.06, 0.14, 0.26] as const),
+  alpha: Object.freeze([0.4, 0.5, 0.58, 0.7, 0.75] as const),
   tint: 0.6,
   /**
    * The share of its Fresnel mirror the sheet keeps: churned water scatters,
@@ -106,9 +100,9 @@ export const FALLS_ART = Object.freeze({
   detailFrom: 0.2,
   detailTo: 0.45,
   /** The mean of the tones as drawn, in glassy water and in churned water. */
-  farBright: Object.freeze([1.074, 1.146] as const),
-  farLift: Object.freeze([0.031, 0.098] as const),
-  farAlpha: Object.freeze([0.471, 0.561] as const),
+  farBright: Object.freeze([1.102, 1.19] as const),
+  farLift: Object.freeze([0.033, 0.102] as const),
+  farAlpha: Object.freeze([0.491, 0.577] as const),
 });
 
 const A = FALLS_ART;
@@ -241,19 +235,19 @@ export const fallToneNode = /*@__PURE__*/ Fn(
     FloatNode,
   ]) => {
     const column = floor(across.mul(A.texels)).toVar();
-    const broad = floor(column.div(A.broad)).mul(A.broad).toVar();
-    const ragged = hash21Node(vec2(broad, 5) as Vec2Node).toVar();
-    const hang = floor(
-      hash21Node(vec2(floor(column.div(A.fray)), 9) as Vec2Node).mul(A.comb),
-    );
-    const row = floor(height.mul(A.texels)).add(hang).toVar();
+    const ragged = hash21Node(
+      vec2(floor(column.div(A.fray)), 9) as Vec2Node,
+    ).toVar();
+    const row = floor(height.mul(A.texels))
+      .add(floor(ragged.mul(A.hang)))
+      .toVar();
     const run = fallen.mul(A.texels).toVar();
     const sheet = layerNode(A.sheet, PLACE.sheet, column, row, run).toVar();
-    const strand = layerNode(A.strand, PLACE.strand, broad, row, run)
-      .add(
-        layerNode(A.tear, PLACE.tear, broad, row, run).sub(0.5).mul(A.tearing),
-      )
-      .toVar();
+    const strand = mix(
+      layerNode(A.strand, PLACE.strand, column, row, run),
+      layerNode(A.tear, PLACE.tear, column, row, run),
+      A.tearing,
+    ).toVar();
     const from = mix(A.strandGlassy, A.strandChurned, air).toVar();
     const water = step(A.thinBelow, sheet).add(step(A.thickFrom, sheet));
     const rope = step(from.add(A.core), strand).add(3);
@@ -300,10 +294,10 @@ export const fallLookNode = (tone: FloatNode) => ({
 /**
  * {@link fallLookNode} of the whole pattern at once: the mean of its tones.
  * Strands come late and fast (their noise thins out toward its peaks), so the
- * mean follows the fourth power of the air.
+ * mean follows the third power of the air.
  */
 export const fallMeanLookNode = (air: FloatNode) => {
-  const strands = min(air.mul(air).mul(air).mul(air), 1).toVar();
+  const strands = min(air.mul(air).mul(air), 1).toVar();
   return {
     bright: mix(...A.farBright, strands) as FloatNode,
     lift: mix(...A.farLift, strands) as FloatNode,
@@ -357,14 +351,15 @@ export function fallTone(
   air: number,
 ): number {
   const column = Math.floor(across * A.texels);
-  const broad = Math.floor(column / A.broad) * A.broad;
-  if (toEdge > (hash21(broad, 5) - 0.5) * A.climbRagged + A.climb) return 0;
-  const hang = Math.floor(hash21(Math.floor(column / A.fray), 9) * A.comb);
-  const row = Math.floor(height * A.texels) + hang;
+  const ragged = hash21(Math.floor(column / A.fray), 9);
+  if (toEdge > (ragged - 0.5) * A.climbRagged + A.climb) return 0;
+  const row = Math.floor(height * A.texels) + Math.floor(ragged * A.hang);
   const run = fallen * A.texels;
-  const strand =
-    layer(A.strand, PLACE.strand, broad, row, run) +
-    (layer(A.tear, PLACE.tear, broad, row, run) - 0.5) * A.tearing;
+  const strand = between(
+    layer(A.strand, PLACE.strand, column, row, run),
+    layer(A.tear, PLACE.tear, column, row, run),
+    A.tearing,
+  );
   const from = between(A.strandGlassy, A.strandChurned, air);
   if (strand >= from) return strand >= from + A.core ? 4 : 3;
   const sheet = layer(A.sheet, PLACE.sheet, column, row, run);

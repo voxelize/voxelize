@@ -11,9 +11,9 @@ import {
   fallToneNode,
 } from "./water-falls";
 
-// Falling water on the texel-stepped look: broad flat-toned patches sliding
-// down the fall. The pattern's rules on the CPU twin, and the twin against
-// the shader the GPU compiles.
+// Falling water on the texel-stepped look: flat-toned strands pouring down the
+// fall. The pattern's rules on the CPU twin, and the twin against the shader
+// the GPU compiles.
 
 const T = FALLS_ART.texels;
 const WIDE = 192;
@@ -174,44 +174,71 @@ const wall = (air: number, fallen = 0): number[][] =>
 const shareOf = (tones: number[][], isPicked: (tone: number) => boolean) =>
   tones.flat().filter(isPicked).length / (WIDE * TALL);
 
-/** A quarter of a block: a narrower mark, more than a few texels tall, reads
- * as a stick on the water. */
-const SLIM = T / 4;
+type Picks = (tone: number) => boolean;
 
 /**
- * How wide the marks of a wall are, and how tall the slim ones stand. A mark
- * the wall's own side cuts off is as wide as it looks past that side.
+ * The share of a wall's marks that are sticks: under three texels wide and
+ * more than five times as tall. The white stripes were 88 to 93%.
  */
-function marks(tones: number[][], isMark: (tone: number) => boolean) {
-  const widths: number[] = [];
-  const stick = new Array<number>(WIDE).fill(0);
-  let tallestStick = 0;
-  for (const row of tones) {
+function stickShare(tones: number[][], isMark: Picks): number {
+  const left = tones.map((row) => row.map(isMark));
+  let marked = 0;
+  let sticks = 0;
+  for (let row = 0; row < TALL; row += 1)
     for (let column = 0; column < WIDE; column += 1) {
-      const start = column;
-      while (column < WIDE && isMark(row[column])) column += 1;
-      const width = column - start;
-      if (width > 0) widths.push(width);
-      const isSlim = width < SLIM && start > 0 && column < WIDE;
-      for (let k = start; k < column; k += 1) {
-        stick[k] = isSlim ? stick[k] + 1 : 0;
-        tallestStick = Math.max(tallestStick, stick[k]);
-      }
-      if (column < WIDE) stick[column] = 0;
+      if (!left[row][column]) continue;
+      left[row][column] = false;
+      const mark = [[row, column]];
+      // The list grows while it is walked, until the whole mark is in it.
+      for (const [r, c] of mark)
+        for (const [y, x] of [
+          [r + 1, c],
+          [r - 1, c],
+          [r, c + 1],
+          [r, c - 1],
+        ])
+          if (left[y]?.[x]) {
+            left[y][x] = false;
+            mark.push([y, x]);
+          }
+      const rows = mark.map(([r]) => r);
+      const height = Math.max(...rows) - Math.min(...rows) + 1;
+      const width = mark.length / height;
+      marked += mark.length;
+      if (width < 3 && height > 5 * width) sticks += mark.length;
     }
-  }
-  const marked = widths.reduce((sum, width) => sum + width, 0);
-  return {
-    meanWidth: marked / widths.length,
-    slimmest: Math.min(...widths),
-    tallestStick,
-  };
+  return sticks / marked;
+}
+
+/**
+ * How far a mark's side runs straight down, in texels, where a random bit of
+ * the outline lies. The panes ran on for 20 to 25, over a block.
+ */
+function straightSide(tones: number[][], isMark: Picks): number {
+  let texels = 0;
+  let squares = 0;
+  for (let column = 0; column + 1 < WIDE; column += 1)
+    for (const isLeft of [true, false]) {
+      let run = 0;
+      for (let row = 0; row <= TALL; row += 1) {
+        const here = row < TALL && isMark(tones[row][column]);
+        const beside = row < TALL && isMark(tones[row][column + 1]);
+        if (here !== beside && here === isLeft) {
+          run += 1;
+          continue;
+        }
+        texels += run;
+        squares += run * run;
+        run = 0;
+      }
+    }
+  return squares / texels;
 }
 
 const isStrand = (tone: number) => tone >= 3;
 const isPale = (tone: number) => tone >= 4;
-/** Water part way down a fall, and churned. */
-const AIR = [0.7, 0.85, 1];
+/** Water under the lip, part way to churned, and churned. */
+const AIR = [0.65, 0.85, 1];
 
 describe("the falling sheet's pixel art", () => {
   it("is drawn by the GPU as the CPU twin says, near the origin and far from it", () => {
@@ -247,20 +274,16 @@ describe("the falling sheet's pixel art", () => {
     expect([...seen].sort()).toEqual([0, 1, 2, 3, 4]);
   });
 
-  // The white stripes: 86% of the light texels stood in marks one texel wide,
-  // up to 90 texels tall, on a flat sheet. Only the ragged ends of a patch
-  // are slim now, never a single texel and never tall.
-  it.each(AIR)("has no sticks in it at %f air: its marks are broad", (air) => {
+  it.each(AIR)("has no sticks in it at %f air", (air) => {
     const tones = wall(air);
-    for (const [isMark, width] of [
-      [isStrand, 7],
-      [isPale, 4],
-    ] as const) {
-      const { meanWidth, slimmest, tallestStick } = marks(tones, isMark);
-      expect(meanWidth).toBeGreaterThan(width);
-      expect(slimmest).toBeGreaterThan(1);
-      expect(tallestStick).toBeLessThan(FALLS_ART.comb);
-    }
+    expect(stickShare(tones, isStrand)).toBeLessThan(0.15);
+    if (air >= 0.85) expect(stickShare(tones, isPale)).toBeLessThan(0.1);
+  });
+
+  it.each(AIR)("has no panes in it at %f air: its sides wander", (air) => {
+    const tones = wall(air);
+    expect(straightSide(tones, isStrand)).toBeLessThan(12);
+    expect(straightSide(tones, isPale)).toBeLessThan(12);
   });
 
   it("is water from end to end: see-through, no white, no jump between tones", () => {
@@ -279,18 +302,15 @@ describe("the falling sheet's pixel art", () => {
     }
   });
 
-  // Short drops cut a broad strand off at both ends: it stood on every step
-  // of a stream like a pane of glass.
   it("tips over an edge glassy, and gathers into strands as it falls", () => {
     const strandsAt = (drop: number) =>
       shareOf(wall(compiled.air({ drop, foam: 1 })[0]), isStrand);
-    const [lip, step, ...down] = [0, 1, 2, 3, 12].map(strandsAt);
+    const [lip, under, foot, far] = [0, 1, FALLS_ART.gather, 12].map(strandsAt);
     expect(lip).toBe(0);
-    expect(step).toBeLessThan(0.02);
-    expect(down[0]).toBeGreaterThan(0.05);
-    expect(down[0]).toBeLessThan(0.2);
-    expect(down[1]).toBeGreaterThan(0.35);
-    expect(down[2]).toBe(down[1]);
+    expect(under).toBeGreaterThan(0.03);
+    expect(under).toBeLessThan(0.15);
+    expect(foot).toBeGreaterThan(0.3);
+    expect(far).toBe(foot);
     // The world's own scale: none at all, and more without ever closing.
     expect(compiled.air({ drop: 12, foam: 0 })).toEqual([0]);
     expect(
@@ -360,14 +380,17 @@ describe("the falling sheet's pixel art", () => {
     const { bright, lift, alpha, farBright, farLift, farAlpha } = FALLS_ART;
     [0, 1].forEach((air) => {
       const tones = wall(air).flat();
+      const mean = (value: (tone: number) => number) =>
+        tones.reduce((sum, tone) => sum + value(tone), 0) / tones.length;
+      const solid = mean((tone) => alpha[tone]);
+      expect(Math.abs(farAlpha[air] - solid)).toBeLessThan(0.01);
       for (const [values, far] of [
         [bright, farBright],
         [lift, farLift],
-        [alpha, farAlpha],
       ]) {
-        const mean =
-          tones.reduce((sum, tone) => sum + values[tone], 0) / tones.length;
-        expect(Math.abs(far[air] - mean)).toBeLessThan(0.02);
+        // What shows of a tone's colour is as strong as the tone is solid.
+        const shown = mean((tone) => alpha[tone] * values[tone]) / solid;
+        expect(Math.abs(far[air] - shown)).toBeLessThan(0.015);
       }
     });
   });

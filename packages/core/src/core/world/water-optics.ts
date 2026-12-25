@@ -687,9 +687,9 @@ export const WATER_OPTICS = Object.freeze({
    * `foldTilt[2..3]`) is churned from the first step, whatever the height of
    * its own short column: it takes at least `foldAeration`.
    *
-   * Stepped water draws the sheet in broad flat-toned patches, brighter
-   * strands gathering over them as it falls, on a ramp of its own
-   * (`FALLS_ART` in `shading/water-falls.ts`).
+   * Stepped water draws the sheet in torn, flat-toned strands over a thin
+   * film, gathering as it falls on a ramp of its own (`FALLS_ART` in
+   * `shading/water-falls.ts`).
    * Smooth water lays the shared wave tile on it, stretched long down the
    * fall (`streak*`): streaks of water pouring, turning to whitewater with
    * the air (`whiteSoftness`), and between them the water's own tinted body,
