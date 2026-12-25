@@ -72,7 +72,7 @@ import { sunShadow } from "./shadows";
 import { marchWaterReflection } from "./water-reflection";
 import {
   FALLS_ART,
-  fallCalmNode,
+  fallAirNode,
   fallFrameNode,
   fallLookNode,
   fallMeanLookNode,
@@ -1295,41 +1295,27 @@ export function waterSurface(deps: WaterSurfaceDeps) {
       const footprint = distToCamera
         .mul(c.waterPixelAngle)
         .div(max(geoNdotV, 0.25));
-      // `waterSurfaceY` counts whole blocks of water over a wall's point. In
-      // stepped water the texel's own depth in its block carries the drop on
-      // between them: read in blocks, the strands widened at every block line.
       const drop = v.waterSurfaceY.sub(wPos.y);
-      const fallen = clamp(
-        (isSmooth
-          ? drop
-          : drop.add(
-              fract(floor(wPos.y.mul(16)).add(0.5).div(16))
-                .oneMinus()
-                .mul(step(absNormal.y, 0.02)),
-            )
-        ).div(F.aerateBlocks),
-        0,
-        1,
-      );
-      // A steep fold (a cascade's step) is churned from the first step: its
-      // own column is short, so the height fallen in it says too little
-      // (cascades read as dark clear wedges, the folds layered blue on
-      // blue). A wall (a fall's face) and level water keep the ramp.
-      const fold = smoothstep(F.foldTilt[0], F.foldTilt[1], normal.y).mul(
-        smoothstep(F.foldTilt[2], F.foldTilt[3], normal.y),
-      );
-      const aeration = clamp(
-        max(
-          fallen.mul(F.aerationGain).add(F.aerationBase),
-          fold.mul(F.foldAeration),
-        ),
-        0,
-        1,
-      ).mul(c.waterFalls.y);
       const whiteLight = totalLight.mul(0.94).add(skyAboveOrEnclosed.mul(0.06));
       let sheetColor: Vec3Node;
       let sheetAlpha: FloatNode;
       if (isSmooth) {
+        const fallen = clamp(drop.div(F.aerateBlocks), 0, 1);
+        // A steep fold (a cascade's step) is churned from the first step: its
+        // own column is short, so the height fallen in it says too little
+        // (cascades read as dark clear wedges, the folds layered blue on
+        // blue). A wall (a fall's face) and level water keep the ramp.
+        const fold = smoothstep(F.foldTilt[0], F.foldTilt[1], normal.y).mul(
+          smoothstep(F.foldTilt[2], F.foldTilt[3], normal.y),
+        );
+        const aeration = clamp(
+          max(
+            fallen.mul(F.aerationGain).add(F.aerationBase),
+            fold.mul(F.foldAeration),
+          ),
+          0,
+          1,
+        ).mul(c.waterFalls.y);
         // A wall's frame: its horizontal axis across, the height down. Water
         // running to a drop: across and along its flow.
         const flow = normalize(v.fluidFlow.add(vec2(1e-4, 0)));
@@ -1379,15 +1365,21 @@ export function waterSurface(deps: WaterSurfaceDeps) {
           normal.y,
           normal.z,
         ).toVar();
+        // `waterSurfaceY` counts whole blocks of water over a wall's point:
+        // the texel's own depth in its block carries the drop on between them,
+        // or the strands would widen at every block line. Only a wall falls;
+        // a fold and a tilted top stay glassy.
+        const fallen = drop
+          .add(fract(floor(wPos.y.mul(16)).add(0.5).div(16)).oneMinus())
+          .mul(step(absNormal.y, 0.02));
+        const air = fallAirNode(fallen, c.waterFalls.y).toVar();
         const run = seconds.mul(F.speed);
-        const calm = fallCalmNode(normal.y).toVar();
         const look = fallLookNode(
-          fallToneNode(at.x, at.y, at.z, run, aeration).toVar(),
-          calm,
+          fallToneNode(at.x, at.y, at.z, run, air).toVar(),
         );
         // Far off, where a texel is under a pixel, the patches give way to
         // their mean: no flicker as sub-pixel texels slide by.
-        const mean = fallMeanLookNode(aeration, calm);
+        const mean = fallMeanLookNode(air);
         const detail = smoothstep(
           FALLS_ART.detailFrom,
           FALLS_ART.detailTo,
