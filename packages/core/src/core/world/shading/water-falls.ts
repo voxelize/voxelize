@@ -82,10 +82,11 @@ export const FALLS_ART = Object.freeze({
   hang: 7,
   /**
    * Water gathers into ribbons as it falls: glassy where it tips over an
-   * edge, and churned this many blocks below its column's top. A fold and the
-   * spread below a fall stay glassy, so a stream down low steps is clear.
+   * edge, and churned this many blocks below it. A fold, the spread below a
+   * fall and a step a block high stay glassy, so a stream down low steps is
+   * clear, and no ribbon is cut off along the edge.
    */
-  gather: 1.5,
+  gather: 1,
   /**
    * How much of a fold (the surface tipping over an edge) the ribbons climb
    * from that edge, and how ragged they start. Above that it is the thin film
@@ -299,11 +300,12 @@ const ofTone = (tone: FloatNode, values: readonly number[]): FloatNode =>
   );
 
 /**
- * How churned falling water is, `drop` blocks below its column's top: the air
- * {@link fallToneNode} takes. `foam` is the world's own scale of it (0..2).
+ * How churned falling water is, `below` blocks under the edge it fell from:
+ * the air {@link fallToneNode} takes. `foam` is the world's own scale of it
+ * (0..2).
  */
-export const fallAirNode = (drop: FloatNode, foam: FloatNode): FloatNode =>
-  min(clamp(drop.div(A.gather), 0, 1).mul(foam), 1.2) as FloatNode;
+export const fallAirNode = (below: FloatNode, foam: FloatNode): FloatNode =>
+  min(clamp(below.div(A.gather), 0, 1).mul(foam), 1.2) as FloatNode;
 
 /**
  * How a tone is drawn: how bright the water's body, how far it goes to the

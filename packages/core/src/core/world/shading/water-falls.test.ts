@@ -147,8 +147,8 @@ const compiled = {
   tone: compiledFunction(fallToneNode),
   frame: compiledFunction(fallFrameNode),
   air: compiledFunction(
-    Fn(([drop, foam]: [FloatNode, FloatNode]) => fallAirNode(drop, foam), {
-      drop: "float",
+    Fn(([below, foam]: [FloatNode, FloatNode]) => fallAirNode(below, foam), {
+      below: "float",
       foam: "float",
       return: "float",
     }),
@@ -335,18 +335,19 @@ describe("the falling sheet's pixel art", () => {
   });
 
   it("tips over an edge glassy, and gathers into ribbons as it falls", () => {
-    const brightAt = (drop: number) =>
-      shareOf(wall(compiled.air({ drop, foam: 1 })[0]), isBright);
-    const [lip, under, foot, far] = [0, 1, FALLS_ART.gather, 12].map(brightAt);
+    const brightAt = (below: number) =>
+      shareOf(wall(compiled.air({ below, foam: 1 })[0]), isBright);
+    const { gather } = FALLS_ART;
+    const [lip, part, foot, far] = [0, gather / 2, gather, 12].map(brightAt);
     expect(lip).toBe(0);
-    expect(under).toBeGreaterThan(0.05);
-    expect(under).toBeLessThan(0.2);
+    expect(part).toBeGreaterThan(0.02);
+    expect(part).toBeLessThan(0.15);
     expect(foot).toBeGreaterThan(0.25);
     expect(far).toBe(foot);
     // The world's own scale: none at all, and more without ever closing.
-    expect(compiled.air({ drop: 12, foam: 0 })).toEqual([0]);
+    expect(compiled.air({ below: 12, foam: 0 })).toEqual([0]);
     expect(
-      shareOf(wall(compiled.air({ drop: 12, foam: 2 })[0]), isBright),
+      shareOf(wall(compiled.air({ below: 12, foam: 2 })[0]), isBright),
     ).toBeLessThan(0.6);
   });
 

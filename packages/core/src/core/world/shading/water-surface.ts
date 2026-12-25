@@ -1366,14 +1366,15 @@ export function waterSurface(deps: WaterSurfaceDeps) {
           normal.y,
           normal.z,
         ).toVar();
-        // `waterSurfaceY` counts whole blocks of water over a wall's point:
-        // the texel's own depth in its block carries the drop on between them,
-        // or the ribbons would widen at every block line. Only a wall falls;
-        // a fold and a tilted top stay glassy.
-        const fallen = drop
-          .add(fract(floor(wPos.y.mul(16)).add(0.5).div(16)).oneMinus())
+        // `waterSurfaceY` counts whole blocks of water over a wall's point,
+        // the block at the edge among them: the texel's own depth in its
+        // block carries the drop on between them, or the ribbons would widen
+        // at every block line. Only a wall falls; a fold and a tilted top
+        // stay glassy.
+        const below = drop
+          .sub(fract(floor(wPos.y.mul(16)).add(0.5).div(16)))
           .mul(step(absNormal.y, 0.02));
-        const air = fallAirNode(fallen, c.waterFalls.y).toVar();
+        const air = fallAirNode(below, c.waterFalls.y).toVar();
         const run = seconds.mul(F.speed);
         const look = fallLookNode(
           fallToneNode(at.x, at.y, at.z, run, air).toVar(),
