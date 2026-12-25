@@ -448,6 +448,8 @@ describe("the froth where a fall lands", () => {
     );
   const cover = (texels: number[], isPicked = (foam: number) => foam > 0) =>
     texels.filter(isPicked).length / texels.length;
+  const isLight = (foam: number) => foam > froth.alpha[0];
+  const isWhite = (foam: number) => foam === froth.alpha[2];
 
   it("is drawn by the GPU as the CPU twin says, near the origin and far from it", () => {
     const roll = dice(19);
@@ -460,21 +462,38 @@ describe("the froth where a fall lands", () => {
         away: roll() * 0.8,
         seconds: roll() * 4000,
       };
-      const [foam, isRim] = compiled.froth(inputs);
+      const [foam, hue] = compiled.froth(inputs);
       const { x, z, away, seconds } = inputs;
       expect(foam, JSON.stringify(inputs)).toBeCloseTo(
         fallFroth(x, z, away, seconds),
         6,
       );
-      // A clump's rim takes the water's hue; its core is white.
-      if (foam > 0) seen.add(`${foam} ${isRim}`);
+      if (foam > 0) seen.add(`${foam.toFixed(3)} ${hue.toFixed(3)}`);
     }
-    expect([...seen].sort()).toEqual([`${froth.pale} 1`, `${froth.white} 0`]);
+    // Three flat tones, each with its own share of the water's hue.
+    expect([...seen].sort()).toEqual(
+      froth.alpha.map((a, k) => `${a.toFixed(3)} ${froth.hue[k].toFixed(3)}`),
+    );
   });
 
-  it("closes on the sheet, breaks up further off and is gone past its reach", () => {
-    // The sheet ends on the pool in a ruled line, and this covers it.
-    expect(cover(pool(0))).toBeGreaterThan(0.85);
+  it("runs the sheet's blue out over the pool, with no white bar along the landing", () => {
+    // White closed up against the sheet ruled a bar as wide as the fall.
+    const against = pool(0);
+    expect(cover(against)).toBeGreaterThan(0.6);
+    expect(cover(against, isLight)).toBeLessThan(0.15);
+    let longest = 0;
+    let run = 0;
+    against.forEach((foam, k) => {
+      run = isLight(foam) && k % SIDE > 0 ? run + 1 : Number(isLight(foam));
+      longest = Math.max(longest, run);
+    });
+    expect(longest).toBeLessThan(T);
+    // Its white stands off the sheet, a few texels out.
+    const white = [0, 5].map((out) => cover(pool(out), isWhite));
+    expect(white[1]).toBeGreaterThan(white[0] * 2);
+  });
+
+  it("is thickest beside the sheet, breaks up further off and is gone past its reach", () => {
     const covers = [0, 3, 6, 9].map((out) => cover(pool(out)));
     for (let k = 1; k < covers.length; k += 1)
       expect(covers[k]).toBeLessThan(covers[k - 1] - 0.1);
@@ -482,13 +501,18 @@ describe("the froth where a fall lands", () => {
     expect(cover(pool(froth.reach))).toBe(0);
   });
 
-  it("is clumps with a rim, never a slab of white", () => {
-    const isWhite = (foam: number) => foam === froth.white;
-    expect(cover(pool(0), isWhite)).toBeLessThan(0.65);
-    expect(cover(pool(4), isWhite)).toBeLessThan(0.3);
-    // The pool shows through the whitest of it, and more through the rim.
-    expect(froth.white).toBeLessThan(0.85);
-    expect(froth.pale).toBeLessThan(froth.white * 0.7);
+  it("is clumps that brighten in small steps from a blue rim, never a slab of white", () => {
+    const { alpha, hue } = froth;
+    for (let out = 0; out < froth.reach; out += 1)
+      expect(cover(pool(out), isWhite)).toBeLessThan(0.15);
+    for (let tone = 1; tone < alpha.length; tone += 1) {
+      expect(alpha[tone] - alpha[tone - 1]).toBeGreaterThan(0.1);
+      expect(alpha[tone] - alpha[tone - 1]).toBeLessThan(0.3);
+      expect(hue[tone]).toBeLessThan(hue[tone - 1]);
+    }
+    // The rim is all the water's hue, and the pool shows through the core.
+    expect(hue[0]).toBe(1);
+    expect(Math.max(...alpha)).toBeLessThan(0.85);
   });
 
   it("is whole texels", () => {

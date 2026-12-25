@@ -111,12 +111,19 @@ export const FALLS_ART = Object.freeze({
   mirror: 0.15,
   /**
    * Where a fall lands, the water round its foot froths: whole texels of
-   * foam in clumps about `size` texels wide, close against the sheet, broken
-   * further off and gone `reach` texels away. A clump is foam where the noise
-   * is past `close` at the sheet and `open` at the far end. It is `pale` at
-   * its rim, in the water's own hue like the ribbons, and `white` from `rim`
-   * past that. Both let the pool through: solid white lay round the foot like
-   * a slab of snow.
+   * foam in clumps about `size` texels wide, thickest beside the sheet,
+   * broken further off and gone `reach` texels away. A clump is foam where
+   * the noise is past `close` at the sheet and `open` at the far end.
+   *
+   * It has three flat tones, rim to core. Each starts `from` that far past
+   * the clump's edge, is `alpha` solid and takes this much of the water's own
+   * `hue`, like the ribbons. The pool shows through even the core: solid
+   * white lay round the foot like a slab of snow.
+   *
+   * Beside the sheet a clump has to be `heldBy` thicker to brighten, less and
+   * less over `held` texels, so there it is mostly the light blue of the
+   * ribbons running into it. White right against the sheet ruled a bar along
+   * the whole landing.
    *
    * It churns where it stands, two noises passing each other at `churn`
    * blocks a second, on the pool's own grid. Laid along the sheet and drifting
@@ -124,13 +131,15 @@ export const FALLS_ART = Object.freeze({
    * meet.
    */
   froth: Object.freeze({
-    size: 3,
-    reach: 10,
-    close: 0.28,
-    open: 0.72,
-    rim: 0.17,
-    pale: 0.45,
-    white: 0.8,
+    size: 4,
+    reach: 11,
+    close: 0.36,
+    open: 0.76,
+    from: Object.freeze([0, 0.08, 0.17] as const),
+    alpha: Object.freeze([0.36, 0.58, 0.82] as const),
+    hue: Object.freeze([1, 0.6, 0.1] as const),
+    held: 5,
+    heldBy: 0.26,
     churn: Object.freeze([0.35, 0.2] as const),
   }),
   /**
@@ -375,7 +384,7 @@ const FROTH_PLACE = [
 /**
  * The froth at a point of the pool (blocks), `away` from the sheet
  * ({@link fallFootNode}): how much of it is foam, in flat steps from 0 to 1,
- * and whether that is a clump's rim (1), which takes the water's hue.
+ * and how much of the water's hue that foam takes.
  */
 export const fallFrothNode = /*@__PURE__*/ Fn(
   ([x, z, away, seconds]: [FloatNode, FloatNode, FloatNode, FloatNode]) => {
@@ -398,12 +407,17 @@ export const fallFrothNode = /*@__PURE__*/ Fn(
       .mul(0.5)
       .sub(mix(F.close, F.open, out.div(F.reach)))
       .toVar();
-    const isWhite = step(F.rim, past).toVar();
+    const held = max(out.div(F.held).oneMinus(), 0).mul(F.heldBy);
+    const thick = past.sub(held).toVar();
+    const isBody = step(F.from[1], thick).toVar();
+    const isCore = step(F.from[2], thick).toVar();
+    const ofTones = ([rim, body, core]: readonly [number, number, number]) =>
+      mix(mix(rim, body, isBody), core, isCore);
     return vec2(
-      mix(F.pale, F.white, isWhite)
-        .mul(step(0, past))
+      ofTones(F.alpha)
+        .mul(step(F.from[0], past))
         .mul(step(out, F.reach - 0.5)),
-      isWhite.oneMinus(),
+      ofTones(F.hue),
     );
   },
   { x: "float", z: "float", away: "float", seconds: "float", return: "vec2" },
@@ -528,6 +542,7 @@ export function fallFroth(
   );
   const past =
     (noises[0] + noises[1]) / 2 - between(F.close, F.open, out / F.reach);
-  if (past < 0) return 0;
-  return past < F.rim ? F.pale : F.white;
+  if (past < F.from[0]) return 0;
+  const thick = past - Math.max(1 - out / F.held, 0) * F.heldBy;
+  return F.alpha[Number(thick >= F.from[1]) + Number(thick >= F.from[2])];
 }
