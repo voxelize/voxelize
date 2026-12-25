@@ -1273,7 +1273,8 @@ export function waterSurface(deps: WaterSurfaceDeps) {
       });
 
       // Where a fall lands, the pool froths round its foot (`fallFrothNode`).
-      // Only water a standing column has raised past its level gets here.
+      // Water raised past its own level meets a standing column or a rock, and
+      // `fallFootNode` tells which; all other water stops at that comparison.
       if (!isSmooth) {
         // How far the surface stands below the top of its block.
         const short = ceil(v.fluidRestY.sub(1e-3)).sub(v.fluidRestY).toVar();
