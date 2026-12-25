@@ -46,6 +46,8 @@ export type LayerSpec = {
    * layer out, or null when bloom may take it.
    */
   bloomExemptLayer: number | null;
+  /** Lies over what is right behind it ({@link ParticleConfig.isVeil}). */
+  isVeil?: boolean;
   /** The layer mesh's render order (see `softLayerRenderOrder`). */
   renderOrder?: number;
 };
@@ -80,6 +82,12 @@ export const PARTICLE_BLOOM_EXEMPT_LAYER = 30;
  * the water's surface.
  */
 export const TRANSPARENT_MEDIUM_KEY = "transparentMedium";
+
+/**
+ * The `userData` key a veil's material says so under: `OIT_VEIL_KEY`, which
+ * `@voxelize/core`'s order-independent blend reads as the program builds.
+ */
+const VEIL_KEY = "oitVeil";
 
 /** Below this the silhouette is a hole, above it the texel is the particle. */
 const CUTOUT_ALPHA_TEST = 0.5;
@@ -188,6 +196,7 @@ export class ParticleLayer {
     // second draw plus a material update (program parameters rebuilt) per
     // pass, every frame, even with no particle alive.
     material.forceSinglePass = spec.shape !== "cube";
+    if (spec.isVeil) material.userData[VEIL_KEY] = true;
     const instanceAlpha = attribute("instanceAlpha", "float");
     // Each particle reads its own cell of the atlas.
     const texel =

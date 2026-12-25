@@ -213,6 +213,7 @@ export class ParticleSystem {
         isBloomExempt: config.isBloomExempt,
         cameraLayer: config.cameraLayer,
         castsShadow: config.castsShadow,
+        isVeil: config.isVeil,
         layerGroup: config.layerGroup,
         nearFade: config.nearFade,
       },
@@ -417,11 +418,12 @@ export class ParticleSystem {
     const isCutout = config.isCutout === true;
     const isBloomExempt = config.isBloomExempt === true;
     const castsShadow = config.castsShadow !== false;
+    const isVeil = config.isVeil === true;
     const channel = config.cameraLayer ?? 0;
     const fade = config.nearFade;
     const key = `${channel === 0 ? "" : `camera:${channel}|`}${config.blend}|${shape}|${config.texture?.key ?? ""}|${physicsKey(
       config.physics,
-    )}|${isCutout ? "cutout" : "soft"}${fade ? `|fade:${fade.start}:${fade.end}` : ""}${isBloomExempt ? "|no-bloom" : ""}${castsShadow ? "" : "|no-shadow"}${
+    )}|${isCutout ? "cutout" : "soft"}${fade ? `|fade:${fade.start}:${fade.end}` : ""}${isBloomExempt ? "|no-bloom" : ""}${castsShadow ? "" : "|no-shadow"}${isVeil ? "|veil" : ""}${
       config.layerGroup ? `|group:${config.layerGroup}` : ""
     }`;
     const existing = this.layers.get(key);
@@ -460,6 +462,7 @@ export class ParticleSystem {
       physics: config.physics ?? null,
       isCutout,
       bloomExemptLayer: isBloomExempt ? this.bloomExemptLayer : null,
+      isVeil,
       renderOrder: isCutout ? 0 : this.softLayerRenderOrder,
     };
     const layer = fade

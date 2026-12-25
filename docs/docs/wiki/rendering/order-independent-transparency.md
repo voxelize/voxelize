@@ -103,6 +103,8 @@ For each non-null pass, bind its `target` and `mrt` before compiling. Keep depth
 | Additive or multiply blending, or a whole `fragmentNode`      | after the composite                 |
 | `userData[VOXELIZE.ORDER_INDEPENDENT_KEY] = false`            | after the composite                 |
 
+A layer weighs in a pixel by how solid it is, whatever lies in front, so a thin one right in front of a denser one is averaged with it: a puff of mist before a waterfall comes out mostly blue. Set `userData[VOXELIZE.OIT_VEIL_KEY] = true` on such a material before its first draw and it hides about as much as it would drawn last (`isVeil` on a `@voxelize/particles` look). What lies behind water is composited before the water, veil or not.
+
 See-through blocks are split by what their textures hold: texels at or above `solidTexelAlpha` draw solid and write depth, so the lead lines of stained glass stay crisp; texels between the alpha test and that blend.
 
 ## Checking It

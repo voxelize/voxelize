@@ -1,4 +1,11 @@
-import { Group, InstancedMesh, type Object3D, PerspectiveCamera } from "three/webgpu";
+import {
+  type BufferGeometry,
+  Group,
+  InstancedMesh,
+  type Material,
+  type Object3D,
+  PerspectiveCamera,
+} from "three/webgpu";
 import { describe, expect, it } from "vitest";
 
 import { PARTICLE_BLOOM_EXEMPT_LAYER, TRANSPARENT_MEDIUM_KEY } from "./layer";
@@ -136,6 +143,22 @@ describe("particles that cast no shadow", () => {
     system.prewarm({ ...CUBE, layerGroup: "dust", castsShadow: true });
     expect(layerMeshes(system).length - before).toBe(2);
     expect(added.find((root) => root.userData.isNeverCaster)?.children).toHaveLength(0);
+    system.dispose();
+  });
+});
+
+describe("particles that lie over what is behind them", () => {
+  it("say so on both draws of a layer of their own, by the key the blend reads", () => {
+    const { world } = stubWorld();
+    const system = new ParticleSystem(world, { maxFlashLights: 0 });
+    system.prewarm({ ...CUBE, layerGroup: "mist" });
+    const before = layerMeshes(system).length;
+    system.prewarm({ ...CUBE, layerGroup: "mist", isVeil: true });
+    const veils = layerMeshes(system).filter(
+      (mesh) => (mesh as InstancedMesh<BufferGeometry, Material>).material.userData.oitVeil,
+    );
+    expect(veils).toEqual(layerMeshes(system).slice(before));
+    expect(veils).toHaveLength(2);
     system.dispose();
   });
 });

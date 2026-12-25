@@ -54,3 +54,31 @@ export function separatorBiasOf(
   const bias = material?.userData?.[SEPARATOR_BIAS_KEY];
   return typeof bias === "number" ? bias : null;
 }
+
+/**
+ * A thin layer that lies over whatever is right behind it: mist in front of a
+ * fall, spray over a pool. `material.userData[OIT_VEIL_KEY] = true`, read when
+ * its program builds. The weighted mix knows no order, so a layer weighed by
+ * its alpha is averaged with the denser one behind it: a puff in front of
+ * water came out mostly water, and stopped along a ruled line where the water
+ * did, since rock behind it showed it whole. A veil weighs {@link veilWeight}
+ * instead, about as much as drawing it last would leave. What lies behind
+ * water is composited before it (the separator), so a veil there still does.
+ */
+export const OIT_VEIL_KEY = "oitVeil";
+
+/** Whether a material's program builds as a veil's. */
+export function isVeil(
+  material: { userData?: Record<string, unknown> } | null | undefined,
+): boolean {
+  return material?.userData?.[OIT_VEIL_KEY] === true;
+}
+
+/**
+ * What a veil weighs for each unit of its alpha, where any other layer weighs
+ * its alpha: over a solid layer, exactly the share of it a veil drawn last
+ * would hide.
+ */
+export function veilWeight(alpha: number): number {
+  return 1 / Math.max(1 - alpha, 1 / OIT_COVERING_WEIGHT_MAX);
+}

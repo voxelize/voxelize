@@ -1,4 +1,4 @@
-import { renderGroup, vec4 } from "three/tsl";
+import { Fn, renderGroup, vec3, vec4 } from "three/tsl";
 import {
   AdditiveBlending,
   type Camera,
@@ -22,9 +22,11 @@ import {
   Scene,
   SrcAlphaFactor,
   type Texture,
+  WGSLNodeBuilder,
 } from "three/webgpu";
 import { describe, expect, it, vi } from "vitest";
 
+import { isVeil, veilWeight } from "./oit-covering";
 import {
   blendedKindOf,
   defaultOrderIndependentTransparencyOptions,
@@ -275,6 +277,92 @@ describe("OrderIndependentTransparency bands", () => {
     expect(OIT_SPLIT_RENDER_ORDER).toBeLessThan(OIT_CLOSE_RENDER_ORDER);
     expect(OIT_CLOSE_RENDER_ORDER).toBeLessThan(OIT_AFTER_RENDER_ORDER);
     expect(OIT_AFTER_RENDER_ORDER).toBeLessThan(1e6);
+  });
+});
+
+describe("a veil in front of a denser layer", () => {
+  /** How much white is left of `puffs` white veils over a dark layer. */
+  const whiteOver = (
+    behind: number,
+    puffs: number[],
+    weigh: (alpha: number) => number,
+  ) => {
+    let sum = 0;
+    let weight = behind * behind;
+    let through = 1 - behind;
+    for (const alpha of puffs) {
+      sum += alpha * weigh(alpha);
+      weight += alpha * weigh(alpha);
+      through *= 1 - alpha;
+    }
+    return (sum / weight) * (1 - through);
+  };
+  const drawnLast = (puffs: number[]) =>
+    1 - puffs.reduce((through, alpha) => through * (1 - alpha), 1);
+
+  it("hides about what it would drawn last, where its alpha hid half of that", () => {
+    // Over a solid layer it is exact.
+    for (const alpha of [0.1, 0.42, 0.8])
+      expect(whiteOver(1, [alpha], veilWeight)).toBeCloseTo(alpha, 9);
+    // Water is not solid, and puffs overlap.
+    for (const water of [0.5, 0.62, 0.8])
+      for (const puffs of [[0.42], [0.42, 0.42], [0.42, 0.3, 0.42, 0.2]]) {
+        const right = drawnLast(puffs);
+        const off = Math.abs(whiteOver(water, puffs, veilWeight) - right);
+        const plainOff = right - whiteOver(water, puffs, (alpha) => alpha);
+        expect(off).toBeLessThan(0.12);
+        expect(plainOff).toBeGreaterThan(off);
+        if (water > 0.6) expect(plainOff).toBeGreaterThan(right * 0.35);
+      }
+    // As solid as it gets, it weighs what the sums can hold.
+    expect(veilWeight(1)).toBe(64);
+  });
+
+  it("is a material that says so, by the key other packages write it under", () => {
+    expect(isVeil({ userData: { oitVeil: true } })).toBe(true);
+    for (const material of [null, {}, { userData: {} }])
+      expect(isVeil(material)).toBe(false);
+  });
+
+  it("weighs so in the program the accumulation builds for it, and no other does", () => {
+    const { oit } = harness();
+    const encoder = oit.accumulationPass(sceneTarget()).mrt as unknown as {
+      get(name: string): ReturnType<typeof vec4>;
+    };
+    const weightCode = (material: Material) => {
+      const Builder = WGSLNodeBuilder as unknown as new (
+        object: null,
+        renderer: object,
+      ) => {
+        shaderStage: string;
+        material: Material;
+        context: Record<string, unknown>;
+        buildFunctionCode(node: unknown): string;
+      };
+      const builder = new Builder(null, {
+        backend: {},
+        hasFeature: () => false,
+        getRenderTarget: () => null,
+        getOutputRenderTarget: () => null,
+        debug: { diagnostics: { keywords: false } },
+      });
+      builder.shaderStage = "fragment";
+      builder.material = material;
+      builder.context.setupPositionView = () => vec3(0, 0, -9);
+      const probe = Fn(() => encoder.get("weight")).setLayout({
+        name: "weightProbe",
+        type: "vec4",
+        inputs: [],
+      }) as unknown as { shaderNode: unknown };
+      return builder.buildFunctionCode(probe.shaderNode);
+    };
+    const veil = blended();
+    veil.userData.oitVeil = true;
+    // `veilWeight`: 1 over what the veil lets through, 64 at the most.
+    const rule =
+      "( 1.0 / max( ( 1.0 - clamp( Output.w, 0.0, 1.0 ) ), 0.015625 ) )";
+    expect(weightCode(veil)).toContain(rule);
+    expect(weightCode(blended())).not.toContain("1.0 /");
   });
 });
 

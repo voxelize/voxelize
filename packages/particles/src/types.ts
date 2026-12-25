@@ -241,6 +241,15 @@ export interface ParticleConfig {
    */
   castsShadow?: boolean;
   /**
+   * For a thin look seen against water or glass (mist in front of a
+   * waterfall). `@voxelize/core` mixes the see-through layers of a pixel by
+   * how solid each is, in no order, so a faint puff in front of water comes
+   * out mostly water-coloured, and is cut along a ruled line where the water
+   * ends. True lays these particles over what is behind them.
+   * Default false. Part of the layer's identity, like the blend.
+   */
+  isVeil?: boolean;
+  /**
    * Three.js camera layer for this pool (integer 0–31, default 0).
    * Applies to both sides of a water split. If bloom exemption also
    * selects a channel, keep that channel out of the viewing camera.

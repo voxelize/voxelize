@@ -59,6 +59,7 @@ import {
 import type { GpuTerrainBucket } from "./gpu-terrain-bucket";
 import { exemptFromLightCones } from "./light-cones";
 import {
+  isVeil,
   OIT_COVERING_ALPHA,
   OIT_COVERING_WEIGHT_MAX,
   OIT_PHASE_IDLE,
@@ -232,7 +233,11 @@ export const OIT_PHASE_FRONT = 2;
 // uniform of its own.
 export { OIT_PHASE_IDLE } from "./oit-covering";
 
-export { coveringAlpha, OIT_COVERING_ALPHA } from "./oit-covering";
+export {
+  coveringAlpha,
+  OIT_COVERING_ALPHA,
+  OIT_VEIL_KEY,
+} from "./oit-covering";
 
 /**
  * Whether a material can accumulate, and how: it blends (normal blending,
@@ -836,8 +841,15 @@ export class OrderIndependentTransparency {
         clamp(output.a.sub(OIT_COVERING_ALPHA), 0, OIT_COVERING_WEIGHT_MAX),
         clamp(output.a, 0, 1),
       );
-    const weightOf = Fn(() => {
-      const alpha = layerAlpha();
+    // `veilWeight`: its share of what lies behind it, as if drawn last.
+    const veilAlpha = () =>
+      float(1).div(
+        max(clamp(output.a, 0, 1).oneMinus(), 1 / OIT_COVERING_WEIGHT_MAX),
+      );
+    const weightOf = Fn((builder) => {
+      const alpha = isVeil(builder.material as Material)
+        ? veilAlpha()
+        : layerAlpha();
       const depthWeight = clamp(
         u.weight.x.div(
           distance

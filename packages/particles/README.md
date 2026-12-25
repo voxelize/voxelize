@@ -118,3 +118,18 @@ particles.prewarm(mist);
 and for lamps. The look keeps a layer and capacity of its own. Another
 renderer should skip a direct child of the scene whose
 `userData.isNeverCaster` is true.
+
+## Thin looks in front of water
+
+`@voxelize/core` mixes the see-through layers of a pixel by how solid each is,
+in no order. A faint puff of mist right in front of water comes out mostly
+water-coloured, and is cut along a ruled line where the water ends. Set
+`isVeil: true` on such a look to lay it over what is behind it:
+
+```ts
+const mist = { ...smoke, castsShadow: false, isVeil: true };
+particles.prewarm(mist);
+```
+
+Mist behind the water still shows through it. The look keeps a layer and
+capacity of its own.
