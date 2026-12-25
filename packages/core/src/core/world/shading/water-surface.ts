@@ -1244,51 +1244,63 @@ export function waterSurface(deps: WaterSurfaceDeps) {
           WATER_FOAM.fadeEndBlocks,
           distToCamera,
         ).oneMinus();
-        // Dense where there is much of it, breaking into the lace's crests
-        // away from there. `finest` is how many of the tile's texels one
-        // reading covers at least.
-        const laceOf = (amount: FloatNode, at: Vec2Node, finest: number) => {
-          const lace = c.waterNormalMap
+        // The lace: the tile laid `blocks` wide, drifting. Read once per block
+        // texel, one reading takes in all of the tile that texel covers.
+        const laceAt = (
+          at: Vec2Node,
+          blocks: number,
+          [alongX, alongZ]: readonly [number, number],
+          texelsPerBlock = Infinity,
+        ) => {
+          const size = WATER_WAVES.texture.size / blocks;
+          return c.waterNormalMap
             .sample(
               at
-                .mul(1 / 1.7)
-                .add(vec2(waveTime.mul(0.11), waveTime.mul(-0.07))),
+                .mul(1 / blocks)
+                .add(vec2(waveTime.mul(alongX), waveTime.mul(alongZ))),
             )
             .level(
               log2(
                 max(
-                  distToCamera
-                    .mul(c.waterPixelAngle)
-                    .mul(WATER_WAVES.texture.size / 1.7),
-                  finest,
+                  distToCamera.mul(c.waterPixelAngle).mul(size),
+                  Math.max(size / texelsPerBlock, 1),
                 ),
               ),
             ).b;
+        };
+        // Dense where there is much of it, breaking into the lace's crests
+        // away from there.
+        const foamOf = (amount: FloatNode, lace: FloatNode) => {
           const threshold = amount.oneMinus().mul(0.85);
           return smoothstep(threshold, threshold.add(0.3), lace).mul(
             sqrt(amount),
-          );
+          ) as FloatNode;
         };
         const amount = (isSmooth ? max(contact, churn) : contact)
           .mul(near)
-          .toVar("waterFoamAmount");
+          .toVar("waterFoamAmount") as FloatNode;
         If(amount.greaterThan(0.002), () => {
-          foam.assign(
-            laceOf(amount as FloatNode, wPos.xz as Vec2Node, 1).mul(
-              c.waterFoam.x,
-            ),
-          );
+          const lace = laceAt(wPos.xz as Vec2Node, 1.7, [0.11, -0.07]);
+          foam.assign(foamOf(amount, lace as FloatNode).mul(c.waterFoam.x));
         });
         // On stepped water the web that rings churn up is drawn like the
-        // froth it runs out from: whole texels, in the froth's own tones.
+        // froth it runs out from: whole texels, in the froth's own tones. Two
+        // readings of the lace make it, one turned and larger: alone, each
+        // showed the same star again at every tile.
         if (!isSmooth) {
           If(churn.mul(near).greaterThan(0.002), () => {
-            const web = foamWebNode(
-              laceOf(
-                churn as FloatNode,
-                shadePos.xz as Vec2Node,
-                WATER_WAVES.texture.size / 1.7 / 16,
+            const { x, y: z } = shadePos.xz;
+            const turned = vec2(
+              x.mul(0.8).sub(z.mul(0.6)),
+              x.mul(0.6).add(z.mul(0.8)),
+            ) as Vec2Node;
+            const lace = sqrt(
+              laceAt(shadePos.xz as Vec2Node, 1.7, [0.11, -0.07], 16).mul(
+                laceAt(turned, 2.3, [-0.06, 0.1], 16),
               ),
+            ).mul(1.05);
+            const web = foamWebNode(
+              foamOf(churn as FloatNode, lace as FloatNode),
             ).toVar();
             const share = web.x.mul(near).mul(c.waterFoam.x).toVar();
             If(share.greaterThan(foam), () => {
