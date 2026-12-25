@@ -545,7 +545,12 @@ export function waterSurface(deps: WaterSurfaceDeps) {
         const ringXZ = isSmooth
           ? wPos.xz
           : floor(wPos.xz.mul(16)).add(0.5).div(16);
-        const rings = rippleFieldNode(c, ringXZ as Vec2Node, c.time);
+        const rings = rippleFieldNode(
+          c,
+          ringXZ as Vec2Node,
+          v.fluidRestY,
+          c.time,
+        );
         rippleLaplacian.assign(rings.laplacian);
         rippleEnvelope.assign(rings.envelope);
         ringSlope.assign(rings.slope.mul(rippleLod));

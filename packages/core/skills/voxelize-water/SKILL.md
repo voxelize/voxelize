@@ -61,10 +61,11 @@ the individual meshes. See `examples/client/src/main.ts`.
 world.updateWaterOptics(eye, deltaSeconds, camera);
 
 // A body fell in: a ring that bends the reflections, caustics and Snell window.
-world.addWaterRipple({ x: body.position.x, z: body.position.z, strength: 0.06 });
+// `y` keeps it on that water; without it every pool in the column ripples.
+world.addWaterRipple({ x: body.position.x, y: surfaceY, z: body.position.z, strength: 0.06 });
 
 // Ride the drawn surface (a float, a hull, a camera bob).
-const lift = world.getWaterSurfaceLift(x, z);
+const lift = world.getWaterSurfaceLift(x, z, y);
 const surfaceAtEye = world.cameraWaterSurface; // null away from water
 ```
 

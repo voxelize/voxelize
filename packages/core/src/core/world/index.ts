@@ -2264,13 +2264,14 @@ export class World<T = any> extends Scene implements NetIntercept {
    * Adds a ring of waves to the shared wave field where something met the
    * water (a body falling in, a swimmer's stroke, a waterfall's foot, a
    * dropped block): the surface's reflections, refraction, caustics and
-   * Snell window all bend with it. A fixed number of rings live at once
-   * (the oldest gives way). Client-side looks only; ignored while
-   * `water.ripples.enabled` is off.
+   * Snell window all bend with it. With the height of that water (`y`) the
+   * ring stays on it; without, it runs over every surface in the column. A
+   * fixed number of rings live at once (the oldest gives way). Client-side
+   * looks only; ignored while `water.ripples.enabled` is off.
    *
    * @example
    * ```ts
-   * world.addWaterRipple({ x: body.x, z: body.z, strength: 0.06 });
+   * world.addWaterRipple({ x: body.x, y: surfaceY, z: body.z, strength: 0.06 });
    * ```
    */
   addWaterRipple(input: WaterRippleInput) {
@@ -2297,14 +2298,16 @@ export class World<T = any> extends Scene implements NetIntercept {
    * How far (blocks) the water surface at world `x`/`z` is lifted off its
    * rest height right now by the shared wave field's swell and the live
    * ripples: what a floating thing, a camera bobbing at the surface or a
-   * waterline should follow to agree with the drawn water.
+   * waterline should follow to agree with the drawn water. `y` is about how
+   * high that surface is (a block either way), so rings on water above or
+   * below it are left out.
    */
-  getWaterSurfaceLift(x: number, z: number): number {
+  getWaterSurfaceLift(x: number, z: number, y?: number): number {
     const u = this.chunkRenderer.uniforms;
     const t = u.time.value;
     return (
       getWaterWaveField().heightAt(x, z, t) +
-      this.waterRipples.heightAt(x, z, t)
+      this.waterRipples.heightAt(x, z, t, y)
     );
   }
 
@@ -10285,7 +10288,9 @@ export class World<T = any> extends Scene implements NetIntercept {
     const field = getWaterWaveField();
     const { x, z } = cameraPosition;
     const surface =
-      rest + field.heightAt(x, z, t) + this.waterRipples.heightAt(x, z, t);
+      rest +
+      field.heightAt(x, z, t) +
+      this.waterRipples.heightAt(x, z, t, rest);
     const [slopeX, slopeZ] = field.slopeAt(x, z, t);
     this.cameraWaterSurfaceY = surface;
     // The lens keeps its reach as the view widens (`waterlineLensDepthAt`).

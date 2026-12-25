@@ -1641,7 +1641,12 @@ export class ChunkMaterial extends NodeMaterial {
             const entry = texel.xz.sub(
               sunIn.xz.mul(c.cameraWaterPlaneY.sub(texel.y).div(sunDown)),
             );
-            const rings = rippleFieldNode(c, entry as Vec2Node, c.time);
+            const rings = rippleFieldNode(
+              c,
+              entry as Vec2Node,
+              c.cameraWaterPlaneY,
+              c.time,
+            );
             const gain = causticLightNode({
               entryXZ: entry as Vec2Node,
               depth,

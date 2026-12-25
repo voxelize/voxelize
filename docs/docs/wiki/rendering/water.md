@@ -83,14 +83,19 @@ this way.
 ## Interactions
 
 ```ts title="A body falls in"
-world.addWaterRipple({ x: body.position.x, z: body.position.z, strength: 0.06 });
+world.addWaterRipple({
+  x: body.position.x,
+  y: surfaceY,
+  z: body.position.z,
+  strength: 0.06,
+});
 ```
 
-`strength` is the ring's peak height in blocks at its start (a body falling in about 0.06, a swimmer's stroke about 0.02). Up to sixteen rings live at once; the oldest gives way. A ring runs outward at 1.4 blocks a second and fades over about four seconds (`WATER_RIPPLE`).
+`strength` is the ring's peak height in blocks at its start (a body falling in about 0.06, a swimmer's stroke about 0.02). `y` is the height of the water the ring runs over: it shows within a block of that and not past two, so what lands at a fall's foot does not churn the pool at its top. Leave it out and the ring runs over every surface in the column. Up to sixteen rings live at once; the oldest gives way. A ring runs outward at 1.4 blocks a second and fades over about four seconds (`WATER_RIPPLE`).
 
 ## Floating things and the camera
 
-`World.getWaterSurfaceLift(x, z)` is how far the drawn surface is lifted off its rest height there right now (the swell and the live rings): a hull, a float or a camera that rides it stays on the surface the player sees. `World.cameraWaterSurface` is the surface's height at the camera, measured each frame by `updateWaterOptics` (pass the camera as its third argument so the waterline's edge is one pixel wide).
+`World.getWaterSurfaceLift(x, z, y)` is how far the drawn surface is lifted off its rest height there right now (the swell and the live rings; `y`, about how high that surface is, leaves out rings on water above or below it): a hull, a float or a camera that rides it stays on the surface the player sees. `World.cameraWaterSurface` is the surface's height at the camera, measured each frame by `updateWaterOptics` (pass the camera as its third argument so the waterline's edge is one pixel wide).
 
 ## How each view reads the model
 
