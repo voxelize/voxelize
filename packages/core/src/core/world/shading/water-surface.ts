@@ -5,6 +5,7 @@ import {
   cameraPosition,
   cameraProjectionMatrix,
   cameraViewMatrix,
+  ceil,
   clamp,
   cos,
   Discard,
@@ -73,7 +74,9 @@ import { marchWaterReflection } from "./water-reflection";
 import {
   FALLS_ART,
   fallAirNode,
+  fallFootNode,
   fallFrameNode,
+  fallFrothNode,
   fallLookNode,
   fallMeanLookNode,
   fallToneNode,
@@ -351,6 +354,13 @@ export function waterSurface(deps: WaterSurfaceDeps) {
       .oneMinus()
       .toVar();
     const bodyTint = mix(l.waterTint, lookColor, turned).toVar();
+    // Falling water and its froth take light in the water's own hue, so their
+    // bright tones stay water and never turn to white paint on it.
+    const waterHue = mix(
+      vec3(1),
+      bodyTint.div(max(max(bodyTint.x, bodyTint.y), max(bodyTint.z, 1e-3))),
+      FALLS_ART.tint,
+    );
 
     // In air, only the outward water face draws: the near wall, its back,
     // the far wall and the surface's underside would otherwise stack into
@@ -503,6 +513,7 @@ export function waterSurface(deps: WaterSurfaceDeps) {
     const ringCrest = float(0).toVar();
     const rippleLaplacian = float(0).toVar("waterRippleLaplacian");
     const foam = float(0).toVar("waterFoam");
+    const foamHue = vec3(1).toVar("waterFoamHue");
     const rippleEnvelope = float(0).toVar("waterRippleEnvelope");
     If(topFace.greaterThan(0.001).and(normal.y.greaterThanEqual(0.5)), () => {
       // Flow: the rest height's contours are the crests of a flow running
@@ -1260,6 +1271,46 @@ export function waterSurface(deps: WaterSurfaceDeps) {
         );
         });
       });
+
+      // Where a fall lands, the pool froths round its foot (`fallFrothNode`).
+      // Only water a standing column has raised past its level gets here.
+      if (!isSmooth) {
+        // How far the surface stands below the top of its block.
+        const short = ceil(v.fluidRestY.sub(1e-3)).sub(v.fluidRestY).toVar();
+        const level = 1 - W.fluidSurfaceHeight;
+        const isRaised = short.lessThan(level - 0.002);
+        If(c.waterFalls.x.greaterThan(0.5).and(isRaised), () => {
+          const foot = fallFootNode(
+            wPos.x,
+            wPos.z,
+            normal.x,
+            normal.z,
+            v.fluidFlow.x,
+            v.fluidFlow.y,
+            short.div(level),
+          ).toVar();
+          const near = smoothstep(
+            WATER_FOAM.fadeStartBlocks,
+            WATER_FOAM.fadeEndBlocks,
+            distToCamera,
+          ).oneMinus();
+          const froth = fallFrothNode(
+            wPos.x,
+            wPos.z,
+            foot.x,
+            c.time.mul(0.001),
+          ).toVar();
+          const share = froth.x
+            .mul(foot.y)
+            .mul(min(c.waterFalls.y, 1))
+            .mul(near)
+            .toVar();
+          If(share.greaterThan(foam), () => {
+            foam.assign(share);
+            foamHue.assign(mix(vec3(1), waterHue, froth.y));
+          });
+        });
+      }
     });
 
     // Water running over an edge (a terrace's front, a fall, a slope down
@@ -1392,14 +1443,9 @@ export function waterSurface(deps: WaterSurfaceDeps) {
           FALLS_ART.detailTo,
           float(1 / FALLS_ART.texels).div(max(footprint, 1e-5)),
         );
-        // The light goes into the water in the water's own hue, so its bright
-        // tones stay water and never turn to white paint on it.
-        const hue = bodyTint.div(
-          max(max(bodyTint.x, bodyTint.y), max(bodyTint.z, 1e-3)),
-        );
         sheetColor = mix(
           bodyColor.mul(mix(mean.bright, look.bright, detail)),
-          whiteLight.mul(mix(vec3(1), hue, FALLS_ART.tint)),
+          whiteLight.mul(waterHue),
           mix(mean.lift, look.lift, detail),
         ) as Vec3Node;
         sheetAlpha = mix(mean.alpha, look.alpha, detail) as FloatNode;
@@ -1434,7 +1480,8 @@ export function waterSurface(deps: WaterSurfaceDeps) {
     // takes, with the sky's share), mirroring nothing.
     If(foam.greaterThan(0.001), () => {
       const foamLight = totalLight.mul(0.92).add(skyAboveOrEnclosed.mul(0.08));
-      color.assign(mix(color, foamLight, foam));
+      const foamColor = isSmooth ? foamLight : foamLight.mul(foamHue);
+      color.assign(mix(color, foamColor, foam));
       alpha.assign(max(alpha, foam));
     });
     // A rain ring's crest catches the sky it mirrors.

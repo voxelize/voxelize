@@ -82,9 +82,9 @@ export const FALLS_ART = Object.freeze({
   hang: 7,
   /**
    * Water gathers into ribbons as it falls: glassy where it tips over an
-   * edge, and churned this many blocks below it. A fold, the spread below a
-   * fall and a step a block high stay glassy, so a stream down low steps is
-   * clear, and no ribbon is cut off along the edge.
+   * edge, so no ribbon is cut off along it, and churned this many blocks
+   * below. A fold and the spread below a fall stay glassy, and a step a block
+   * high is clear for most of its drop, so a stream down low steps is calm.
    */
   gather: 1,
   /**
@@ -109,6 +109,30 @@ export const FALLS_ART = Object.freeze({
    * and a smooth sky laid over the ribbons washed them out to a pale slab.
    */
   mirror: 0.15,
+  /**
+   * Where a fall lands, the water round its foot froths: whole texels of
+   * foam in clumps about `size` texels wide, close against the sheet, broken
+   * further off and gone `reach` texels away. A clump is foam where the noise
+   * is past `close` at the sheet and `open` at the far end. It is `pale` at
+   * its rim, in the water's own hue like the ribbons, and `white` from `rim`
+   * past that. Both let the pool through: solid white lay round the foot like
+   * a slab of snow.
+   *
+   * It churns where it stands, two noises passing each other at `churn`
+   * blocks a second, on the pool's own grid. Laid along the sheet and drifting
+   * out from it, it was cut on a slant at every corner, where the two sides
+   * meet.
+   */
+  froth: Object.freeze({
+    size: 3,
+    reach: 10,
+    close: 0.28,
+    open: 0.72,
+    rim: 0.17,
+    pale: 0.45,
+    white: 0.8,
+    churn: Object.freeze([0.35, 0.2] as const),
+  }),
   /**
    * Pixels a texel must cover before the ribbons draw. Below, the sheet takes
    * its mean tone, so a fall far off does not flicker.
@@ -289,6 +313,102 @@ export const fallToneNode = /*@__PURE__*/ Fn(
   },
 );
 
+/**
+ * How far a point of the water round a fall's foot lies from the falling sheet
+ * (blocks), and whether a sheet stands there at all (1 or 0).
+ *
+ * The mesher raises the surface where it meets a standing column, so the
+ * surface leans off the sheet (`lean`, the level part of its normal) and its
+ * water flows the way it leans. It raises it to meet a rock over the water
+ * too, but nothing flows down that lean: read as a foot, it drew long bars of
+ * froth down the pool beside a fall. A sheet stands on the block grid, so a
+ * point is as far from it as it is into its own block. Round a corner a block
+ * leans both ways, and `fallen`, how far the surface has come down from its
+ * raised height (1 at the water's level), tells the outside of the corner from
+ * the inside of one.
+ */
+export const fallFootNode = /*@__PURE__*/ Fn(
+  ([x, z, leanX, leanZ, flowX, flowZ, fallen]: [
+    FloatNode,
+    FloatNode,
+    FloatNode,
+    FloatNode,
+    FloatNode,
+    FloatNode,
+    FloatNode,
+  ]) => {
+    const lean = vec2(leanX, leanZ).toVar();
+    const way = step(vec2(0), lean).mul(2).sub(1).toVar();
+    // Per axis: how far in from the side it leans off, and if a sheet is there.
+    const into = fract(vec2(x, z).mul(way)).toVar();
+    const stands = step(vec2(0.004), abs(lean))
+      .mul(step(vec2(0.02), vec2(flowX, flowZ).mul(way)))
+      .toVar();
+    const round = mix(
+      min(into.x, into.y),
+      max(into.x, into.y),
+      step(into.x.add(into.y).mul(0.5), fallen),
+    );
+    return vec2(
+      mix(dot(into, stands), round, stands.x.mul(stands.y)),
+      max(stands.x, stands.y),
+    );
+  },
+  {
+    x: "float",
+    z: "float",
+    leanX: "float",
+    leanZ: "float",
+    flowX: "float",
+    flowZ: "float",
+    fallen: "float",
+    return: "vec2",
+  },
+);
+
+/** The froth's two noises read parts of their own too. */
+const FROTH_PLACE = [
+  [655, 285],
+  [786, 342],
+] as const;
+
+/**
+ * The froth at a point of the pool (blocks), `away` from the sheet
+ * ({@link fallFootNode}): how much of it is foam, in flat steps from 0 to 1,
+ * and whether that is a clump's rim (1), which takes the water's hue.
+ */
+export const fallFrothNode = /*@__PURE__*/ Fn(
+  ([x, z, away, seconds]: [FloatNode, FloatNode, FloatNode, FloatNode]) => {
+    const F = A.froth;
+    const texel = floor(vec2(x, z).mul(A.texels)).toVar();
+    const run = seconds.mul(A.texels).toVar();
+    const [first, second] = FROTH_PLACE.map((place, k) => {
+      const [fast, slow] = F.churn;
+      const shift = k === 0 ? vec2(fast, slow) : vec2(-slow, -fast);
+      return valueNoiseNode(
+        texel
+          .add(floor(run.mul(shift)))
+          .div(F.size)
+          .add(vec2(...place)) as Vec2Node,
+      );
+    });
+    const out = floor(away.mul(A.texels)).toVar();
+    const past = first
+      .add(second)
+      .mul(0.5)
+      .sub(mix(F.close, F.open, out.div(F.reach)))
+      .toVar();
+    const isWhite = step(F.rim, past).toVar();
+    return vec2(
+      mix(F.pale, F.white, isWhite)
+        .mul(step(0, past))
+        .mul(step(out, F.reach - 0.5)),
+      isWhite.oneMinus(),
+    );
+  },
+  { x: "float", z: "float", away: "float", seconds: "float", return: "vec2" },
+);
+
 /** The value of a tone, thin film to pale core. */
 const ofTone = (tone: FloatNode, values: readonly number[]): FloatNode =>
   values.reduceRight<FloatNode>(
@@ -381,4 +501,33 @@ export function fallTone(
     );
     return noise >= between(glassy, churned, air);
   }).length;
+}
+
+/** How much of a point is foam ({@link fallFrothNode}), on the CPU. */
+export function fallFroth(
+  x: number,
+  z: number,
+  away: number,
+  seconds: number,
+): number {
+  const F = A.froth;
+  const out = Math.floor(away * A.texels);
+  if (out >= F.reach) return 0;
+  const [fast, slow] = F.churn;
+  const run = seconds * A.texels;
+  const noises = [
+    [fast, slow],
+    [-slow, -fast],
+  ].map(([alongX, alongZ], k) =>
+    valueNoise(
+      (Math.floor(x * A.texels) + Math.floor(run * alongX)) / F.size +
+        FROTH_PLACE[k][0],
+      (Math.floor(z * A.texels) + Math.floor(run * alongZ)) / F.size +
+        FROTH_PLACE[k][1],
+    ),
+  );
+  const past =
+    (noises[0] + noises[1]) / 2 - between(F.close, F.open, out / F.reach);
+  if (past < 0) return 0;
+  return past < F.rim ? F.pale : F.white;
 }

@@ -6,7 +6,10 @@ import type { FloatNode } from "./types";
 import {
   FALLS_ART,
   fallAirNode,
+  fallFootNode,
   fallFrameNode,
+  fallFroth,
+  fallFrothNode,
   fallMeanLookNode,
   fallTone,
   fallToneNode,
@@ -21,6 +24,7 @@ const WIDE = 192;
 const TALL = 320;
 
 type V = number[];
+type V3 = [number, number, number];
 
 const zip = (a: V, b: V, f: (x: number, y: number) => number): V =>
   (a.length >= b.length ? a : b).map((_, k) =>
@@ -146,6 +150,8 @@ function compiledFunction(
 const compiled = {
   tone: compiledFunction(fallToneNode),
   frame: compiledFunction(fallFrameNode),
+  foot: compiledFunction(fallFootNode),
+  froth: compiledFunction(fallFrothNode),
   air: compiledFunction(
     Fn(([below, foam]: [FloatNode, FloatNode]) => fallAirNode(below, foam), {
       below: "float",
@@ -424,6 +430,150 @@ describe("the falling sheet's pixel art", () => {
           expect(Math.abs(far - [...shown, solid][k])).toBeLessThan(0.015),
         );
     }
+  });
+});
+
+describe("the froth where a fall lands", () => {
+  const { froth } = FALLS_ART;
+  const SIDE = 160;
+  /** The pool's texels all `out` texels from a sheet, at a moment. */
+  const pool = (out: number, seconds = 0): number[] =>
+    Array.from({ length: SIDE * SIDE }, (_, k) =>
+      fallFroth(
+        ((k % SIDE) + 0.5) / T,
+        (Math.floor(k / SIDE) + 0.5) / T,
+        (out + 0.5) / T,
+        seconds,
+      ),
+    );
+  const cover = (texels: number[], isPicked = (foam: number) => foam > 0) =>
+    texels.filter(isPicked).length / texels.length;
+
+  it("is drawn by the GPU as the CPU twin says, near the origin and far from it", () => {
+    const roll = dice(19);
+    const seen = new Set<string>();
+    for (let k = 0; k < 600; k += 1) {
+      const far = k % 2 === 0 ? 40 : 30000;
+      const inputs = {
+        x: (roll() - 0.5) * far,
+        z: (roll() - 0.5) * far,
+        away: roll() * 0.8,
+        seconds: roll() * 4000,
+      };
+      const [foam, isRim] = compiled.froth(inputs);
+      const { x, z, away, seconds } = inputs;
+      expect(foam, JSON.stringify(inputs)).toBeCloseTo(
+        fallFroth(x, z, away, seconds),
+        6,
+      );
+      // A clump's rim takes the water's hue; its core is white.
+      if (foam > 0) seen.add(`${foam} ${isRim}`);
+    }
+    expect([...seen].sort()).toEqual([`${froth.pale} 1`, `${froth.white} 0`]);
+  });
+
+  it("closes on the sheet, breaks up further off and is gone past its reach", () => {
+    // The sheet ends on the pool in a ruled line, and this covers it.
+    expect(cover(pool(0))).toBeGreaterThan(0.85);
+    const covers = [0, 3, 6, 9].map((out) => cover(pool(out)));
+    for (let k = 1; k < covers.length; k += 1)
+      expect(covers[k]).toBeLessThan(covers[k - 1] - 0.1);
+    expect(covers[3]).toBeLessThan(0.2);
+    expect(cover(pool(froth.reach))).toBe(0);
+  });
+
+  it("is clumps with a rim, never a slab of white", () => {
+    const isWhite = (foam: number) => foam === froth.white;
+    expect(cover(pool(0), isWhite)).toBeLessThan(0.65);
+    expect(cover(pool(4), isWhite)).toBeLessThan(0.3);
+    // The pool shows through the whitest of it, and more through the rim.
+    expect(froth.white).toBeLessThan(0.85);
+    expect(froth.pale).toBeLessThan(froth.white * 0.7);
+  });
+
+  it("is whole texels", () => {
+    const roll = dice(23);
+    for (let k = 0; k < 400; k += 1) {
+      const texel = [roll, roll, roll].map((r) => Math.floor(r() * 9));
+      const [low, high] = [0.03, 0.97].map((at) =>
+        fallFroth(...(texel.map((t) => (t + at) / T) as V3), 0),
+      );
+      expect(high).toBe(low);
+    }
+  });
+
+  it("churns where it stands", () => {
+    // A quarter of a second changes some of it. Whichever way it is slid by
+    // hand, no slide accounts for the change: it is not a roll going by.
+    const [now, later] = [pool(3), pool(3, 0.25)];
+    const alike = (dx: number, dz: number) => {
+      let same = 0;
+      for (let z = 8; z < SIDE - 8; z += 1)
+        for (let x = 8; x < SIDE - 8; x += 1)
+          if (now[(z + dz) * SIDE + x + dx] > 0 === later[z * SIDE + x] > 0)
+            same += 1;
+      return same / (SIDE - 16) ** 2;
+    };
+    expect(alike(0, 0)).toBeGreaterThan(0.6);
+    for (let dz = -4; dz <= 4; dz += 1)
+      for (let dx = -4; dx <= 4; dx += 1)
+        expect(alike(dx, dz)).toBeLessThan(0.95);
+  });
+});
+
+describe("how far the pool lies from the falling sheet", () => {
+  const LEAN = 0.124;
+  // The water at the end of a front flows off to both sides.
+  const D = Math.SQRT1_2;
+  /** A point of a raised surface: its place, lean, flow and how far down it is. */
+  const foot = (at: number[], lean: number[], flow: number[], fallen = 0) => {
+    const [away, isFoot] = compiled.foot({
+      x: at[0],
+      z: at[1],
+      leanX: lean[0],
+      leanZ: lean[1],
+      flowX: flow[0],
+      flowZ: flow[1],
+      fallen,
+    });
+    return isFoot === 0 ? null : away;
+  };
+
+  it.each([
+    { side: "-x", lean: [LEAN, 0], flow: [1, 0], away: 0.25 },
+    { side: "+x", lean: [-LEAN, 0], flow: [-1, 0], away: 0.75 },
+    { side: "-z", lean: [0, LEAN], flow: [D, D], away: 0.7 },
+    { side: "+z", lean: [0, -LEAN], flow: [-D, -D], away: 0.3 },
+  ])("counts from its $side side", ({ lean, flow, away }) => {
+    expect(foot([4.25, -7.3], lean, flow)).toBeCloseTo(away, 9);
+  });
+
+  it("goes round the outside of a corner and into the inside of one", () => {
+    // Past a column's corner the surface has come down as far as the further
+    // of the two sides; between two columns, only as far as the nearer.
+    const at = [5.6, 9.2];
+    const lean = [LEAN * 0.7, LEAN * 0.3];
+    expect(foot(at, lean, [0.8, 0.5], 0.6)).toBeCloseTo(0.6, 9);
+    expect(foot(at, lean, [0.5, 0.5], 0.2)).toBeCloseTo(0.2, 9);
+  });
+
+  it("is nowhere where the surface only rises to meet rock", () => {
+    // The pool runs in under the cliff beside a fall: a block off, the surface
+    // leans off the rock (+z) while the water runs along it (+x).
+    for (const flow of [
+      [1, 0],
+      [D, -D],
+      [0, 0],
+    ])
+      expect(foot([5.5, 9.1], [0, LEAN], flow, 0.1)).toBeNull();
+  });
+
+  it("still counts from the sheet in the block beside it", () => {
+    // Between the sheet (-x) and the rock (-z): both raise the surface, and
+    // the water runs off the sheet and back in under the rock.
+    const at = [5.5, 9.1];
+    const lean = [LEAN * 0.3, LEAN * 0.7];
+    expect(foot(at, lean, [0.8, -0.3], 0.1)).toBeCloseTo(0.5, 9);
   });
 });
 
