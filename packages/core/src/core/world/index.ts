@@ -1899,7 +1899,9 @@ export class World<T = any> extends Scene implements NetIntercept {
 
   /**
    * Draws this world from `camera` into `target` (null: the canvas), once a
-   * frame. Drawing order-independently, it first draws the depth of the
+   * frame, and once more for each further view of it (a mirror, a screen)
+   * before the main one: every target keeps layers of its own. Drawing
+   * order-independently, it first draws the depth of the
    * water in view (the surface the blended layers are split at, see
    * `OrderIndependentSeparator`), re-plans the see-through meshes when a
    * block texture was written since (a texture can gain or lose its

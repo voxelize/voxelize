@@ -406,6 +406,16 @@ that draws that material. Warm the depth and shadow draws separately.
 The demo's `window.__bench__.chunkWarmupPasses()` lists both color passes
 by bucket. Compare it with `?transparency=sorted`.
 
+## Draw a mirror or a screen
+
+A second view of the world is one more `world.renderFrame(renderer, lens,
+view)` before `composer.render()`. Give `view` a `DepthTexture` and the
+type and colour space of `composer.sceneTarget`: it then draws with the
+pipelines the main view has built. Each target keeps its own blended layers
+from frame to frame. Dispose the target when the view is gone. Add
+`lens.layers.enable(OUT_OF_SIGHT_LAYER)` when the world culls by sight. See
+the order-independent transparency page.
+
 ## Skip empty water passes
 
 For worlds with long views away from water, set `cullGpuWater: true` in

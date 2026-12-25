@@ -640,6 +640,66 @@ describe("OrderIndependentTransparency render", () => {
     expect(fake.renderer.getRenderTarget()).toBe(target);
   });
 
+  it("keeps the layers of a second view in the frame", () => {
+    // A mirror or a screen in the world is a second view, drawn each frame
+    // before the main one. With one accumulation between them, both were
+    // made again every frame, each with its clearing render.
+    const { oit, scene, camera, fake } = populated();
+    const main = sceneTarget();
+    const mirror = sceneTarget(24, 40);
+    const beyond = new PerspectiveCamera(40, 0.6, 0.5, 60);
+    const layerOf = (target: RenderTarget) =>
+      oit.accumulationPass(target).target;
+    // The targets whose depth a render clears: a new layer's first.
+    const clearing: (RenderTarget | null)[] = [];
+    const render = fake.renderer.render.bind(fake.renderer);
+    fake.renderer.render = ((root: Object3D, view: Camera) => {
+      const { autoClear, autoClearDepth } = fake.renderer as unknown as {
+        autoClear: boolean;
+        autoClearDepth?: boolean;
+      };
+      if (autoClear && autoClearDepth !== false)
+        clearing.push(fake.renderer.getRenderTarget());
+      render(root as Scene, view);
+    }) as typeof fake.renderer.render;
+    const frame = () => {
+      oit.render(fake.renderer, scene, beyond, mirror);
+      oit.render(fake.renderer, scene, camera, main);
+      return [layerOf(mirror), layerOf(main)];
+    };
+
+    const [inMirror, inMain] = frame();
+    expect(inMirror).not.toBe(inMain);
+    expect([inMirror.width, inMirror.height]).toEqual([24, 40]);
+    expect(inMirror.depthTexture).toBe(mirror.depthTexture);
+    expect(inMain.depthTexture).toBe(main.depthTexture);
+    expect(clearing).toContain(inMirror);
+    expect(clearing).toContain(inMain);
+
+    clearing.length = 0;
+    expect(frame()).toEqual([inMirror, inMain]);
+    expect(layerOf(mirror)).toBe(inMirror);
+    expect(layerOf(main)).toBe(inMain);
+    expect(clearing).not.toContain(inMirror);
+    expect(clearing).not.toContain(inMain);
+
+    // A view that is put away takes its own layers along, no other's, and
+    // never the depth they borrow.
+    const depth = vi.spyOn(mirror.depthTexture as DepthTexture, "dispose");
+    const gone = vi.fn();
+    const kept = vi.fn();
+    inMirror.addEventListener("dispose", gone);
+    inMain.addEventListener("dispose", kept);
+    mirror.dispose();
+    expect(gone).toHaveBeenCalledTimes(1);
+    expect(depth).not.toHaveBeenCalled();
+    expect(kept).not.toHaveBeenCalled();
+    oit.render(fake.renderer, scene, camera, main);
+    expect(layerOf(main)).toBe(inMain);
+    oit.dispose();
+    expect(kept).toHaveBeenCalledTimes(1);
+  });
+
   it("draws in list order, and says why once, when it cannot accumulate", () => {
     silence();
     const cases: [string, RenderTarget, Camera][] = [];
@@ -858,6 +918,29 @@ describe("OrderIndependentTransparency glass layer", () => {
     expect(next).toBeTruthy();
     expect(next).not.toBe(first);
     expect(draw(true)).toBe(next);
+  });
+
+  it("keeps a glass layer for each view in the frame", () => {
+    const { oit, scene, fake, layers } = glassScene();
+    const camera = new PerspectiveCamera(70, 2, 0.5, 400);
+    const main = sceneTarget();
+    const mirror = sceneTarget(24, 40);
+    const frame = () => {
+      layers.length = 0;
+      oit.render(fake.renderer, scene, camera, mirror);
+      oit.render(fake.renderer, scene, camera, main);
+      return [...layers];
+    };
+    const first = frame();
+    expect(first).toHaveLength(2);
+    expect(first[0]).not.toBe(first[1]);
+    // The main view draws last, so what reads the layer after the frame
+    // reads the main view's.
+    expect(frame()).toEqual(first);
+    mirror.setSize(48, 80);
+    const second = frame();
+    expect(second[0]).not.toBe(first[0]);
+    expect(second[1]).toBe(first[1]);
   });
 
   it("draws no layer, and says so, in a frame without panes", () => {

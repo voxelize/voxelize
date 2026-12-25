@@ -365,9 +365,9 @@ export class OrderIndependentTransparency {
     weight: textureSlot("float"),
   };
   private readonly encoder: ReturnType<typeof mrt>;
-  private accumulation: RenderTarget | null = null;
-  /** The accumulation that has had its first render (`readyAccumulation`). */
-  private renderedInto: RenderTarget | null = null;
+  /** One entry for each target the scene draws into, so a frame with a
+   * second view (a mirror, a screen) keeps the targets of both. */
+  private readonly borrowed = new Map<RenderTarget, BorrowedTargets>();
   private readonly reportedSkips = new Set<OrderIndependentSkipReason>();
   private isAccumulating = false;
   /** Whether an object is in the scene, asked once per frame. */
@@ -398,7 +398,6 @@ export class OrderIndependentTransparency {
   private readonly markerScene = new Scene();
   /** Kept draws with their transmittance forks, for `drawTransmittance`. */
   private readonly transmitting: RecordedDraw[] = [];
-  private transmittance: RenderTarget | null = null;
   /** Kept draws with their volume thickness forks, for `drawVolumeThickness`. */
   private readonly thickening: RecordedDraw[] = [];
   /** Whether the glass layer drew this frame (the volumes add into it). */
@@ -807,7 +806,7 @@ export class OrderIndependentTransparency {
   }
 
   dispose() {
-    this.releaseBorrowedTargets();
+    for (const target of [...this.borrowed.keys()]) this.forget(target);
     this.compositeMaterial.dispose();
     this.composite.geometry.dispose();
     this.marker.geometry.dispose();
@@ -1035,8 +1034,9 @@ export class OrderIndependentTransparency {
     target: RenderTarget,
   ) {
     const accumulation = this.accumulationFor(target);
-    if (this.renderedInto === accumulation) return;
-    this.renderedInto = accumulation;
+    const borrowed = this.borrowedFor(target);
+    if (borrowed.renderedInto === accumulation) return;
+    borrowed.renderedInto = accumulation;
     const previous = renderer.getRenderObjectFunction();
     renderer.setRenderTarget(accumulation);
     renderer.setMRT(this.encoder);
@@ -1054,9 +1054,37 @@ export class OrderIndependentTransparency {
     }
   }
 
+  private borrowedFor(target: RenderTarget) {
+    let borrowed = this.borrowed.get(target);
+    if (!borrowed) {
+      borrowed = {
+        accumulation: null,
+        renderedInto: null,
+        transmittance: null,
+      };
+      this.borrowed.set(target, borrowed);
+      target.addEventListener("dispose", this.onTargetDisposed);
+    }
+    return borrowed;
+  }
+
+  /** A target that is gone for good, or resized: a new size disposes it, and
+   * the next frame that draws into it borrows its depth again. */
+  private readonly onTargetDisposed = (event: { target: unknown }) =>
+    this.forget(event.target as RenderTarget);
+
+  private forget(target: RenderTarget) {
+    const borrowed = this.borrowed.get(target);
+    if (!borrowed) return;
+    this.borrowed.delete(target);
+    target.removeEventListener("dispose", this.onTargetDisposed);
+    releaseBorrowed(borrowed);
+  }
+
   private accumulationFor(target: RenderTarget) {
     const depthTexture = target.depthTexture;
-    const current = this.accumulation;
+    const borrowed = this.borrowedFor(target);
+    const current = borrowed.accumulation;
     if (
       current &&
       current.depthTexture === depthTexture &&
@@ -1065,7 +1093,7 @@ export class OrderIndependentTransparency {
     ) {
       return current;
     }
-    this.releaseBorrowedTargets();
+    releaseBorrowed(borrowed);
     const accumulation = new RenderTarget(target.width, target.height, {
       count: 2,
       type: HalfFloatType,
@@ -1079,7 +1107,7 @@ export class OrderIndependentTransparency {
     accumulation.textures[0].name = "output";
     accumulation.textures[1].name = "weight";
     accumulation.textures[1].format = RGFormat;
-    this.accumulation = accumulation;
+    borrowed.accumulation = accumulation;
     return accumulation;
   }
 
@@ -1150,7 +1178,8 @@ export class OrderIndependentTransparency {
   /** The transmittance layer, on `target`'s depth, sized as it is. */
   private transmittanceFor(target: RenderTarget) {
     const depthTexture = target.depthTexture;
-    const current = this.transmittance;
+    const borrowed = this.borrowedFor(target);
+    const current = borrowed.transmittance;
     if (
       current &&
       current.depthTexture === depthTexture &&
@@ -1159,7 +1188,7 @@ export class OrderIndependentTransparency {
     ) {
       return current;
     }
-    this.releaseTransmittance();
+    releaseTransmittance(borrowed);
     // Half float: its alpha adds up view depths (a volume's thickness).
     const layer = new RenderTarget(target.width, target.height, {
       type: HalfFloatType,
@@ -1171,7 +1200,7 @@ export class OrderIndependentTransparency {
     });
     layer.depthTexture = depthTexture;
     layer.texture.name = "glass-transmittance";
-    this.transmittance = layer;
+    borrowed.transmittance = layer;
     return layer;
   }
 
@@ -1191,7 +1220,7 @@ export class OrderIndependentTransparency {
     const thicknessOf = this.hooks.volumeThicknessOf;
     const onVolumeThickness = this.hooks.onVolumeThickness;
     if (!thicknessOf || !onVolumeThickness) return;
-    const layer = this.transmittance;
+    const layer = this.borrowedFor(target).transmittance;
     let count = 0;
     if (layer && this.isTransmittanceDrawn) {
       for (let i = 0; i < this.blendedCount; i++) {
@@ -1222,26 +1251,6 @@ export class OrderIndependentTransparency {
     onVolumeThickness(true);
   }
 
-  /** Frees the transmittance layer, never the depth texture it borrows. */
-  private releaseTransmittance() {
-    if (!this.transmittance) return;
-    this.transmittance.depthTexture = null;
-    this.transmittance.dispose();
-    this.transmittance = null;
-  }
-
-  /** Both targets borrow the scene's depth. A resize can replace its GPU
-   * attachment without changing the texture object. Retire the glass layer
-   * even when no panes are visible at the intermediate size, or returning
-   * to the old dimensions can reuse a pass bound to the freed attachment. */
-  private releaseBorrowedTargets() {
-    this.releaseTransmittance();
-    if (!this.accumulation) return;
-    this.accumulation.depthTexture = null;
-    this.accumulation.dispose();
-    this.accumulation = null;
-  }
-
   private skip(reason: OrderIndependentSkipReason) {
     this.stats.skipped[reason] = (this.stats.skipped[reason] ?? 0) + 1;
     if (this.reportedSkips.has(reason)) return;
@@ -1253,6 +1262,35 @@ export class OrderIndependentTransparency {
 }
 
 const scratchColor = new Color();
+
+/** What is drawn over one target's scene, on that scene's own depth. */
+type BorrowedTargets = {
+  accumulation: RenderTarget | null;
+  /** The accumulation that has had its first render (`readyAccumulation`). */
+  renderedInto: RenderTarget | null;
+  transmittance: RenderTarget | null;
+};
+
+/** Frees the transmittance layer, never the depth texture it borrows. */
+function releaseTransmittance(borrowed: BorrowedTargets) {
+  if (!borrowed.transmittance) return;
+  borrowed.transmittance.depthTexture = null;
+  borrowed.transmittance.dispose();
+  borrowed.transmittance = null;
+}
+
+/** Both targets borrow the scene's depth. A resize can replace its GPU
+ * attachment without changing the texture object. Retire the glass layer
+ * even when no panes are visible at the intermediate size, or returning
+ * to the old dimensions can reuse a pass bound to the freed attachment. */
+function releaseBorrowed(borrowed: BorrowedTargets) {
+  releaseTransmittance(borrowed);
+  borrowed.renderedInto = null;
+  if (!borrowed.accumulation) return;
+  borrowed.accumulation.depthTexture = null;
+  borrowed.accumulation.dispose();
+  borrowed.accumulation = null;
+}
 
 function skipReasonOf(
   renderer: Renderer,

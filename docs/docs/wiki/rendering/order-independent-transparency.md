@@ -37,6 +37,28 @@ composer.render();
 
 See the full implementation in `examples/client/src/main.ts`; `?transparency=sorted` switches it back to the sorted pipeline for comparison.
 
+## A second view in the frame
+
+A mirror, or a screen that shows the world, is one more `renderFrame` with its own camera and target. Draw it before the composer:
+
+```ts title="Second View"
+const size = [512, 512] as const;
+const { type, colorSpace } = composer.sceneTarget.texture;
+const view = new THREE.RenderTarget(...size, {
+  type,
+  colorSpace,
+  depthTexture: new THREE.DepthTexture(...size, THREE.FloatType),
+});
+const lens = new THREE.PerspectiveCamera(60, 1, 0.1, 64);
+// What the player's camera cannot see is in this picture too.
+lens.layers.enable(VOXELIZE.OUT_OF_SIGHT_LAYER);
+
+world.renderFrame(renderer, lens, view);
+composer.render();
+```
+
+Each target keeps its own layers from frame to frame. With the type and the colour space of the scene target the view draws with the pipelines that are already built, so it costs its draws and nothing else. `view.dispose()` lets go of its layers too.
+
 ## Skip empty water passes
 
 When the world holds GPU fluid sections outside the camera's view, their
