@@ -1474,6 +1474,7 @@ export function waterSurface(deps: WaterSurfaceDeps) {
         const run = seconds.mul(F.speed);
         const look = fallLookNode(
           fallToneNode(at.x, at.y, at.z, run, air).toVar(),
+          air,
         );
         // Far off, where a texel is under a pixel, the ribbons give way to
         // their mean: no flicker as sub-pixel texels slide by.

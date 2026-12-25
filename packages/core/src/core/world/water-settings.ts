@@ -120,8 +120,8 @@ export type WaterFallsSettings = {
   enabled: boolean;
   /**
    * Scales how churned it is: the brighter ribbons of stepped water and (up
-   * to 1) the froth where it lands, the whitewater of smooth water. Range
-   * 0..2, default 1.
+   * to 1) how solid it is and the froth where it lands, the whitewater of
+   * smooth water. Range 0..2, default 1.
    */
   foam: number;
 };

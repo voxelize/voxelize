@@ -10,7 +10,6 @@ import {
   min,
   mix,
   mod,
-  select,
   step,
   vec2,
   vec3,
@@ -50,28 +49,28 @@ export const FALLS_ART = Object.freeze({
       down: 37,
       pace: 0.8,
       glassy: 0.48,
-      churned: 0.48,
+      churned: 0.44,
     }),
     Object.freeze({
       across: 10,
       down: 44,
       pace: 1,
       glassy: 0.75,
-      churned: 0.52,
+      churned: 0.48,
     }),
     Object.freeze({
       across: 6.5,
       down: 30,
       pace: 0.9,
       glassy: 1,
-      churned: 0.54,
+      churned: 0.5,
     }),
     Object.freeze({
       across: 7,
       down: 13,
       pace: 1.1,
       glassy: 1,
-      churned: 0.49,
+      churned: 0.45,
     }),
   ]),
   /**
@@ -97,13 +96,19 @@ export const FALLS_ART = Object.freeze({
   /**
    * The tones, thin film to pale core. How bright each draws the water's
    * body, how far it goes from there to the light on it (in the water's own
-   * hue: `tint`), and how solid it is. The film is the level water's own
-   * look over a bed, so a stream does not change where it tips over an edge.
+   * hue: `tint`), and how solid it is before air thickens it (`body`). The
+   * film is the level water's own look over a bed, so a stream does not change
+   * where it tips over an edge.
    */
   bright: Object.freeze([1, 1.1, 1.2, 1.3, 1.34] as const),
   lift: Object.freeze([0, 0.04, 0.11, 0.22, 0.34] as const),
   alpha: Object.freeze([0.4, 0.5, 0.62, 0.74, 0.8] as const),
   tint: 0.6,
+  /**
+   * The share of the light through it that churned water keeps back. As clear
+   * all the way down as at its lip, a short fall was a pane of blue glass.
+   */
+  body: 0.24,
   /**
    * The share of its Fresnel mirror the sheet keeps: churned water scatters,
    * and a smooth sky laid over the ribbons washed them out to a pale slab.
@@ -154,10 +159,13 @@ export const FALLS_ART = Object.freeze({
    */
   detailFrom: 0.2,
   detailTo: 0.45,
-  /** The mean of the tones as drawn, in glassy water and in churned water. */
-  farBright: Object.freeze([1.08, 1.218] as const),
-  farLift: Object.freeze([0.033, 0.146] as const),
-  farAlpha: Object.freeze([0.47, 0.617] as const),
+  /**
+   * The mean of the tones as drawn, in glassy water and in churned water;
+   * `body` thickens the last like the tones it is the mean of.
+   */
+  farBright: Object.freeze([1.08, 1.226] as const),
+  farLift: Object.freeze([0.033, 0.158] as const),
+  farAlpha: Object.freeze([0.47, 0.64] as const),
 });
 
 const A = FALLS_ART;
@@ -454,15 +462,15 @@ export const foamWebNode = /*@__PURE__*/ Fn(
   { dense: "float", return: "vec2" },
 );
 
-/** The value of a tone, thin film to pale core. */
+/** The value of a tone, thin film to pale core: each a step on from the last. */
 const ofTone = (tone: FloatNode, values: readonly number[]): FloatNode =>
-  values.reduceRight<FloatNode>(
-    (after, value, k) =>
-      k === values.length - 1
-        ? (float(value) as FloatNode)
-        : (select(tone.lessThan(k + 0.5), float(value), after) as FloatNode),
-    float(0) as FloatNode,
-  );
+  values
+    .slice(1)
+    .reduce(
+      (sum, value, k) =>
+        sum.add(step(k + 0.5, tone).mul(value - values[k])) as FloatNode,
+      float(values[0]) as FloatNode,
+    );
 
 /**
  * How churned falling water is, `below` blocks under the edge it fell from:
@@ -470,16 +478,23 @@ const ofTone = (tone: FloatNode, values: readonly number[]): FloatNode =>
  * (0..2).
  */
 export const fallAirNode = (below: FloatNode, foam: FloatNode): FloatNode =>
-  min(clamp(below.div(A.gather), 0, 1).mul(foam), 1.2) as FloatNode;
+  min(clamp(below.div(A.gather), 0, 1).mul(foam), 1.15) as FloatNode;
+
+/** How solid a tone is with this much air in the water. */
+const thickenedNode = (alpha: FloatNode, air: FloatNode): FloatNode =>
+  alpha
+    .oneMinus()
+    .mul(min(air, 1).mul(A.body).oneMinus())
+    .oneMinus() as FloatNode;
 
 /**
  * How a tone is drawn: how bright the water's body, how far it goes to the
  * light on it, how solid it is.
  */
-export const fallLookNode = (tone: FloatNode) => ({
+export const fallLookNode = (tone: FloatNode, air: FloatNode) => ({
   bright: ofTone(tone, A.bright),
   lift: ofTone(tone, A.lift),
-  alpha: ofTone(tone, A.alpha),
+  alpha: thickenedNode(ofTone(tone, A.alpha), air),
 });
 
 /**
@@ -492,7 +507,7 @@ export const fallMeanLookNode = (air: FloatNode) => {
   return {
     bright: mix(...A.farBright, gathered) as FloatNode,
     lift: mix(...A.farLift, gathered) as FloatNode,
-    alpha: mix(...A.farAlpha, gathered) as FloatNode,
+    alpha: thickenedNode(mix(...A.farAlpha, gathered) as FloatNode, air),
   };
 };
 

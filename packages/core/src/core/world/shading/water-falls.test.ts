@@ -10,6 +10,7 @@ import {
   fallFrameNode,
   fallFroth,
   fallFrothNode,
+  fallLookNode,
   fallMeanLookNode,
   fallTone,
   fallToneNode,
@@ -161,6 +162,15 @@ const compiled = {
       return: "float",
     }),
   ),
+  look: compiledFunction(
+    Fn(
+      ([tone, air]: [FloatNode, FloatNode]) => {
+        const { bright, lift, alpha } = fallLookNode(tone, air);
+        return vec3(bright, lift, alpha);
+      },
+      { tone: "float", air: "float", return: "vec3" },
+    ),
+  ),
   mean: compiledFunction(
     Fn(
       ([air]: [FloatNode]) => {
@@ -269,11 +279,17 @@ function smallSteps(tones: number[][]): number {
   return small / edges;
 }
 
+/** Each tone's brightness, lift and opacity, with this much air in the water. */
+const looks = (air: number) =>
+  FALLS_ART.alpha.map((_, tone) => compiled.look({ tone, air }));
+
 const isThick = (tone: number) => tone >= 2;
 const isBright = (tone: number) => tone >= 3;
 const isPale = (tone: number) => tone >= 4;
 /** Water under the lip, part way to churned, and churned. */
 const AIR = [0.65, 0.85, 1];
+/** The most a world that asks for more foam gets. */
+const [FOAMIEST] = compiled.air({ below: 12, foam: 2 });
 
 describe("the falling sheet's pixel art", () => {
   it("is drawn by the GPU as the CPU twin says, near the origin and far from it", () => {
@@ -326,20 +342,40 @@ describe("the falling sheet's pixel art", () => {
     expect(smallSteps(wall(air))).toBeGreaterThan(0.9);
   });
 
-  it("is water from end to end: see-through, no white, no jump between tones", () => {
-    const { bright, lift, alpha } = FALLS_ART;
-    // The film is the level water it comes from, neither lit nor thickened.
-    expect([bright[0], lift[0]]).toEqual([1, 0]);
-    expect(Math.max(...alpha)).toBeLessThan(0.85);
-    expect(Math.max(...lift)).toBeLessThan(0.4);
-    expect(FALLS_ART.tint).toBeGreaterThan(0.4);
-    for (let tone = 1; tone < alpha.length; tone += 1) {
-      const step = alpha[tone] - alpha[tone - 1];
-      expect(step).toBeGreaterThan(0);
-      expect(step).toBeLessThan(0.13);
-      expect(lift[tone] - lift[tone - 1]).toBeLessThan(0.2);
-      expect(bright[tone] - bright[tone - 1]).toBeLessThan(0.15);
-    }
+  it.each([0, ...AIR, FOAMIEST])(
+    "is water at %f air: see-through, no white, no jump between tones",
+    (air) => {
+      const tones = looks(air);
+      // The film is the body of the level water it comes from, not lit.
+      expect(tones[0].slice(0, 2)).toEqual([1, 0]);
+      expect(FALLS_ART.tint).toBeGreaterThan(0.4);
+      tones.forEach(([bright, lift, alpha], tone) => {
+        expect(alpha).toBeLessThan(0.85);
+        expect(lift).toBeLessThan(0.4);
+        if (tone === 0) return;
+        const before = tones[tone - 1];
+        expect(alpha - before[2]).toBeGreaterThan(0);
+        expect(alpha - before[2]).toBeLessThan(0.13);
+        expect(lift - before[1]).toBeLessThan(0.2);
+        expect(bright - before[0]).toBeLessThan(0.15);
+      });
+    },
+  );
+
+  it("is level water at the lip and thickens as it churns", () => {
+    const solid = (air: number) => looks(air).map(([, , alpha]) => alpha);
+    solid(0).forEach((alpha, tone) =>
+      expect(alpha).toBeCloseTo(FALLS_ART.alpha[tone]),
+    );
+    const [lip, part, churned] = [0, 0.5, 1].map(solid);
+    lip.forEach((alpha, tone) => {
+      expect(part[tone]).toBeGreaterThan(alpha);
+      expect(churned[tone]).toBeGreaterThan(part[tone]);
+    });
+    // Its thinnest film keeps back more than half of what lies behind it, and
+    // a world that asks for more foam makes it no thicker.
+    expect(churned[0]).toBeGreaterThan(0.5);
+    expect(solid(FOAMIEST)).toEqual(churned);
   });
 
   it("tips over an edge glassy, and gathers into ribbons as it falls", () => {
@@ -354,15 +390,14 @@ describe("the falling sheet's pixel art", () => {
     expect(far).toBe(foot);
     // The world's own scale: none at all, and more without ever closing.
     expect(compiled.air({ below: 12, foam: 0 })).toEqual([0]);
-    expect(
-      shareOf(wall(compiled.air({ below: 12, foam: 2 })[0]), isBright),
-    ).toBeLessThan(0.6);
+    expect(shareOf(wall(FOAMIEST), isBright)).toBeLessThan(0.6);
   });
 
   it("shows the rock through its thin patches all the way down", () => {
-    const isClear = (tone: number) => FALLS_ART.alpha[tone] <= 0.5;
-    for (const air of [0, ...AIR])
-      expect(shareOf(wall(air), isClear)).toBeGreaterThan(0.3);
+    for (const air of [0, ...AIR]) {
+      const isClear = looks(air).map(([, , alpha]) => alpha < 0.63);
+      expect(shareOf(wall(air), (tone) => isClear[tone])).toBeGreaterThan(0.2);
+    }
   });
 
   it("falls: a block of water later, the ribbons stand a block lower", () => {
@@ -416,15 +451,15 @@ describe("the falling sheet's pixel art", () => {
   });
 
   it("fades to the mean of its own tones where a texel is under a pixel", () => {
-    const { bright, lift, alpha } = FALLS_ART;
     for (const air of [0, 0.5, ...AIR]) {
       const tones = wall(air).flat();
-      const mean = (value: (tone: number) => number) =>
-        tones.reduce((sum, tone) => sum + value(tone), 0) / tones.length;
-      const solid = mean((tone) => alpha[tone]);
+      const drawn = looks(air);
+      const mean = (value: (look: V) => number) =>
+        tones.reduce((sum, tone) => sum + value(drawn[tone]), 0) / tones.length;
+      const solid = mean(([, , alpha]) => alpha);
       // What shows of a tone's colour is as strong as the tone is solid.
-      const shown = [bright, lift].map(
-        (values) => mean((tone) => alpha[tone] * values[tone]) / solid,
+      const shown = [0, 1].map(
+        (k) => mean((look) => look[2] * look[k]) / solid,
       );
       compiled
         .mean({ air })
