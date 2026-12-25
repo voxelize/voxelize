@@ -252,6 +252,24 @@ describe("interactive ripples", () => {
     expect(nodes.waterRippleCount.value).toBe(4);
   });
 
+  it("run over the water they were given, not over a pool above or below it", () => {
+    const ripples = new WaterRipples(4);
+    const lift = (surfaceY?: number) => ripples.heightAt(0.45, 0, 300, surfaceY);
+    ripples.add({ x: 0, y: 4, z: 0, strength: 0.05 }, 0);
+    const own = lift(3.875);
+    expect(own).not.toBe(0);
+    // The pool at the top of a fall, and one under its own bed.
+    expect(lift(21)).toBe(0);
+    expect(lift(1)).toBe(0);
+    // Anyone who does not say which water they mean gets every ring.
+    expect(lift()).toBe(own);
+    // A ring with no height runs over every surface in the column.
+    ripples.clear();
+    ripples.add({ x: 0, z: 0, strength: 0.05 }, 0);
+    expect(lift(3.875)).toBe(own);
+    expect(lift(21)).toBe(own);
+  });
+
   it("run outward, fade, and end", () => {
     const front = (age: number) => {
       let best = 0;

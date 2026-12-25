@@ -5,8 +5,8 @@ import {
   cameraPosition,
   cameraProjectionMatrix,
   cameraViewMatrix,
+  ceil,
   clamp,
-  cross,
   cos,
   Discard,
   dFdx,
@@ -15,6 +15,7 @@ import {
   exp,
   float,
   floor,
+  fract,
   Fn,
   frontFacing,
   If,
@@ -70,7 +71,17 @@ import type { SurfaceWeatherShading } from "./surface-weather";
 import type { FloatNode, Vec2Node, Vec3Node, Vec4Node } from "./types";
 import { sunShadow } from "./shadows";
 import { marchWaterReflection } from "./water-reflection";
-import { FALLS_ART, fallToneNode } from "./water-falls";
+import {
+  FALLS_ART,
+  fallAirNode,
+  fallFootNode,
+  fallFrameNode,
+  fallFrothNode,
+  fallLookNode,
+  fallMeanLookNode,
+  fallToneNode,
+  foamWebNode,
+} from "./water-falls";
 import { waterlineViewNode, waterRefractionOffsetNode } from "./water-view";
 
 const vec3Of = (c: { red: number; green: number; blue: number }) =>
@@ -344,6 +355,13 @@ export function waterSurface(deps: WaterSurfaceDeps) {
       .oneMinus()
       .toVar();
     const bodyTint = mix(l.waterTint, lookColor, turned).toVar();
+    // Falling water and its froth take light in the water's own hue, so their
+    // bright tones stay water and never turn to white paint on it.
+    const waterHue = mix(
+      vec3(1),
+      bodyTint.div(max(max(bodyTint.x, bodyTint.y), max(bodyTint.z, 1e-3))),
+      FALLS_ART.tint,
+    );
 
     // In air, only the outward water face draws: the near wall, its back,
     // the far wall and the surface's underside would otherwise stack into
@@ -496,6 +514,7 @@ export function waterSurface(deps: WaterSurfaceDeps) {
     const ringCrest = float(0).toVar();
     const rippleLaplacian = float(0).toVar("waterRippleLaplacian");
     const foam = float(0).toVar("waterFoam");
+    const foamHue = vec3(1).toVar("waterFoamHue");
     const rippleEnvelope = float(0).toVar("waterRippleEnvelope");
     If(topFace.greaterThan(0.001).and(normal.y.greaterThanEqual(0.5)), () => {
       // Flow: the rest height's contours are the crests of a flow running
@@ -538,7 +557,12 @@ export function waterSurface(deps: WaterSurfaceDeps) {
         const ringXZ = isSmooth
           ? wPos.xz
           : floor(wPos.xz.mul(16)).add(0.5).div(16);
-        const rings = rippleFieldNode(c, ringXZ as Vec2Node, c.time);
+        const rings = rippleFieldNode(
+          c,
+          ringXZ as Vec2Node,
+          v.fluidRestY,
+          c.time,
+        );
         rippleLaplacian.assign(rings.laplacian);
         rippleEnvelope.assign(rings.envelope);
         ringSlope.assign(rings.slope.mul(rippleLod));
@@ -807,9 +831,15 @@ export function waterSurface(deps: WaterSurfaceDeps) {
     ).mul(mix(enclosedLight, vec3(1), skyOpen));
     const paneFog = dot(paneTransmit, vec3(1 / 3)).oneMinus();
 
-    const streakStrength = sideFace
-      .mul(l.waterStreakStrength)
-      .mul(airSideGloss);
+    // Falling water draws its own sheet over all of this (below).
+    const isUnderSheet = c.waterFalls.x
+      .greaterThan(0.5)
+      .and(spill.greaterThan(0.999));
+    const streakStrength = select(
+      isUnderSheet,
+      float(0),
+      sideFace.mul(l.waterStreakStrength).mul(airSideGloss),
+    );
     If(streakStrength.greaterThan(0.001), () => {
       const sideCoord = mix(wPos.z, wPos.x, step(absNormal.x, absNormal.z));
       const streakNoise = simplexNoise3Node(
@@ -1206,7 +1236,7 @@ export function waterSurface(deps: WaterSurfaceDeps) {
           0,
           columnDepth,
         );
-        const churn = clamp(rippleEnvelope.mul(14), 0, 1);
+        const churn = clamp(rippleEnvelope.mul(14), 0, 1).toVar();
         // Foam is a near thing: past a few dozen blocks its lace is under a
         // pixel and would only sparkle, so it fades out (never a speckle).
         const near = smoothstep(
@@ -1214,46 +1244,126 @@ export function waterSurface(deps: WaterSurfaceDeps) {
           WATER_FOAM.fadeEndBlocks,
           distToCamera,
         ).oneMinus();
-        const amount = max(contact, churn).mul(near).toVar("waterFoamAmount");
-        If(amount.greaterThan(0.002), () => {
-        const lace = c.waterNormalMap
-          .sample(
-            wPos.xz
-              .mul(1 / 1.7)
-              .add(vec2(waveTime.mul(0.11), waveTime.mul(-0.07))),
-          )
-          .level(
-            log2(
-              max(
-                distToCamera
-                  .mul(c.waterPixelAngle)
-                  .mul(WATER_WAVES.texture.size / 1.7),
-                1,
+        // The lace: the tile laid `blocks` wide, drifting. Read once per block
+        // texel, one reading takes in all of the tile that texel covers.
+        const laceAt = (
+          at: Vec2Node,
+          blocks: number,
+          [alongX, alongZ]: readonly [number, number],
+          texelsPerBlock = Infinity,
+        ) => {
+          const size = WATER_WAVES.texture.size / blocks;
+          return c.waterNormalMap
+            .sample(
+              at
+                .mul(1 / blocks)
+                .add(vec2(waveTime.mul(alongX), waveTime.mul(alongZ))),
+            )
+            .level(
+              log2(
+                max(
+                  distToCamera.mul(c.waterPixelAngle).mul(size),
+                  Math.max(size / texelsPerBlock, 1),
+                ),
               ),
-            ),
-          ).b;
-        // Dense at the contact, breaking into the lace's crests away from
-        // it; a soft threshold, so the lace's edge never steps.
-        const threshold = amount.oneMinus().mul(0.85);
-        foam.assign(
-          smoothstep(threshold, threshold.add(0.3), lace)
-            .mul(sqrt(amount))
-            .mul(c.waterFoam.x),
-        );
+            ).b;
+        };
+        // Dense where there is much of it, breaking into the lace's crests
+        // away from there.
+        const foamOf = (amount: FloatNode, lace: FloatNode) => {
+          const threshold = amount.oneMinus().mul(0.85);
+          return smoothstep(threshold, threshold.add(0.3), lace).mul(
+            sqrt(amount),
+          ) as FloatNode;
+        };
+        const amount = (isSmooth ? max(contact, churn) : contact)
+          .mul(near)
+          .toVar("waterFoamAmount") as FloatNode;
+        If(amount.greaterThan(0.002), () => {
+          const lace = laceAt(wPos.xz as Vec2Node, 1.7, [0.11, -0.07]);
+          foam.assign(foamOf(amount, lace as FloatNode).mul(c.waterFoam.x));
         });
+        // On stepped water the web that rings churn up is drawn like the
+        // froth it runs out from: whole texels, in the froth's own tones. Two
+        // readings of the lace make it, one turned and larger: alone, each
+        // showed the same star again at every tile.
+        if (!isSmooth) {
+          If(churn.mul(near).greaterThan(0.002), () => {
+            const { x, y: z } = shadePos.xz;
+            const turned = vec2(
+              x.mul(0.8).sub(z.mul(0.6)),
+              x.mul(0.6).add(z.mul(0.8)),
+            ) as Vec2Node;
+            const lace = sqrt(
+              laceAt(shadePos.xz as Vec2Node, 1.7, [0.11, -0.07], 16).mul(
+                laceAt(turned, 2.3, [-0.06, 0.1], 16),
+              ),
+            ).mul(1.05);
+            const web = foamWebNode(
+              foamOf(churn as FloatNode, lace as FloatNode),
+            ).toVar();
+            const share = web.x.mul(near).mul(c.waterFoam.x).toVar();
+            If(share.greaterThan(foam), () => {
+              foam.assign(share);
+              foamHue.assign(mix(vec3(1), waterHue, web.y));
+            });
+          });
+        }
       });
+
+      // Where a fall lands, the pool froths round its foot (`fallFrothNode`).
+      // Water raised past its own level meets a standing column or a rock, and
+      // `fallFootNode` tells which; all other water stops at that comparison.
+      if (!isSmooth) {
+        // How far the surface stands below the top of its block.
+        const short = ceil(v.fluidRestY.sub(1e-3)).sub(v.fluidRestY).toVar();
+        const level = 1 - W.fluidSurfaceHeight;
+        const isRaised = short.lessThan(level - 0.002);
+        If(c.waterFalls.x.greaterThan(0.5).and(isRaised), () => {
+          const foot = fallFootNode(
+            wPos.x,
+            wPos.z,
+            normal.x,
+            normal.z,
+            v.fluidFlow.x,
+            v.fluidFlow.y,
+            short.div(level),
+          ).toVar();
+          const near = smoothstep(
+            WATER_FOAM.fadeStartBlocks,
+            WATER_FOAM.fadeEndBlocks,
+            distToCamera,
+          ).oneMinus();
+          const froth = fallFrothNode(
+            wPos.x,
+            wPos.z,
+            foot.x,
+            c.time.mul(0.001),
+          ).toVar();
+          const share = froth.x
+            .mul(foot.y)
+            .mul(min(c.waterFalls.y, 1))
+            .mul(near)
+            .toVar();
+          If(share.greaterThan(foam), () => {
+            foam.assign(share);
+            foamHue.assign(mix(vec3(1), waterHue, froth.y));
+          });
+        });
+      }
     });
 
     // Water running over an edge (a terrace's front, a fall, a slope down
     // to the next level) is moving water: its own body, not a window onto
     // the bed (`WATER_OPTICS.spillAlpha`).
     // Falling water and rapids (`water.falls`): one moving, aerated sheet of
-    // the same water. The shared wave tile is laid in the sheet's own frame,
-    // across the fall and down it (down the flow on water running to a
-    // drop), stretched long and running down at the fall's speed: streaks of
-    // water pouring. Air taken in grows with how far the water has fallen
-    // below its column's top, turning streaks to whitewater toward the foot;
-    // between them the sheet is the water's own tinted body, see-through.
+    // the same water, in the sheet's own frame, across the fall and down it.
+    // Air taken in grows with how far the water has fallen below its column's
+    // top. Stepped water draws the sheet in overlapping flat-toned ribbons
+    // (`water-falls.ts`). Smooth water lays the shared wave tile on it
+    // (down the flow on water running to a drop), stretched long and running
+    // down at the fall's speed: streaks of water pouring, whitewater toward
+    // the foot, the water's own tinted body see-through between them.
     // Root cause of the "flat opaque slab": water running over an edge drew
     // its plain lit tint at 0.9 alpha whatever its height or motion (its
     // streaks moved the colour by a few percent), so a fall, a cascade's
@@ -1277,56 +1387,44 @@ export function waterSurface(deps: WaterSurfaceDeps) {
     If(isSheet.and(sheetShare.greaterThan(0.001)), () => {
       const F = W.falls;
       const seconds = c.time.mul(0.001);
-      // A wall's frame: its horizontal axis across, the height down. Water
-      // running to a drop: across and along its flow.
-      const flow = normalize(v.fluidFlow.add(vec2(1e-4, 0)));
-      const wallAcross = mix(wPos.z, wPos.x, step(absNormal.x, absNormal.z));
       const isWall = spill.greaterThan(rapids);
-      const acrossSmooth = select(
-        isWall,
-        wallAcross,
-        dot(wPos.xz, vec2(flow.y.negate(), flow.x)),
-      );
-      const across = isSmooth
-        ? acrossSmooth
-        : floor(acrossSmooth.mul(16)).add(0.5).div(16);
-      const alongSmooth = select(
-        isWall,
-        wPos.y.add(seconds.mul(F.speed)),
-        dot(wPos.xz, flow).negate().add(seconds.mul(F.speed * 0.6)),
-      );
-      // Stepped water: the streaks in whole texels, running down a texel at
-      // a time, as the block art would draw them.
-      const along = isSmooth
-        ? alongSmooth
-        : floor(alongSmooth.mul(16)).add(0.5).div(16);
       const footprint = distToCamera
         .mul(c.waterPixelAngle)
         .div(max(geoNdotV, 0.25));
-      const fallen = clamp(
-        v.waterSurfaceY.sub(wPos.y).div(F.aerateBlocks),
-        0,
-        1,
-      );
-      // A steep fold (a cascade's step) is churned from the first step: its
-      // own column is short, so the height fallen in it says too little
-      // (cascades read as dark clear wedges, the folds layered blue on
-      // blue). A wall (a fall's face) and level water keep the ramp.
-      const fold = smoothstep(F.foldTilt[0], F.foldTilt[1], normal.y).mul(
-        smoothstep(F.foldTilt[2], F.foldTilt[3], normal.y),
-      );
-      const aeration = clamp(
-        max(
-          fallen.mul(F.aerationGain).add(F.aerationBase),
-          fold.mul(F.foldAeration),
-        ),
-        0,
-        1,
-      ).mul(c.waterFalls.y);
+      const drop = v.waterSurfaceY.sub(wPos.y);
       const whiteLight = totalLight.mul(0.94).add(skyAboveOrEnclosed.mul(0.06));
       let sheetColor: Vec3Node;
       let sheetAlpha: FloatNode;
       if (isSmooth) {
+        const fallen = clamp(drop.div(F.aerateBlocks), 0, 1);
+        // A steep fold (a cascade's step) is churned from the first step: its
+        // own column is short, so the height fallen in it says too little
+        // (cascades read as dark clear wedges, the folds layered blue on
+        // blue). A wall (a fall's face) and level water keep the ramp.
+        const fold = smoothstep(F.foldTilt[0], F.foldTilt[1], normal.y).mul(
+          smoothstep(F.foldTilt[2], F.foldTilt[3], normal.y),
+        );
+        const aeration = clamp(
+          max(
+            fallen.mul(F.aerationGain).add(F.aerationBase),
+            fold.mul(F.foldAeration),
+          ),
+          0,
+          1,
+        ).mul(c.waterFalls.y);
+        // A wall's frame: its horizontal axis across, the height down. Water
+        // running to a drop: across and along its flow.
+        const flow = normalize(v.fluidFlow.add(vec2(1e-4, 0)));
+        const across = select(
+          isWall,
+          mix(wPos.z, wPos.x, step(absNormal.x, absNormal.z)),
+          dot(wPos.xz, vec2(flow.y.negate(), flow.x)),
+        );
+        const along = select(
+          isWall,
+          wPos.y.add(seconds.mul(F.speed)),
+          dot(wPos.xz, flow).negate().add(seconds.mul(F.speed * 0.6)),
+        );
         const levelFor = (blocks: number) =>
           log2(max(footprint.mul(W.surfaceNormalTexture.size / blocks), 1));
         const coarse = c.waterNormalMap
@@ -1350,71 +1448,52 @@ export function waterSurface(deps: WaterSurfaceDeps) {
         sheetColor = mix(body, whiteLight, white.mul(0.92)) as Vec3Node;
         sheetAlpha = mix(F.clearAlpha, 0.97, white) as FloatNode;
       } else {
-        // Stepped water draws the sheet as the block art draws running
-        // water (`water-falls.ts`): each texel column a run of flat-toned
-        // dashes scrolling down a texel at a time, air whitening them toward
-        // the foot. Root cause of the flat pale slab with blue blotches: the
-        // smooth wave tile laid on the sheet at block scale, snapped to
-        // texels, gave a few soft blobs per face and no fall at all.
-        // On a wall the streaks run straight down; on a fold of a cascade
-        // they run down the fold's own steepest slope (by world height they
-        // ran slantwise across it, like scratches).
-        const downhill = normalize(
-          vec3(0, -1, 0).add(normal.mul(normal.y)).add(vec3(0, -1e-4, 0)),
+        // Stepped water draws the sheet as the block art draws running water
+        // (`water-falls.ts`): layers of torn ribbons in a few flat tones,
+        // pouring down a texel at a time. Root cause of the white stripes:
+        // every texel column was a run of dashes of its own, nearly white on
+        // a flat blue body, so a fall seen close was a wall of bars one texel
+        // wide.
+        const at = fallFrameNode(
+          wPos.x,
+          wPos.y,
+          wPos.z,
+          normal.x,
+          normal.y,
+          normal.z,
+        ).toVar();
+        // `waterSurfaceY` counts whole blocks of water over a wall's point,
+        // the block at the edge among them: the texel's own depth in its
+        // block carries the drop on between them, or the ribbons would widen
+        // at every block line. Only a wall falls; a fold and a tilted top
+        // stay glassy.
+        const below = drop
+          .sub(fract(floor(wPos.y.mul(16)).add(0.5).div(16)))
+          .mul(step(absNormal.y, 0.02));
+        const air = fallAirNode(below, c.waterFalls.y).toVar();
+        const run = seconds.mul(F.speed);
+        const look = fallLookNode(
+          fallToneNode(at.x, at.y, at.z, run, air).toVar(),
+          air,
         );
-        const sheetAcross = select(
-          isWall,
-          dot(wPos, normalize(cross(normal, downhill))),
-          acrossSmooth,
-        );
-        const sheetAlong = select(
-          isWall,
-          dot(wPos, downhill).negate().add(seconds.mul(F.speed)),
-          alongSmooth,
-        );
-        const tone = fallToneNode(sheetAcross, sheetAlong, aeration);
-        const deep = bodyColor.mul(FALLS_ART.deepShade);
-        const body = bodyColor.mul(FALLS_ART.bodyShade);
-        const light = mix(bodyColor, whiteLight, FALLS_ART.lightMix);
-        const white = mix(bodyColor, whiteLight, FALLS_ART.whiteMix);
-        const toneColor = select(
-          tone.lessThan(0.5),
-          deep,
-          select(
-            tone.lessThan(1.5),
-            body,
-            select(tone.lessThan(2.5), light, white),
-          ),
-        );
-        const [a0, a1, a2, a3] = FALLS_ART.alpha;
-        const toneAlpha = select(
-          tone.lessThan(0.5),
-          float(a0),
-          select(
-            tone.lessThan(1.5),
-            float(a1),
-            select(tone.lessThan(2.5), float(a2), float(a3)),
-          ),
-        );
-        // Far off, where a texel is under a pixel, the dashes give way to
-        // their mean tone: no flicker as sub-pixel dashes scroll by.
-        const texelPixels = float(1 / FALLS_ART.texels).div(
-          max(footprint, 1e-5),
-        );
+        // Far off, where a texel is under a pixel, the ribbons give way to
+        // their mean: no flicker as sub-pixel texels slide by.
+        const mean = fallMeanLookNode(air);
         const detail = smoothstep(
           FALLS_ART.detailFrom,
           FALLS_ART.detailTo,
-          texelPixels,
+          float(1 / FALLS_ART.texels).div(max(footprint, 1e-5)),
         );
-        const airSq = aeration.mul(aeration);
-        const meanColor = mix(body, whiteLight, airSq.mul(0.12).add(0.04));
-        const meanAlpha = mix(float(a1), float(a3), airSq.mul(0.25));
-        sheetColor = mix(meanColor, toneColor, detail) as Vec3Node;
-        sheetAlpha = mix(meanAlpha, toneAlpha, detail) as FloatNode;
+        sheetColor = mix(
+          bodyColor.mul(mix(mean.bright, look.bright, detail)),
+          whiteLight.mul(waterHue),
+          mix(mean.lift, look.lift, detail),
+        ) as Vec3Node;
+        sheetAlpha = mix(mean.alpha, look.alpha, detail) as FloatNode;
       }
       waterColor.assign(mix(waterColor, sheetColor, sheetShare));
-      // A falling face is see-through between its streaks; water running to
-      // a drop keeps at least the surface's own opacity.
+      // A falling face is as see-through as its sheet; water running to a
+      // drop keeps at least the surface's own opacity.
       alpha.assign(
         mix(alpha, select(isWall, sheetAlpha, max(alpha, sheetAlpha)), sheetShare),
       );
@@ -1442,7 +1521,8 @@ export function waterSurface(deps: WaterSurfaceDeps) {
     // takes, with the sky's share), mirroring nothing.
     If(foam.greaterThan(0.001), () => {
       const foamLight = totalLight.mul(0.92).add(skyAboveOrEnclosed.mul(0.08));
-      color.assign(mix(color, foamLight, foam));
+      const foamColor = isSmooth ? foamLight : foamLight.mul(foamHue);
+      color.assign(mix(color, foamColor, foam));
       alpha.assign(max(alpha, foam));
     });
     // A rain ring's crest catches the sky it mirrors.
@@ -1625,8 +1705,16 @@ export function waterSurface(deps: WaterSurfaceDeps) {
       alpha.assign(snellAlpha);
     });
 
+    // Light the water over a point has taken. A falling sheet is lit from its
+    // open side, not down through its own height: in stepped water its tones
+    // carry that light, so a tall fall does not darken block by block.
+    const litDepth = max(v.waterSurfaceY.sub(wPos.y), 0);
     color.mulAssign(
-      exp(extinctionMu.negate().mul(max(v.waterSurfaceY.sub(wPos.y), 0))),
+      exp(
+        extinctionMu
+          .negate()
+          .mul(isSmooth ? litDepth : litDepth.mul(fallsSheetShare.oneMinus())),
+      ),
     );
     If(
       l.shadowDebugMode
