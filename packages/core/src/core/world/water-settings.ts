@@ -131,7 +131,9 @@ export type WaterFoamSettings = {
   /**
    * Foam where water meets anything (a shore, a rock, a creature standing
    * in it) and where rings churn it (a fall's foot, a splash), lit like the
-   * surface. Default false (on in the `high` preset).
+   * surface. Texel-stepped water draws the churned part in whole texels, in
+   * the tones of the froth at a fall's foot. Default false (on in the `high`
+   * preset).
    */
   enabled: boolean;
   /** Width of the contact band, blocks of water depth. Range 0..1, default 0.12. */

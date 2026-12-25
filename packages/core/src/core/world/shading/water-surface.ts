@@ -80,6 +80,7 @@ import {
   fallLookNode,
   fallMeanLookNode,
   fallToneNode,
+  foamWebNode,
 } from "./water-falls";
 import { waterlineViewNode, waterRefractionOffsetNode } from "./water-view";
 
@@ -1235,7 +1236,7 @@ export function waterSurface(deps: WaterSurfaceDeps) {
           0,
           columnDepth,
         );
-        const churn = clamp(rippleEnvelope.mul(14), 0, 1);
+        const churn = clamp(rippleEnvelope.mul(14), 0, 1).toVar();
         // Foam is a near thing: past a few dozen blocks its lace is under a
         // pixel and would only sparkle, so it fades out (never a speckle).
         const near = smoothstep(
@@ -1243,33 +1244,59 @@ export function waterSurface(deps: WaterSurfaceDeps) {
           WATER_FOAM.fadeEndBlocks,
           distToCamera,
         ).oneMinus();
-        const amount = max(contact, churn).mul(near).toVar("waterFoamAmount");
-        If(amount.greaterThan(0.002), () => {
-        const lace = c.waterNormalMap
-          .sample(
-            wPos.xz
-              .mul(1 / 1.7)
-              .add(vec2(waveTime.mul(0.11), waveTime.mul(-0.07))),
-          )
-          .level(
-            log2(
-              max(
-                distToCamera
-                  .mul(c.waterPixelAngle)
-                  .mul(WATER_WAVES.texture.size / 1.7),
-                1,
+        // Dense where there is much of it, breaking into the lace's crests
+        // away from there. `finest` is how many of the tile's texels one
+        // reading covers at least.
+        const laceOf = (amount: FloatNode, at: Vec2Node, finest: number) => {
+          const lace = c.waterNormalMap
+            .sample(
+              at
+                .mul(1 / 1.7)
+                .add(vec2(waveTime.mul(0.11), waveTime.mul(-0.07))),
+            )
+            .level(
+              log2(
+                max(
+                  distToCamera
+                    .mul(c.waterPixelAngle)
+                    .mul(WATER_WAVES.texture.size / 1.7),
+                  finest,
+                ),
               ),
+            ).b;
+          const threshold = amount.oneMinus().mul(0.85);
+          return smoothstep(threshold, threshold.add(0.3), lace).mul(
+            sqrt(amount),
+          );
+        };
+        const amount = (isSmooth ? max(contact, churn) : contact)
+          .mul(near)
+          .toVar("waterFoamAmount");
+        If(amount.greaterThan(0.002), () => {
+          foam.assign(
+            laceOf(amount as FloatNode, wPos.xz as Vec2Node, 1).mul(
+              c.waterFoam.x,
             ),
-          ).b;
-        // Dense at the contact, breaking into the lace's crests away from
-        // it; a soft threshold, so the lace's edge never steps.
-        const threshold = amount.oneMinus().mul(0.85);
-        foam.assign(
-          smoothstep(threshold, threshold.add(0.3), lace)
-            .mul(sqrt(amount))
-            .mul(c.waterFoam.x),
-        );
+          );
         });
+        // On stepped water the web that rings churn up is drawn like the
+        // froth it runs out from: whole texels, in the froth's own tones.
+        if (!isSmooth) {
+          If(churn.mul(near).greaterThan(0.002), () => {
+            const web = foamWebNode(
+              laceOf(
+                churn as FloatNode,
+                shadePos.xz as Vec2Node,
+                WATER_WAVES.texture.size / 1.7 / 16,
+              ),
+            ).toVar();
+            const share = web.x.mul(near).mul(c.waterFoam.x).toVar();
+            If(share.greaterThan(foam), () => {
+              foam.assign(share);
+              foamHue.assign(mix(vec3(1), waterHue, web.y));
+            });
+          });
+        }
       });
 
       // Where a fall lands, the pool froths round its foot (`fallFrothNode`).

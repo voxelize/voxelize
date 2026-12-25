@@ -141,6 +141,12 @@ export const FALLS_ART = Object.freeze({
     held: 5,
     heldBy: 0.26,
     churn: Object.freeze([0.35, 0.2] as const),
+    /**
+     * The web of foam that rings churn up over the pool (`water.foam`) takes
+     * the same tones, each from where the web is this dense. Drawn smooth, it
+     * ran through the froth like cracks in glass.
+     */
+    web: Object.freeze([0.12, 0.38, 0.68] as const),
   }),
   /**
    * Pixels a texel must cover before the ribbons draw. Below, the sheet takes
@@ -375,6 +381,13 @@ export const fallFootNode = /*@__PURE__*/ Fn(
   },
 );
 
+/** A value of the froth's three tones, rim to core. */
+const ofFroth = (
+  [rim, body, core]: readonly [number, number, number],
+  isBody: FloatNode,
+  isCore: FloatNode,
+): FloatNode => mix(mix(rim, body, isBody), core, isCore) as FloatNode;
+
 /** The froth's two noises read parts of their own too. */
 const FROTH_PLACE = [
   [655, 285],
@@ -411,16 +424,34 @@ export const fallFrothNode = /*@__PURE__*/ Fn(
     const thick = past.sub(held).toVar();
     const isBody = step(F.from[1], thick).toVar();
     const isCore = step(F.from[2], thick).toVar();
-    const ofTones = ([rim, body, core]: readonly [number, number, number]) =>
-      mix(mix(rim, body, isBody), core, isCore);
     return vec2(
-      ofTones(F.alpha)
+      ofFroth(F.alpha, isBody, isCore)
         .mul(step(F.from[0], past))
         .mul(step(out, F.reach - 0.5)),
-      ofTones(F.hue),
+      ofFroth(F.hue, isBody, isCore),
     );
   },
   { x: "float", z: "float", away: "float", seconds: "float", return: "vec2" },
+);
+
+/**
+ * A texel of the web of foam that rings churn up, `dense` there (0..1), in the
+ * froth's tones: how much of it is foam, of the densest (0..1), and how much
+ * of the water's hue that foam takes.
+ */
+export const foamWebNode = /*@__PURE__*/ Fn(
+  ([dense]: [FloatNode]) => {
+    const F = A.froth;
+    const isBody = step(F.web[1], dense).toVar();
+    const isCore = step(F.web[2], dense).toVar();
+    return vec2(
+      ofFroth(F.alpha, isBody, isCore)
+        .div(F.alpha[2])
+        .mul(step(F.web[0], dense)),
+      ofFroth(F.hue, isBody, isCore),
+    );
+  },
+  { dense: "float", return: "vec2" },
 );
 
 /** The value of a tone, thin film to pale core. */

@@ -13,6 +13,7 @@ import {
   fallMeanLookNode,
   fallTone,
   fallToneNode,
+  foamWebNode,
 } from "./water-falls";
 
 // Falling water on the texel-stepped look: layers of flat-toned ribbons
@@ -152,6 +153,7 @@ const compiled = {
   frame: compiledFunction(fallFrameNode),
   foot: compiledFunction(fallFootNode),
   froth: compiledFunction(fallFrothNode),
+  web: compiledFunction(foamWebNode),
   air: compiledFunction(
     Fn(([below, foam]: [FloatNode, FloatNode]) => fallAirNode(below, foam), {
       below: "float",
@@ -524,6 +526,27 @@ describe("the froth where a fall lands", () => {
       );
       expect(high).toBe(low);
     }
+  });
+
+  it("lends its tones to the web that rings churn up over the pool", () => {
+    // Drawn smooth, the web ran through the froth like cracks in glass.
+    const steps = new Set<string>();
+    let last = 0;
+    for (let k = 0; k <= 200; k += 1) {
+      const [foam, hue] = compiled.web({ dense: k / 200 });
+      expect(foam).toBeGreaterThanOrEqual(last);
+      last = foam;
+      if (foam > 0) steps.add(`${foam.toFixed(3)} ${hue.toFixed(3)}`);
+    }
+    // The densest is all of the world's own foam strength.
+    expect([...steps]).toEqual(
+      froth.alpha.map(
+        (a, k) =>
+          `${(a / froth.alpha[2]).toFixed(3)} ${froth.hue[k].toFixed(3)}`,
+      ),
+    );
+    // Thin foam breaks off instead of misting over the pool.
+    expect(compiled.web({ dense: froth.web[0] / 2 })[0]).toBe(0);
   });
 
   it("churns where it stands", () => {
