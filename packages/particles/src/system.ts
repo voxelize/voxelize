@@ -130,6 +130,8 @@ class NearFadeLayer extends ParticleLayer {
  */
 export class ParticleSystem {
   private readonly group = new Group();
+  /** Holds the layers that cast no shadow ({@link ParticleConfig.castsShadow}). */
+  private readonly shadowlessGroup = new Group();
   private readonly layers = new Map<string, ParticleLayer>();
   private cullEmptyDraws = false;
   private readonly flashes: FlashSlot[] = [];
@@ -184,6 +186,9 @@ export class ParticleSystem {
       this.flashes.push({ light, age: 0, durationSec: 0, peakIntensity: 0 });
     }
     this.world.add(this.group);
+    // `markNeverCaster` (@voxelize/core), by its key: no depth pass draws it.
+    this.shadowlessGroup.userData.isNeverCaster = true;
+    this.world.add(this.shadowlessGroup);
     for (const blend of ["additive", "normal"] as const) {
       this.prewarm({ ...WARM_CONFIG, blend });
     }
@@ -207,6 +212,7 @@ export class ParticleSystem {
         isCutout: config.isCutout,
         isBloomExempt: config.isBloomExempt,
         cameraLayer: config.cameraLayer,
+        castsShadow: config.castsShadow,
         layerGroup: config.layerGroup,
         nearFade: config.nearFade,
       },
@@ -400,6 +406,7 @@ export class ParticleSystem {
     this.layers.clear();
     for (const flash of this.flashes) flash.light.dispose();
     this.world.remove(this.group);
+    this.world.remove(this.shadowlessGroup);
   }
 
   private resolveLayer(
@@ -409,11 +416,12 @@ export class ParticleSystem {
     const shape = config.shape ?? "cube";
     const isCutout = config.isCutout === true;
     const isBloomExempt = config.isBloomExempt === true;
+    const castsShadow = config.castsShadow !== false;
     const channel = config.cameraLayer ?? 0;
     const fade = config.nearFade;
     const key = `${channel === 0 ? "" : `camera:${channel}|`}${config.blend}|${shape}|${config.texture?.key ?? ""}|${physicsKey(
       config.physics,
-    )}|${isCutout ? "cutout" : "soft"}${fade ? `|fade:${fade.start}:${fade.end}` : ""}${isBloomExempt ? "|no-bloom" : ""}${
+    )}|${isCutout ? "cutout" : "soft"}${fade ? `|fade:${fade.start}:${fade.end}` : ""}${isBloomExempt ? "|no-bloom" : ""}${castsShadow ? "" : "|no-shadow"}${
       config.layerGroup ? `|group:${config.layerGroup}` : ""
     }`;
     const existing = this.layers.get(key);
@@ -469,7 +477,7 @@ export class ParticleSystem {
         mesh.layers.set(channel);
         if (spec.bloomExemptLayer !== null) mesh.layers.enable(spec.bloomExemptLayer);
       }
-      this.group.add(mesh);
+      (castsShadow ? this.group : this.shadowlessGroup).add(mesh);
     }
     return layer;
   }

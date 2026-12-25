@@ -233,6 +233,14 @@ export interface ParticleConfig {
    */
   isBloomExempt?: boolean;
   /**
+   * Whether these particles shade what is behind them. A shadow map draws
+   * each one solid, whatever its texture or fade, so a puff of mist lays a
+   * dark square on the wall it drifts past. False keeps the look out of
+   * every depth pass of `@voxelize/core`. Default true.
+   * Part of the layer's identity, like the blend.
+   */
+  castsShadow?: boolean;
+  /**
    * Three.js camera layer for this pool (integer 0–31, default 0).
    * Applies to both sides of a water split. If bloom exemption also
    * selects a channel, keep that channel out of the viewing camera.
