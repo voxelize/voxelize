@@ -677,18 +677,22 @@ export const WATER_OPTICS = Object.freeze({
   spillMirror: 0.35,
 
   /**
-   * Falling water as a moving, aerated sheet (Water 2.0, `water.falls`): the
-   * shared wave tile laid in the sheet's own frame (across the fall and down
-   * it), stretched long down the fall and running down at `speed` blocks a
-   * second, so it reads as streaks of water pouring; air taken in grows with
-   * how far the water has fallen below its column's top
-   * (`aerationBase + aerationGain * fallen / aerateBlocks`), turning the
-   * streaks to whitewater toward the foot. Water dropping down a steep fold
-   * (a cascade's step, a chute: the surface tilted between `foldTilt[0]` and
-   * `foldTilt[1]` of up, eased out toward level by `foldTilt[2..3]`) is
-   * churned from the first step, whatever the height of its own short
-   * column: it takes at least `foldAeration`. Between the streaks the sheet
-   * is the water's own tinted body, see-through at `clearAlpha`.
+   * Falling water as a moving, aerated sheet (Water 2.0, `water.falls`), laid
+   * in its own frame (across the fall and down it) and running down at
+   * `speed` blocks a second. Air taken in grows with how far the water has
+   * fallen below its column's top
+   * (`aerationBase + aerationGain * fallen / aerateBlocks`). Water dropping
+   * down a steep fold (a cascade's step, a chute: the surface tilted between
+   * `foldTilt[0]` and `foldTilt[1]` of up, eased out toward level by
+   * `foldTilt[2..3]`) is churned from the first step, whatever the height of
+   * its own short column: it takes at least `foldAeration`.
+   *
+   * Stepped water draws the sheet in broad flat-toned patches whose brighter
+   * strands widen with the air (`FALLS_ART` in `shading/water-falls.ts`).
+   * Smooth water lays the shared wave tile on it, stretched long down the
+   * fall (`streak*`): streaks of water pouring, turning to whitewater with
+   * the air (`whiteSoftness`), and between them the water's own tinted body,
+   * see-through at `clearAlpha`.
    */
   falls: Object.freeze({
     speed: 3.2,
