@@ -4,8 +4,8 @@ import { describe, expect, it } from "vitest";
 import {
   FALLS_ART,
   fallFrameNode,
-  fallTone,
   fallToneNode,
+  fallTones,
 } from "./water-falls";
 
 // Falling water on the texel-stepped look: broad flat-toned patches sliding
@@ -13,6 +13,7 @@ import {
 // the shader the GPU compiles.
 
 const T = FALLS_ART.texels;
+const fallTone = (...at: Parameters<typeof fallTones>) => fallTones(...at)[0];
 const WIDE = 192;
 const TALL = 320;
 
@@ -162,36 +163,36 @@ const wall = (air: number, fallen = 0): number[][] =>
 const shareOf = (tones: number[][], isPicked: (tone: number) => boolean) =>
   tones.flat().filter(isPicked).length / (WIDE * TALL);
 
-/** How wide the marks of a wall are, and how tall the ones a texel wide. */
+/** A quarter of a block: a narrower mark, more than a few texels tall, reads
+ * as a stick on the water. */
+const SLIM = T / 4;
+
+/**
+ * How wide the marks of a wall are, and how tall the slim ones stand. A mark
+ * the wall's own side cuts off is as wide as it looks past that side.
+ */
 function marks(tones: number[][], isMark: (tone: number) => boolean) {
   const widths: number[] = [];
-  for (const row of tones) {
-    let width = 0;
-    for (const tone of [...row, -1]) {
-      if (isMark(tone)) {
-        width += 1;
-      } else if (width > 0) {
-        widths.push(width);
-        width = 0;
-      }
-    }
-  }
+  const stick = new Array<number>(WIDE).fill(0);
   let tallestStick = 0;
-  for (let column = 1; column < WIDE - 1; column += 1) {
-    let stick = 0;
-    for (const row of tones) {
-      const isStick =
-        isMark(row[column]) &&
-        !isMark(row[column - 1]) &&
-        !isMark(row[column + 1]);
-      stick = isStick ? stick + 1 : 0;
-      tallestStick = Math.max(tallestStick, stick);
+  for (const row of tones) {
+    for (let column = 0; column < WIDE; column += 1) {
+      const start = column;
+      while (column < WIDE && isMark(row[column])) column += 1;
+      const width = column - start;
+      if (width > 0) widths.push(width);
+      const isSlim = width < SLIM && start > 0 && column < WIDE;
+      for (let k = start; k < column; k += 1) {
+        stick[k] = isSlim ? stick[k] + 1 : 0;
+        tallestStick = Math.max(tallestStick, stick[k]);
+      }
+      if (column < WIDE) stick[column] = 0;
     }
   }
   const marked = widths.reduce((sum, width) => sum + width, 0);
   return {
     meanWidth: marked / widths.length,
-    shareOneWide: widths.filter((width) => width === 1).length / marked,
+    slimmest: Math.min(...widths),
     tallestStick,
   };
 }
@@ -213,9 +214,9 @@ describe("the falling sheet's pixel art", () => {
         air: roll(),
       };
       const { across, height, toEdge, fallen, air } = inputs;
-      expect(compiled.tone(inputs), JSON.stringify(inputs)).toEqual([
-        fallTone(across, height, toEdge, fallen, air),
-      ]);
+      expect(compiled.tone(inputs), JSON.stringify(inputs)).toEqual(
+        fallTones(across, height, toEdge, fallen, air),
+      );
     }
   });
 
@@ -235,17 +236,19 @@ describe("the falling sheet's pixel art", () => {
   });
 
   // The white stripes: 86% of the light texels stood in marks one texel wide,
-  // up to 90 texels tall, on a flat sheet.
+  // up to 90 texels tall, on a flat sheet. Only the ragged ends of a patch
+  // are slim now, never a single texel and never tall.
   it.each(AIR)("has no sticks in it at %f air: its marks are broad", (air) => {
     const tones = wall(air);
-    const strands = marks(tones, isStrand);
-    expect(strands.meanWidth).toBeGreaterThan(5);
-    expect(strands.shareOneWide).toBeLessThan(0.03);
-    expect(strands.tallestStick).toBeLessThanOrEqual(FALLS_ART.comb);
-    const pale = marks(tones, isPale);
-    expect(pale.meanWidth).toBeGreaterThan(3);
-    expect(pale.shareOneWide).toBeLessThan(0.06);
-    expect(pale.tallestStick).toBeLessThanOrEqual(FALLS_ART.comb);
+    for (const [isMark, width] of [
+      [isStrand, 7],
+      [isPale, 4],
+    ] as const) {
+      const { meanWidth, slimmest, tallestStick } = marks(tones, isMark);
+      expect(meanWidth).toBeGreaterThan(width);
+      expect(slimmest).toBeGreaterThan(1);
+      expect(tallestStick).toBeLessThan(FALLS_ART.comb);
+    }
   });
 
   it("is water from end to end: see-through, no white, no jump between tones", () => {
@@ -328,6 +331,26 @@ describe("the falling sheet's pixel art", () => {
     expect(strandsAt(0)).toBeLessThan(0.4);
   });
 
+  it("lies calm where the water only runs out, under strands that fall", () => {
+    // The up of a surface that drops this many blocks in a block.
+    const up = (drop: number) => 1 / Math.hypot(1, drop);
+    // A step or a lip pours; the spread below it tilts a fifth or a quarter.
+    const [from, to] = FALLS_ART.calm;
+    expect(up(0.6)).toBeLessThan(from);
+    expect(up(0.25)).toBeGreaterThan(to);
+    // What a strand sinks back into is the sheet it stands on: no strand, and
+    // the same water beside it.
+    const roll = dice(5);
+    let strands = 0;
+    for (let k = 0; k < 2000; k += 1) {
+      const [tone, sheet] = fallTones(roll() * 90, roll() * 90, 0, 0, 0.6);
+      expect(sheet).toBeLessThan(3);
+      if (tone >= 3) strands += 1;
+      else expect(tone).toBe(sheet);
+    }
+    expect(strands).toBeGreaterThan(400);
+  });
+
   it("fades to the mean of its own tones where a texel is under a pixel", () => {
     for (const air of [0, 0.4, 0.95]) {
       const tones = wall(air);
@@ -344,6 +367,17 @@ describe("the falling sheet's pixel art", () => {
         Math.abs(far(FALLS_ART.farAlpha) - mean(FALLS_ART.alpha)),
       ).toBeLessThan(0.02);
     }
+    let [bright, lift, alpha] = [0, 0, 0];
+    for (let column = 0; column < WIDE; column += 1)
+      for (let row = 0; row < TALL; row += 1) {
+        const [, sheet] = fallTones(column / T, row / T, 0, 0, 0);
+        bright += FALLS_ART.bright[sheet] / (WIDE * TALL);
+        lift += FALLS_ART.lift[sheet] / (WIDE * TALL);
+        alpha += FALLS_ART.alpha[sheet] / (WIDE * TALL);
+      }
+    [bright, lift, alpha].forEach((mean, k) =>
+      expect(Math.abs(FALLS_ART.farCalm[k] - mean)).toBeLessThan(0.02),
+    );
   });
 });
 

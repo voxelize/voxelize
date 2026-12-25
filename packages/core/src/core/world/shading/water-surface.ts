@@ -72,6 +72,7 @@ import { sunShadow } from "./shadows";
 import { marchWaterReflection } from "./water-reflection";
 import {
   FALLS_ART,
+  fallCalmNode,
   fallFrameNode,
   fallLookNode,
   fallMeanLookNode,
@@ -1379,12 +1380,14 @@ export function waterSurface(deps: WaterSurfaceDeps) {
           normal.z,
         ).toVar();
         const run = seconds.mul(F.speed);
+        const calm = fallCalmNode(normal.y).toVar();
         const look = fallLookNode(
           fallToneNode(at.x, at.y, at.z, run, aeration).toVar(),
+          calm,
         );
         // Far off, where a texel is under a pixel, the patches give way to
         // their mean: no flicker as sub-pixel texels slide by.
-        const mean = fallMeanLookNode(aeration);
+        const mean = fallMeanLookNode(aeration, calm);
         const detail = smoothstep(
           FALLS_ART.detailFrom,
           FALLS_ART.detailTo,
