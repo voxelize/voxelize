@@ -275,8 +275,31 @@ export class ParticleSystem {
     motion: SpawnMotion,
     light: Color | null = config.isLit ? this.lightAt(position, config) : null,
   ): void {
+    this.spawn(config, position, motion, light);
+  }
+
+  /**
+   * `spawnOne` for a particle the caller will move later with
+   * {@link placeTracked}: returns its name, or 0 if it was not spawned.
+   */
+  spawnTracked(
+    config: ParticleConfig,
+    position: { x: number; y: number; z: number },
+    motion: SpawnMotion,
+    light: Color | null = config.isLit ? this.lightAt(position) : null,
+  ): number {
+    return this.spawn(config, position, motion, light, true);
+  }
+
+  private spawn(
+    config: ParticleConfig,
+    position: { x: number; y: number; z: number },
+    motion: SpawnMotion,
+    light: Color | null,
+    isTracked = false,
+  ): number {
     const layer = this.resolveLayer(config, false);
-    if (layer.alive >= layer.capacity) return;
+    if (layer.alive >= layer.capacity) return 0;
     const i = layer.alive;
     layer.alive += 1;
 
@@ -333,6 +356,7 @@ export class ParticleSystem {
 
     layer.isSettling[i] = config.isSettlingOnGround ? 1 : 0;
     layer.isSettled[i] = 0;
+    layer.serial[i] = 0;
     layer.forgetMedium(i);
 
     // Spawned already aged: as far through its life and its drift as it
@@ -341,7 +365,7 @@ export class ParticleSystem {
     if (age > 0 && !layer.bodies && !config.isSettlingOnGround) {
       if (age >= layer.life[i]) {
         layer.alive -= 1;
-        return;
+        return 0;
       }
       advanceDrift(layer, i, age);
     }
@@ -376,6 +400,57 @@ export class ParticleSystem {
         patchV,
       );
     }
+
+    // Named only for a caller that keeps the name; every other spawn costs
+    // nothing extra.
+    if (!isTracked) return 0;
+    this.lastSerial += 1;
+    layer.serial[i] = this.lastSerial;
+    return this.lastSerial;
+  }
+
+  private lastSerial = 0;
+
+  /**
+   * Moves the tracked particle named `serial` so that, once this frame's
+   * update has carried it along its own velocity, it stands at
+   * (`x`, `y`, `z`): the caller says where it should be drawn, before
+   * {@link update}. Only its position changes; nothing is spawned, painted
+   * or allocated. False once the particle has died (or was never tracked),
+   * which is how its owner learns to let go of it.
+   */
+  placeTracked(
+    serial: number,
+    x: number,
+    y: number,
+    z: number,
+    deltaSec: number,
+  ): boolean {
+    if (serial === 0) return false;
+    const dt = Math.min(deltaSec, 0.05);
+    for (const layer of this.layers.values()) {
+      const serials = layer.serial;
+      for (let i = layer.alive - 1; i >= 0; i -= 1) {
+        if (serials[i] !== serial) continue;
+        if (layer.age[i] + dt >= layer.life[i]) return false;
+        if (layer.bodies || layer.isSettled[i]) {
+          layer.posX[i] = x;
+          layer.posY[i] = y;
+          layer.posZ[i] = z;
+          return true;
+        }
+        // Undo the step the update is about to take (`stepLayer`): the
+        // rise is added to the velocity, the drag scales it, then the
+        // position moves by it.
+        const drag = Math.max(0, 1 - layer.dragPerSec[i] * dt);
+        layer.posX[i] = x - layer.velX[i] * drag * dt;
+        layer.posY[i] =
+          y - (layer.velY[i] + layer.riseAccel[i] * dt) * drag * dt;
+        layer.posZ[i] = z - layer.velZ[i] * drag * dt;
+        return true;
+      }
+    }
+    return false;
   }
 
   update(deltaSec: number, camera: Camera): void {

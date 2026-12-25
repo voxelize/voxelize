@@ -166,6 +166,12 @@ export class ParticleLayer {
   readonly swayFreq: Float32Array;
   readonly isSettling: Uint8Array;
   readonly isSettled: Uint8Array;
+  /**
+   * A name for the particle in each slot, from the system's counter, so a
+   * caller can find it again after swap-removes have moved it. 0 is no
+   * particle. Only asked for by spawns that want to move it later.
+   */
+  readonly serial: Float64Array;
 
   constructor(
     readonly capacity: number,
@@ -271,6 +277,7 @@ export class ParticleLayer {
     this.swayFreq = new Float32Array(capacity);
     this.isSettling = new Uint8Array(capacity);
     this.isSettled = new Uint8Array(capacity);
+    this.serial = new Float64Array(capacity);
 
     this.bodies = spec.physics ? makeBodies(capacity, spec.physics) : null;
   }
@@ -378,6 +385,7 @@ export class ParticleLayer {
       this.swayFreq[index] = this.swayFreq[last];
       this.isSettling[index] = this.isSettling[last];
       this.isSettled[index] = this.isSettled[last];
+      this.serial[index] = this.serial[last];
       this.isWet[index] = this.isWet[last];
       this.mediumVoxel[index * 3] = this.mediumVoxel[last * 3];
       this.mediumVoxel[index * 3 + 1] = this.mediumVoxel[last * 3 + 1];
