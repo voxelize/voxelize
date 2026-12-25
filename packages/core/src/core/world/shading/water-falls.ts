@@ -101,8 +101,8 @@ export const FALLS_ART = Object.freeze({
    * look over a bed, so a stream does not change where it tips over an edge.
    */
   bright: Object.freeze([1, 1.1, 1.2, 1.3, 1.34] as const),
-  lift: Object.freeze([0, 0.03, 0.09, 0.19, 0.3] as const),
-  alpha: Object.freeze([0.4, 0.5, 0.61, 0.72, 0.78] as const),
+  lift: Object.freeze([0, 0.04, 0.11, 0.22, 0.34] as const),
+  alpha: Object.freeze([0.4, 0.5, 0.62, 0.74, 0.8] as const),
   tint: 0.6,
   /**
    * The share of its Fresnel mirror the sheet keeps: churned water scatters,
@@ -116,9 +116,9 @@ export const FALLS_ART = Object.freeze({
   detailFrom: 0.2,
   detailTo: 0.45,
   /** The mean of the tones as drawn, in glassy water and in churned water. */
-  farBright: Object.freeze([1.08, 1.215] as const),
-  farLift: Object.freeze([0.028, 0.126] as const),
-  farAlpha: Object.freeze([0.472, 0.61] as const),
+  farBright: Object.freeze([1.08, 1.218] as const),
+  farLift: Object.freeze([0.033, 0.146] as const),
+  farAlpha: Object.freeze([0.47, 0.617] as const),
 });
 
 const A = FALLS_ART;
