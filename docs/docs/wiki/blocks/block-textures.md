@@ -97,6 +97,8 @@ world.applyBlockTextureAt(
 
 Calling `applyBlockTexture` on an isolated face **silently skips it**—isolated faces can only be textured per-instance.
 
+A face called exactly what you ask for is the one that gets painted, so `"pz"` stays `"pz"` on a block that also has a `"trim-pz"`. Any other name is read as a pattern and has to match exactly one face; `applyBlockTextureAt` throws and lists the faces it found otherwise.
+
 ### Example: Sign Renderer
 
 Signs store custom text as block entity metadata. When a sign is placed or updated, the client renders the text to a canvas and applies it to that specific sign:

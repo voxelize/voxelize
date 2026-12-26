@@ -158,6 +158,33 @@ describe("texture groups", () => {
     expect(panel.map).not.toBe(voxel.map);
   });
 
+  it("dresses the face a voxel's name says, not every face whose name holds it", async () => {
+    const world = new World();
+    const paper = { ...grouped("pz", "paper"), isolated: true };
+    await world.preloadRegistry(
+      {
+        Notice: block(6, "Notice", {
+          faces: [
+            paper,
+            grouped("trim-pz", "wood"),
+            grouped("trim-nz", "wood"),
+          ],
+        }),
+      },
+      DIGEST,
+    );
+    const seed = world["getOrCreateIsolatedBlockMaterial"](6, [1, 2, 3], "pz");
+    expect(world.getBlockFaceMaterial(6, "pz", [1, 2, 3])).toBe(seed);
+    const dress = (name: string) =>
+      world.applyBlockTextureAt("Notice", name, new Color("red"), [1, 2, 3]);
+    expect(dress("pz")).toBe(seed);
+    expect(dress("^pz$")).toBe(seed);
+
+    expect(() => dress("trim")).toThrow(/2 faces.*"trim-pz", "trim-nz"/);
+    expect(() => dress("lid")).toThrow(/no face "lid".*"pz", "trim-pz"/);
+    expect(() => dress("trim-pz")).toThrow(/not isolated/);
+  });
+
   it("skips absent groups before fetching, and reports failed image loads", async () => {
     const world = new World();
     await world.preloadRegistry(

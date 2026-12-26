@@ -4481,6 +4481,32 @@ export class World<T = any> extends Scene implements NetIntercept {
   }
 
   /**
+   * The one face `faceName` stands for. A face called exactly that comes
+   * first: every name also reads as a pattern, and `pz` alone would find a
+   * `trim-pz` on the same block as well.
+   */
+  private findIsolatedFace(block: Block, faceName: string) {
+    const all = this.getAllBlockFaces(block);
+    const exact = all.filter((face) => face.name === faceName);
+    const found =
+      exact.length > 0
+        ? exact
+        : this.getBlockFacesByFaceNames(block.id, faceName);
+    if (found.length === 1) return found[0];
+
+    const names = found.length > 0 ? found : all;
+    const list = formatSuggestion(
+      [],
+      names.map((face) => face.name),
+    );
+    throw new Error(
+      found.length === 0
+        ? `Block "${block.name}" has no face "${faceName}".${list}`
+        : `"${faceName}" stands for ${found.length} faces of block "${block.name}", and an isolated texture goes on one: give the full name of a face no other shares.${list}`,
+    );
+  }
+
+  /**
    * The one place a voxel's isolated-face material is made or repainted,
    * so the ledger behind the texture census always knows what it wears.
    */
@@ -4492,15 +4518,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     state: SurfaceState,
   ) {
     const block = this.getBlockOf(idOrName);
-    const faces = this.getBlockFacesByFaceNames(block.id, faceName);
-
-    if (!faces || faces.length !== 1) {
-      throw new Error(
-        `Face(s) "${faceName}" does not exist on block "${block.name}" or there are multiple faces with the same name.`,
-      );
-    }
-
-    const [face] = faces;
+    const face = this.findIsolatedFace(block, faceName);
     if (!face.isolated) {
       throw new Error(
         `Cannot apply isolated texture to face "${face.name}" on block "${block.name}" because it is not isolated.`,
@@ -10986,7 +11004,8 @@ export class World<T = any> extends Scene implements NetIntercept {
               at,
               faceName,
             );
-          } catch {
+          } catch (e) {
+            console.error(e);
             continue;
           }
         }

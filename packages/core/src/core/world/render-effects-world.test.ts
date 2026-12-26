@@ -384,6 +384,53 @@ function stoneSection(world: World) {
   return { chunk, quad };
 }
 
+describe("a chunk that lands before its isolated faces are painted", () => {
+  /** A notice whose paper is painted voxel by voxel, in a frame of trim. */
+  const load = async (faces: Record<string, unknown>[]) => {
+    const world = new World({ mergeChunkGeometries: true });
+    const notice = block(6, "Notice", { faces });
+    world.onMessage(init({ ...registry(), Notice: notice }, SHORT) as never);
+    await world.initialize();
+    const { chunk, quad } = stoneSection(world);
+    const land = () =>
+      world["buildChunkMesh"](0, 0, {
+        level: 0,
+        geometries: [
+          { ...quad, voxel: 6, faceName: "pz", at: [4, 1, 4] },
+          { ...quad, voxel: 6 },
+        ],
+      });
+    const drawn = () =>
+      (chunk.meshes.get(0) ?? []).filter(
+        (mesh) =>
+          mesh.material === world.getBlockFaceMaterial(6, "pz", [4, 1, 4]),
+      );
+    return { land, drawn, world };
+  };
+  const paper = { ...face("pz"), isolated: true };
+
+  it("draws them all the same, and the paint meets the material they wear", async () => {
+    const faces = [paper, face("trim-pz"), face("trim-nz")];
+    const { land, drawn, world } = await load(faces);
+    land();
+    expect(drawn()).toHaveLength(1);
+    const worn = drawn()[0].material;
+    expect(
+      world.applyBlockTextureAt("Notice", "pz", new Color("red"), [4, 1, 4]),
+    ).toBe(worn);
+    land();
+    expect(drawn()).toHaveLength(1);
+  });
+
+  it("says so when a face cannot be told from another", async () => {
+    const report = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { land, drawn } = await load([paper, { ...paper }]);
+    land();
+    expect(drawn()).toHaveLength(0);
+    expect(String(report.mock.calls[0]?.[0])).toMatch(/2 faces of block/);
+  });
+});
+
 describe("packed voxel rays", () => {
   it("reads one word per ordinary cell, including the first rotation lookup", async () => {
     const world = new World({});
