@@ -1,13 +1,14 @@
 import { protocol } from "@voxelize/protocol";
 import * as fflate from "fflate";
 import * as lz4 from "lz4js";
-import {
-  client as WebSocket,
-  connection as WebSocketConnection,
+import websocket, {
+  type client,
+  type connection as WebSocketConnection,
 } from "websocket";
 
 import { MessageProtocol } from "./types";
 
+const WebSocket: typeof client = websocket.client;
 const { Message, Entity } = protocol;
 
 function tryParseJSON(str: string): unknown {
