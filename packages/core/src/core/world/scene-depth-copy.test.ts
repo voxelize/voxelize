@@ -9,16 +9,17 @@ import {
   UnsignedInt248Type,
   UnsignedIntType,
 } from "three/webgpu";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   SceneDepthCopy,
   sceneDepthSkipReason,
   type SceneDepthUniforms,
 } from "./scene-depth-copy";
+import { textureSlot } from "./shading/uniforms";
 
 const uniforms = (): SceneDepthUniforms => ({
-  sceneDepth: { value: null as unknown as Texture },
+  sceneDepth: textureSlot("depth"),
   sceneDepthReady: { value: 0 },
 });
 
@@ -129,6 +130,64 @@ describe("SceneDepthCopy", () => {
       [source.depthTexture, state.sceneDepth.value],
     ]);
     expect(state.sceneDepthReady.value).toBe(1);
+  });
+
+  it("keeps a copy for each view of a frame, until that view is resized", () => {
+    // A mirror in the world is drawn before the main view, every frame. One
+    // copy between them was made anew for each.
+    const state = uniforms();
+    const copy = new SceneDepthCopy(state);
+    const [main, mirror] = [sceneTarget(), sceneTarget()];
+    mirror.setSize(12, 16);
+    const renderer = fakeRenderer();
+    const view = (source: RenderTarget) => {
+      renderer.info.frame++;
+      copy.capture(asRenderer(renderer), source);
+      expect(state.sceneDepthReady.value).toBe(1);
+      return state.sceneDepth.value as DepthTexture;
+    };
+    const inMirror = view(mirror);
+    const inMain = view(main);
+    expect([inMirror.image.width, inMirror.image.height]).toEqual([12, 16]);
+    expect([inMain.image.width, inMain.image.height]).toEqual([64, 32]);
+    const gone = vi.fn();
+    inMain.addEventListener("dispose", gone);
+    expect(view(mirror)).toBe(inMirror);
+    expect(view(main)).toBe(inMain);
+    expect(gone).not.toHaveBeenCalled();
+
+    // Nobody binds a copy that is gone: it would be made again.
+    main.setSize(128, 64);
+    expect(gone).toHaveBeenCalledTimes(1);
+    expect(state.sceneDepth.value).not.toBe(inMain);
+    expect(state.sceneDepthReady.value).toBe(0);
+    expect(view(mirror)).toBe(inMirror);
+    const larger = view(main);
+    expect([larger.image.width, larger.image.height]).toEqual([128, 64]);
+
+    // The other view's copy goes, and the water still has this one.
+    mirror.dispose();
+    expect(state.sceneDepth.value).toBe(larger);
+    expect(state.sceneDepthReady.value).toBe(1);
+    const last = vi.fn();
+    larger.addEventListener("dispose", last);
+    copy.dispose();
+    expect(last).toHaveBeenCalledTimes(1);
+  });
+
+  it("makes another copy for another format", () => {
+    const state = uniforms();
+    const copy = new SceneDepthCopy(state);
+    const renderer = fakeRenderer();
+    const source = sceneTarget();
+    copy.capture(asRenderer(renderer), source);
+    const first = state.sceneDepth.value;
+    source.depthTexture!.format = DepthStencilFormat;
+    renderer.info.frame++;
+    copy.capture(asRenderer(renderer), source);
+    const second = state.sceneDepth.value as DepthTexture;
+    expect(second).not.toBe(first);
+    expect(second.format).toBe(DepthStencilFormat);
   });
 
   it("matches the source's depth format, stencil included", () => {

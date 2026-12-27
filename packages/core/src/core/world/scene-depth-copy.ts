@@ -8,6 +8,8 @@ import {
 } from "three/webgpu";
 
 import { ownDepthSampleCount } from "./depth-sample-count";
+import { PerTarget } from "./per-target";
+import { slotStandIn } from "./shading/uniforms";
 
 /** The inputs the copy writes for the chunk materials. */
 export type SceneDepthUniforms = {
@@ -44,9 +46,19 @@ export function sceneDepthSkipReason(
  * copied once a frame: from inside the render when the copy is asked for
  * mid-pass (three ends the pass, copies, and resumes it), else texture to
  * texture, after what the passes so far submitted.
+ *
+ * Each target the scene draws into has a copy of its own.
  */
 export class SceneDepthCopy {
-  private copy: DepthTexture | null = null;
+  private readonly copies = new PerTarget<DepthTexture>((copy) => {
+    const { sceneDepth, sceneDepthReady } = this.uniforms;
+    // three would make a freed texture again for whoever still binds it.
+    if (sceneDepth.value === copy) {
+      sceneDepth.value = slotStandIn(sceneDepth);
+      sceneDepthReady.value = 0;
+    }
+    copy.dispose();
+  });
   private copiedFrame = -1;
 
   constructor(private readonly uniforms: SceneDepthUniforms) {}
@@ -89,23 +101,15 @@ export class SceneDepthCopy {
   }
 
   dispose() {
-    this.copy?.dispose();
-    this.copy = null;
+    this.copies.dispose();
   }
 
   private copyFor(source: RenderTarget): DepthTexture {
     const depth = source.depthTexture as DepthTexture;
-    const current = this.copy;
-    if (
-      current &&
-      current.image.width === source.width &&
-      current.image.height === source.height &&
-      current.type === depth.type &&
-      current.format === depth.format
-    ) {
+    const current = this.copies.get(source);
+    if (current?.type === depth.type && current.format === depth.format) {
       return current;
     }
-    current?.dispose();
     const copy = new DepthTexture(source.width, source.height, depth.type);
     copy.format = depth.format;
     copy.minFilter = NearestFilter;
@@ -113,7 +117,6 @@ export class SceneDepthCopy {
     copy.name = "voxelize-scene-depth-copy";
     // As many samples as the target it copies (a multisampled one is
     // skipped), whatever target is bound when a graph that reads it builds.
-    this.copy = ownDepthSampleCount(copy, source.samples);
-    return copy;
+    return this.copies.set(source, ownDepthSampleCount(copy, source.samples));
   }
 }

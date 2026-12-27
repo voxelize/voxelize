@@ -411,8 +411,10 @@ by bucket. Compare it with `?transparency=sorted`.
 A second view of the world is one more `world.renderFrame(renderer, lens,
 view)` before `composer.render()`. Give `view` a `DepthTexture` and the
 type and colour space of `composer.sceneTarget`: it then draws with the
-pipelines the main view has built. Each target keeps its own blended layers
-from frame to frame. Dispose the target when the view is gone. Add
+pipelines the main view has built. Each target keeps its own blended layers,
+depth copy, water refraction and cloud march from frame to frame. A new size
+makes them all anew, so resize a view when it needs it, not every frame.
+Dispose the target when the view is gone. Add
 `lens.layers.enable(OUT_OF_SIGHT_LAYER)` when the world culls by sight. See
 the order-independent transparency page.
 

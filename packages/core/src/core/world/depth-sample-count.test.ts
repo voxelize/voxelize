@@ -1,5 +1,5 @@
-import { DepthTexture, WebGPUBackend } from "three/webgpu";
-import { describe, expect, it } from "vitest";
+import { DepthTexture, type RenderTarget, WebGPUBackend } from "three/webgpu";
+import { describe, expect, it, vi } from "vitest";
 
 import { ownDepthSampleCount } from "./depth-sample-count";
 import { placeholderTexture } from "./shading/uniforms";
@@ -27,8 +27,27 @@ describe("depth texture sample counts", () => {
   });
 
   it("keeps an owned depth texture at its own count", () => {
-    expect(primarySamples(ownDepthSampleCount(new DepthTexture(4, 4), 0))).toBe(1);
-    expect(primarySamples(ownDepthSampleCount(new DepthTexture(4, 4), 1))).toBe(1);
+    expect(primarySamples(ownDepthSampleCount(new DepthTexture(4, 4), 0))).toBe(
+      1,
+    );
+    expect(primarySamples(ownDepthSampleCount(new DepthTexture(4, 4), 1))).toBe(
+      1,
+    );
+  });
+
+  it("holds no colour along with the depth, and nothing after it", () => {
+    // three makes the textures of a depth texture's target with it. A colour
+    // the size of the frame stayed behind for every copy of a depth.
+    const depth = ownDepthSampleCount(new DepthTexture(640, 360), 1);
+    const { renderTarget: owner } = depth as unknown as {
+      renderTarget: RenderTarget;
+    };
+    expect(owner.textures).toHaveLength(0);
+    expect(owner.samples).toBe(1);
+    const gone = vi.fn();
+    owner.addEventListener("dispose", gone);
+    depth.dispose();
+    expect(gone).toHaveBeenCalledTimes(1);
   });
 
   it("makes the depth placeholder single-sample", () => {
