@@ -111,12 +111,18 @@ export type WaterFallsSettings = {
   /**
    * Falling water (a waterfall, the front of a step, a stream pouring over a
    * ledge) and water flowing toward a drop are drawn as one moving, aerated
-   * sheet of the same water: streaks of the shared wave field running down
-   * the fall, whitewater growing as it falls, see-through between. Off, the
-   * falling body is the water's plain tinted colour. Default true.
+   * sheet of the same water, see-through where it is thin and more churned
+   * the further it has fallen. Texel-stepped water draws it in overlapping
+   * flat-toned ribbons, with froth on the pool round its foot; smooth water in
+   * streaks of the shared wave field. Off, the falling body is the water's
+   * plain tinted colour. Default true.
    */
   enabled: boolean;
-  /** Scales how much of it turns to whitewater. Range 0..2, default 1. */
+  /**
+   * Scales how churned it is: the brighter ribbons of stepped water and (up
+   * to 1) how solid it is and the froth where it lands, the whitewater of
+   * smooth water. Range 0..2, default 1.
+   */
   foam: number;
 };
 
@@ -125,7 +131,9 @@ export type WaterFoamSettings = {
   /**
    * Foam where water meets anything (a shore, a rock, a creature standing
    * in it) and where rings churn it (a fall's foot, a splash), lit like the
-   * surface. Default false (on in the `high` preset).
+   * surface. Texel-stepped water draws the churned part in whole texels, in
+   * the tones of the froth at a fall's foot. Default false (on in the `high`
+   * preset).
    */
   enabled: boolean;
   /** Width of the contact band, blocks of water depth. Range 0..1, default 0.12. */
@@ -182,8 +190,9 @@ export const WATER_QUALITY_PRESETS = Object.freeze({
     reflections: Object.freeze({ screenSpace: true, underside: false }),
     waterline: Object.freeze({ enabled: false, lensDepth: 0.2, meniscus: 0.6 }),
     foam: Object.freeze({ enabled: false, contactWidth: 0.12, strength: 0.85 }),
-    // The sheet costs two tile reads on falling faces only, and without it a
-    // fall is the flat tinted slab: on at every quality.
+    // The sheet costs a few hashes on falling faces only (two tile reads on
+    // smooth water), and without it a fall is the flat tinted slab: on at
+    // every quality.
     falls: Object.freeze({ enabled: true, foam: 1 }),
   }),
   medium: DEFAULT_WATER_SETTINGS,

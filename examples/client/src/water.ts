@@ -33,7 +33,12 @@ export function setupWater(world: VOXELIZE.World, camera: THREE.PerspectiveCamer
       world.updateWaterOptics(eye, deltaSeconds, camera);
       const isUnder = world.waterOptics.submersion > 0.5;
       if (isUnder !== wasUnder) {
-        world.addWaterRipple({ x: eye.x, z: eye.z, strength: 0.05 });
+        world.addWaterRipple({
+          x: eye.x,
+          y: eye.y,
+          z: eye.z,
+          strength: 0.05,
+        });
       }
       wasUnder = isUnder;
     },

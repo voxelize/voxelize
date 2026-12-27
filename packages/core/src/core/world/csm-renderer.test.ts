@@ -21,6 +21,7 @@ import { CSMRenderer, shadowReachOf } from "./csm-renderer";
 import { GpuTerrainBucket, GpuTerrainCulls } from "./gpu-terrain-bucket";
 import {
   BorrowedCasterScene,
+  isMarkedNeverCaster,
   isNonCasterEffect,
   markNeverCaster,
   OUT_OF_SIGHT_LAYER,
@@ -1055,6 +1056,16 @@ describe("CSMRenderer never-casters", () => {
     expect(seen.length).toBeGreaterThan(0);
     expect(seen.every((s) => !s.far && !s.deck && s.ground)).toBe(true);
     expect(farLayer.visible && deck.visible && ground.visible).toBe(true);
+  });
+});
+
+describe("isMarkedNeverCaster", () => {
+  it("reads the mark by the key other packages write it under", () => {
+    // `@voxelize/particles` marks its shadowless layers without importing this.
+    const effects = new Group();
+    expect(isMarkedNeverCaster(effects)).toBe(false);
+    effects.userData.isNeverCaster = true;
+    expect(isMarkedNeverCaster(effects)).toBe(true);
   });
 });
 

@@ -797,9 +797,16 @@ export function getWaterWaveField(): WaterWaveField {
  * raindrop), fading as it spreads.
  */
 export type WaterRippleInput = {
-  /** World position of the source (the height is not used: rings ride the surface). */
+  /** World position of the source, on the water. */
   x: number;
   z: number;
+  /**
+   * Height of the water it runs over. Water further than
+   * `WATER_RIPPLE.levelReach` above or below stays still, so a fall's foot
+   * does not churn the pool at its top. Left out, the ring runs over every
+   * surface in the column.
+   */
+  y?: number;
   /**
    * The ring's peak height in blocks at its start, before it spreads (a
    * body falling in about 0.06, a swimmer's stroke about 0.02).
@@ -824,16 +831,35 @@ export const WATER_RIPPLE = Object.freeze({
   spreadRadius: 0.6,
   /** A ring past this age (seconds) is dropped. */
   lifetime: 4,
+  /**
+   * A ring with a height of its own (`WaterRippleInput.y`) shows in full on
+   * water this close to it (blocks up or down), and not past the second.
+   */
+  levelReach: [1, 2] as const,
 });
+
+/** How much of a ring at height `y` shows on water at `surfaceY` (0..1, CPU). */
+function ringShareAt(surfaceY: number, y: number): number {
+  const [full, none] = WATER_RIPPLE.levelReach;
+  const t = Math.min(
+    Math.max((Math.abs(surfaceY - y) - full) / (none - full), 0),
+    1,
+  );
+  return 1 - t * t * (3 - 2 * t);
+}
 
 /**
  * The live interactive ripples, packed for the shaders: a fixed-size ring
- * buffer (the oldest is overwritten), two vec4 per ripple (x, z, start ms,
- * strength) and (speed, wavenumber, width, decay), and the count in use.
+ * buffer (the oldest is overwritten), two vec4 per ripple, and the count in
+ * use.
  */
 export class WaterRipples {
   readonly capacity: number;
-  /** Per ripple: (x, z, start ms, strength). */
+  /**
+   * Every ripple's (x, z, start ms, strength), then every ripple's (height,
+   * 1 where it has one, 0, 0). One buffer: a second would take one of the few
+   * a shader stage may bind.
+   */
   readonly sources: Vector4[];
   readonly sourcesNode: ReturnType<typeof uniformArray>;
 
@@ -868,12 +894,12 @@ export class WaterRipples {
       // A uniform array node keeps its values in `array` (its `value` is null).
       this.sources = (nodes.sourcesNode as unknown as { array: Vector4[] })
         .array;
-      this.capacity = this.sources.length;
+      this.capacity = this.sources.length / 2;
       return;
     }
     this.capacity = Math.max(1, Math.floor(capacity));
     this.sources = Array.from(
-      { length: this.capacity },
+      { length: this.capacity * 2 },
       () => new Vector4(0, 0, -1e9, 0),
     );
     this.sourcesNode = uniformArray(this.sources, "vec4");
@@ -884,6 +910,12 @@ export class WaterRipples {
   add(input: WaterRippleInput, nowMs: number) {
     const at = input.atMs ?? nowMs;
     this.sources[this.next].set(input.x, input.z, at, input.strength);
+    this.sources[this.capacity + this.next].set(
+      input.y ?? 0,
+      input.y === undefined ? 0 : 1,
+      0,
+      0,
+    );
     this.next = (this.next + 1) % this.capacity;
     this.live = Math.min(this.live + 1, this.capacity);
     this.countNode.value = this.live;
@@ -897,12 +929,25 @@ export class WaterRipples {
     this.countNode.value = 0;
   }
 
-  /** The rings' height at world `x`/`z` and shader clock `timeMs` (CPU). */
-  heightAt(x: number, z: number, timeMs: number): number {
+  /**
+   * The rings' height at world `x`/`z` and shader clock `timeMs` (CPU), on
+   * the water at `surfaceY`; left out, every ring over the spot counts.
+   */
+  heightAt(x: number, z: number, timeMs: number, surfaceY?: number): number {
     let sum = 0;
     for (let i = 0; i < this.live; i += 1) {
       const s = this.sources[i];
-      sum += rippleRing(x - s.x, z - s.y, (timeMs - s.z) * 0.001, s.w).height;
+      const level = this.sources[this.capacity + i];
+      const share =
+        surfaceY === undefined || level.y === 0
+          ? 1
+          : ringShareAt(surfaceY, level.x);
+      sum += rippleRing(
+        x - s.x,
+        z - s.y,
+        (timeMs - s.z) * 0.001,
+        s.w * share,
+      ).height;
     }
     return sum;
   }
@@ -948,9 +993,10 @@ export function rippleRing(
 }
 
 /**
- * Every live ring summed at world `xz` and shader clock `timeMs` (GPU):
- * slope (blocks per block, x and z), Laplacian and envelope (how much ring
- * passes here, for foam). Loops over the rings in use only.
+ * Every live ring summed at world `xz` and shader clock `timeMs`, on the
+ * water at `surfaceY` (GPU): slope (blocks per block, x and z), Laplacian and
+ * envelope (how much ring passes here, for foam). Loops over the rings in use
+ * only, and works out only those that run over this water.
  */
 export function rippleFieldNode(
   ripples: {
@@ -958,6 +1004,7 @@ export function rippleFieldNode(
     waterRippleCount: WaterRipples["countNode"];
   },
   xz: Vec2Node,
+  surfaceY: FloatNode,
   timeMs: FloatNode,
 ): { slope: Vec2Node; laplacian: FloatNode; envelope: FloatNode } {
   const R = WATER_RIPPLE;
@@ -968,24 +1015,36 @@ export function rippleFieldNode(
   const laplacian = float(0).toVar();
   const envelope = float(0).toVar();
   const sources = ripples.waterRippleSources as unknown as {
+    array: Vector4[];
     element(index: unknown): Vec4Node;
   };
+  const capacity = sources.array.length / 2;
   Loop(
     {
       start: 0,
       end: ripples.waterRippleCount as unknown as FloatNode,
       type: "int",
     },
-    ({ i }: { i: unknown }) => {
+    ({ i }: { i: FloatNode }) => {
       const s = sources.element(i);
       const age = timeMs.sub(s.z).mul(0.001);
-      If(age.greaterThanEqual(0).and(age.lessThan(R.lifetime)), () => {
+      const level = sources.element(i.add(capacity));
+      const share = smoothstep(
+        ...R.levelReach,
+        abs(surfaceY.sub(level.x)).mul(level.y),
+      ).oneMinus();
+      const isHere = age
+        .greaterThanEqual(0)
+        .and(age.lessThan(R.lifetime))
+        .and(share.greaterThan(0));
+      If(isHere, () => {
         const d = xz.sub(s.xy);
         const r = length(d);
         const width = age.mul(R.widthGrowth).add(R.width);
         const offset = r.sub(age.mul(R.speed));
         const packet = exp(offset.div(width).mul(offset.div(width)).negate());
         const fade = s.w
+          .mul(share)
           .mul(exp(age.div(-R.decay)))
           .mul(sqrt(float(R.spreadRadius).div(r.add(R.spreadRadius))));
         const env = fade.mul(packet);

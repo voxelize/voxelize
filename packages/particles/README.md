@@ -102,3 +102,34 @@ camera.layers.disable(7);
 Other views can still see the burst. Particles keep ageing and expire
 normally. A bloom-exempt mesh also joins the designated bloom channel,
 so reserve that channel for the bloom mask.
+
+## Casting no shadow
+
+A shadow map draws every particle solid, whatever its texture or fade, so a
+puff of mist drifting past a wall lays a dark square on it. Set
+`castsShadow: false` on a look that should let the sun and lamps through.
+
+```ts
+const mist = { ...smoke, castsShadow: false };
+particles.prewarm(mist);
+```
+
+`@voxelize/core` then leaves its draws out of every depth pass, for the sun
+and for lamps. The look keeps a layer and capacity of its own. Another
+renderer should skip a direct child of the scene whose
+`userData.isNeverCaster` is true.
+
+## Thin looks in front of water
+
+`@voxelize/core` mixes the see-through layers of a pixel by how solid each is,
+in no order. A faint puff of mist right in front of water comes out mostly
+water-coloured, and is cut along a ruled line where the water ends. Set
+`isVeil: true` on such a look to lay it over what is behind it:
+
+```ts
+const mist = { ...smoke, castsShadow: false, isVeil: true };
+particles.prewarm(mist);
+```
+
+Mist behind the water still shows through it. The look keeps a layer and
+capacity of its own.

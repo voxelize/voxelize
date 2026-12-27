@@ -1,4 +1,11 @@
-import { Group, InstancedMesh, type Object3D, PerspectiveCamera } from "three/webgpu";
+import {
+  type BufferGeometry,
+  Group,
+  InstancedMesh,
+  type Material,
+  type Object3D,
+  PerspectiveCamera,
+} from "three/webgpu";
 import { describe, expect, it } from "vitest";
 
 import { PARTICLE_BLOOM_EXEMPT_LAYER, TRANSPARENT_MEDIUM_KEY } from "./layer";
@@ -102,6 +109,56 @@ describe("near-camera fade", () => {
       );
     }
     expect(() => system.prewarm({ ...mist, isCutout: true })).toThrow(/isCutout/);
+    system.dispose();
+  });
+});
+
+describe("particles that cast no shadow", () => {
+  it("draw under a root of their own that no depth pass may draw", () => {
+    const { world, added } = stubWorld();
+    const system = new ParticleSystem(world, { maxFlashLights: 0 });
+    system.prewarm(CUBE);
+    system.prewarm({ ...CUBE, castsShadow: false });
+    // `markNeverCaster` (@voxelize/core) is honoured on the scene's own children.
+    const roots = added.filter((root) => root.userData.isNeverCaster === true);
+    expect(roots).toHaveLength(1);
+    // A soft layer draws through two meshes, one per medium.
+    expect(roots[0].children).toHaveLength(2);
+    // The warmup's own particles go first.
+    system.update(1, camera);
+    system.burst({ ...CUBE, castsShadow: false }, { position: at, count: 3, speed: still });
+    system.update(0, camera);
+    const drawn = (root: Object3D) =>
+      root.children.reduce((sum, mesh) => sum + ((mesh as InstancedMesh).count ?? 0), 0);
+    expect(drawn(roots[0])).toBe(3);
+    for (const root of added) if (root !== roots[0]) expect(drawn(root)).toBe(0);
+    system.dispose();
+  });
+
+  it("are the exception: a look that says nothing shades the ground as it did", () => {
+    const { world, added } = stubWorld();
+    const system = new ParticleSystem(world, { maxFlashLights: 0 });
+    const before = layerMeshes(system).length;
+    system.prewarm({ ...CUBE, layerGroup: "dust" });
+    system.prewarm({ ...CUBE, layerGroup: "dust", castsShadow: true });
+    expect(layerMeshes(system).length - before).toBe(2);
+    expect(added.find((root) => root.userData.isNeverCaster)?.children).toHaveLength(0);
+    system.dispose();
+  });
+});
+
+describe("particles that lie over what is behind them", () => {
+  it("say so on both draws of a layer of their own, by the key the blend reads", () => {
+    const { world } = stubWorld();
+    const system = new ParticleSystem(world, { maxFlashLights: 0 });
+    system.prewarm({ ...CUBE, layerGroup: "mist" });
+    const before = layerMeshes(system).length;
+    system.prewarm({ ...CUBE, layerGroup: "mist", isVeil: true });
+    const veils = layerMeshes(system).filter(
+      (mesh) => (mesh as InstancedMesh<BufferGeometry, Material>).material.userData.oitVeil,
+    );
+    expect(veils).toEqual(layerMeshes(system).slice(before));
+    expect(veils).toHaveLength(2);
     system.dispose();
   });
 });
