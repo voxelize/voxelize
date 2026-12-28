@@ -43,10 +43,13 @@ import { AtlasTexture } from "./textures";
 
 import { World } from "./index";
 
+/** What the world keeps for each target it draws into. */
+type Kept<T> = { set(target: RenderTarget, item: T): T };
+
 /** The world's private passes, reached the way a debugger would. */
 type WorldInternals = {
-  refractionCapture: Texture;
-  sceneDepthCopy: { copy: DepthTexture | null; dispose(): void };
+  refractionCaptures: Kept<{ texture: Texture }>;
+  sceneDepthCopy: { copies: Kept<DepthTexture>; dispose(): void };
   waterDepth: {
     target: RenderTarget | null;
     exitTarget: RenderTarget | null;
@@ -105,8 +108,17 @@ describe("World.dispose", () => {
       throw new Error("the world was built without its sky dome or OIT pass");
     }
 
-    // The depth passes allocate their targets on first use; stand some in.
-    internals.sceneDepthCopy.copy = new DepthTexture(4, 4);
+    // The passes allocate their targets on first use; stand some in, for the
+    // main view and for a mirror in the world.
+    const views = [new RenderTarget(4, 4), new RenderTarget(2, 3)];
+    const refractions = views.map(
+      (view) =>
+        internals.refractionCaptures.set(view, { texture: new Texture() })
+          .texture,
+    );
+    const depths = views.map((view) =>
+      internals.sceneDepthCopy.copies.set(view, new DepthTexture(4, 4)),
+    );
     internals.waterDepth.target = new RenderTarget(4, 4);
     internals.waterDepth.exitTarget = new RenderTarget(4, 4);
 
@@ -133,12 +145,14 @@ describe("World.dispose", () => {
     expect(skyLayerMaterials.length).toBeGreaterThan(0);
 
     const owned: [string, () => number][] = [
-      ["refraction capture", disposals(internals.refractionCapture)],
+      ["refraction of the main view", disposals(refractions[0])],
+      ["refraction of the mirror", disposals(refractions[1])],
       [
         "water normal map",
         disposals(world.chunkRenderer.uniforms.waterNormalMap.value),
       ],
-      ["scene depth copy", disposals(internals.sceneDepthCopy.copy)],
+      ["scene depth of the main view", disposals(depths[0])],
+      ["scene depth of the mirror", disposals(depths[1])],
       ["water depth target", disposals(internals.waterDepth.target)],
       ["water exit target", disposals(internals.waterDepth.exitTarget)],
       ["sky dome geometry", disposals(skyShading.geometry)],

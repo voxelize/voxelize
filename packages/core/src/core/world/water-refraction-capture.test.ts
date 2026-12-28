@@ -42,7 +42,6 @@ import { World } from "./index";
 
 /** The world's refraction internals, reached the way a debugger would. */
 type RefractionInternals = {
-  refractionCapture: FramebufferTexture;
   captureSceneDepth(): void;
   captureWaterRefraction(renderer: unknown): void;
 };
@@ -109,39 +108,90 @@ describe("World water refraction capture", () => {
     state.target = new RenderTarget(8, 6);
     state.target.texture.colorSpace = SRGBColorSpace;
     internals.captureWaterRefraction(renderer);
-    const first = internals.refractionCapture;
+    const first = sceneColor.value;
+    expect(first).toBeInstanceOf(FramebufferTexture);
     expect(state.copies).toHaveLength(1);
     expect(state.copies[0].into).toBe(first);
     expect(state.copies[0].bound).not.toBe(first);
-    expect(sceneColor.value).toBe(first);
 
     // Same frame: one copy. Next frame, same source: the same capture.
     internals.captureWaterRefraction(renderer);
     state.frame = 1;
     internals.captureWaterRefraction(renderer);
     expect(state.copies).toHaveLength(2);
-    expect(internals.refractionCapture).toBe(first);
+    expect(sceneColor.value).toBe(first);
 
-    // A half-float scene target: a new capture, unbound until copied.
-    const half = new RenderTarget(8, 6, { type: HalfFloatType });
-    state.target = half;
+    // A half-float scene target: a new capture, unbound until copied, and
+    // the one before it is gone.
+    const gone = vi.fn();
+    first.addEventListener("dispose", gone);
+    state.target.texture.type = HalfFloatType;
     state.frame = 2;
     internals.captureWaterRefraction(renderer);
-    const second = internals.refractionCapture;
+    const second = sceneColor.value;
     expect(second).not.toBe(first);
+    expect(gone).toHaveBeenCalledTimes(1);
     expect(state.copies[2].into).toBe(second);
     expect(state.copies[2].bound).not.toBe(first);
     expect(state.copies[2].bound).not.toBe(second);
-    expect(sceneColor.value).toBe(second);
 
     // A resize: likewise.
-    state.target = new RenderTarget(16, 12, { type: HalfFloatType });
+    state.target.setSize(16, 12);
+    expect(sceneColor.value).not.toBe(second);
     state.frame = 3;
     internals.captureWaterRefraction(renderer);
-    const third = internals.refractionCapture;
+    const third = sceneColor.value as FramebufferTexture;
     expect(third).not.toBe(second);
     expect(third.image.width).toBe(16);
     expect(state.copies[3].bound).not.toBe(third);
-    expect(sceneColor.value).toBe(third);
+
+    // The canvas says nothing when its size changes.
+    state.target = null;
+    const size = vi.spyOn(renderer, "getDrawingBufferSize");
+    let last: Texture = third;
+    for (const [width, height] of [
+      [8, 6],
+      [8, 9],
+      [10, 9],
+    ]) {
+      state.frame++;
+      size.mockImplementation((out) => out.set(width, height));
+      internals.captureWaterRefraction(renderer);
+      const capture = sceneColor.value as FramebufferTexture;
+      expect(capture).not.toBe(last);
+      expect(capture.image).toMatchObject({ width, height });
+      last = capture;
+    }
+  });
+
+  it("keeps the capture of each view in a frame", () => {
+    const world = new World({});
+    const internals = world as unknown as RefractionInternals;
+    vi.spyOn(internals, "captureSceneDepth").mockImplementation(() => {});
+    const sceneColor = world.chunkRenderer.uniforms.sceneColor;
+    const { renderer, state } = fakeRenderer(world);
+    const main = new RenderTarget(8, 6);
+    const mirror = new RenderTarget(3, 4);
+    const view = (target: RenderTarget) => {
+      state.target = target;
+      state.frame++;
+      internals.captureWaterRefraction(renderer);
+      expect(state.copies.at(-1)!.into).toBe(sceneColor.value);
+      return sceneColor.value;
+    };
+    const inMirror = view(mirror);
+    const inMain = view(main);
+    expect(inMirror).not.toBe(inMain);
+    const gone = vi.fn();
+    inMirror.addEventListener("dispose", gone);
+    inMain.addEventListener("dispose", gone);
+    expect(view(mirror)).toBe(inMirror);
+    expect(view(main)).toBe(inMain);
+    expect(state.copies).toHaveLength(4);
+    expect(gone).not.toHaveBeenCalled();
+
+    mirror.dispose();
+    expect(gone).toHaveBeenCalledTimes(1);
+    expect(sceneColor.value).toBe(inMain);
   });
 });

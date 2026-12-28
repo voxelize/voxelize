@@ -65,6 +65,7 @@ import {
   OIT_PHASE_IDLE,
   separatorBiasOf,
 } from "./oit-covering";
+import { PerTarget } from "./per-target";
 import type { ChunkMaterial } from "./shading/chunk-material";
 import { perspectiveDepthToViewZ } from "./shading/conventions";
 import { GLASS_LAYER_ALPHA_BASE } from "./shading/transmittance-blending";
@@ -370,9 +371,8 @@ export class OrderIndependentTransparency {
     weight: textureSlot("float"),
   };
   private readonly encoder: ReturnType<typeof mrt>;
-  /** One entry for each target the scene draws into, so a frame with a
-   * second view (a mirror, a screen) keeps the targets of both. */
-  private readonly borrowed = new Map<RenderTarget, BorrowedTargets>();
+  /** A target that is resized borrows its depth again in the next frame. */
+  private readonly borrowed = new PerTarget<BorrowedTargets>(releaseBorrowed);
   private readonly reportedSkips = new Set<OrderIndependentSkipReason>();
   private isAccumulating = false;
   /** Whether an object is in the scene, asked once per frame. */
@@ -811,7 +811,7 @@ export class OrderIndependentTransparency {
   }
 
   dispose() {
-    for (const target of [...this.borrowed.keys()]) this.forget(target);
+    this.borrowed.dispose();
     this.compositeMaterial.dispose();
     this.composite.geometry.dispose();
     this.marker.geometry.dispose();
@@ -1067,30 +1067,14 @@ export class OrderIndependentTransparency {
   }
 
   private borrowedFor(target: RenderTarget) {
-    let borrowed = this.borrowed.get(target);
-    if (!borrowed) {
-      borrowed = {
+    return (
+      this.borrowed.get(target) ??
+      this.borrowed.set(target, {
         accumulation: null,
         renderedInto: null,
         transmittance: null,
-      };
-      this.borrowed.set(target, borrowed);
-      target.addEventListener("dispose", this.onTargetDisposed);
-    }
-    return borrowed;
-  }
-
-  /** A target that is gone for good, or resized: a new size disposes it, and
-   * the next frame that draws into it borrows its depth again. */
-  private readonly onTargetDisposed = (event: { target: unknown }) =>
-    this.forget(event.target as RenderTarget);
-
-  private forget(target: RenderTarget) {
-    const borrowed = this.borrowed.get(target);
-    if (!borrowed) return;
-    this.borrowed.delete(target);
-    target.removeEventListener("dispose", this.onTargetDisposed);
-    releaseBorrowed(borrowed);
+      })
+    );
   }
 
   private accumulationFor(target: RenderTarget) {

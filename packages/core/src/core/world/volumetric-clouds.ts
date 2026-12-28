@@ -24,6 +24,7 @@ import { callbackRenderer } from "../../utils/three-utils";
 
 import { renderClearing } from "./clearing-render";
 import { ORDER_INDEPENDENT_KEY } from "./order-independent-transparency";
+import { PerTarget } from "./per-target";
 import { SceneDepthCopy } from "./scene-depth-copy";
 import { exemptFromLightCones } from "./light-cones";
 import { markNeverCaster } from "./shadow-casters";
@@ -35,11 +36,26 @@ import {
   type VolumetricCloudsSharedInputs,
   type VolumetricCloudUniforms,
 } from "./shading/volumetric-clouds";
-import { ownUniform } from "./shading/uniforms";
+import { ownUniform, slotStandIn } from "./shading/uniforms";
 import { driftShift } from "./volumetric-clouds-drift";
 import VolumetricCloudWorker from "./workers/volumetric-clouds-worker.ts?worker&inline";
 
 const scratchClear = new Color();
+
+/** Half the size of `frame`, for the deck's march ahead of its draws there. */
+function makeCoarseTarget(frame: RenderTarget) {
+  const half = (size: number) => Math.max(1, Math.ceil(size / 2));
+  const target = new RenderTarget(half(frame.width), half(frame.height), {
+    type: HalfFloatType,
+    format: RGBAFormat,
+    depthBuffer: false,
+    generateMipmaps: false,
+    minFilter: NearestFilter,
+    magFilter: NearestFilter,
+  });
+  target.texture.name = "VolumetricClouds.coarse";
+  return target;
+}
 
 /** How a volumetric deck is drawn. */
 export type VolumetricCloudStyle = "voxel" | "soft";
@@ -180,11 +196,12 @@ export class VolumetricClouds extends Mesh<BufferGeometry, NodeMaterial> {
    * The deck marched at half the frame's size, before its draws into the
    * frame: they take their even stretches from it and march only the
    * pixels it cannot stand in for (see `createVolumetricCloudCoarseMaterial`).
+   * Each target the deck draws into has a march of its own.
    */
   private readonly coarse: {
     scene: Scene;
     mesh: Mesh<BufferGeometry, NodeMaterial>;
-    target: RenderTarget;
+    targets: PerTarget<RenderTarget>;
   };
 
   /** The render and the camera the half-size march was last drawn for. */
@@ -241,16 +258,15 @@ export class VolumetricClouds extends Mesh<BufferGeometry, NodeMaterial> {
     coarseMesh.frustumCulled = false;
     const coarseScene = new Scene();
     coarseScene.add(coarseMesh);
-    const coarseTarget = new RenderTarget(1, 1, {
-      type: HalfFloatType,
-      format: RGBAFormat,
-      depthBuffer: false,
-      generateMipmaps: false,
-      minFilter: NearestFilter,
-      magFilter: NearestFilter,
+    const targets = new PerTarget<RenderTarget>((march) => {
+      // three would make a freed texture again for whoever still binds it.
+      if (uniforms.coarse.value === march.texture) {
+        uniforms.coarse.value = slotStandIn(uniforms.coarse);
+        uniforms.coarseReady.value = 0;
+      }
+      march.dispose();
     });
-    coarseTarget.texture.name = "VolumetricClouds.coarse";
-    this.coarse = { scene: coarseScene, mesh: coarseMesh, target: coarseTarget };
+    this.coarse = { scene: coarseScene, mesh: coarseMesh, targets };
 
     this.options = { ...defaultVolumetricCloudsOptions, ...options };
     this.frustumCulled = false;
@@ -349,14 +365,11 @@ export class VolumetricClouds extends Mesh<BufferGeometry, NodeMaterial> {
     if (this.splitFrame !== frame) u.blendedSplit.value = 0;
     this.captureDepth(renderer);
 
-    const coarse = this.coarse.target;
-    const width = Math.max(1, Math.ceil(target.width / 2));
-    const height = Math.max(1, Math.ceil(target.height / 2));
-    if (coarse.width !== width || coarse.height !== height) {
-      coarse.setSize(width, height);
-    }
+    const { targets } = this.coarse;
+    const coarse =
+      targets.get(target) ?? targets.set(target, makeCoarseTarget(target));
     u.frameSize.value.set(target.width, target.height);
-    u.coarseSize.value.set(width, height);
+    u.coarseSize.value.set(coarse.width, coarse.height);
 
     const clearAlpha = renderer.getClearAlpha();
     renderer.getClearColor(scratchClear);
@@ -413,7 +426,7 @@ export class VolumetricClouds extends Mesh<BufferGeometry, NodeMaterial> {
     this.material.dispose();
     this.behind.mesh.material.dispose();
     this.coarse.mesh.material.dispose();
-    this.coarse.target.dispose();
+    this.coarse.targets.dispose();
   }
 
   private applyOptions() {

@@ -57,7 +57,7 @@ world.renderFrame(renderer, lens, view);
 composer.render();
 ```
 
-Each target keeps its own layers from frame to frame. With the type and the colour space of the scene target the view draws with the pipelines that are already built, so it costs its draws and nothing else. `view.dispose()` lets go of its layers too.
+Each target keeps what is drawn with it from frame to frame: its blended layers, the copy of its depth, the frame its water refracts and the half-size march of its clouds. With the type and the colour space of the scene target the view draws with the pipelines that are already built, so it costs its draws and nothing else. `view.dispose()` lets go of all of that too, and so does a new size: resize a view when it needs it, not every frame.
 
 ## Skip empty water passes
 

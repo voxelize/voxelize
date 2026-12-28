@@ -242,6 +242,7 @@ import {
   OrderIndependentTransparency,
 } from "./order-independent-transparency";
 import type { ShadowRefresh } from "./outer-shadows";
+import { PerTarget } from "./per-target";
 import {
   ChunkPipeline,
   MeshPipeline,
@@ -671,6 +672,15 @@ function rotationInWord(block: Block, raw: number): BlockRotation {
 
 /** Only inbound updates carry an identity for the data they follow. */
 type PendingBlockUpdate = BlockUpdateWithSource & { snapshot?: object };
+
+/** The frame as it was when the water began to draw into it. */
+type RefractionCapture = {
+  texture: FramebufferTexture;
+  /** The format of the target it was copied from. */
+  sourceKey: string;
+  /** The frame it was last copied in. */
+  frame: number;
+};
 
 export type BlockUpdateListener = (args: {
   oldValue: number;
@@ -1249,11 +1259,15 @@ export class World<T = any> extends Scene implements NetIntercept {
    * the cell; interaction targets resolve to the owner.
    */
   private aabbOverrideOwners = new Map<string, Coords3>();
-  private waterRefractionFrame = -1;
-  /** The copy the water refracts when the frame drawn before it is copied. */
-  private refractionCapture!: FramebufferTexture;
-  /** The format of the target {@link refractionCapture} was copied from. */
-  private refractionSourceKey = "";
+  private readonly refractionCaptures = new PerTarget<RefractionCapture>(
+    ({ texture }) => {
+      const { sceneColor } = this.chunkRenderer.uniforms;
+      if (sceneColor.value === texture) {
+        sceneColor.value = slotStandIn(sceneColor);
+      }
+      texture.dispose();
+    },
+  );
   private waterDepth!: WaterDepthPass;
   private sceneDepthCopy!: SceneDepthCopy;
 
@@ -1475,27 +1489,26 @@ export class World<T = any> extends Scene implements NetIntercept {
     const sourceKey = source
       ? `${source.format}|${source.type}|${source.colorSpace}`
       : "frame";
-    let capture = this.refractionCapture;
+    let capture = this.refractionCaptures.get(target);
     if (
-      capture.image.width !== width ||
-      capture.image.height !== height ||
-      this.refractionSourceKey !== sourceKey
+      capture?.texture.image.width !== width ||
+      capture.texture.image.height !== height ||
+      capture.sourceKey !== sourceKey
     ) {
-      if (sceneColor.value === capture) {
-        sceneColor.value = slotStandIn(sceneColor);
-      }
-      capture.dispose();
-      capture = this.refractionCapture = makeSceneColorTexture(width, height);
-      this.refractionSourceKey = sourceKey;
-      this.waterRefractionFrame = -1;
+      const texture = makeSceneColorTexture(width, height);
+      capture = this.refractionCaptures.set(target, {
+        texture,
+        sourceKey,
+        frame: -1,
+      });
     }
 
     const frame = renderer.info.frame;
-    if (this.waterRefractionFrame !== frame) {
-      renderer.copyFramebufferToTexture(capture);
-      this.waterRefractionFrame = frame;
+    if (capture.frame !== frame) {
+      renderer.copyFramebufferToTexture(capture.texture);
+      capture.frame = frame;
     }
-    sceneColor.value = capture;
+    sceneColor.value = capture.texture;
     waterRefractionReady.value = 1;
   }
 
@@ -3332,7 +3345,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     this.orderIndependent?.dispose();
     this.sceneDepthCopy.dispose();
     this.waterDepth.dispose();
-    this.refractionCapture.dispose();
+    this.refractionCaptures.dispose();
     // This world's copy of the wave tile (`createWaterWaveTexture`; the
     // bake's bytes stay with the page for the next world).
     this.chunkRenderer.uniforms.waterNormalMap.value?.dispose();
@@ -11736,7 +11749,6 @@ export class World<T = any> extends Scene implements NetIntercept {
     });
     this.meshPipeline = new MeshPipeline();
     this.chunkRenderer = new ChunkRenderer();
-    this.refractionCapture = makeSceneColorTexture();
     const orderIndependent = this.options.orderIndependentTransparency;
     if (orderIndependent) {
       const defaults = defaultOrderIndependentTransparencyOptions;
