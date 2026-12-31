@@ -11,23 +11,41 @@
 /// frame mid-play.
 export interface WarmablePool {
   /// Bakes one variant that has not been built yet, reporting whether there
-  /// was anything left to bake.
-  warmNextVariant(): boolean;
+  /// was anything left to bake. Given `isWanted`, a variant it turns down
+  /// does not count as left.
+  warmNextVariant(isWanted?: WantedVariant): boolean;
   /// Every variant the roster drain will visit for this pool, adults and
   /// babies counted separately when the family has them.
-  warmableVariantCount(): number;
+  warmableVariantCount(isWanted?: WantedVariant): number;
   /// The cache key of the variant the next `warmNextVariant` would bake, or
   /// null when it has nothing left. Lets a drain whose bakes wait on work
   /// done elsewhere (a texture painted off the main thread) ask whether the
   /// next unit is ready before paying for it.
-  peekNextVariantKey?(): string | null;
+  peekNextVariantKey?(isWanted?: WantedVariant): string | null;
 }
+
+/// Whether the world being joined can hold this variant at all. A game's
+/// roster covers every world it has; a world that only ever has a few of its
+/// creatures says so, and the join waits for those alone. The others stay
+/// unbaked, and one that turns up all the same bakes on first use.
+export type WantedVariant = (
+  family: string,
+  variant: string,
+  isBaby: boolean,
+) => boolean;
 
 export function warmableRosterCount<TType extends string>(
   types: readonly TType[],
   hasBabies: boolean,
+  isWanted?: (type: TType, baby: boolean) => boolean,
 ): number {
-  return types.length * (hasBabies ? 2 : 1);
+  if (!isWanted) return types.length * (hasBabies ? 2 : 1);
+  let count = 0;
+  for (const type of types) {
+    if (isWanted(type, false)) count += 1;
+    if (hasBabies && isWanted(type, true)) count += 1;
+  }
+  return count;
 }
 
 export function isWarmablePool(child: object): child is WarmablePool {

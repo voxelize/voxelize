@@ -2,20 +2,17 @@ import {
   BufferGeometry,
   type Camera,
   Color,
-  Data3DTexture,
+  type Data3DTexture,
   Float32BufferAttribute,
   HalfFloatType,
-  LinearFilter,
   Mesh,
   NearestFilter,
   type NodeMaterial,
   type Renderer,
   RenderTarget,
-  RepeatWrapping,
   RGBAFormat,
   Scene,
   type Texture,
-  UnsignedByteType,
 } from "three/webgpu";
 
 import { WorkerPool } from "../../libs/worker-pool";
@@ -32,6 +29,7 @@ import {
   createVolumetricCloudCoarseMaterial,
   createVolumetricCloudMaterial,
   createVolumetricCloudUniforms,
+  makeCloudNoiseVolume,
   VOLUMETRIC_CLOUD_MAX_LAYERS,
   type VolumetricCloudsSharedInputs,
   type VolumetricCloudUniforms,
@@ -484,22 +482,7 @@ export class VolumetricClouds extends Mesh<BufferGeometry, NodeMaterial> {
           return;
         }
 
-        const texture = new Data3DTexture(
-          data,
-          noiseSize[0],
-          noiseSize[1],
-          noiseSize[2],
-        );
-        texture.format = RGBAFormat;
-        texture.type = UnsignedByteType;
-        texture.minFilter = LinearFilter;
-        texture.magFilter = LinearFilter;
-        texture.wrapS = RepeatWrapping;
-        texture.wrapT = RepeatWrapping;
-        texture.wrapR = RepeatWrapping;
-        texture.unpackAlignment = 1;
-        texture.needsUpdate = true;
-
+        const texture = makeCloudNoiseVolume(data, noiseSize);
         this.texture?.dispose();
         this.texture = texture;
         this.uniforms.noise.value = texture;

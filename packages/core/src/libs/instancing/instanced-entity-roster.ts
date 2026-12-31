@@ -9,7 +9,7 @@ import {
   BudgetedWorkOutcome,
   createBudgetedDrain,
 } from "./frame-budget";
-import { WarmablePool, isWarmablePool } from "./pool-warmup";
+import { WantedVariant, WarmablePool, isWarmablePool } from "./pool-warmup";
 import type { InPictureTest } from "./skinned-instance-pool";
 
 /// A pool's per-frame advance. Pools whose own `update` takes other
@@ -46,6 +46,11 @@ export interface RosterWarmupOptions {
   /// ends the slice so the frame goes on without it, e.g. while a worker is
   /// still painting that variant's atlas. Unasked for pools without keys.
   isVariantReady?: (key: string) => boolean;
+  /// The variants this world can hold, when that is not all of them: only
+  /// these are baked, counted and waited for ({@link WantedVariant}). A game
+  /// with hundreds of creatures otherwise bakes every one of them, and builds
+  /// the shaders of every family, before a world with a dozen may be entered.
+  isWanted?: WantedVariant;
 }
 
 export interface RosterWarmupStats {
@@ -82,6 +87,7 @@ export class InstancedEntityRoster extends THREE.Group {
   private warmup: Promise<void> | null = null;
   private warmupBudgetMs = 0;
   private isVariantReady: ((key: string) => boolean) | null = null;
+  private isWanted: WantedVariant | undefined;
   private resolveDrained: (() => void) | null = null;
   /// Variants the drain itself baked in the pool it is currently walking.
   /// A variant an arriving entity built on demand before the drain reached
@@ -119,14 +125,17 @@ export class InstancedEntityRoster extends THREE.Group {
   }
 
   /**
-   * Bakes every variant of every warmable pool, a slice per frame, and
-   * resolves once the roster is complete. Calling it again returns the same
-   * promise. Neither it nor its hooks' absence ever rejects on its own.
+   * Bakes every variant of every warmable pool (or, with
+   * {@link RosterWarmupOptions.isWanted}, those the world wants), a slice
+   * per frame, and resolves once the roster is complete. Calling it again
+   * returns the same promise. Neither it nor its hooks' absence ever rejects
+   * on its own.
    */
   warm(options: RosterWarmupOptions): Promise<void> {
     if (this.warmup) return this.warmup;
     this.warmupBudgetMs = options.budgetMs;
     this.isVariantReady = options.isVariantReady ?? null;
+    this.isWanted = options.isWanted;
     const ready = options.before ? options.before() : Promise.resolve();
     this.warmup = ready
       .then(
@@ -178,7 +187,7 @@ export class InstancedEntityRoster extends THREE.Group {
     return {
       variantCount: this.drainedPoolVariantCount + this.currentPoolBakedCount,
       variantTotal: this.getWarmablePools().reduce(
-        (sum, pool) => sum + pool.warmableVariantCount(),
+        (sum, pool) => sum + pool.warmableVariantCount(this.isWanted),
         0,
       ),
       bakeMs: Math.round(this.warmupBakeMs),
@@ -274,11 +283,11 @@ export class InstancedEntityRoster extends THREE.Group {
     while (this.warmupIndex < pools.length) {
       const pool = pools[this.warmupIndex];
       if (this.isVariantReady) {
-        const key = pool.peekNextVariantKey?.() ?? null;
+        const key = pool.peekNextVariantKey?.(this.isWanted) ?? null;
         if (key !== null && !this.isVariantReady(key)) return "yield";
       }
       const startedAt = performance.now();
-      if (pool.warmNextVariant()) {
+      if (pool.warmNextVariant(this.isWanted)) {
         this.currentPoolBakedCount += 1;
         this.warmupBakeMs += performance.now() - startedAt;
         return "worked";
@@ -286,7 +295,7 @@ export class InstancedEntityRoster extends THREE.Group {
       // Nothing left in this pool means every variant it advertises is
       // warm, including any an arriving entity built before the drain got
       // there; the meter counts the pool's roster, not the drain's bakes.
-      this.drainedPoolVariantCount += pool.warmableVariantCount();
+      this.drainedPoolVariantCount += pool.warmableVariantCount(this.isWanted);
       this.currentPoolBakedCount = 0;
       this.warmupIndex += 1;
     }

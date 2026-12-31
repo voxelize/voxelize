@@ -934,13 +934,15 @@ const frameStats = () => {
 
 (window as Window & { __bench__?: object }).__bench__ = {
   entityMessages: () => entityMessageCount,
-  // Inspect which color passes to warm for each chunk material.
+  // Inspect which color passes to warm for each chunk material, and whether
+  // on a mesh: the rest draw only from the arenas and the GPU buckets.
   chunkWarmupPasses: () => {
     const passes = world.compilePasses(composer.sceneTarget, renderer, camera);
+    const meshed = world.sectionMeshMaterials();
     return Array.from(world.chunkRenderer.materials, ([bucket, material]) => {
       const blended = !!passes.blended && passes.isBlended(material);
       const main = !blended || !passes.blended?.coversBlendedChunks;
-      return { bucket, main, blended };
+      return { bucket, main, blended, mesh: meshed.has(material) };
     });
   },
   runScene: (scene: string, block: string, origin: number[], count: number) =>

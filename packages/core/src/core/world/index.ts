@@ -1007,15 +1007,68 @@ export class World<T = any> extends Scene implements NetIntercept {
     return regionArenas !== null && regionArenas.culling !== "cpu";
   }
 
-  /** The materials the region arenas draw with, one per batched bucket. */
+  /**
+   * The materials drawn from plain pages (`BatchedMesh`): what a load
+   * warmup compiles in that shape. Every arena bucket where the CPU picks
+   * the sections; where the GPU does, only the opaque one, for the solid
+   * blocks of a voxel box ({@link meshVoxelBox}). Its sections draw as
+   * {@link prepareSharedGpuTerrain} compiles them.
+   */
   get regionArenaMaterials(): ChunkMaterial[] {
     if (!this.options.regionArenas) return [];
     const materials: ChunkMaterial[] = [];
     for (const bucket of ARENA_BUCKETS) {
+      const isPaged =
+        !this.drawsGpuTerrain ||
+        !GPU_TERRAIN_BUCKETS.has(bucket) ||
+        bucket === SHARED_OPAQUE_MATERIAL_KEY;
       const material = this.chunkRenderer.materials.get(bucket);
-      if (material) materials.push(material);
+      if (material && isPaged) materials.push(material);
     }
     return materials;
+  }
+
+  /**
+   * The chunk materials that sections holding `blocks` (every registered
+   * block by default) draw as meshes of their own: the faces with a texture
+   * to themselves, the blocks that animate, and those no arena or GPU
+   * bucket takes. The rest of the terrain never draws in that shape, so a
+   * load warmup of a world without voxel boxes ({@link meshVoxelBox} makes
+   * a mesh of any block) need not compile it.
+   *
+   * @example
+   * const meshed = world.sectionMeshMaterials(new Set(idsOfThisMap));
+   * const forks = world.adoptOrderIndependentMaterials(meshed);
+   */
+  sectionMeshMaterials(blocks?: ReadonlySet<number>): Set<ChunkMaterial> {
+    const meshed = new Set<ChunkMaterial>();
+    const isHeld = (id: number) => !blocks || blocks.has(id);
+    for (const [key, material] of this.chunkRenderer.materials) {
+      const face = /^(\d+)-/.exec(key);
+      const isMeshed = face
+        ? isHeld(Number(face[1]))
+        : this.blocksInBucket(key).some(
+            (block) => isHeld(block.id) && this.isBlockMeshed(block, key),
+          );
+      if (isMeshed) meshed.add(material);
+    }
+    return meshed;
+  }
+
+  /** Whether sections draw `block`'s faces in `bucket` as a mesh. */
+  private isBlockMeshed(block: Block, bucket: string) {
+    const isBatched =
+      this.options.regionArenas !== null &&
+      this.batchedArenaBuckets().includes(bucket);
+    if (bucket === SHARED_TUFTS_MATERIAL_KEY) return !isBatched;
+    // A material only a voxel box draws the block with.
+    if (bucket !== makeChunkMaterialKey(this, block.id)) return false;
+    if (block.isAnimated) return true;
+    if (isBatched) return false;
+    if (!this.drawsGpuTerrain || !this.isBlockGpuBucket(bucket, block.id)) {
+      return true;
+    }
+    return block.isFluid && !this.options.gpuWindowedFluids;
   }
 
   /**

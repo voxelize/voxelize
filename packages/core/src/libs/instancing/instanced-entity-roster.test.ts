@@ -4,7 +4,11 @@ import * as THREE from "three/webgpu";
 import { afterEach, beforeEach, describe, it } from "vitest";
 
 import { InstancedEntityRoster } from "./instanced-entity-roster";
-import { warmNextRosterEntry, warmableRosterCount } from "./pool-warmup";
+import {
+  type WantedVariant,
+  warmNextRosterEntry,
+  warmableRosterCount,
+} from "./pool-warmup";
 
 /// A pool with a roster of variants, each "baked" by marking it warm.
 class FakePool extends THREE.Group {
@@ -16,6 +20,7 @@ class FakePool extends THREE.Group {
   constructor(
     readonly variants: readonly string[],
     readonly hasBabies = false,
+    readonly family = "walker",
   ) {
     super();
     this.mesh = new THREE.InstancedMesh(
@@ -27,17 +32,23 @@ class FakePool extends THREE.Group {
     this.add(this.mesh);
   }
 
-  warmNextVariant(): boolean {
+  warmNextVariant(isWanted?: WantedVariant): boolean {
     return warmNextRosterEntry(
       this.variants,
       this.hasBabies,
-      (type, baby) => this.warm.has(`${type}:${baby}`),
+      (type, baby) =>
+        this.warm.has(`${type}:${baby}`) ||
+        isWanted?.(this.family, type, baby) === false,
       (type, baby) => this.warm.add(`${type}:${baby}`),
     );
   }
 
-  warmableVariantCount(): number {
-    return warmableRosterCount(this.variants, this.hasBabies);
+  warmableVariantCount(isWanted?: WantedVariant): number {
+    return warmableRosterCount(
+      this.variants,
+      this.hasBabies,
+      isWanted && ((type, baby) => isWanted(this.family, type, baby)),
+    );
   }
 
   update(deltaTime: number): void {
@@ -102,6 +113,33 @@ describe("InstancedEntityRoster", () => {
     assert.deepEqual(roster.readWarmupStats().variantCount, 5);
     assert.deepEqual(roster.readWarmupStats().variantTotal, 5);
     assert.equal(roster.warm({ budgetMs: 1 }), done);
+  });
+
+  it("bakes, counts and waits for only the variants a world wants", async () => {
+    const roster = new InstancedEntityRoster();
+    const walkers = roster.register(new FakePool(["tall", "short"], true));
+    const swimmers = roster.register(new FakePool(["striped"], false, "fish"));
+    const asked: string[] = [];
+
+    const done = roster.warm({
+      budgetMs: 1000,
+      isWanted: (family, variant, isBaby) => {
+        asked.push(family);
+        return family === "walker" && (variant === "short" || !isBaby);
+      },
+    });
+    assert.equal(roster.readWarmupStats().variantTotal, 3);
+    await Promise.resolve();
+    await drainFrames();
+    await done;
+
+    assert.deepEqual(
+      [...walkers.warm],
+      ["tall:false", "short:false", "short:true"],
+    );
+    assert.deepEqual([...swimmers.warm], []);
+    assert.deepEqual(new Set(asked), new Set(["walker", "fish"]));
+    assert.equal(roster.readWarmupStats().variantCount, 3);
   });
 
   it("counts a variant built on demand before the drain reached it", async () => {
