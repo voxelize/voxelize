@@ -376,6 +376,12 @@ import {
   type WaterColumnSample,
 } from "./water-optics";
 import {
+  type TurnedWater,
+  turnedWaterAt,
+  turnedWaterIn,
+  turnWater,
+} from "./water-places";
+import {
   DEFAULT_WATER_SETTINGS,
   resolveWaterSettings,
   type WaterSettings,
@@ -456,6 +462,7 @@ export * from "./vertex-quantization";
 export * from "./voxel-box";
 export * from "./voxel-native-shading";
 export * from "./water-optics";
+export type { WaterPlace } from "./water-places";
 export * from "./water-settings";
 export * from "./water-waves";
 export * from "./fluid-waves";
@@ -1350,6 +1357,8 @@ export class World<T = any> extends Scene implements NetIntercept {
    * declared by a host that preloads the registry, or taken from the INIT.
    */
   private blockOverrides: BlockOverride[] = [];
+  /** `options.waterPlaces`, ready for the vertices. */
+  private turnedWater: TurnedWater[] = [];
 
   /** The overrides the loaded registry carries, by content; null before load. */
   private appliedBlockOverridesKey: string | null = null;
@@ -3230,6 +3239,7 @@ export class World<T = any> extends Scene implements NetIntercept {
       ...defaultWorldClientOptions,
       ...options,
     });
+    this.turnedWater = turnWater(this.options.waterPlaces ?? []);
 
     this.hardSeam =
       !!this.options.fixedFarTerrainSeam &&
@@ -10330,10 +10340,19 @@ export class World<T = any> extends Scene implements NetIntercept {
    * The regional water look at a column: the colour water takes on there
    * and how far it has turned from the world's plain water (a muddy pool, a
    * swamp), blended between the chunk's corners exactly as the surface is
-   * drawn. `null` is plain water; `undefined` means the chunk has not
-   * arrived, so nothing is known yet.
+   * drawn. With `y`, water that belongs to a place of its own there
+   * (`WorldClientOptions.waterPlaces`) answers with that place's look.
+   * `null` is plain water; `undefined` means the chunk has not arrived, so
+   * nothing is known yet.
    */
-  getWaterLookAt(x: number, z: number): WaterLook | null | undefined {
+  getWaterLookAt(
+    x: number,
+    z: number,
+    y?: number,
+  ): WaterLook | null | undefined {
+    const place =
+      y === undefined ? undefined : turnedWaterAt(this.turnedWater, x, y, z);
+    if (place) return place.look;
     const size = this.options.chunkSize;
     const cx = Math.floor(x / size);
     const cz = Math.floor(z / size);
@@ -10368,7 +10387,11 @@ export class World<T = any> extends Scene implements NetIntercept {
       column,
       sunStrength: this.chunkRenderer.uniforms.sunlightIntensity.value,
       deltaSeconds,
-      look: this.getWaterLookAt(cameraPosition.x, cameraPosition.z),
+      look: this.getWaterLookAt(
+        cameraPosition.x,
+        cameraPosition.z,
+        cameraPosition.y,
+      ),
       waterline,
     });
 
@@ -10776,10 +10799,24 @@ export class World<T = any> extends Scene implements NetIntercept {
     };
   }
 
+  /** The water places a section's geometry of this block reaches into. */
+  private turnedWaterIn(cx: number, cz: number, level: number, voxel: number) {
+    if (this.turnedWater.length === 0) return undefined;
+    if (!this.getBlockById(voxel)?.isFluid) return undefined;
+    const { chunkSize, maxHeight, subChunks } = this.options;
+    const height = Math.floor(maxHeight / subChunks);
+    return turnedWaterIn(
+      this.turnedWater,
+      [cx * chunkSize, level * height, cz * chunkSize],
+      [chunkSize, height, chunkSize],
+    );
+  }
+
   private makeChunkBufferGeometry(
     geo: MeshProtocol["geometries"][number],
     cx: number,
     cz: number,
+    level: number,
   ): BufferGeometry {
     const isQuantized = geo.positions instanceof Uint16Array;
     const geometry = new BufferGeometry();
@@ -10800,7 +10837,8 @@ export class World<T = any> extends Scene implements NetIntercept {
     );
     const tintChunk = this.getChunkByCoords(cx, cz);
     const biomeTints = tintChunk?.biomeTints;
-    if (biomeTints) {
+    const waterPlaces = this.turnedWaterIn(cx, cz, level, geo.voxel);
+    if (biomeTints || waterPlaces) {
       geometry.setAttribute(
         "biomeTint",
         biomeTintAttribute(
@@ -10811,6 +10849,7 @@ export class World<T = any> extends Scene implements NetIntercept {
           isQuantized ? this.chunkPositionUnits : 1,
           isQuantized ? POSITION_BLOCK_BIAS : 0,
           tintChunk?.waterTints,
+          waterPlaces,
         ),
       );
     }
@@ -11118,11 +11157,16 @@ export class World<T = any> extends Scene implements NetIntercept {
         // into arrays of their own, which the mesh keeps.
         let finalGeometry: BufferGeometry;
         if (geoMats.length === 1) {
-          finalGeometry = this.makeChunkBufferGeometry(geoMats[0].geo, cx, cz);
+          finalGeometry = this.makeChunkBufferGeometry(
+            geoMats[0].geo,
+            cx,
+            cz,
+            level,
+          );
         } else {
           const merged = mergeSectionGeometries(
             geoMats.map(({ geo }) => geo),
-            this.chunkMergeExtras(cx, cz, voxel),
+            this.chunkMergeExtras(cx, cz, level, voxel),
             ownMergeStorage,
           );
           if (!merged) {
@@ -11240,7 +11284,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     level: number,
   ): Mesh | null {
     const { voxel, at, faceName } = geo;
-    const geometry = this.makeChunkBufferGeometry(geo, cx, cz);
+    const geometry = this.makeChunkBufferGeometry(geo, cx, cz, level);
     if (geo.bsCenter && geo.bsRadius !== undefined) {
       geometry.boundingSphere = new Sphere(
         new Vector3(geo.bsCenter[0], geo.bsCenter[1], geo.bsCenter[2]),
@@ -11468,7 +11512,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     // arrays every section reuses.
     const merged = mergeSectionGeometries(
       geometries,
-      this.chunkMergeExtras(cx, cz, geometries[0].voxel),
+      this.chunkMergeExtras(cx, cz, level, geometries[0].voxel),
       this.arenaMergeScratch.take,
       gpu && (packIds || this.options.compactGpuTerrain)
         ? this.arenaMergeScratch.forGpuSlot
@@ -11514,13 +11558,19 @@ export class World<T = any> extends Scene implements NetIntercept {
    * corners, and a sway profile per vertex for a bucket of swaying blocks
    * (decided by the bucket's first voxel; a bucket holds one kind).
    */
-  private chunkMergeExtras(cx: number, cz: number, voxel: number) {
+  private chunkMergeExtras(
+    cx: number,
+    cz: number,
+    level: number,
+    voxel: number,
+  ) {
     const isSwaying =
       !this.customMaterialBlockIds.has(voxel) &&
       sharedCutoutMaterialKeyFor(this.getBlockById(voxel)) !== null;
     return {
       biomeCorners: this.getChunkByCoords(cx, cz)?.biomeTints,
       waterCorners: this.getChunkByCoords(cx, cz)?.waterTints,
+      waterPlaces: this.turnedWaterIn(cx, cz, level, voxel),
       chunkSize: this.options.chunkSize,
       positionUnits: this.chunkPositionUnits,
       positionBias: POSITION_BLOCK_BIAS,
