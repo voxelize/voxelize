@@ -2,6 +2,7 @@ import type { GeometryProtocol } from "@voxelize/protocol";
 import { Box3, BufferAttribute, BufferGeometry, Vector3 } from "three/webgpu";
 
 import { writeBiomeTint } from "./biome-tint";
+import type { TurnedWaterHere } from "./water-places";
 import {
   BYTE_VECTOR_STRIDE,
   POSITION_STRIDE,
@@ -135,6 +136,9 @@ export type ChunkMergeExtras = {
   biomeCorners?: Uint8Array;
   /** Its water look corners: a fluid vertex's `biomeTint` is read from them. */
   waterCorners?: Uint8Array;
+  /** Places whose water has a look of its own, for a bucket of fluid in one
+   * of them: present, every vertex gets `biomeTint`. */
+  waterPlaces?: TurnedWaterHere;
   chunkSize: number;
   /** Position units per block and bias of quantized positions. */
   positionUnits: number;
@@ -286,9 +290,10 @@ export function mergeSectionGeometries(
   const normals = directNormals
     ? null
     : storage("normal", normalKind, vertexCount * normalStride);
-  const tints = extras.biomeCorners
-    ? storage("biomeTint", Uint8Array, vertexCount * BYTE_VECTOR_STRIDE)
-    : null;
+  const tints =
+    extras.biomeCorners || extras.waterPlaces
+      ? storage("biomeTint", Uint8Array, vertexCount * BYTE_VECTOR_STRIDE)
+      : null;
   const indices = compact?.indexAtSlot
     ? null
     : vertexCount > 65535
@@ -376,6 +381,7 @@ export function mergeSectionGeometries(
         isQuantized ? extras.positionUnits : 1,
         isQuantized ? extras.positionBias : 0,
         extras.waterCorners,
+        extras.waterPlaces,
       );
     }
     if (indices) {
