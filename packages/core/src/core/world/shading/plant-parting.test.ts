@@ -22,7 +22,7 @@ const tip = (x: number, z = 0, { level = 0, push = 1, height = 1 } = {}) => {
 describe("plants that make way for feet", () => {
   it("lean away from the feet beside them, and less from far ones", () => {
     let last = Infinity;
-    for (let x = 0.35; x < 1.3; x += 0.05) {
+    for (let x = 0.35; x < 1.7; x += 0.05) {
       const [aside, down] = tip(x);
       expect(aside).toBeLessThanOrEqual(last);
       expect(aside).toBeGreaterThanOrEqual(0);
@@ -30,7 +30,9 @@ describe("plants that make way for feet", () => {
       last = aside;
     }
     expect(tip(0.4)[0]).toBeGreaterThan(0.4);
-    expect(tip(1.1)).toEqual([0, -0, 0]);
+    // Two boxes a block wide would touch here.
+    expect(tip(0.9)[0]).toBeGreaterThan(0.25);
+    expect(tip(1.55)).toEqual([0, -0, 0]);
     // The other way round on the other side.
     expect(tip(0, -0.5)[2]).toBeCloseTo(-tip(0.5)[0], 6);
   });

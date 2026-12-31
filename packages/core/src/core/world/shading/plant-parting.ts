@@ -19,8 +19,11 @@ import type { FloatNode, Vec2Node, Vec3Node } from "./types";
 /** So many feet part the plants at once. */
 export const MAX_PARTING_FEET = 32;
 
-/** A plant feels feet that are nearer than this to its middle (blocks). */
-const REACH = 1.05;
+/** A plant feels feet that are nearer than this to its middle (blocks). A body
+ * is up to a block wide and a plant as well, so what stands beside somebody
+ * leans well before it is this near, and nothing sticks through them. Whoever
+ * looks ahead does not see the ground right before their own feet either. */
+const REACH = 1.5;
 /** Feet nearer than this stand on it: it lies down more than it leans. */
 const UNDER = 0.3;
 /** Feet push a plant with all their strength while they are within the first
