@@ -133,6 +133,16 @@ const plan = [...materials, ...forks].map((material) => {
 
 For each non-null pass, bind its `target` and `mrt` before compiling. Keep depth and shadow passes separate. If a second view draws the same chunk, include its passes too. Run `window.__bench__.chunkWarmupPasses()` in the demo to see the plan by bucket.
 
+A chunk program is the largest a world compiles, and it is compiled once for each kind of object that draws with it. Most terrain draws from the GPU buckets, which `prepareSharedGpuTerrain` puts into the scene to be compiled there, blended ones included: leave those out of the scene's own color pass as above. A plain stand-in mesh is needed only for the materials sections draw as meshes of their own:
+
+```ts title="Only What Draws"
+const held = new Set(idsOfThisMap); // or leave it out for every block
+const meshed = world.sectionMeshMaterials(held);
+const standIns = [...meshed, ...world.adoptOrderIndependentMaterials(meshed)];
+```
+
+Those are faces with a texture to themselves, blocks that animate, and blocks nothing batches. Warm every material instead in a world that moves blocks as voxel boxes (`world.meshVoxelBox`): a box draws any block as a mesh, and its opaque blocks as a page, for which `world.regionArenaMaterials` names the material.
+
 ## What Takes Part
 
 | Material                                                      | Draws                               |

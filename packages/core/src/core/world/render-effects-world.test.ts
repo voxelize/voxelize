@@ -847,6 +847,88 @@ describe("regionArenas.culling", () => {
       expect(arenas).toBeInstanceOf(GpuTerrainArenas);
     }
   });
+
+  // The buckets, not the ids of the blocks that share one's material.
+  const bucketsOf = (world: World, materials: Iterable<unknown>) =>
+    [...materials]
+      .map((material) => {
+        const keys = [...world.chunkRenderer.materials]
+          .filter(([, candidate]) => candidate === material)
+          .map(([key]) => key);
+        return keys.find((key) => key.startsWith("shared")) ?? keys[0];
+      })
+      .sort();
+
+  it("names the plain pages for a warmup: a voxel box's alone where the GPU picks", async () => {
+    const named = async (options: Partial<WorldClientOptions>) => {
+      const { world } = await load(options);
+      return bucketsOf(world, world.regionArenaMaterials);
+    };
+    expect(await named({})).toEqual(
+      [
+        SHARED_OPAQUE_MATERIAL_KEY,
+        SHARED_CUTOUT_CUBE_MATERIAL_KEY,
+        SHARED_CUTOUT_PLANT_MATERIAL_KEY,
+        SHARED_TUFTS_MATERIAL_KEY,
+      ].sort(),
+    );
+    for (const culling of [undefined, "gpu"] as const) {
+      expect(
+        await named({ regionArenas: { ...regionArenas, culling } }),
+      ).toEqual([SHARED_OPAQUE_MATERIAL_KEY]);
+    }
+    expect(await named({ regionArenas: null })).toEqual([]);
+  });
+
+  it("names the materials sections draw as meshes, as the sections draw them", async () => {
+    const held = [1, 2, 6, 7, 8];
+    const gpu = {
+      regionArenas: { ...regionArenas, culling: "gpu" as const },
+      orderIndependentTransparency: defaultOrderIndependentTransparencyOptions,
+    };
+    for (const options of [
+      {},
+      { regionArenas: null },
+      { regionArenas: gpu.regionArenas },
+      gpu,
+      { ...gpu, gpuOpaqueBlocks: ["Slate"], gpuStandaloneCutouts: ["Grid"] },
+    ]) {
+      const { world, own } = await load(options);
+      const drawn = own.map((voxel) => world.getBlockFaceMaterial(voxel));
+      const named = world.sectionMeshMaterials(new Set(held));
+      expect(bucketsOf(world, named)).toEqual(bucketsOf(world, drawn));
+      // Asked for every block, it leaves none of these out.
+      const all = world.sectionMeshMaterials();
+      for (const material of named) expect(all.has(material)).toBe(true);
+    }
+  });
+
+  it("names a mesh for faces with a texture to themselves and blocks that move", async () => {
+    const world = new World({
+      regionArenas: { ...regionArenas, culling: "gpu" },
+    });
+    const screen = [
+      face("py"),
+      { ...face("px"), independent: true },
+      { ...face("pz"), isolated: true },
+    ];
+    const blocks = {
+      ...registry(),
+      Screen: block(6, "Screen", {
+        faces: screen,
+        independentFaces: new Set(["px"]),
+        isolatedFaces: new Set(["pz"]),
+      }),
+      Door: block(7, "Door", { isAnimated: true }),
+    };
+    world.onMessage(init(blocks, SHORT) as never);
+    await world.initialize();
+    const named = (...ids: number[]) =>
+      bucketsOf(world, world.sectionMeshMaterials(new Set(ids)));
+    expect(named(1)).toEqual([]);
+    expect(named(6)).toEqual(["6-px", "6-pz"]);
+    expect(named(1, 7)).toEqual([SHARED_OPAQUE_MATERIAL_KEY]);
+  });
 });
 
 describe("gpuOpaqueBlocks", () => {
