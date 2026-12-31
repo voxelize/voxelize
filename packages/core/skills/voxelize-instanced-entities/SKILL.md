@@ -89,6 +89,22 @@ world.updateShaderLighting(camera, playerPosition); // also lights every entity'
 world.renderShadowMaps(renderer, [...otherCasters, ...roster.listShadowCasterPools()]);
 ```
 
+A game with many creatures bakes only those the world being joined can hold:
+
+```ts
+const residents = { critter: ["brown", "white", "white:baby"] };
+await roster.warm({
+  budgetMs: 40,
+  isWanted: (family, variant, isBaby) =>
+    residents[family]?.includes(isBaby ? `${variant}:baby` : variant) ?? false,
+});
+```
+
+The others are neither baked nor waited for, and the shader warmup finds nothing
+of theirs to build. One that turns up all the same bakes on first sight, a hitch
+`readLazyWorkAfterInteractive()` names, so keep the list held against the
+server's spawns by a test.
+
 For families with many baked variants, set `SkinnedInstancePool.sleepEmptyVariants`
 to `true` to skip frame updates for variants with no allocated slots. Each variant
 still gets its initial upload and the final reset after the last slot is freed.

@@ -82,6 +82,24 @@ attach other objects to the pool. Turning it off shows the group and hands
 the meshes back to the next roster update. This works independently of
 `sleepEmptyVariants`.
 
+### Bake only what this world can hold
+
+The registered pools often cover more than one world. Say which variants this one can show, and
+nothing else is baked, uploaded or compiled while the player waits:
+
+```ts title="main.ts"
+const residents = new Set(["critter:red", "critter:red:baby", "critter:blue"]);
+await roster.warm({
+  budgetMs: 40,
+  isWanted: (family, variant, isBaby) =>
+    residents.has(`${family}:${variant}${isBaby ? ":baby" : ""}`),
+});
+```
+
+`roster.readWarmupStats()` counts only what was asked for, so a loading bar still ends at its end. A
+variant that was left out and turns up all the same bakes on the frame that first draws it: name
+everyone who can appear, not only who usually does.
+
 ### Leave out who is not in the picture
 
 One draw holds every living body of a variant, so a herd behind the camera costs what one in front of it does. Ask before each picture:

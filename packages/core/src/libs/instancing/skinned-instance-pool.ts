@@ -25,6 +25,7 @@ import { measureMeshTop } from "./mesh-top";
 import {
   noteLazyBake,
   peekNextRosterEntry,
+  WantedVariant,
   warmableRosterCount,
   warmNextRosterEntry,
 } from "./pool-warmup";
@@ -304,28 +305,46 @@ export class SkinnedInstancePool<
     return this.initializeVariantPool(variant as TVariant, resolvedBaby);
   }
 
-  warmNextVariant(): boolean {
+  warmNextVariant(isWanted?: WantedVariant): boolean {
     return warmNextRosterEntry(
       this.config.variants,
       this.config.hasBabies,
-      (variant, isBaby) => this.variantPools.has(this.poolKey(variant, isBaby)),
+      (variant, isBaby) => this.isSettled(variant, isBaby, isWanted),
       (variant, isBaby) => this.initializeVariantPool(variant, isBaby),
     );
   }
 
-  peekNextVariantKey(): string | null {
+  peekNextVariantKey(isWanted?: WantedVariant): string | null {
     const next = peekNextRosterEntry(
       this.config.variants,
       this.config.hasBabies,
-      (variant, isBaby) => this.variantPools.has(this.poolKey(variant, isBaby)),
+      (variant, isBaby) => this.isSettled(variant, isBaby, isWanted),
     );
     return (
       next && this.textureSource.key(this.config.family, next.type, next.baby)
     );
   }
 
-  warmableVariantCount(): number {
-    return warmableRosterCount(this.config.variants, this.config.hasBabies);
+  warmableVariantCount(isWanted?: WantedVariant): number {
+    const { family, variants, hasBabies } = this.config;
+    return warmableRosterCount(
+      variants,
+      hasBabies,
+      isWanted && ((variant, isBaby) => isWanted(family, variant, isBaby)),
+    );
+  }
+
+  /// Whether the warmup has nothing to do for this variant: baked already,
+  /// or not one the world wants.
+  private isSettled(
+    variant: TVariant,
+    isBaby: boolean,
+    isWanted: WantedVariant | undefined,
+  ): boolean {
+    return (
+      this.variantPools.has(this.poolKey(variant, isBaby)) ||
+      isWanted?.(this.config.family, variant, isBaby) === false
+    );
   }
 
   private initializeVariantPool(
