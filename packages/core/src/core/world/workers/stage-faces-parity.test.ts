@@ -1,8 +1,12 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 
-import init, { mesh_chunk_fast, set_registry } from "@voxelize/wasm-mesher";
+import init, { mesh_chunk_fast } from "@voxelize/wasm-mesher";
 import { beforeAll, describe, expect, it } from "vitest";
+
+import { encodeMeshRegistry } from "../registry";
+
+import { loadMeshRegistry } from "./load-mesh-registry";
 
 // The client's half of the stage-faces parity check. The fixture holds the
 // blocks exactly as the server sends them and the geometry the server meshed
@@ -61,42 +65,11 @@ function chunkOf(voxels: Fixture["scenes"][number]["voxels"]) {
 
 describe("stage faces mesh the same on the client as on the server", () => {
   beforeAll(async () => {
-    // The worker module assigns the worker global `onmessage` on load.
-    (globalThis as { onmessage?: unknown }).onmessage = null;
-    const { convertRegistryToWasm } = await import("./mesh-worker");
     await init({ module_or_path: readFileSync(wasmPath) });
-    set_registry(
-      convertRegistryToWasm({
-        blocksById: fixture.blocks.map((block) => [block.id, block as never]),
-        blocksByName: fixture.blocks.map((block) => [
-          block.name.toLowerCase(),
-          block as never,
-        ]),
-      }),
-    );
-  });
-
-  it("carries every block's stage faces into the worker", async () => {
-    const { convertRegistryToWasm } = await import("./mesh-worker");
-    const converted = convertRegistryToWasm({
-      blocksById: fixture.blocks.map((block) => [block.id, block as never]),
-      blocksByName: [],
-    });
-    for (const [id, block] of converted.blocksById) {
-      const sent = fixture.blocks.find((b) => b.id === id) as {
-        stageFaces?: { mask: number; faces: { textureGroup: string }[] };
-      };
-      expect(block.stageFaces?.mask ?? null).toEqual(
-        sent.stageFaces?.mask ?? null,
-      );
-      expect(
-        block.stageFaces?.faces.map((face) => face.textureGroup) ?? null,
-      ).toEqual(
-        sent.stageFaces?.faces.map((face) => face.textureGroup) ?? null,
-      );
-    }
-    expect(converted.blocksById.some(([, block]) => block.stageFaces)).toBe(
-      true,
+    loadMeshRegistry(
+      encodeMeshRegistry(
+        fixture.blocks.map((block) => [block.id, block as never]),
+      ),
     );
   });
 

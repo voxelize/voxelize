@@ -1,4 +1,10 @@
-import { Block } from ".";
+import { ChunkSharedPool } from "../../libs/chunk-shared-pool";
+
+import { type Block } from "./block";
+import {
+  isMainThreadSortedBlock,
+  type TransparencyFlags,
+} from "./vertex-quantization";
 
 type PlainAABB = {
   minX: number;
@@ -25,66 +31,53 @@ export class Registry {
     // DO NOTHING
   }
 
+  /**
+   * The whole registry as one JSON string, blocks written once, by id
+   * (`blocksByName` is rebuilt from `nameMap`): a dump for tools and benches,
+   * read back by {@link Registry.deserialize}. The workers of a page take
+   * {@link Registry.encodeForMeshing} and {@link Registry.serializeForLight}.
+   */
   serialize(): string {
-    const serializeAabb = (aabb: Block["aabbs"][number]): PlainAABB => ({
-      minX: aabb.minX,
-      minY: aabb.minY,
-      minZ: aabb.minZ,
-      maxX: aabb.maxX,
-      maxY: aabb.maxY,
-      maxZ: aabb.maxZ,
-    });
+    return this.serializeBlocks(plainBlock);
+  }
 
-    const serializeBlock = (block: Block) => {
-      /* eslint-disable @typescript-eslint/no-unused-vars */
-      const {
-        dynamicFn,
-        aabbs,
-        dynamicPatterns,
-        independentFaces,
-        isolatedFaces,
-        ...rest
-      } = block;
-      /* eslint-enable @typescript-eslint/no-unused-vars */
-      return {
-        ...rest,
-        aabbs: aabbs.map(serializeAabb),
-        dynamicPatterns: dynamicPatterns?.map((pattern) => ({
-          parts: pattern.parts.map((part) => ({
-            ...part,
-            aabbs: part.aabbs.map(serializeAabb),
-          })),
-        })),
-      };
-    };
+  /**
+   * The registry as the light workers read it, for
+   * {@link Registry.deserialize}: every block without its faces and boxes,
+   * and of its patterns only the parts that shine, since light passes over
+   * all others. What is left is a small part of a registry of modelled
+   * blocks, and each light worker holds its own copy for good.
+   */
+  serializeForLight(): string {
+    return this.serializeBlocks(litBlock);
+  }
 
-    // Blocks are written once, by id; `blocksByName` is rebuilt on the other
-    // side from `nameMap`. The object graph is the whole block registry
-    // (megabytes of faces and dynamic patterns), and every worker in three
-    // pools receives it at world init - so it travels as a single JSON
-    // string, which structured clone copies as flat bytes, and each worker
-    // parses it off the main thread. Cloning it as an object graph, twice
-    // over (by name and by id), was the bulk of `world.initialize()`.
+  /** The registry as the mesh workers read it (see {@link MeshRegistry}). */
+  encodeForMeshing(): MeshRegistry {
+    return encodeMeshRegistry(this.plainBlocks());
+  }
+
+  private *plainBlocks() {
+    for (const [id, block] of this.blocksById) {
+      yield [id, plainBlock(block)] as const;
+    }
+  }
+
+  private serializeBlocks(write: (block: Block) => object): string {
     return JSON.stringify({
       version: SERIALIZED_REGISTRY_VERSION,
-      blocksById: Array.from(this.blocksById.entries()).map(([id, block]) => [
+      blocksById: Array.from(this.blocksById, ([id, block]) => [
         id,
-        serializeBlock(block),
+        write(block),
       ]),
       nameMap: Array.from(this.nameMap.entries()),
       idMap: Array.from(this.idMap.entries()),
     });
   }
 
-  /**
-   * Decodes what {@link Registry.serialize} produced into plain block
-   * entries, keyed both ways with shared block objects. Workers that keep
-   * their own block tables (the wasm mesher) read this directly;
-   * {@link Registry.deserialize} wraps it into a `Registry`.
-   */
-  static parseSerialized(data: SerializedRegistry): ParsedRegistry {
-    const parsed: SerializedRegistryPayload =
-      typeof data === "string" ? JSON.parse(data) : data;
+  /** Reads back what {@link Registry.serialize} wrote. */
+  static deserialize(data: string): Registry {
+    const parsed: SerializedRegistry = JSON.parse(data);
     if (parsed.version !== SERIALIZED_REGISTRY_VERSION) {
       throw new Error(
         `registry payload version ${String(parsed.version)} does not match ` +
@@ -92,32 +85,19 @@ export class Registry {
           "bundle are out of step",
       );
     }
-    const byId = new Map<number, any>(parsed.blocksById);
-    const blocksByName: [string, any][] = [];
+    const registry = new Registry();
+    registry.blocksById = new Map(parsed.blocksById);
+    registry.nameMap = new Map(parsed.nameMap);
+    registry.idMap = new Map(parsed.idMap);
     for (const [name, id] of parsed.nameMap) {
-      const block = byId.get(id);
+      const block = registry.blocksById.get(id);
       if (block === undefined) {
         throw new Error(
           `registry payload names block ${id} ("${name}") that it does not carry`,
         );
       }
-      blocksByName.push([name, block]);
+      registry.blocksByName.set(name, block);
     }
-    return {
-      blocksById: parsed.blocksById,
-      blocksByName,
-      nameMap: parsed.nameMap,
-      idMap: parsed.idMap,
-    };
-  }
-
-  static deserialize(data: SerializedRegistry): Registry {
-    const parsed = Registry.parseSerialized(data);
-    const registry = new Registry();
-    registry.blocksByName = new Map(parsed.blocksByName);
-    registry.blocksById = new Map(parsed.blocksById);
-    registry.nameMap = new Map(parsed.nameMap);
-    registry.idMap = new Map(parsed.idMap);
     return registry;
   }
 }
@@ -128,22 +108,134 @@ export class Registry {
  */
 const SERIALIZED_REGISTRY_VERSION = 2;
 
-/**
- * The wire form of a registry: a JSON string (what `serialize` returns) or,
- * for tests and in-process callers, the already-parsed payload.
- */
-export type SerializedRegistry = string | SerializedRegistryPayload;
-
-export type SerializedRegistryPayload = {
+type SerializedRegistry = {
   version: number;
-  blocksById: [number, any][];
+  blocksById: [number, Block][];
   nameMap: [string, number][];
   idMap: [number, string][];
 };
 
-export type ParsedRegistry = {
-  blocksById: [number, any][];
-  blocksByName: [string, any][];
-  nameMap: [string, number][];
-  idMap: [number, string][];
+const plainBoxes = (boxes: Block["aabbs"]): PlainAABB[] =>
+  boxes.map(({ minX, minY, minZ, maxX, maxY, maxZ }) => ({
+    minX,
+    minY,
+    minZ,
+    maxX,
+    maxY,
+    maxZ,
+  }));
+
+/** A block as JSON can carry it: its data, without what only the page uses. */
+function plainBlock(block: Block) {
+  /* eslint-disable @typescript-eslint/no-unused-vars */
+  const {
+    dynamicFn,
+    aabbs,
+    dynamicPatterns,
+    independentFaces,
+    isolatedFaces,
+    ...rest
+  } = block;
+  /* eslint-enable @typescript-eslint/no-unused-vars */
+  return {
+    ...rest,
+    aabbs: plainBoxes(aabbs),
+    dynamicPatterns: dynamicPatterns?.map((pattern) => ({
+      parts: pattern.parts.map((part) => ({
+        ...part,
+        aabbs: plainBoxes(part.aabbs),
+      })),
+    })),
+  };
+}
+
+/** What light asks of a block (see {@link Registry.serializeForLight}). */
+function litBlock(block: Block) {
+  const shining = (block.dynamicPatterns ?? [])
+    .map(({ parts }) => ({
+      parts: parts
+        .filter(
+          (part) =>
+            typeof part.redLightLevel === "number" ||
+            typeof part.greenLightLevel === "number" ||
+            typeof part.blueLightLevel === "number",
+        )
+        .map((part) => ({ ...part, faces: [], aabbs: [] })),
+    }))
+    .filter(({ parts }) => parts.length > 0);
+  return {
+    ...plainBlock({ ...block, aabbs: [], dynamicPatterns: undefined }),
+    faces: [],
+    stageFaces: undefined,
+    tufts: undefined,
+    dynamicPatterns: shining,
+  };
+}
+
+/**
+ * A block registry as the wasm mesher reads it (`read_registry_blocks`): the
+ * UTF-8 text of JSON arrays of `[id, block]`, each of them whole.
+ *
+ * It travels as bytes because every mesh worker of a page needs all of it at
+ * the same moment, and a page and its workers share one limit of JavaScript
+ * heap (4 GB in Chrome). Parsed into script objects, a registry of 85 MB
+ * took 285 MB in each worker, and eight of them starting together ran the
+ * page out of memory. Bytes lie outside that heap; on a cross-origin
+ * isolated page every worker reads the same ones, and the mesher copies one
+ * piece at a time.
+ */
+export type MeshRegistry = {
+  pieces: Uint8Array[];
+  /**
+   * The blocks whose geometry stays in float attributes, because the main
+   * thread sorts it (`isMainThreadSortedBlock`).
+   */
+  floatBlocks: number[];
 };
+
+/** What {@link encodeMeshRegistry} itself asks of a block. */
+type MeshedBlock = Omit<TransparencyFlags, "lightAttenuation"> &
+  Partial<TransparencyFlags>;
+
+/** Text a piece of a {@link MeshRegistry} gathers before the next begins. */
+const MESH_REGISTRY_PIECE_LENGTH = 1 << 20;
+
+/** Writes `blocks`, by id, for the mesh workers. */
+export function encodeMeshRegistry(
+  blocks: Iterable<readonly [number, MeshedBlock]>,
+): MeshRegistry {
+  const encoder = new TextEncoder();
+  const isShared = ChunkSharedPool.isSharedArrayBufferAvailable();
+  const pieces: Uint8Array[] = [];
+  const floatBlocks: number[] = [];
+  let texts: string[] = [];
+  let length = 0;
+
+  const closePiece = () => {
+    if (texts.length === 0) return;
+    const bytes = encoder.encode(`[${texts.join(",")}]`);
+    if (isShared) {
+      const shared = new Uint8Array(new SharedArrayBuffer(bytes.length));
+      shared.set(bytes);
+      pieces.push(shared);
+    } else {
+      pieces.push(bytes);
+    }
+    texts = [];
+    length = 0;
+  };
+
+  for (const [id, block] of blocks) {
+    const { lightAttenuation = 0 } = block;
+    if (isMainThreadSortedBlock({ ...block, lightAttenuation })) {
+      floatBlocks.push(id);
+    }
+    const text = JSON.stringify([id, block]);
+    texts.push(text);
+    length += text.length;
+    if (length >= MESH_REGISTRY_PIECE_LENGTH) closePiece();
+  }
+  closePiece();
+
+  return { pieces, floatBlocks };
+}

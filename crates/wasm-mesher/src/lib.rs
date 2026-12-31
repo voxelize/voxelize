@@ -10,6 +10,9 @@ use space::JsChunkSpace;
 
 thread_local! {
     static CACHED_REGISTRY: RefCell<Option<Registry>> = const { RefCell::new(None) };
+    /// The blocks of a registry on its way in (`read_registry_blocks`),
+    /// until `finish_registry` takes them.
+    static INCOMING_BLOCKS: RefCell<Vec<(u32, Block)>> = const { RefCell::new(Vec::new()) };
     static CHUNK_SCRATCH: RefCell<Vec<Option<ChunkData>>> = const { RefCell::new(Vec::new()) };
     /// Blocks whose geometry keeps float attributes (`set_float_blocks`),
     /// one flag per id.
@@ -28,10 +31,37 @@ pub fn init() {
     console_error_panic_hook::set_once();
 }
 
+/// Reads one piece of a block registry: the UTF-8 text of a JSON array of
+/// `[id, block]` pairs, whole blocks each. The pieces read since the last
+/// `finish_registry` make one registry.
+///
+/// The registry of a game with thousands of modelled blocks is tens of
+/// megabytes of text, and every mesh worker of a page starts by reading all
+/// of it. Handed over as script objects it took several times its size in
+/// each worker's JavaScript heap, which a page and its workers share the
+/// limit of, and most of the start went into walking those objects property
+/// by property. Read from its bytes it never enters that heap, and in pieces
+/// this module holds no more than one of them beside the blocks themselves.
 #[wasm_bindgen]
-pub fn set_registry(registry: JsValue) {
-    let mut registry: Registry = serde_wasm_bindgen::from_value(registry)
-        .expect("mesher registry did not match the wasm Registry shape");
+pub fn read_registry_blocks(json: &[u8]) -> Result<(), JsError> {
+    match serde_json::from_slice::<Vec<(u32, Block)>>(json) {
+        Ok(blocks) => {
+            INCOMING_BLOCKS.with(|incoming| incoming.borrow_mut().extend(blocks));
+            Ok(())
+        }
+        Err(error) => {
+            INCOMING_BLOCKS.with(|incoming| incoming.take());
+            Err(JsError::new(&format!(
+                "a piece of the block registry does not match the mesher's Block: {error}"
+            )))
+        }
+    }
+}
+
+/// Meshes with the blocks read since the last call from here on.
+#[wasm_bindgen]
+pub fn finish_registry() {
+    let mut registry = Registry::new(INCOMING_BLOCKS.with(|incoming| incoming.take()));
     registry.build_cache();
     CACHED_REGISTRY.with(|r| {
         *r.borrow_mut() = Some(registry);
@@ -62,7 +92,7 @@ pub fn mesh_chunk(input: JsValue) -> JsValue {
 
     let output = CACHED_REGISTRY.with(|r| {
         let registry_ref = r.borrow();
-        let registry = registry_ref.as_ref().expect("Registry not set. Call set_registry first.");
+        let registry = registry_ref.as_ref().expect("Registry not set. Call finish_registry first.");
         mesh_chunk_with_registry(input, registry)
     });
 
@@ -156,7 +186,7 @@ pub fn mesh_chunk_fast(
             let registry_ref = registry_cell.borrow();
             let registry = registry_ref
                 .as_ref()
-                .expect("Registry not set. Call set_registry first.");
+                .expect("Registry not set. Call finish_registry first.");
 
             let mut scratch = scratch_cell.borrow_mut();
             if scratch.len() < chunk_count {
@@ -308,7 +338,7 @@ pub fn mesh_chunk_packed(
             let registry_ref = registry_cell.borrow();
             let registry = registry_ref
                 .as_ref()
-                .expect("Registry not set. Call set_registry first.");
+                .expect("Registry not set. Call finish_registry first.");
             let mut space = space_cell.borrow_mut();
 
             let has_center = space.load(chunks_data, chunk_size, &min, &max);

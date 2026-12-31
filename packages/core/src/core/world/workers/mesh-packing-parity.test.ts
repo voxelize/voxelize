@@ -4,13 +4,12 @@ import path from "node:path";
 import init, {
   mesh_chunk_fast,
   mesh_chunk_packed,
-  set_float_blocks,
-  set_registry,
 } from "@voxelize/wasm-mesher";
 import { beforeAll, describe, expect, it } from "vitest";
 
 import { computeNormalsFromBuffers } from "../chunk-normals";
 import { computeQuadLightTwist } from "../quad-light";
+import { encodeMeshRegistry } from "../registry";
 import {
   POSITION_BLOCK_BIAS,
   positionUnitsPerBlock,
@@ -19,6 +18,7 @@ import {
   quantizeUvs,
 } from "../vertex-quantization";
 
+import { loadMeshRegistry } from "./load-mesh-registry";
 import { meshTransferBuffers } from "./mesh-transfer";
 
 // The worker hands the main thread geometry already packed for upload
@@ -378,19 +378,12 @@ describe("the mesher packs a geometry exactly as the script does", () => {
   let footprint: Uint32Array;
 
   beforeAll(async () => {
-    (globalThis as { onmessage?: unknown }).onmessage = null;
-    const { convertRegistryToWasm } = await import("./mesh-worker");
     await init({ module_or_path: readFileSync(wasmPath) });
-    set_registry(
-      convertRegistryToWasm({
-        blocksById: BLOCKS.map((entry) => [entry.id, entry as never]),
-        blocksByName: BLOCKS.map((entry) => [
-          entry.name.toLowerCase(),
-          entry as never,
-        ]),
-      }),
+    const registry = encodeMeshRegistry(
+      BLOCKS.map((entry) => [entry.id, entry as never]),
     );
-    set_float_blocks(Uint32Array.from(FLOAT_BLOCKS));
+    expect(registry.floatBlocks).toEqual(FLOAT_BLOCKS);
+    loadMeshRegistry(registry);
 
     const chunks = () => [
       null,

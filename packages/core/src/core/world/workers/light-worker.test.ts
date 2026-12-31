@@ -32,7 +32,7 @@ it("lets level-one sky descend the first column of a 49-wide chunk", async () =>
       if (!scope.onmessage) throw new Error("Missing light worker");
       scope.onmessage({ data });
     };
-    send({ type: "init", registryData: registry.serialize() });
+    send({ type: "init", registryData: registry.serializeForLight() });
     send({
       type: "batchOperations",
       jobId: "first-column",

@@ -252,7 +252,7 @@ import {
   describeChunkRequestHistory,
 } from "./pipelines";
 import { computeQuadLightTwist } from "./quad-light";
-import { Registry } from "./registry";
+import { type MeshRegistry, Registry } from "./registry";
 import {
   applyFoliageVariant,
   applySmoothWaterVariant,
@@ -7596,10 +7596,22 @@ export class World<T = any> extends Scene implements NetIntercept {
   }
 
   private postRegistryToWorkers() {
-    const registryData = this.registry.serialize();
-    this.meshWorkerPool.postMessage({ type: "init", registryData });
-    this.urgentMeshWorkerPool.postMessage({ type: "init", registryData });
-    this.lightWorkerPool.postMessage({ type: "init", registryData });
+    // Both mesh pools read the one copy written here, and a worker that
+    // later replaces another is written a new one: it is most of the size of
+    // the registry, and nothing else on the page needs it.
+    let written: MeshRegistry | null = this.registry.encodeForMeshing();
+    const initMesher = () => ({
+      type: "init",
+      registry: written ?? this.registry.encodeForMeshing(),
+    });
+    this.meshWorkerPool.broadcast(initMesher);
+    this.urgentMeshWorkerPool.broadcast(initMesher);
+    written = null;
+
+    this.lightWorkerPool.broadcast(() => ({
+      type: "init",
+      registryData: this.registry.serializeForLight(),
+    }));
   }
 
   /** Normalize the server's block definitions and index them by id and name. */

@@ -844,8 +844,8 @@ fn write_scene(dir: &Path, scene: &Scene) {
         ),
     )
     .unwrap();
-    // The shape the client's `Registry.serialize` writes, so the worker bench
-    // takes this registry through the worker's own conversion.
+    // The shape the client's `Registry.serialize` writes, which is also how a
+    // registry is dumped from a running game.
     let blocks: Vec<String> = scene
         .registry
         .blocks_by_id
