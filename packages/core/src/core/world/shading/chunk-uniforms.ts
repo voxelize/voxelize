@@ -113,7 +113,7 @@ export function createChunkUniforms() {
      * `FarTerrain`: chunk fragments read them to yield their outer half
      * chunk to the far layer across a dithered band (see far-seam.ts).
      */
-    farCoverMask: textureSlot("color"),
+    farCoverMask: textureSlot("color", null, "filtered"),
     /** x, y: mask origin in chunk columns; z: blocks per chunk; w: texels per side. */
     farCover: worldUniform(new Vector4(0, 0, 16, 1)),
     /** The seam band's ramp scale; 0 keeps the loaded edge hard. */
@@ -151,7 +151,7 @@ export function createChunkUniforms() {
      */
     // A placeholder until the first refraction copy lands
     // (`World.captureWaterRefraction`): a capture is never bound uncopied.
-    sceneColor: textureSlot("color"),
+    sceneColor: textureSlot("color", null, "filtered"),
     sceneTextureSize: worldUniform(new Vector2(1, 1)),
     waterRefractionReady: worldUniform(0),
     /**

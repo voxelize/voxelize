@@ -132,10 +132,21 @@ export type TextureSlotKind =
   | "float"
   | "uint";
 
+/**
+ * How the textures a slot will hold are read: texel by texel (nearest both
+ * ways, as every data texture and atlas), or filtered between them. three
+ * writes the first as loads and the second as samples, by the texture a slot
+ * holds while the program builds: two programs, and each stays as built.
+ */
+export type TextureSlotRead = "texels" | "filtered";
+
 const placeholders = new Map<TextureSlotKind, Texture>();
 
 /** A new 1x1 texture of `kind`, white (colour) or zero. */
-function makeStandIn(kind: TextureSlotKind): Texture {
+function makeStandIn(
+  kind: TextureSlotKind,
+  read: TextureSlotRead = "texels",
+): Texture {
   let texture: Texture;
   switch (kind) {
     case "depth": {
@@ -173,8 +184,9 @@ function makeStandIn(kind: TextureSlotKind): Texture {
       );
     }
   }
-  texture.minFilter = NearestFilter;
-  texture.magFilter = NearestFilter;
+  const filter = read === "filtered" ? LinearFilter : NearestFilter;
+  texture.minFilter = filter;
+  texture.magFilter = filter;
   texture.generateMipmaps = false;
   texture.needsUpdate = true;
   texture.name = `voxelize-placeholder-${kind}`;
@@ -226,9 +238,20 @@ export function slotStandIn(slot: object): Texture {
  * the translucent shadow atlas's size (1x1 wherever the coloured sun layer
  * is off), so every pixel loaded texel (0, 0), found no thickness and drew
  * the ice with no tint.
+ *
+ * `read` says how the textures that come later filter ({@link
+ * TextureSlotRead}); the stand-in filters alike. A slot for a filtered
+ * texture that began with a nearest stand-in gave every shader reading it
+ * two programs: whatever a load warmup built before the texture came never
+ * drew, and the right one was built again in view (the water's, the largest
+ * of a world, left the picture without water until it was ready).
  */
-export function textureSlot(kind: TextureSlotKind, initial?: Texture | null) {
-  const standIn = makeStandIn(kind);
+export function textureSlot(
+  kind: TextureSlotKind,
+  initial?: Texture | null,
+  read: TextureSlotRead = "texels",
+) {
+  const standIn = makeStandIn(kind, read);
   const node = textureNode(initial ?? standIn);
   standIns.set(node, standIn);
   // A slot is its own binding: merged by texture (three's default), every

@@ -1,8 +1,12 @@
 import {
   Data3DTexture,
+  LinearFilter,
   NoBlending,
   NodeMaterial,
   NormalBlending,
+  RepeatWrapping,
+  RGBAFormat,
+  UnsignedByteType,
   Vector2,
   Vector3,
   Vector4,
@@ -80,16 +84,33 @@ export type VolumetricCloudsSharedInputs = {
 const layerVectors = (fill: () => Vector4) =>
   Array.from({ length: VOLUMETRIC_CLOUD_MAX_LAYERS }, fill);
 
-/** The deck's own uniforms, written by `VolumetricClouds`. */
-/** A one-texel volume the noise slot holds until the worker's lands. */
-function placeholderVolume(): Data3DTexture {
-  const volume = new Data3DTexture(new Uint8Array(4), 1, 1, 1);
+/**
+ * The deck's noise as the volume its shader reads: tiled and filtered. By
+ * default one texel, which the noise slot holds until the worker's volume
+ * lands. Both filter alike, since a shader reads a filtered volume and a
+ * nearest one with two programs: with a nearest texel first, the program a
+ * load warmup built for the deck was never the one it drew with.
+ */
+export function makeCloudNoiseVolume(
+  data: Uint8Array = new Uint8Array(4),
+  [width, height, depth]: readonly [number, number, number] = [1, 1, 1],
+): Data3DTexture {
+  const volume = new Data3DTexture(data, width, height, depth);
+  volume.format = RGBAFormat;
+  volume.type = UnsignedByteType;
+  volume.minFilter = LinearFilter;
+  volume.magFilter = LinearFilter;
+  volume.wrapS = RepeatWrapping;
+  volume.wrapT = RepeatWrapping;
+  volume.wrapR = RepeatWrapping;
+  volume.unpackAlignment = 1;
   volume.needsUpdate = true;
   return volume;
 }
 
+/** The deck's own uniforms, written by `VolumetricClouds`. */
 export function createVolumetricCloudUniforms() {
-  const noise = texture3D(placeholderVolume());
+  const noise = texture3D(makeCloudNoiseVolume());
   // Each deck's own volume: never merged with another slot's binding.
   noise.mergeable = false;
   return {

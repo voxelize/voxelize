@@ -1,10 +1,11 @@
-import { WGSLNodeBuilder } from "three/webgpu";
-import { Fn, float, vec2, vec4 } from "three/tsl";
+import { RenderTarget, WGSLNodeBuilder } from "three/webgpu";
+import { Fn, float, vec2, vec3, vec4 } from "three/tsl";
 import { describe, expect, it } from "vitest";
 
 import {
   createChunkUniforms,
   createShaderLightingUniforms,
+  makeSceneColorTexture,
 } from "./chunk-uniforms";
 import {
   materialTexture,
@@ -13,6 +14,10 @@ import {
   textureSlot,
   type TextureSlotKind,
 } from "./uniforms";
+import {
+  createVolumetricCloudUniforms,
+  makeCloudNoiseVolume,
+} from "./volumetric-clouds";
 
 /**
  * The WGSL three's WebGPU builder emits for `fn` (a function node with a
@@ -138,6 +143,46 @@ describe("texture slots", () => {
     ).setLayout({ name: "readMap", type: "vec4", inputs: [] });
     expect(generatedWgsl(read)).toContain("textureSampleGrad(");
     expect([map.minFilter, map.magFilter]).toEqual(initial);
+  });
+
+  it("read the scene's colour alike before its first copy and after it", () => {
+    const { sceneColor } = createChunkUniforms();
+    const program = () =>
+      generatedWgsl(
+        Fn(() => sceneColor.sample(vec2(0.5, 0.5)).level(float(0))).setLayout({
+          name: "readScene",
+          type: "vec4",
+          inputs: [],
+        }),
+      );
+    // What a load warmup builds the water with, before a frame was drawn.
+    const early = program();
+    expect(early).toContain("textureSampleLevel(");
+    // Sorted, the water reads a copy of the frame; with the blended layers
+    // accumulated, the scene target itself.
+    sceneColor.value = makeSceneColorTexture(8, 6);
+    expect(program()).toBe(early);
+    sceneColor.value = new RenderTarget(8, 6).texture;
+    expect(program()).toBe(early);
+  });
+
+  it("read a cloud deck's noise alike before the worker's volume lands and after it", () => {
+    const { noise } = createVolumetricCloudUniforms();
+    const program = () =>
+      generatedWgsl(
+        Fn(() => noise.sample(vec3(0.5, 0.5, 0.5)).level(float(0))).setLayout({
+          name: "readNoise",
+          type: "vec4",
+          inputs: [],
+        }),
+      );
+    const early = program();
+    expect(early).toContain("textureSampleLevel(");
+    noise.value = makeCloudNoiseVolume(
+      new Uint8Array(2 * 2 * 2 * 4),
+      [2, 2, 2],
+    );
+    expect(program()).toBe(early);
   });
 
   it("asks for a slot's stand-in only of a slot", () => {
