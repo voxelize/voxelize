@@ -297,6 +297,7 @@ import {
   meanGlassTexel,
   meanGlassTransmittance,
 } from "./shading/glass";
+import { PlantParting } from "./shading/plant-parting";
 import { type SkyFogInputs, worldFogNode } from "./shading/sky-fog";
 import {
   applyThicknessBlending,
@@ -908,6 +909,13 @@ export class World<T = any> extends Scene implements NetIntercept {
    * Chunk rendering state (materials, uniforms).
    */
   public chunkRenderer: ChunkRenderer;
+
+  /**
+   * Whom rooted plants make way for ({@link setBlockSway}): the host writes
+   * the feet near the camera here every frame, and the plants lean away from
+   * them. Nobody until it does.
+   */
+  public parting: PlantParting;
 
   /**
    * Running cost of applying mesh results on the main thread; see
@@ -7377,7 +7385,7 @@ export class World<T = any> extends Scene implements NetIntercept {
    * the floor of its hitbox, the rule the mesher steps a stack's vertices
    * by (`stack_root_y`). The profile carries that offset, so the two agree
    * for any block. Such a plant needs a stack group to bend; without one
-   * it holds still.
+   * it holds still. It also makes way for the feet in {@link parting}.
    *
    * A block that stands alone in its cell (a crossed plant, a crop) sways
    * as one thing: every vertex of it at one height takes the same push, so
@@ -11864,6 +11872,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     });
     this.meshPipeline = new MeshPipeline();
     this.chunkRenderer = new ChunkRenderer();
+    this.parting = new PlantParting(this.chunkRenderer.uniforms);
     const orderIndependent = this.options.orderIndependentTransparency;
     if (orderIndependent) {
       const defaults = defaultOrderIndependentTransparencyOptions;

@@ -2019,6 +2019,20 @@ const update = () => {
   updateOrbitLight();
   updateHeldLight();
 
+  // The grass makes way for our own feet and for everybody else's.
+  const { aabb } = controls.body;
+  const { bodyHeight, eyeHeight } = controls.options;
+  world.parting.clear();
+  world.parting.add(
+    (aabb.minX + aabb.maxX) / 2,
+    aabb.minY,
+    (aabb.minZ + aabb.maxZ) / 2,
+  );
+  for (const { position } of peers.map.values()) {
+    const feet = position.y - bodyHeight * eyeHeight;
+    world.parting.add(position.x, feet, position.z);
+  }
+
   world.update(
     controls.object.position,
     camera.getWorldDirection(new THREE.Vector3()),

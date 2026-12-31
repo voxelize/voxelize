@@ -20,6 +20,7 @@ import {
 import { WATER_OPTICS } from "../water-optics";
 import { createWaterWaveTexture } from "../water-waves";
 
+import { MAX_PARTING_FEET } from "./plant-parting";
 import { textureSlot, uniformArray, worldUniform } from "./uniforms";
 import { createWaterModelUniforms } from "./water-model-uniforms";
 
@@ -100,6 +101,16 @@ export function createChunkUniforms() {
       Array.from({ length: 16 }, () => new Vector3(1, 1, 1)),
       "vec3",
     ),
+    /**
+     * The feet that rooted plants make way for (`PlantParting`): where they
+     * are in the world, and in w how hard they push. The first
+     * `partingCount` of them are read.
+     */
+    parting: arrayUniform(
+      Array.from({ length: MAX_PARTING_FEET }, () => new Vector4()),
+      "vec4",
+    ),
+    partingCount: worldUniform(0, "int"),
     faceShades: worldUniform(new Vector4(0.7, 0.85, 0.62, 1.0)),
     minLightLevel: worldUniform(0.04),
     baseAmbient: worldUniform(0.005),

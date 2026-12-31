@@ -347,6 +347,25 @@ VOXELIZE.customShaders.sway({
 
 A block that stands alone in its cell (a crossed plant, a crop) sways as one thing: its sheets lean together. A block with a face on the side of its cell (a leaf cube) moves vertex by vertex instead, so a canopy of them stays closed at the seams.
 
+### Plants That Make Way
+
+Every plant with a rooted sway (`setBlockSway`, or `customShaders.sway` as above) leans away from feet beside it, lies down under feet on it, and stands up again behind them. Tell the world whose feet are near the camera, once a frame, before `world.update`:
+
+```ts title="Making Way"
+const { aabb } = controls.body;
+world.parting.clear();
+world.parting.add(
+  (aabb.minX + aabb.maxX) / 2,
+  aabb.minY,
+  (aabb.minZ + aabb.maxZ) / 2,
+);
+for (const { position } of peers.map.values()) {
+  world.parting.add(position.x, position.y - eyeHeight, position.z);
+}
+```
+
+The last argument of `add` is how hard the feet push: 1 for a person (the default), less for a small animal, and below 0 for a plant that swings back over the place somebody has just left. There is room for `MAX_PARTING_FEET` pairs, so add the nearest first; `add` returns `false` once it is full. Only the vertex shader knows of it: no block changes and no chunk is meshed again.
+
 ## Troubleshooting
 
 **Texture shows "?" pattern:**

@@ -41,6 +41,7 @@ import { FLUID_SPILL_CORNER_MIN_HEIGHT } from "../water-optics";
 
 import type { ArrayUniform, ChunkUniforms } from "./chunk-uniforms";
 import { simplexNoise3Node } from "./noise";
+import { partingOffset } from "./plant-parting";
 import {
   componentOf,
   type FloatNode,
@@ -176,7 +177,14 @@ export function positionWithProfile(): Vec4Node {
 export function chunkVertex(
   u: Pick<
     ChunkUniforms,
-    "ao" | "stageTints" | "pigmentTints" | "time" | "windOffset" | "windSpeed"
+    | "ao"
+    | "stageTints"
+    | "pigmentTints"
+    | "parting"
+    | "partingCount"
+    | "time"
+    | "windOffset"
+    | "windSpeed"
   > & {
     emissiveLevels: Vec4Node;
     /** The shared wave tile's slot, where the caller has one (Water 2.0). */
@@ -339,6 +347,16 @@ export function chunkVertex(
     swayAxis(blockPosition.z, SWAY_ANCHOR_Z_SHIFT),
   );
 
+  /** How far a plant makes way for the feet round it, `height` over its
+   * root. */
+  const parted = (rooted: FloatNode, height: FloatNode): Vec3Node =>
+    partingOffset(u, {
+      rooted,
+      height,
+      rootY: restWorld.y.sub(height),
+      middle: restWorld.xz.add(swayPoint.xz).sub(blockPosition.xz),
+    });
+
   /** The per-vertex sway profile of a shared cutout bucket. */
   const tableSway = (): Vec3Node => {
     const table = options.swayTable;
@@ -351,9 +369,8 @@ export function chunkVertex(
     // The run measured from the profile's root (flags.z): a plant set into
     // a sunk bed starts below its cell's floor, and the mesher steps its
     // vertices from there too (`stack_root_y` in the mesher's faces.rs).
-    const rootedHeight = stackIndexF
-      .add(blockPosition.y.sub(flags.z).fract())
-      .div(stackHeight);
+    const overRoot = stackIndexF.add(blockPosition.y.sub(flags.z).fract());
+    const rootedHeight = overRoot.div(stackHeight);
     // Rooted plants bend from the dirt; sqrt keeps the root planted and
     // puts the stem at ~70% of the tip.
     const rootScale = mix(1, sqrt(clamp(rootedHeight, 0, 1)), flags.x);
@@ -366,7 +383,9 @@ export function chunkVertex(
     );
     const shift = rootScale.mul(params.z).mul(noise).mul(params.y);
     crossShading.assign(flags.y);
-    return vec3(shift.mul(2), 0, shift.mul(u.windSpeed).mul(0.5));
+    return vec3(shift.mul(2), 0, shift.mul(u.windSpeed).mul(0.5)).add(
+      parted(flags.x, overRoot),
+    );
   };
 
   /** A customized block's fixed sway (`customShaders.sway`). */
@@ -384,7 +403,9 @@ export function chunkVertex(
     );
     const shift = rootScale.mul(motion.y).mul(noise);
     crossShading.assign(max(crossShading, sway.crossShading));
-    return vec3(shift.mul(2), 0, shift.mul(u.windSpeed).mul(0.5));
+    return vec3(shift.mul(2), 0, shift.mul(u.windSpeed).mul(0.5)).add(
+      parted(motion.w, runHeight.mul(stackHeight)),
+    );
   };
 
   /**
