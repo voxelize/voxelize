@@ -16,6 +16,7 @@ export * from "./glass";
 export * from "./light-cones";
 export * from "./local-lights";
 export * from "./noise";
+export { MAX_PARTING_FEET, PlantParting } from "./plant-parting";
 export * from "./shadows";
 export * from "./sky-fog";
 export * from "./surface-weather";
