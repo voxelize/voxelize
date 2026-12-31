@@ -1,16 +1,19 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 
-import init, { mesh_chunk_fast, set_registry } from "@voxelize/wasm-mesher";
+import init, { mesh_chunk_fast } from "@voxelize/wasm-mesher";
 import { beforeAll, describe, expect, it } from "vitest";
 
 import type { Block } from "../block";
 import { applyBlockOverrides } from "../block-overrides";
+import { encodeMeshRegistry } from "../registry";
+
+import { loadMeshRegistry } from "./load-mesh-registry";
 
 // The client's half of the transparent face matrix
 // (crates/mesher/src/mesher/transparency_tests.rs is the server's): blocks
 // as a client holds them (the INIT's camelCase), handed to the wasm mesher
-// through the worker's own registry conversion, meshed two chunks side by
+// through the worker's own registry hand-over, meshed two chunks side by
 // side, each with the other as its neighbour. Every pair must keep exactly
 // the faces the server keeps, inside a chunk and across the border, and a
 // world's block overrides must reach the worker's blocks.
@@ -53,12 +56,66 @@ const face = (name: string, dir: Corner, corners: Corner[]) => ({
 });
 
 const CUBE_FACES = [
-  face("px", [1, 0, 0], [[1, 1, 1], [1, 0, 1], [1, 1, 0], [1, 0, 0]]),
-  face("nx", [-1, 0, 0], [[0, 1, 0], [0, 0, 0], [0, 1, 1], [0, 0, 1]]),
-  face("py", [0, 1, 0], [[0, 1, 1], [1, 1, 1], [0, 1, 0], [1, 1, 0]]),
-  face("ny", [0, -1, 0], [[1, 0, 1], [0, 0, 1], [1, 0, 0], [0, 0, 0]]),
-  face("pz", [0, 0, 1], [[0, 0, 1], [1, 0, 1], [0, 1, 1], [1, 1, 1]]),
-  face("nz", [0, 0, -1], [[1, 0, 0], [0, 0, 0], [1, 1, 0], [0, 1, 0]]),
+  face(
+    "px",
+    [1, 0, 0],
+    [
+      [1, 1, 1],
+      [1, 0, 1],
+      [1, 1, 0],
+      [1, 0, 0],
+    ],
+  ),
+  face(
+    "nx",
+    [-1, 0, 0],
+    [
+      [0, 1, 0],
+      [0, 0, 0],
+      [0, 1, 1],
+      [0, 0, 1],
+    ],
+  ),
+  face(
+    "py",
+    [0, 1, 0],
+    [
+      [0, 1, 1],
+      [1, 1, 1],
+      [0, 1, 0],
+      [1, 1, 0],
+    ],
+  ),
+  face(
+    "ny",
+    [0, -1, 0],
+    [
+      [1, 0, 1],
+      [0, 0, 1],
+      [1, 0, 0],
+      [0, 0, 0],
+    ],
+  ),
+  face(
+    "pz",
+    [0, 0, 1],
+    [
+      [0, 0, 1],
+      [1, 0, 1],
+      [0, 1, 1],
+      [1, 1, 1],
+    ],
+  ),
+  face(
+    "nz",
+    [0, 0, -1],
+    [
+      [1, 0, 0],
+      [0, 0, 0],
+      [1, 1, 0],
+      [0, 1, 0],
+    ],
+  ),
 ];
 
 const block = (id: number, name: string, props: Record<string, unknown> = {}) =>
@@ -78,7 +135,11 @@ const block = (id: number, name: string, props: Record<string, unknown> = {}) =>
     ...props,
   }) as unknown as Block;
 
-const seeThrough = (id: number, name: string, props: Record<string, unknown> = {}) =>
+const seeThrough = (
+  id: number,
+  name: string,
+  props: Record<string, unknown> = {},
+) =>
   block(id, name, {
     isSeeThrough: true,
     isTransparent: [true, true, true, true, true, true],
@@ -122,14 +183,8 @@ function expected(a: number, b: number): [number, number] {
   throw new Error(`no rule for ${a}|${b}`);
 }
 
-async function useRegistry(blocks: Block[]) {
-  const { convertRegistryToWasm } = await import("./mesh-worker");
-  set_registry(
-    convertRegistryToWasm({
-      blocksById: blocks.map((b) => [b.id, b as never]),
-      blocksByName: blocks.map((b) => [b.name.toLowerCase(), b as never]),
-    }),
-  );
+function useRegistry(blocks: Block[]) {
+  loadMeshRegistry(encodeMeshRegistry(blocks.map((b) => [b.id, b])));
 }
 
 function chunk(cx: number, voxels: [Corner, number][]) {
@@ -148,10 +203,17 @@ function chunk(cx: number, voxels: [Corner, number][]) {
   };
 }
 
-type Geometry = { voxel: number; positions: ArrayLike<number>; indices: ArrayLike<number> };
+type Geometry = {
+  voxel: number;
+  positions: ArrayLike<number>;
+  indices: ArrayLike<number>;
+};
 
 function meshChunk(center: number, voxels: [Corner, number][]): Geometry[] {
-  const chunks: (ReturnType<typeof chunk> | null)[] = Array.from({ length: 9 }, () => null);
+  const chunks: (ReturnType<typeof chunk> | null)[] = Array.from(
+    { length: 9 },
+    () => null,
+  );
   chunks[4] = chunk(center, voxels);
   const dx = 1 - center - center;
   chunks[3 + dx + 1] = chunk(1 - center, voxels);
@@ -165,7 +227,12 @@ function meshChunk(center: number, voxels: [Corner, number][]): Geometry[] {
   return result.geometries;
 }
 
-function quadsAtX(geometries: Geometry[], minX: number, id: number, plane: number) {
+function quadsAtX(
+  geometries: Geometry[],
+  minX: number,
+  id: number,
+  plane: number,
+) {
   let count = 0;
   for (const geometry of geometries) {
     if (geometry.voxel !== id) continue;
@@ -173,7 +240,10 @@ function quadsAtX(geometries: Geometry[], minX: number, id: number, plane: numbe
     for (let q = 0; q + 6 <= indices.length; q += 6) {
       const flat = indices
         .slice(q, q + 6)
-        .every((index) => Math.abs(geometry.positions[index * 3] + minX - plane) < 0.01);
+        .every(
+          (index) =>
+            Math.abs(geometry.positions[index * 3] + minX - plane) < 0.01,
+        );
       if (flat) count++;
     }
   }
@@ -202,7 +272,7 @@ describe("transparent neighbours mesh the same on the client as on the server", 
   });
 
   it("keeps exactly the server's faces for every pair, inside a chunk and across a border", async () => {
-    await useRegistry(BLOCKS);
+    useRegistry(BLOCKS);
     const failures: string[] = [];
     for (const [a, aName] of KINDS) {
       for (const [b, bName] of KINDS) {
@@ -221,41 +291,10 @@ describe("transparent neighbours mesh the same on the client as on the server", 
     expect(failures).toEqual([]);
   });
 
-  it("hands the mesher a block's smooth light (a world's override), never dropping it", async () => {
-    const { convertRegistryToWasm } = await import("./mesh-worker");
-    const smooth = { ...BLOCKS[WATER], smoothLight: true } as unknown as Block;
-    const converted = convertRegistryToWasm({
-      blocksById: [
-        [WATER, smooth as never],
-        [ICE, BLOCKS[ICE] as never],
-      ],
-      blocksByName: [],
-    });
-    const byId = new Map(converted.blocksById);
-    expect(byId.get(WATER)?.smoothLight).toBe(true);
-    // Absent on the INIT's block: flat, as the server's default.
-    expect(byId.get(ICE)?.smoothLight).toBe(false);
-  });
-
-  it("hands the mesher a block's light attenuation (a display override), never dropping it", async () => {
-    const { convertRegistryToWasm } = await import("./mesh-worker");
-    const converted = convertRegistryToWasm({
-      blocksById: [
-        [ICE, BLOCKS[ICE] as never],
-        [GLASS, BLOCKS[GLASS] as never],
-      ],
-      blocksByName: [],
-    });
-    const byId = new Map(converted.blocksById);
-    expect(byId.get(ICE)?.lightAttenuation).toBe(2);
-    // Absent on the INIT's block: none, as the server's default.
-    expect(byId.get(GLASS)?.lightAttenuation).toBe(0);
-  });
-
   it("meshes a world's overridden block as the server's world does", async () => {
     // As the server's registry has it: opaque, so water against it is sealed
     // and it hides the glass face pressed to it.
-    await useRegistry(BLOCKS);
+    useRegistry(BLOCKS);
     expect(kept(OPAQUE_ICE, GLASS, 3)).toEqual([1, 0]);
     // The world's override, applied the way World.initialize applies it.
     const registry = {
@@ -270,7 +309,7 @@ describe("transparent neighbours mesh the same on the client as on the server", 
         isTransparent: [true, true, true, true, true, true],
       },
     ]);
-    await useRegistry([...registry.blocksById.values()]);
+    useRegistry([...registry.blocksById.values()]);
     // Now see-through and sealing water, but not dimming the light: a pane,
     // so one face against the glass (the lower id's: the glass), its own
     // toward water.
@@ -297,7 +336,7 @@ describe("transparent neighbours mesh the same on the client as on the server", 
         lightAttenuation: 2,
       },
     ]);
-    await useRegistry([...registry.blocksById.values()]);
+    useRegistry([...registry.blocksById.values()]);
     expect(kept(OPAQUE_ICE, GLASS, 3)).toEqual([1, 0]);
     expect(kept(GLASS, OPAQUE_ICE, SIZE - 1)).toEqual([0, 1]);
     expect(kept(OPAQUE_ICE, WATER, SIZE - 1)).toEqual([1, 0]);

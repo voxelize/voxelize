@@ -272,6 +272,40 @@ describe("WorkerPool ready handshake", () => {
   });
 });
 
+describe("WorkerPool.broadcast", () => {
+  it("sends every worker one message, and makes a replacement its own", async () => {
+    AsyncStartWorker.spawned = [];
+    const received: unknown[][] = [];
+    class Listener extends AsyncStartWorker {
+      private readonly inbox: unknown[] = [];
+      constructor() {
+        super();
+        received.push(this.inbox);
+      }
+      postMessage(message: { type?: string; traps?: boolean }) {
+        if (message.type === "init") this.inbox.push(message);
+        super.postMessage(message);
+      }
+    }
+    const pool = new WorkerPool(Listener, {
+      maxWorker: 3,
+      readyMessageType: READY,
+    });
+    let made = 0;
+    pool.broadcast(() => ({ type: "init", version: ++made }));
+
+    expect(made).toBe(1);
+    expect(received).toHaveLength(3);
+    for (const inbox of received) expect(inbox).toEqual([received[0][0]]);
+
+    await runMesh(pool, { traps: true });
+    expect(received).toHaveLength(4);
+    expect(received[3]).toEqual([{ type: "init", version: 2 }]);
+    expect(await runMesh(pool)).toEqual({ geometries: ["mesh"] });
+    pool.terminate();
+  });
+});
+
 describe("WorkerPool worker reuse", () => {
   it("hands a light load to the worker released last instead of rotating", async () => {
     EchoWorker.spawned = [];

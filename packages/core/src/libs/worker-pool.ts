@@ -129,11 +129,11 @@ export class WorkerPool {
   private isReady: boolean[] = [];
 
   /**
-   * Broadcast messages (worker init/registry state), replayed onto
-   * replacement workers so a swapped-in worker is indistinguishable from
-   * the original.
+   * How to make each broadcast message (worker init/registry state) again
+   * for a replacement worker, so a swapped-in worker is indistinguishable
+   * from the original.
    */
-  private broadcastMessages: WorkerPoolJob["message"][] = [];
+  private broadcasts: (() => WorkerPoolJob["message"])[] = [];
 
   /**
    * Create a new worker pool.
@@ -223,7 +223,7 @@ export class WorkerPool {
     // Transferred buffers are consumed by the first worker and cannot be
     // replayed; only plain broadcasts are remembered for replacements.
     if (!buffers || buffers.length === 0) {
-      this.broadcastMessages.push(message);
+      this.broadcasts.push(() => message);
     }
     for (const worker of this.workers) {
       if (buffers) {
@@ -232,6 +232,20 @@ export class WorkerPool {
         worker.postMessage(message);
       }
     }
+  };
+
+  /**
+   * Post what `make` returns to every worker, and once more to each worker
+   * that later replaces one. Only `make` is kept for that, where
+   * {@link WorkerPool.postMessage} keeps the message: for state too large to
+   * hold in memory for the rest of the pool's life.
+   *
+   * @param make Builds the message as of the moment it is called.
+   */
+  broadcast = (make: () => WorkerPoolJob["message"]) => {
+    this.broadcasts.push(make);
+    const message = make();
+    for (const worker of this.workers) worker.postMessage(message);
   };
 
   terminate = () => {
@@ -377,9 +391,7 @@ export class WorkerPool {
       ? { name: `${name}-${index}` }
       : undefined;
     const worker = new this.Proto(workerOptions);
-    for (const message of this.broadcastMessages) {
-      worker.postMessage(message);
-    }
+    for (const make of this.broadcasts) worker.postMessage(make());
     this.workers[index] = worker;
     // The replayed `init` has not run yet; a job handed over now would reach
     // a worker that cannot serve it (the mesh worker answers with nothing).

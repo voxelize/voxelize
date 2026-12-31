@@ -1,14 +1,18 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 
-import init, { mesh_chunk_fast, set_registry } from "@voxelize/wasm-mesher";
+import init, { mesh_chunk_fast } from "@voxelize/wasm-mesher";
 import { beforeAll, describe, expect, it } from "vitest";
+
+import { encodeMeshRegistry } from "../registry";
+
+import { loadMeshRegistry } from "./load-mesh-registry";
 
 // The client's half of the tufts parity check. The fixture holds the blocks
 // exactly as the server sends them and the geometry the server meshed for
 // each neighbourhood (server/world/voxels/block/tufts_parity_tests.rs writes
 // it); meshing the same neighbourhoods through the worker's registry
-// conversion and the wasm mesher must give the same geometry, float for
+// hand-over and the wasm mesher must give the same geometry, float for
 // float, so a canopy keeps its tufts when its chunk re-meshes here.
 
 type Geometry = {
@@ -60,46 +64,12 @@ function chunkOf(voxels: Fixture["scenes"][number]["voxels"]) {
 
 describe("tufts mesh the same on the client as on the server", () => {
   beforeAll(async () => {
-    // The worker module assigns the worker global `onmessage` on load.
-    (globalThis as { onmessage?: unknown }).onmessage = null;
-    const { convertRegistryToWasm } = await import("./mesh-worker");
     await init({ module_or_path: readFileSync(wasmPath) });
-    set_registry(
-      convertRegistryToWasm({
-        blocksById: fixture.blocks.map((block) => [block.id, block as never]),
-        blocksByName: fixture.blocks.map((block) => [
-          block.name.toLowerCase(),
-          block as never,
-        ]),
-      }),
+    loadMeshRegistry(
+      encodeMeshRegistry(
+        fixture.blocks.map((block) => [block.id, block as never]),
+      ),
     );
-  });
-
-  it("carries every block's tufts into the worker", async () => {
-    const { convertRegistryToWasm } = await import("./mesh-worker");
-    const converted = convertRegistryToWasm({
-      blocksById: fixture.blocks.map((block) => [block.id, block as never]),
-      blocksByName: [],
-    });
-    for (const [id, block] of converted.blocksById) {
-      const sent = fixture.blocks.find((b) => b.id === id) as {
-        tufts?: {
-          faces: { textureGroup: string }[];
-          stageFaces?: { textureGroup: string }[];
-          jitter: number;
-          tilt: number;
-        };
-      };
-      expect(block.tufts?.faces.map((f) => f.textureGroup) ?? null).toEqual(
-        sent.tufts?.faces.map((f) => f.textureGroup) ?? null,
-      );
-      expect(
-        block.tufts?.stageFaces.map((f) => f.textureGroup) ?? null,
-      ).toEqual(sent.tufts?.stageFaces?.map((f) => f.textureGroup) ?? null);
-      expect(block.tufts?.jitter ?? null).toEqual(sent.tufts?.jitter ?? null);
-      expect(block.tufts?.tilt ?? null).toEqual(sent.tufts?.tilt ?? null);
-    }
-    expect(converted.blocksById.some(([, block]) => block.tufts)).toBe(true);
   });
 
   for (const scene of fixture.scenes) {

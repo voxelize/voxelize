@@ -26,6 +26,8 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { encodeMeshRegistry } from "../packages/core/src/core/world/registry";
+
 type Posted = {
   geometries: Record<string, unknown>[] | null;
   connectivity?: number;
@@ -176,10 +178,15 @@ async function runScene(dir: string): Promise<Result | null> {
   const { chunkSize, maxHeight, subChunks, cx, cz } = options;
   const level: number = options.level ?? 0;
 
+  // `registry` is how the worker takes its blocks; a checkout from before it
+  // did (`--tree`) reads the dump itself.
+  const registryData = readFileSync(path.join(dir, "registry.json"), "utf8");
+  const { blocksById } = JSON.parse(registryData);
   await handler({
     data: {
       type: "init",
-      registryData: readFileSync(path.join(dir, "registry.json"), "utf8"),
+      registryData,
+      registry: encodeMeshRegistry(blocksById),
     },
   });
 

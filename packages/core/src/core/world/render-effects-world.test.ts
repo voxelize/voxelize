@@ -64,6 +64,7 @@ import { MeshPipeline } from "./pipelines";
 import type { ChunkMaterial } from "./shading/chunk-material";
 import { separatorBiasOf } from "./oit-covering";
 import { defaultOrderIndependentTransparencyOptions } from "./order-independent-transparency";
+import type { MeshRegistry } from "./registry";
 import { WORLD_QUALITY_PRESETS } from "./render-effects";
 import {
   canCutSolidTexels,
@@ -152,7 +153,6 @@ const init = (
   },
 });
 
-
 const chunkMaterials = (world: World) =>
   [...world.chunkRenderer.materials.values()].filter(isChunkMaterial);
 
@@ -208,7 +208,8 @@ describe("every new effect off: nothing new is built or drawn", () => {
     // The glass panes and the translucent sun layer read as off.
     expect(world.chunkRenderer.uniforms.glassPanes.value).toBe(0);
     expect(
-      world.chunkRenderer.shaderLightingUniforms.translucentShadowStrength.value,
+      world.chunkRenderer.shaderLightingUniforms.translucentShadowStrength
+        .value,
     ).toBe(0);
     // No world overrides: the registry is the server's.
     expect(world.appliedBlockOverrides).toEqual([]);
@@ -254,7 +255,8 @@ describe("packGpuSectionIds", () => {
         packGpuSectionIds,
         gpuStandaloneCutouts: ["Grid"],
         gpuBlendedBlocks: ["Haze"],
-        orderIndependentTransparency: defaultOrderIndependentTransparencyOptions,
+        orderIndependentTransparency:
+          defaultOrderIndependentTransparencyOptions,
       });
       world.onMessage(init(blocks, SHORT) as never);
       await world.initialize();
@@ -333,7 +335,8 @@ describe("tightGpuTerrainBounds", () => {
         tightGpuTerrainBounds,
         gpuStandaloneCutouts: ["Grid"],
         gpuBlendedBlocks: ["Haze"],
-        orderIndependentTransparency: defaultOrderIndependentTransparencyOptions,
+        orderIndependentTransparency:
+          defaultOrderIndependentTransparencyOptions,
       });
       world.onMessage(init(blocks, SHORT) as never);
       await world.initialize();
@@ -737,7 +740,8 @@ describe("prepareSharedGpuTerrain", () => {
       expect(arenas.has("4")).toBe(false);
       for (const id of ["6", "7"]) {
         const arena = arenas.get(id);
-        if (!(arena instanceof GpuTerrainArenas)) throw new Error("no GPU draw");
+        if (!(arena instanceof GpuTerrainArenas))
+          throw new Error("no GPU draw");
         expect(arena.bucket.mesh.geometry.hasAttribute("sectionId")).toBe(true);
       }
       const initial = arenas.get("6");
@@ -1467,7 +1471,9 @@ describe("a world's block overrides from its INIT", () => {
       },
       { name: "Glass", lightFilter: [0, 6, 6] },
     ];
-    world.onMessage(init(registry(), TALL, { blockOverrides: overrides }) as never);
+    world.onMessage(
+      init(registry(), TALL, { blockOverrides: overrides }) as never,
+    );
     await world.initialize();
     const ice = world.getBlockByName("ice");
     expect(ice?.isSeeThrough).toBe(true);
@@ -1479,10 +1485,18 @@ describe("a world's block overrides from its INIT", () => {
     const material = world.chunkRenderer.materials.get(`${ice?.id}`);
     expect(isChunkMaterial(material) && material.kind).toBe("seeThrough");
     // The workers were handed the overridden blocks.
-    const registryInit = SilentWorker.posted.find(
+    const sent = SilentWorker.posted.filter(
       (message) => (message as { type?: string }).type === "init",
-    ) as { registryData: string } | undefined;
-    expect(registryInit?.registryData).toContain('"lightFilter":[0,6,6]');
+    ) as { registryData?: string; registry?: MeshRegistry }[];
+    const toLight = sent.flatMap((message) => message.registryData ?? []);
+    const toMesh = sent.flatMap((message) => message.registry ?? []);
+    expect(toLight.length).toBeGreaterThan(0);
+    for (const list of toLight) expect(list).toContain('"lightFilter":[0,6,6]');
+    expect(toMesh.length).toBeGreaterThan(0);
+    for (const { pieces } of toMesh) {
+      const text = pieces.map((piece) => new TextDecoder().decode(piece));
+      expect(text.join("")).toContain('"lightFilter":[0,6,6]');
+    }
   });
 
   it("refuses a preloaded registry loaded without the INIT's overrides", async () => {
@@ -1504,7 +1518,9 @@ describe("a world's block overrides from its INIT", () => {
     const overrides = [{ name: "Ice", isSeeThrough: true, isOpaque: false }];
     world.setBlockOverrides(overrides);
     await world.preloadRegistry(registry(), DIGEST, TALL);
-    world.onMessage(init(registry(), TALL, { blockOverrides: overrides }) as never);
+    world.onMessage(
+      init(registry(), TALL, { blockOverrides: overrides }) as never,
+    );
     await world.initialize();
     expect(world.getBlockByName("ice")?.isSeeThrough).toBe(true);
     expect(() => world.setBlockOverrides([])).toThrow();
@@ -1515,7 +1531,10 @@ describe("glass panes on: a glass bucket draws split", () => {
   /** The plan a block's own see-through bucket draws with. */
   const planOf = (world: World, name: string) => {
     const internals = world as unknown as {
-      seeThroughTexelClassesOf(bucket: string, material: Material): TexelClasses;
+      seeThroughTexelClassesOf(
+        bucket: string,
+        material: Material,
+      ): TexelClasses;
     };
     const block = world.getBlockByName(name);
     if (!block) throw new Error(`no ${name}`);
@@ -1574,7 +1593,9 @@ describe("glass panes on: a glass bucket draws split", () => {
     world.onMessage(init(registry(), TALL) as never);
     await world.initialize();
     const said = warn.mock.calls.map((call) => String(call[0]));
-    expect(said.some((line) => /"Leaves".*shared cutouts/.test(line))).toBe(true);
+    expect(said.some((line) => /"Leaves".*shared cutouts/.test(line))).toBe(
+      true,
+    );
     expect(said.some((line) => line.includes('"Glass"'))).toBe(false);
     const leaves = world.getBlockByName("Leaves");
     const own = leaves && world.chunkRenderer.materials.get(`${leaves.id}`);

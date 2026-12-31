@@ -1,16 +1,19 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 
-import init, { mesh_chunk_fast, set_registry } from "@voxelize/wasm-mesher";
+import init, { mesh_chunk_fast } from "@voxelize/wasm-mesher";
 import { beforeAll, describe, expect, it } from "vitest";
 
 import { branchAABBsAt, type BranchShape, type BranchSocket } from "../branch";
+import { encodeMeshRegistry } from "../registry";
+
+import { loadMeshRegistry } from "./load-mesh-registry";
 
 // The client's half of the branch parity check. The fixture holds the blocks
 // exactly as the server sends them, a set of neighbourhoods, the geometry the
 // server meshed for each and the boxes it collides each branch voxel with
 // (server/world/voxels/block/branch_parity_tests.rs writes it). Meshing the
-// same neighbourhoods through the worker's registry conversion and the wasm
+// same neighbourhoods through the worker's registry hand-over and the wasm
 // mesher, and laying out every branch voxel with `branchAABBs`, must give the
 // same numbers, float for float.
 
@@ -76,43 +79,11 @@ function chunkOf(voxels: Fixture["scenes"][number]["voxels"]) {
 
 describe("branches mesh and collide the same on the client as on the server", () => {
   beforeAll(async () => {
-    // The worker module assigns the worker global `onmessage` on load.
-    (globalThis as { onmessage?: unknown }).onmessage = null;
-    const { convertRegistryToWasm } = await import("./mesh-worker");
     await init({ module_or_path: readFileSync(wasmPath) });
-    set_registry(
-      convertRegistryToWasm({
-        blocksById: fixture.blocks.map((block) => [block.id, block as never]),
-        blocksByName: fixture.blocks.map((block) => [
-          block.name.toLowerCase(),
-          block as never,
-        ]),
-      }),
-    );
-  });
-
-  it("carries every branch, socket and regional tint into the worker", async () => {
-    const { convertRegistryToWasm } = await import("./mesh-worker");
-    const converted = convertRegistryToWasm({
-      blocksById: fixture.blocks.map((block) => [block.id, block as never]),
-      blocksByName: [],
-    });
-    for (const [id, block] of converted.blocksById) {
-      const sent = fixture.blocks.find((b) => b.id === id);
-      if (!sent) throw new Error(`block ${id} is not in the fixture`);
-      expect(block.branch).toEqual(sent.branch ?? null);
-      expect(block.branchSockets).toEqual(sent.branchSockets ?? []);
-      expect(block.branchShell).toEqual(sent.branchShell ?? false);
-      expect(block.faces.map((face) => face.regionalTint)).toEqual(
-        sent.faces.map((face) => face.regionalTint ?? false),
-      );
-    }
-    expect(converted.blocksById.some(([, block]) => block.branch)).toBe(true);
-    expect(
-      converted.blocksById.some(([, block]) => block.branchSockets.length),
-    ).toBe(true);
-    expect(converted.blocksById.some(([, block]) => block.branchShell)).toBe(
-      true,
+    loadMeshRegistry(
+      encodeMeshRegistry(
+        fixture.blocks.map((block) => [block.id, block as never]),
+      ),
     );
   });
 

@@ -207,7 +207,9 @@ beforeAll(async () => {
   };
   await import("./workers/light-worker");
   const handler = scope.onmessage as unknown as (event: WorkerMessage) => void;
-  handler({ data: { type: "init", registryData: registry.serialize() } });
+  handler({
+    data: { type: "init", registryData: registry.serializeForLight() },
+  });
   runWorker = (message) => {
     reply = null;
     handler({ data: message });
