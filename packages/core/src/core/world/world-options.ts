@@ -10,6 +10,7 @@ import type { WorldRenderEffects } from "./render-effects";
 import { SkyOptions } from "./sky";
 import type { StreamCorridorOptions } from "./stream-corridor";
 import type { VolumetricCloudsOptions } from "./volumetric-clouds";
+import type { WaterPlace } from "./water-places";
 import type { WaterSettingsInput } from "./water-settings";
 
 /**
@@ -916,6 +917,21 @@ export type WorldClientOptions = {
    * const world = new World({ indexedDisplayScans: true });
    */
   indexedDisplayScans?: boolean;
+
+  /**
+   * Places whose water has a look of its own, each a box of the world: a
+   * milky hot spring in a cave, a dyer's vat. Water over and under a box
+   * stays as it is, which a region's look (`Chunk.waterTints`) cannot do.
+   * Read when a chunk is meshed. None by default.
+   *
+   * @example
+   * const world = new World({
+   *   waterPlaces: [
+   *     { min: [78, 9, -25], max: [98, 14, -5], color: "#8fd6cf", amount: 1 },
+   *   ],
+   * });
+   */
+  waterPlaces?: readonly WaterPlace[];
 
   /**
    * Keep server block edits in delivery order across replacement loads.
