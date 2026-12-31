@@ -1,6 +1,7 @@
 import { BufferAttribute } from "three/webgpu";
 
 import { BYTE_VECTOR_STRIDE } from "./vertex-layout";
+import { turnedWaterAt, type TurnedWaterHere } from "./water-places";
 
 /** Stack-count code that marks a colour-table face under the sign bit
  * (mirrors `PIGMENT_CODE` in the mesher's vertex_light.rs and in
@@ -76,6 +77,7 @@ export function biomeTintAttribute(
   positionUnits = 1,
   positionBias = 0,
   waterCorners?: Uint8Array,
+  waterPlaces?: TurnedWaterHere,
 ): BufferAttribute {
   const colors = new Uint8Array((positions.length / 3) * BYTE_VECTOR_STRIDE);
   writeBiomeTint(
@@ -88,6 +90,7 @@ export function biomeTintAttribute(
     positionUnits,
     positionBias,
     waterCorners,
+    waterPlaces,
   );
   // An all-zero vertex falls back to the authored stage palette. Every
   // bucket has the same attribute layout, preserving merged/arena draws.
@@ -99,7 +102,8 @@ export function biomeTintAttribute(
  * from `offset` (a merge writes many geometries into one array). An opted-in
  * land vertex takes the biome colour, three bytes. A fluid vertex takes the
  * chunk's water look, four bytes: the colour premultiplied by the amount in
- * the fourth. Every other vertex, and every colour-table face, is written
+ * the fourth, or the look of the place it lies in (`water-places.ts`), which
+ * goes before the chunk's. Every other vertex, and every colour-table face, is written
  * zero: land keeps its stage palette and water stays the world's plain
  * water.
  */
@@ -113,17 +117,32 @@ export function writeBiomeTint(
   positionUnits = 1,
   positionBias = 0,
   waterCorners?: Uint8Array,
+  waterPlaces?: TurnedWaterHere,
 ) {
   const vertexCount = positions.length / 3;
   target.fill(0, offset, offset + vertexCount * BYTE_VECTOR_STRIDE);
-  const land = corners?.length === BIOME_TINT_CORNER_BYTES ? corners : undefined;
+  const land =
+    corners?.length === BIOME_TINT_CORNER_BYTES ? corners : undefined;
   const water = liveWaterCorners(waterCorners);
-  if (!land && !water) return;
+  if (!land && !water && !waterPlaces) return;
   const inverseSize = 1 / size;
   const inverseUnits = 1 / positionUnits;
   for (let i = 0, vertex = 0; i < positions.length; i += 3, vertex++) {
     const light = lights[vertex] ?? 0;
     const isFluid = ((light >>> FLUID_SHIFT) & 1) === 1;
+    if (isFluid && waterPlaces) {
+      const { places, origin } = waterPlaces;
+      const place = turnedWaterAt(
+        places,
+        origin[0] + positions[i] * inverseUnits - positionBias,
+        origin[1] + positions[i + 1] * inverseUnits - positionBias,
+        origin[2] + positions[i + 2] * inverseUnits - positionBias,
+      );
+      if (place) {
+        target.set(place.bytes, offset + vertex * BYTE_VECTOR_STRIDE);
+        continue;
+      }
+    }
     if (isFluid ? !water : !land) continue;
     if (!isFluid) {
       // The sign bit marks an opted-in face, including a neutral palette.
@@ -143,7 +162,8 @@ export function writeBiomeTint(
     );
     const at = offset + vertex * BYTE_VECTOR_STRIDE;
     if (isFluid && water) {
-      for (let c = 0; c < 4; c++) target[at + c] = cornerByte(water, 4, c, x, z);
+      for (let c = 0; c < 4; c++)
+        target[at + c] = cornerByte(water, 4, c, x, z);
     } else if (land) {
       for (let c = 0; c < 3; c++) target[at + c] = cornerByte(land, 3, c, x, z);
     }
@@ -200,12 +220,14 @@ export function biomeTintAttributeAt({
     if (isFluid) {
       const water = liveWaterCorners(waterCornersAt?.(cx, cz));
       if (!water) continue;
-      for (let c = 0; c < 4; c++) colors[at + c] = cornerByte(water, 4, c, x, z);
+      for (let c = 0; c < 4; c++)
+        colors[at + c] = cornerByte(water, 4, c, x, z);
       continue;
     }
     const corners = cornersAt(cx, cz);
     if (corners?.length !== BIOME_TINT_CORNER_BYTES) continue;
-    for (let c = 0; c < 3; c++) colors[at + c] = cornerByte(corners, 3, c, x, z);
+    for (let c = 0; c < 3; c++)
+      colors[at + c] = cornerByte(corners, 3, c, x, z);
   }
   return new BufferAttribute(colors, BYTE_VECTOR_STRIDE, true);
 }
