@@ -20,6 +20,7 @@ import {
 import { WATER_OPTICS } from "../water-optics";
 import { createWaterWaveTexture } from "../water-waves";
 
+import { MAX_SHAKING_CROWNS } from "./crown-shaking";
 import { MAX_PARTING_FEET } from "./plant-parting";
 import { textureSlot, uniformArray, worldUniform } from "./uniforms";
 import { createWaterModelUniforms } from "./water-model-uniforms";
@@ -130,6 +131,21 @@ export function createChunkUniforms() {
       "vec4",
     ),
     partingCount: worldUniform(0, "int"),
+    /**
+     * The crowns that shake (`CrownShaking`): the trunk, the height their
+     * leaves begin at (y) and their reach (w). Beside them how far they lean
+     * towards x and z, how far their sprays tremble and where in it they are.
+     * The first `shakingCrownCount` are read.
+     */
+    shakingCrowns: arrayUniform(
+      Array.from({ length: MAX_SHAKING_CROWNS }, () => new Vector4()),
+      "vec4",
+    ),
+    crownShakes: arrayUniform(
+      Array.from({ length: MAX_SHAKING_CROWNS }, () => new Vector4()),
+      "vec4",
+    ),
+    shakingCrownCount: worldUniform(0, "int"),
     faceShades: worldUniform(new Vector4(0.7, 0.85, 0.62, 1.0)),
     minLightLevel: worldUniform(0.04),
     baseAmbient: worldUniform(0.005),

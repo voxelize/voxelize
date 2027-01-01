@@ -40,6 +40,7 @@ import {
 import { FLUID_SPILL_CORNER_MIN_HEIGHT } from "../water-optics";
 
 import type { ArrayUniform, ChunkUniforms } from "./chunk-uniforms";
+import { shakingOffset } from "./crown-shaking";
 import { simplexNoise3Node } from "./noise";
 import { partingOffset } from "./plant-parting";
 import {
@@ -182,6 +183,9 @@ export function chunkVertex(
     | "pigmentTints"
     | "parting"
     | "partingCount"
+    | "shakingCrowns"
+    | "crownShakes"
+    | "shakingCrownCount"
     | "time"
     | "windOffset"
     | "windSpeed"
@@ -357,6 +361,16 @@ export function chunkVertex(
       middle: restWorld.xz.add(swayPoint.xz).sub(blockPosition.xz),
     });
 
+  /** How far the crown it belongs to is shaken, for a block that the wind
+   * moves so far. Only a spray that holds at its root trembles by itself:
+   * the sides of a cube would come apart. */
+  const shaken = (
+    sways: FloatNode,
+    rooted: FloatNode,
+    rootScale: FloatNode,
+  ): Vec3Node =>
+    shakingOffset(u, { sways, loose: rooted.mul(rootScale), rest: restWorld });
+
   /** The per-vertex sway profile of a shared cutout bucket. */
   const tableSway = (): Vec3Node => {
     const table = options.swayTable;
@@ -383,9 +397,9 @@ export function chunkVertex(
     );
     const shift = rootScale.mul(params.z).mul(noise).mul(params.y);
     crossShading.assign(flags.y);
-    return vec3(shift.mul(2), 0, shift.mul(u.windSpeed).mul(0.5)).add(
-      parted(flags.x, overRoot),
-    );
+    return vec3(shift.mul(2), 0, shift.mul(u.windSpeed).mul(0.5))
+      .add(parted(flags.x, overRoot))
+      .add(shaken(params.y.mul(params.z), flags.x, rootScale));
   };
 
   /** A customized block's fixed sway (`customShaders.sway`). */
@@ -403,9 +417,9 @@ export function chunkVertex(
     );
     const shift = rootScale.mul(motion.y).mul(noise);
     crossShading.assign(max(crossShading, sway.crossShading));
-    return vec3(shift.mul(2), 0, shift.mul(u.windSpeed).mul(0.5)).add(
-      parted(motion.w, runHeight.mul(stackHeight)),
-    );
+    return vec3(shift.mul(2), 0, shift.mul(u.windSpeed).mul(0.5))
+      .add(parted(motion.w, runHeight.mul(stackHeight)))
+      .add(shaken(motion.y, motion.w, rootScale));
   };
 
   /**
