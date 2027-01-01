@@ -29,6 +29,11 @@ import {
 import { WATER_OPTICS, WATER_VIEW_EXTINCTION } from "../water-optics";
 
 import type { ChunkUniforms, ShaderLightingUniforms } from "./chunk-uniforms";
+import {
+  groundMistNode,
+  groundMistTintNode,
+  type GroundMistUniforms,
+} from "./ground-mist";
 import type { FloatNode, Vec2Node, Vec3Node, Vec4Node } from "./types";
 import { waterlineViewNode } from "./water-view";
 
@@ -76,7 +81,17 @@ export type SkyFogInputs = Pick<
       | "underwaterAbyssTint"
       | "underwaterTurbid"
     >
-  >;
+  > &
+  // Mist over low ground, where a caller has it.
+  Partial<GroundMistUniforms>;
+
+/** What the air between the eye and a surface takes of its view. */
+export type AirShare = {
+  /** All of it, 0 (none) to 1: distance, fog line, haze and ground mist. */
+  all: FloatNode;
+  /** What the ground mist takes of it, where a caller has one. */
+  mist: FloatNode | null;
+};
 
 const WATER_VIEW_EXTINCTION_VEC = vec3(
   WATER_VIEW_EXTINCTION.red,
@@ -257,9 +272,17 @@ export function skyGlow(u: SkyGlowInputs) {
   return { glow, discs };
 }
 
+const groundMistOf = (u: SkyFogInputs): GroundMistUniforms | null => {
+  const { groundMist, groundMistBanks, groundMistLook } = u;
+  return groundMist && groundMistBanks && groundMistLook
+    ? { groundMist, groundMistBanks, groundMistLook }
+    : null;
+};
+
 /** The sky's fog over one world's uniforms: its glow, gradient and haze. */
 export function skyFog(u: SkyFogInputs) {
   const { glow, discs } = skyGlow(u);
+  const groundMist = groundMistOf(u);
 
   /** The sky dome's two-ramp gradient along `ray` (camera-centred, as the dome draws it). */
   const dome = (ray: Vec3Node): Vec3Node => {
@@ -281,14 +304,15 @@ export function skyFog(u: SkyFogInputs) {
   /**
    * How much fog a fragment at `worldPosition` takes, before the reveal and
    * the camera's submersion: distance fog (horizontal outdoors, true 3D
-   * under cover) and ground fog below the fog line. `flatDistance`, when
+   * under cover), ground fog below the fog line, the haze of the air and the
+   * mist on low ground (open air only). `flatDistance`, when
    * given, replaces the horizontal distance (a cloud deck hazes by its
    * distance scaled down, so it thins far later than the ground below).
    */
-  const fogFactor = (
+  const fogShare = (
     worldPosition: Vec3Node,
     flatDistance?: FloatNode,
-  ): FloatNode => {
+  ): AirShare => {
     const flat = flatDistance ?? length(worldPosition.xz.sub(cameraPosition.xz));
     const depth = mix(
       flat,
@@ -322,23 +346,46 @@ export function skyFog(u: SkyFogInputs) {
       .oneMinus()
       .mul(air.w)
       .mul(u.fogVerticalBlend.oneMinus());
-    return range.oneMinus().mul(aerial.oneMinus()).oneMinus();
+    const clear = range.oneMinus().mul(aerial.oneMinus());
+    if (!groundMist) return { all: clear.oneMinus(), mist: null };
+    // Kept, for it is read for its share and again for its colour.
+    const mist = groundMistNode(groundMist, worldPosition)
+      .mul(u.fogVerticalBlend.oneMinus())
+      .toVar();
+    return { all: clear.mul(mist.oneMinus()).oneMinus(), mist };
   };
+
+  /** All of {@link fogShare}. */
+  const fogFactor = (
+    worldPosition: Vec3Node,
+    flatDistance?: FloatNode,
+  ): FloatNode => fogShare(worldPosition, flatDistance).all;
 
   /**
    * The colour fog tints toward along `ray`: the sky behind, with its glow.
    * The discs come through only where the haze is all but total
-   * ({@link haze}).
+   * ({@link haze}). What `share` says is ground mist has the mist's colour.
    */
-  const fogTint = (ray: Vec3Node, withGlow: boolean): Vec3Node => {
+  const fogTint = (
+    ray: Vec3Node,
+    withGlow: boolean,
+    share?: AirShare,
+  ): Vec3Node => {
     const tint = mix(u.fogColor, dome(ray), u.skyFogStrength);
     if (!withGlow) return tint;
     // The sky's own light belongs to open air: under rock (the same cover
     // that switches the fog to true 3D distance) there is no sky to see
     // through the walls, and a halo lit far cave walls pale blue-white.
-    return tint.add(
+    const lit = tint.add(
       glow(ray).mul(u.skyFogStrength).mul(u.fogVerticalBlend.oneMinus()),
     );
+    return groundMist && share?.mist
+      ? groundMistTintNode(
+          groundMist,
+          lit,
+          share.mist.div(max(share.all, 1e-4)),
+        )
+      : lit;
   };
 
   /**
@@ -348,15 +395,17 @@ export function skyFog(u: SkyFogInputs) {
    * still a ridge, and the disc behind it stays hidden (weighting the disc
    * by the haze put half a moon over half-hazed trees). A see-through veil
    * (`isSolid` false: a cloud) lets the disc through as it hazes, so a sun
-   * low behind the far, hazed deck still burns through it.
+   * low behind the far, hazed deck still burns through it. `mist` is what
+   * of `factor` the ground mist takes ({@link AirShare}).
    */
   const haze = (
     color: Vec3Node,
     ray: Vec3Node,
     factor: FloatNode,
     isSolid = true,
+    mist: FloatNode | null = null,
   ): Vec3Node =>
-    mix(color, fogTint(ray, true), factor).add(
+    mix(color, fogTint(ray, true, { all: factor, mist }), factor).add(
       discs(ray)
         .mul(u.skyFogStrength)
         .mul(u.fogVerticalBlend.oneMinus())
@@ -367,7 +416,7 @@ export function skyFog(u: SkyFogInputs) {
 
   /**
    * The sky fog's share of the view at `worldPosition`, 0 (none) to 1 (all
-   * of it): {@link fogFactor} out of the water, under the terrain fade-in
+   * of it): {@link fogShare} out of the water, under the terrain fade-in
    * (`reveal` 0 is all fog). What {@link apply} hazes a surface by, and what
    * a glass pane takes after its optics. "Out of the water" is the side of
    * the surface this pixel's view starts on: the eye's, or at the waterline
@@ -378,12 +427,14 @@ export function skyFog(u: SkyFogInputs) {
     reveal: FloatNode,
     flatDistance?: FloatNode,
     submersion: FloatNode = submersionOf(worldPosition),
-  ): FloatNode =>
-    mix(
-      1,
-      fogFactor(worldPosition, flatDistance).mul(submersion.oneMinus()),
-      reveal,
-    );
+  ): AirShare => {
+    const { all, mist } = fogShare(worldPosition, flatDistance);
+    const dry = submersion.oneMinus();
+    return {
+      all: mix(1, all.mul(dry), reveal),
+      mist: mist && mist.mul(dry).mul(reveal),
+    };
+  };
 
   /**
    * The finished fog on `color` at `worldPosition`: the sky fog (into the
@@ -406,10 +457,10 @@ export function skyFog(u: SkyFogInputs) {
     // the waterline each pixel's own, with the meniscus between.
     const split = waterlineOf(worldPosition);
     const submersion = split?.submersion ?? u.cameraSubmersion;
-    const factor = air(worldPosition, reveal, flatDistance, submersion);
+    const { all, mist } = air(worldPosition, reveal, flatDistance, submersion);
     const fogged = isEmission
-      ? color.mul(factor.oneMinus())
-      : haze(color, ray, factor, isSolid);
+      ? color.mul(all.oneMinus())
+      : haze(color, ray, all, isSolid, mist);
     const seen = underwater(fogged, worldPosition, isEmission, submersion);
     // The meniscus: the waterline seen edge-on, a thin dark line.
     return split
@@ -451,6 +502,7 @@ export function skyFog(u: SkyFogInputs) {
     glow,
     discs,
     dome,
+    fogShare,
     fogFactor,
     fogTint,
     haze,

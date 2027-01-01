@@ -2095,6 +2095,7 @@ export class ChunkMaterial extends NodeMaterial {
           sky.underwater(outputNode.rgb, v.worldPosition),
           v.worldPosition,
         );
+        const air = sky.air(v.worldPosition, reveal);
         const pane = glassPane({
           chunk: c,
           lighting: l,
@@ -2105,7 +2106,7 @@ export class ChunkMaterial extends NodeMaterial {
           albedo: diffuseColor.rgb,
           alpha: diffuseColor.a,
           lit: select(isDebugView, color, airless),
-          haze: select(isDebugView, float(0), sky.air(v.worldPosition, reveal)),
+          haze: { ...air, all: select(isDebugView, float(0), air.all) },
           shadow: lighting.shadow,
           sunExposure: lighting.sunExposure,
           opticsA: materialValue("glassOpticsA", "vec4"),

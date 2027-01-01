@@ -450,17 +450,13 @@ function farCommon(shared: FarTerrainSharedUniforms, u: FarTerrainUniforms) {
     horizontal: FloatNode,
   ): Vec3Node => {
     const ray = normalize(p.sub(cameraPosition));
-    const sky = fog.haze(
-      color,
-      ray,
-      fog.fogFactor(p).mul(shared.cameraSubmersion.oneMinus()),
-    );
+    const dry = shared.cameraSubmersion.oneMinus();
+    const { all, mist } = fog.fogShare(p);
+    const sky = fog.haze(color, ray, all.mul(dry), true, mist && mist.mul(dry));
     const edged = fog.haze(
       sky,
       ray,
-      smoothstep(u.farEdge.x, u.farEdge.y, horizontal).mul(
-        shared.cameraSubmersion.oneMinus(),
-      ),
+      smoothstep(u.farEdge.x, u.farEdge.y, horizontal).mul(dry),
     );
     return fog.underwater(edged, p);
   };
