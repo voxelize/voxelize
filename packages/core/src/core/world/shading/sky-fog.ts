@@ -29,6 +29,7 @@ import {
 import { WATER_OPTICS, WATER_VIEW_EXTINCTION } from "../water-optics";
 
 import type { ChunkUniforms, ShaderLightingUniforms } from "./chunk-uniforms";
+import { groundMistNode, type GroundMistUniforms } from "./ground-mist";
 import type { FloatNode, Vec2Node, Vec3Node, Vec4Node } from "./types";
 import { waterlineViewNode } from "./water-view";
 
@@ -76,7 +77,9 @@ export type SkyFogInputs = Pick<
       | "underwaterAbyssTint"
       | "underwaterTurbid"
     >
-  >;
+  > &
+  // Mist over low ground, where a caller has it.
+  Partial<GroundMistUniforms>;
 
 const WATER_VIEW_EXTINCTION_VEC = vec3(
   WATER_VIEW_EXTINCTION.red,
@@ -281,7 +284,8 @@ export function skyFog(u: SkyFogInputs) {
   /**
    * How much fog a fragment at `worldPosition` takes, before the reveal and
    * the camera's submersion: distance fog (horizontal outdoors, true 3D
-   * under cover) and ground fog below the fog line. `flatDistance`, when
+   * under cover), ground fog below the fog line, the haze of the air and the
+   * mist on low ground (open air only). `flatDistance`, when
    * given, replaces the horizontal distance (a cloud deck hazes by its
    * distance scaled down, so it thins far later than the ground below).
    */
@@ -322,7 +326,14 @@ export function skyFog(u: SkyFogInputs) {
       .oneMinus()
       .mul(air.w)
       .mul(u.fogVerticalBlend.oneMinus());
-    return range.oneMinus().mul(aerial.oneMinus()).oneMinus();
+    const clear = range.oneMinus().mul(aerial.oneMinus());
+    const { groundMist, groundMistBanks } = u;
+    if (!groundMist || !groundMistBanks) return clear.oneMinus();
+    const mist = groundMistNode(
+      { groundMist, groundMistBanks },
+      worldPosition,
+    ).mul(u.fogVerticalBlend.oneMinus());
+    return clear.mul(mist.oneMinus()).oneMinus();
   };
 
   /**

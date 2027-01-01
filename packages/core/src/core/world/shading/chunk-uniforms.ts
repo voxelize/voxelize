@@ -84,6 +84,19 @@ export function createChunkUniforms() {
      * (w 0) unless the host turns it on.
      */
     aerialHaze: worldUniform(new Vector4(0, 64, 140, 0)),
+    /**
+     * Ground mist (`skyFog`), a low layer over water and low ground: x the
+     * haze per block of path at its base and under it, y the height of that
+     * base, z the height over which it thins by e, w the most of the sky it
+     * can lay over a surface. Off (w 0) unless the host turns it on.
+     */
+    groundMist: worldUniform(new Vector4(0, 64, 3, 0)),
+    /**
+     * The banks it lies in: x how much thicker and thinner it gets (0 even,
+     * 1 bare in the gaps), y how many blocks from one bank to the next, z
+     * and w how far they have drifted along x and z (blocks).
+     */
+    groundMistBanks: worldUniform(new Vector4(0, 32, 0, 0)),
     windDirection: worldUniform(new Vector2(0.7, 0.7)),
     windOffset: worldUniform(new Vector2(0, 0)),
     windSpeed: worldUniform(1.0),

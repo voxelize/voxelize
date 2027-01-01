@@ -2214,6 +2214,14 @@ const start = async () => {
 
   gui.add(voxelInteract.options, "ignoreFluids");
 
+  // Mist over the low ground around us: thickest at our feet and under them.
+  gui.add({ mist: 0 }, "mist", 0, 0.3, 0.01).onChange((density: number) => {
+    const { groundMist, groundMistBanks } = world.chunkRenderer.uniforms;
+    const { minY } = controls.body.aabb;
+    groundMist.value.set(density, minY, 1.5, density > 0 ? 0.9 : 0);
+    groundMistBanks.value.set(0.6, 36, 0, 0);
+  });
+
   gui.add(map, "dimension", 1, 10, 0.1);
 
   HOTBAR_CONTENT.forEach((id, index) => {
