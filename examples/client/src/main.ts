@@ -424,10 +424,30 @@ inputs.scroll(
   "in-game",
 );
 
+// A tree that is chopped at shakes: where its trunk is, and when it was hit.
+const chopped = { x: 0, z: 0, foot: 0, reach: 5, at: -Infinity };
+const shakeTree = () => {
+  const since = (performance.now() - chopped.at) / 1000;
+  world.shaking.clear();
+  if (since > 2) return;
+  const swing = 0.05 * Math.exp(-3 * since);
+  world.shaking.add(chopped, {
+    leanX: swing * Math.sin(20 * since),
+    leanZ: 0.4 * swing * Math.cos(17 * since),
+    tremble: 2 * swing,
+    phase: 30 * since,
+  });
+};
+
 const bulkDestroy = () => {
   if (!voxelInteract.target) return;
 
   const [vx, vy, vz] = voxelInteract.target;
+
+  if (world.getBlockAt(vx, vy, vz)?.name === "Oak Log") {
+    Object.assign(chopped, { x: vx + 0.5, z: vz + 0.5, foot: vy + 1 });
+    chopped.at = performance.now();
+  }
 
   const updates: VOXELIZE.BlockUpdate[] = [];
 
@@ -2032,6 +2052,7 @@ const update = () => {
     const feet = position.y - bodyHeight * eyeHeight;
     world.parting.add(position.x, feet, position.z);
   }
+  shakeTree();
 
   world.update(
     controls.object.position,
