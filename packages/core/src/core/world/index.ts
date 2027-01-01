@@ -289,6 +289,7 @@ import {
   arrayUniform,
   type ChunkUniforms,
 } from "./shading/chunk-uniforms";
+import { CrownShaking } from "./shading/crown-shaking";
 import {
   DEFAULT_GLASS_OPTICS,
   GLASS,
@@ -916,6 +917,13 @@ export class World<T = any> extends Scene implements NetIntercept {
    * them. Nobody until it does.
    */
   public parting: PlantParting;
+
+  /**
+   * The crowns somebody or a gust shakes ({@link setBlockSway}): the host
+   * writes them here every frame, and the canopy of each leans as one while
+   * its loose sprays tremble. None until it does.
+   */
+  public shaking: CrownShaking;
 
   /**
    * Running cost of applying mesh results on the main thread; see
@@ -7385,7 +7393,8 @@ export class World<T = any> extends Scene implements NetIntercept {
    * the floor of its hitbox, the rule the mesher steps a stack's vertices
    * by (`stack_root_y`). The profile carries that offset, so the two agree
    * for any block. Such a plant needs a stack group to bend; without one
-   * it holds still. It also makes way for the feet in {@link parting}.
+   * it holds still. It also makes way for the feet in {@link parting} and
+   * shakes with the crown it is in ({@link shaking}).
    *
    * A block that stands alone in its cell (a crossed plant, a crop) sways
    * as one thing: every vertex of it at one height takes the same push, so
@@ -11873,6 +11882,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     this.meshPipeline = new MeshPipeline();
     this.chunkRenderer = new ChunkRenderer();
     this.parting = new PlantParting(this.chunkRenderer.uniforms);
+    this.shaking = new CrownShaking(this.chunkRenderer.uniforms);
     const orderIndependent = this.options.orderIndependentTransparency;
     if (orderIndependent) {
       const defaults = defaultOrderIndependentTransparencyOptions;

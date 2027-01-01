@@ -366,6 +366,29 @@ for (const { position } of peers.map.values()) {
 
 The last argument of `add` is how hard the feet push: 1 for a person (the default), less for a small animal, and below 0 for a plant that swings back over the place somebody has just left. There is room for `MAX_PARTING_FEET` pairs, so add the nearest first; `add` returns `false` once it is full. Only the vertex shader knows of it: no block changes and no chunk is meshed again.
 
+### Crowns That Shake
+
+A tree shakes when somebody chops at it, climbs it or lands on it. Everything that sways in the wind within `reach` of its trunk and above `foot` leans as one stiff crown, so its leaf cubes stay closed, and the loose sprays on them (a block's `tufts`) tremble on top of that. Write the crowns that shake once a frame, before `world.update`, with a lean that swings and dies away:
+
+```ts title="Shaking A Crown"
+const since = (performance.now() - hitAt) / 1000;
+const swing = 0.05 * Math.exp(-3 * since);
+world.shaking.clear();
+if (since < 2) {
+  world.shaking.add(
+    { x: trunkX + 0.5, z: trunkZ + 0.5, foot: lowestLeaf, reach: 6 },
+    {
+      leanX: swing * Math.sin(20 * since), // radians, towards +x
+      leanZ: 0,
+      tremble: 2 * swing, // blocks
+      phase: 30 * since,
+    },
+  );
+}
+```
+
+Let `reach` end in the air beside the leaves: a canopy it cuts through tears open there. There is room for `MAX_SHAKING_CROWNS`; `add` returns `false` once it is full. What hangs in the crown without being a block of it moves along with the same lean: `leanX * over` and `leanZ * over` aside, and `-(leanX * x + leanZ * z)` up, for a place `x`, `over` and `z` from the trunk at `foot`.
+
 ## Troubleshooting
 
 **Texture shows "?" pattern:**

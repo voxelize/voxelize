@@ -9,6 +9,12 @@ export * from "./chunk-material";
 export * from "./chunk-uniforms";
 export type { ChunkVaryings } from "./chunk-vertex";
 export * from "./conventions";
+export {
+  type CrownShake,
+  CrownShaking,
+  MAX_SHAKING_CROWNS,
+  type ShakingCrown,
+} from "./crown-shaking";
 export * from "./entity-light";
 export * from "./entity-shadow";
 export * from "./far-seam";
