@@ -20,6 +20,7 @@ const CALLS: Record<string, (...args: V[]) => V> = {
   abs: (a) => a.map(Math.abs),
   clamp: (a, low, high) => zip(zip(a, low, Math.max), high, Math.min),
   dot: (a, b) => [a.reduce((sum, x, k) => sum + x * b[k], 0)],
+  exp: (a) => a.map(Math.exp),
   floor: (a) => a.map(Math.floor),
   fract: (a) => a.map((x) => x - Math.floor(x)),
   max: (a, b) => zip(a, b, Math.max),
@@ -42,6 +43,7 @@ const CALLS: Record<string, (...args: V[]) => V> = {
     );
     return share.map((t) => t * t * (3 - 2 * t));
   },
+  sin: (a) => a.map(Math.sin),
   sqrt: (a) => a.map(Math.sqrt),
   step: (edge, x) => zip(edge, x, (e, v) => (v < e ? 0 : 1)),
   tsl_mod_vec2: (a, b) => zip(a, b, (x, m) => x - m * Math.floor(x / m)),
