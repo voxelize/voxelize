@@ -97,6 +97,12 @@ export function createChunkUniforms() {
      * and w how far they have drifted along x and z (blocks).
      */
     groundMistBanks: worldUniform(new Vector4(0, 32, 0, 0)),
+    /**
+     * How it looks: x how many blocks round the eye stay clear of it, y how
+     * much of the colour of the sky behind it takes on, from 0 (a grey as
+     * bright as that sky) to 1 (the sky's own, as the haze does).
+     */
+    groundMistLook: worldUniform(new Vector2(0, 1)),
     windDirection: worldUniform(new Vector2(0.7, 0.7)),
     windOffset: worldUniform(new Vector2(0, 0)),
     windSpeed: worldUniform(1.0),

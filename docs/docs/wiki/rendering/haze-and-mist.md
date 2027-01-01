@@ -14,17 +14,22 @@ Chunks, water, clouds, instanced entities and every node material with `fog` on 
 ## Example: A Misty Morning
 
 ```ts title="Every Frame, After world.update"
-const { groundMist, groundMistBanks } = world.chunkRenderer.uniforms;
+const { groundMist, groundMistBanks, groundMistLook } =
+  world.chunkRenderer.uniforms;
 const hour = (world.time / world.options.timePerDay) * 24;
 const isMorning = hour > 4 && hour < 8;
 
 // Haze per block at the base, the height of the base, the height over which
 // it thins by e, and the most of a surface that it may cover.
-groundMist.value.set(0.12, WATER_LEVEL, 1.5, isMorning ? 0.9 : 0);
+groundMist.value.set(0.12, WATER_LEVEL, 1.5, isMorning ? 0.7 : 0);
 
 // How strong the banks and gaps are, how many blocks from one to the next,
 // and how far they have drifted along x and z.
 groundMistBanks.value.set(0.6, 36, world.time * 0.3, 0);
+
+// How many blocks round the camera stay clear of it, and how much of the
+// colour of the sky it takes on: 0 is a grey as bright as the sky, 1 the sky.
+groundMistLook.value.set(10, 0.3);
 ```
 
 Ease the density in and out rather than switching it. Without mist (a `w` of 0) a fragment pays for one comparison.
@@ -42,6 +47,8 @@ The engine follows every line of sight through the layer exactly, so the same mi
 The base is the lowest ground that has mist, usually the surface of the water. With a height of 1.5 there is a quarter of it two blocks up and hardly any at six, so a lawn over a river stays clear to play on while the river is covered. Raise the height as the density falls and it looks as if it lifted.
 
 Banks (`x` of `groundMistBanks`) make it up to that much thicker and thinner from place to place: 0 is an even layer, 1 leaves bare gaps. They are read where the line of sight goes through the mist, not where it ends, so two things behind one another stand in the same bank. Move `z` and `w` with a clock that all players share, and all of them see the same banks.
+
+Two numbers of `groundMistLook` decide whether it is a breath or a veil. Left at their defaults (0 and 1) the mist starts at the lens and has the colour of the sky behind it, so a red sunrise paints everything in it red. With a few blocks kept clear (`x`) the ground a player stands on stays as it is and the mist lies further out. With little of the sky's colour (`y`) it is pale with a hint of warmth, and what stands in it keeps its own colours. The most it may cover (`w` of `groundMist`) is the third: under 0.75 nothing ever drowns in it.
 
 ## Haze
 

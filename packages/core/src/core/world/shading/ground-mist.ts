@@ -1,6 +1,7 @@
 import {
   abs,
   cameraPosition,
+  dot,
   exp,
   float,
   Fn,
@@ -12,6 +13,7 @@ import {
   sin,
   step,
   vec2,
+  vec3,
 } from "three/tsl";
 
 import type { ChunkUniforms } from "./chunk-uniforms";
@@ -20,13 +22,15 @@ import type { FloatNode, Vec3Node } from "./types";
 /** What ground mist is made of: see {@link ChunkUniforms}. */
 export type GroundMistUniforms = Pick<
   ChunkUniforms,
-  "groundMist" | "groundMistBanks"
+  "groundMist" | "groundMistBanks" | "groundMistLook"
 >;
 
 /** A line of sight that rises or falls by less than this counts as level. */
 const LEVEL = 0.02;
 /** Mist never thins faster than this (blocks): a hard sheet is no mist. */
 const THINNEST = 0.1;
+/** How bright the eye sees red, green and blue. */
+const LUMINANCE = vec3(0.2126, 0.7152, 0.0722);
 
 /**
  * What a straight line of sight goes through in air that is 1 thick at the
@@ -74,7 +78,11 @@ export const mistBanksNode = Fn(
  * the most it may. Without mist it costs one comparison.
  */
 export function groundMistNode(
-  { groundMist: mist, groundMistBanks: banks }: GroundMistUniforms,
+  {
+    groundMist: mist,
+    groundMistBanks: banks,
+    groundMistLook: look,
+  }: GroundMistUniforms,
   worldPosition: Vec3Node,
 ): FloatNode {
   return Fn(() => {
@@ -95,9 +103,25 @@ export function groundMistNode(
         .mul(2 * Math.PI)
         .div(max(banks.y, 1));
       const thick = max(mistBanksNode(at.x, at.y).mul(banks.x).add(1), 0);
-      const depth = length(view).mul(mist.x).mul(along.x).mul(thick);
+      const beyond = max(length(view).sub(look.x), 0);
+      const depth = beyond.mul(mist.x).mul(along.x).mul(thick);
       share.assign(exp(depth.negate()).oneMinus().mul(mist.w));
     });
     return share;
   })() as FloatNode;
 }
+
+/**
+ * The colour of air that is `part` ground mist (0 to 1) before a sky of the
+ * colour `sky`. Mist is lit from all round and not only by the sky behind
+ * it: a low sun that turns the haze on a far ridge to fire leaves only a
+ * breath of warmth in it, and what stands in it keeps its own colours.
+ */
+export const groundMistTintNode = (
+  { groundMistLook: look }: GroundMistUniforms,
+  sky: Vec3Node,
+  part: FloatNode,
+): Vec3Node => {
+  const grey = vec3(dot(sky, LUMINANCE));
+  return mix(sky, grey, look.y.oneMinus().mul(part)) as Vec3Node;
+};

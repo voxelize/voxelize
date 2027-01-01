@@ -1,4 +1,4 @@
-import { Fn, positionWorld } from "three/tsl";
+import { float, Fn, positionWorld, vec2, vec3 } from "three/tsl";
 import { PerspectiveCamera, WGSLNodeBuilder } from "three/webgpu";
 import { describe, expect, it } from "vitest";
 
@@ -7,8 +7,13 @@ import {
   createShaderLightingUniforms,
 } from "./chunk-uniforms";
 import { compiledFunction } from "./compiled-function";
-import { mistAlongNode, mistBanksNode } from "./ground-mist";
-import { skyFog, type SkyFogInputs } from "./sky-fog";
+import {
+  groundMistTintNode,
+  mistAlongNode,
+  mistBanksNode,
+} from "./ground-mist";
+import { skyFog, type SkyFogInputs, type SkyFogShading } from "./sky-fog";
+import type { FloatNode, Vec3Node } from "./types";
 
 const along = compiledFunction(mistAlongNode);
 const banks = compiledFunction(mistBanksNode);
@@ -88,12 +93,16 @@ describe("the banks of ground mist", () => {
   });
 });
 
-/** The WGSL of the fog of one surface, asked for twice as a pane of glass does. */
-const fogCode = (inputs: SkyFogInputs) => {
-  const entry = Fn(() => {
-    const fog = skyFog(inputs);
-    return fog.fogFactor(positionWorld).add(fog.fogFactor(positionWorld));
-  }).setLayout({ name: "fogProbe", type: "float", inputs: [] });
+/** The WGSL of a function of the fog, as a surface's shader would have it. */
+const fogCode = (
+  inputs: SkyFogInputs,
+  of: (fog: SkyFogShading) => FloatNode,
+) => {
+  const entry = Fn(() => of(skyFog(inputs))).setLayout({
+    name: "fogProbe",
+    type: "float",
+    inputs: [],
+  });
   const Builder = WGSLNodeBuilder as unknown as new (
     object: null,
     renderer: object,
@@ -118,17 +127,81 @@ describe("ground mist in the fog of a surface", () => {
   const { directSunlight } = createShaderLightingUniforms();
   const chunk = { ...createChunkUniforms(), directSunlight };
 
+  /** How often the mist is worked out: each time behind its comparison. */
+  const mistsIn = (code: string) =>
+    code.match(/if \( \( voxelizeWorld\.\w+\.w > 0\.0 \) \)/g)?.length ?? 0;
+  /** Asked for twice, as a pane of glass does. */
+  const twice = (fog: SkyFogShading) =>
+    fog.fogFactor(positionWorld).add(fog.fogFactor(positionWorld));
+  const finished = (fog: SkyFogShading) =>
+    fog.apply(vec3(0.5), positionWorld, float(1)).x as FloatNode;
+
   it("is worked out behind one comparison, and no name comes twice", () => {
-    const code = fogCode(chunk);
+    const code = fogCode(chunk, twice);
+    expect(mistsIn(code)).toBe(2);
     expect(code.match(/\bif \(/g)).toHaveLength(2);
     const names = [...code.matchAll(/\bvar (\w+)/g)].map(([, name]) => name);
     expect(new Set(names).size).toBe(names.length);
   });
 
+  it("is worked out once for its share and its colour", () => {
+    expect(mistsIn(fogCode(chunk, finished))).toBe(1);
+  });
+
   it("is not in the shader of a caller that has none", () => {
-    const { groundMist, groundMistBanks, ...rest } = chunk;
+    const { groundMist, groundMistBanks, groundMistLook, ...rest } = chunk;
     expect(groundMist.value.w).toBe(0);
     expect(groundMistBanks.value.x).toBe(0);
-    expect(fogCode(rest)).not.toMatch(/\bif \(/);
+    expect(groundMistLook.value.toArray()).toEqual([0, 1]);
+    expect(fogCode(rest, twice)).not.toMatch(/\bif \(/);
+    expect(mistsIn(fogCode(rest, finished))).toBe(0);
+  });
+});
+
+describe("the colour of ground mist", () => {
+  const { groundMist, groundMistBanks, groundMistLook } = createChunkUniforms();
+  const tint = compiledFunction(
+    Fn(
+      ([r, g, b, part, takes]: FloatNode[]) =>
+        groundMistTintNode(
+          {
+            groundMist,
+            groundMistBanks,
+            groundMistLook: vec2(0, takes) as unknown as typeof groundMistLook,
+          },
+          vec3(r, g, b) as Vec3Node,
+          part,
+        ),
+      {
+        r: "float",
+        g: "float",
+        b: "float",
+        part: "float",
+        takes: "float",
+        return: "vec3",
+      },
+    ),
+  );
+  const dawn = { r: 0.9, g: 0.45, b: 0.4 };
+  const bright = (c: number[]) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+  const spread = (c: number[]) => Math.max(...c) - Math.min(...c);
+
+  it("is the sky's own unless the host asks for less", () => {
+    const [r, g, b] = tint({ ...dawn, part: 1, takes: 1 });
+    expect([r, g, b].map((v) => +v.toFixed(5))).toEqual([0.9, 0.45, 0.4]);
+  });
+
+  it("is as bright as the sky behind it with as much colour as it takes", () => {
+    const sky = [dawn.r, dawn.g, dawn.b];
+    for (const takes of [0, 0.3, 0.7]) {
+      const mist = tint({ ...dawn, part: 1, takes });
+      expect(bright(mist)).toBeCloseTo(bright(sky), 5);
+      expect(spread(mist)).toBeCloseTo(spread(sky) * takes, 5);
+    }
+  });
+
+  it("leaves the colour of the haze that is no mist alone", () => {
+    const mist = tint({ ...dawn, part: 0, takes: 0 });
+    expect(spread(mist)).toBeCloseTo(0.5, 5);
   });
 });

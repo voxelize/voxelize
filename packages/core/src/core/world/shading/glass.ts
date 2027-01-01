@@ -33,7 +33,7 @@ import { OIT_COVERING_WEIGHT_MAX } from "../oit-covering";
 import { GLASS_LAYER_ALPHA_BASE } from "./transmittance-blending";
 import type { ChunkUniforms, ShaderLightingUniforms } from "./chunk-uniforms";
 import { ndcToTargetUv, perspectiveDepthToViewZ } from "./conventions";
-import type { SkyFogShading } from "./sky-fog";
+import type { AirShare, SkyFogShading } from "./sky-fog";
 import type { FloatNode, Vec2Node, Vec3Node, Vec4Node } from "./types";
 
 /**
@@ -406,7 +406,7 @@ export type GlassPaneInputs = {
    * The sky fog's share of the view at the face, 0..1 (`SkyFogShading.air`):
    * the air between the eye and the pane.
    */
-  haze: FloatNode;
+  haze: AirShare;
   /** The sun reaching the face (cascades), 0..1. */
   shadow: FloatNode;
   /** The voxel's sunlight, 0..1: how open the face is to the sky. */
@@ -850,11 +850,11 @@ export function glassPane(i: GlassPaneInputs): {
     .mul(fresnel.oneMinus())
     .mul(frost.oneMinus());
   const air = mix(
-    i.sky.fogTint(viewDir.negate(), true),
+    i.sky.fogTint(viewDir.negate(), true, i.haze),
     behind,
-    smoothstep(GLASS.hazeGoneFrom, 1, i.haze),
+    smoothstep(GLASS.hazeGoneFrom, 1, i.haze.all),
   );
-  const hazed = mix(shaded, mix(air, behind, through), i.haze);
+  const hazed = mix(shaded, mix(air, behind, through), i.haze.all);
   const color = select(
     isVolume.and(mode.greaterThan(8.5)).and(mode.lessThan(9.5)),
     volumeDebug,
