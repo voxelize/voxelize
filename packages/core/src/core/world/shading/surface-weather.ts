@@ -26,6 +26,7 @@ import {
 
 import {
   SURFACE_POCK_MEAN,
+  SURFACE_ROOF_COLUMNS,
   SURFACE_WEATHER as S,
   type SurfaceWeatherUniforms,
 } from "../surface-weather";
@@ -85,6 +86,35 @@ export const weatherNoise = /*@__PURE__*/ Fn(
   },
   { p: "vec2", return: "float" },
 );
+
+/**
+ * 1 where what falls comes down to, 0 under a roof the host knows of
+ * (`surfaceRoofs`). A wall looks at the column before it, not its own. A
+ * host's own layers can ask it too.
+ */
+export function surfaceOpenAt(
+  u: Pick<SurfaceWeatherUniforms, "surfaceRoofs" | "surfaceRoofWindow">,
+  p: Vec3Node,
+  normal: Vec3Node,
+): FloatNode {
+  const cell = floor(p.xz.add(normal.xz.mul(0.25)));
+  const rel = cell.sub(u.surfaceRoofWindow.xy);
+  const size = u.surfaceRoofWindow.z;
+  const isKnown = rel.x
+    .greaterThanEqual(0)
+    .and(rel.y.greaterThanEqual(0))
+    .and(rel.x.lessThan(size))
+    .and(rel.y.lessThan(size));
+  const at = ivec2(cell).bitAnd(ivec2(SURFACE_ROOF_COLUMNS - 1)).toVar();
+  const roof = u.surfaceRoofs.element(
+    at.y.mul(SURFACE_ROOF_COLUMNS).add(at.x),
+  ) as unknown as FloatNode;
+  return select(
+    isKnown.and(p.y.add(0.01).lessThan(roof)),
+    float(0),
+    float(1),
+  );
+}
 
 /**
  * The surface-weather shading of one world, over its uniforms: wet ground,
@@ -302,6 +332,7 @@ export function surfaceWeather(
   return {
     sample,
     above,
+    openAt: (p: Vec3Node, normal: Vec3Node) => surfaceOpenAt(u, p, normal),
     skyAlong,
     wetAlbedo,
     faceWet,
