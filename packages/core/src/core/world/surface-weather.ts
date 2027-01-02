@@ -1,3 +1,4 @@
+import { storage } from "three/tsl";
 import {
   ClampToEdgeWrapping,
   Color,
@@ -5,6 +6,7 @@ import {
   LinearFilter,
   NoColorSpace,
   RGBAFormat,
+  StorageBufferAttribute,
   UnsignedByteType,
   Vector3,
   Vector4,
@@ -110,6 +112,23 @@ export const SURFACE_WEATHER = {
 
 const S = SURFACE_WEATHER;
 
+/**
+ * Columns per side of the square of roofs a host can hand over
+ * (`surfaceRoofs`): a power of two, addressed as a torus.
+ */
+export const SURFACE_ROOF_COLUMNS = 128;
+
+/** A column nothing is known to cover: only the light decides there. */
+export const SURFACE_NO_ROOF = -1e6;
+
+/** Where a world column's roof is kept in `surfaceRoofs`. */
+export function surfaceRoofIndex(x: number, z: number): number {
+  const wrap = SURFACE_ROOF_COLUMNS - 1;
+  return (
+    (Math.floor(z) & wrap) * SURFACE_ROOF_COLUMNS + (Math.floor(x) & wrap)
+  );
+}
+
 /** A 1x1 map holding nothing: no coat, no wetness. */
 export function makeSurfaceWeatherMap(
   data: Uint8Array = new Uint8Array(4),
@@ -149,6 +168,14 @@ export function makeSurfaceWeatherMap(
  *   sits at `offset + a * scale`; the coat fades in, and wetness, pocks and
  *   rings fade out, across `line ± halfBand`.
  * - `surfaceCoatColor`: the far layer's coat colour (linear).
+ * - `surfaceRoofs`: one height per world column (`surfaceRoofIndex`): the y
+ *   of the block the rain stops at there, or `SURFACE_NO_ROOF`. What lies
+ *   under that block stays dry. Daylight alone cannot tell: it falls through
+ *   a glass roof at full strength. A storage buffer, because the chunk
+ *   shading has no texture to spare.
+ * - `surfaceRoofWindow`: `(x0, z0, columns, unused)`: the square of columns
+ *   it holds now. Zero columns (the default) turns it off, and outside the
+ *   square the light decides, as it did.
  * - `surfaceWind`: `(dirX, dirZ, strength 0..1, unused)`: walls facing into
  *   it get a little wetter.
  */
@@ -158,6 +185,15 @@ export function createSurfaceWeatherUniforms() {
     surfaceWeatherMap: textureSlot("color", makeSurfaceWeatherMap()),
     surfaceWeatherWindow: worldUniform(new Vector4(0, 0, 1, 1)),
     surfaceWeatherLine: worldUniform(new Vector4(0, 0, S.lineBand, 0)),
+    surfaceRoofs: storage(
+      new StorageBufferAttribute(
+        new Float32Array(SURFACE_ROOF_COLUMNS ** 2).fill(SURFACE_NO_ROOF),
+        1,
+      ),
+      "float",
+      SURFACE_ROOF_COLUMNS ** 2,
+    ).toReadOnly(),
+    surfaceRoofWindow: worldUniform(new Vector4(0, 0, 0, 0)),
     surfaceCoatColor: worldUniform(new Color().setRGB(0.86, 0.9, 0.95)),
     surfaceWind: worldUniform(new Vector4(0, 0, 0, 0)),
   };

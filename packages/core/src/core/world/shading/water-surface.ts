@@ -586,6 +586,7 @@ export function waterSurface(deps: WaterSurfaceDeps) {
         const rain = clamp(c.surfaceWeather.x, 0, 1);
         const ringRain = rain
           .mul(skyOpen)
+          .mul(weather.openAt(wPos, normal))
           .mul(weather.above(wPos.xz, wPos.y, sample.a).oneMinus())
           .mul(
             smoothstep(S.ringFadeFrom, S.ringFadeTo, distToCamera).oneMinus(),

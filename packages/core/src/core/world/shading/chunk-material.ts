@@ -1242,7 +1242,9 @@ export class ChunkMaterial extends NodeMaterial {
           .oneMinus()
           .mul(v.isWaterExposed.oneMinus())
           .mul(select(v.emissive.greaterThan(0), 0, 1));
-        const open = smoothstep(openLight.x, openLight.y, light.w).mul(gate);
+        const open = smoothstep(openLight.x, openLight.y, light.w)
+          .mul(gate)
+          .mul(weather.openAt(v.worldPosition, v.worldNormal));
         If(open.greaterThan(0), () => {
           const texelCentre = floor(v.worldPosition.xz.mul(16))
             .add(0.5)

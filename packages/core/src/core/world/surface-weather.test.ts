@@ -27,7 +27,10 @@ import {
   surfaceCoatDensity,
   surfaceCoatDrift,
   surfaceCoatMean,
+  SURFACE_NO_ROOF,
+  SURFACE_ROOF_COLUMNS,
   surfacePocksShowing,
+  surfaceRoofIndex,
   surfaceWeatherHash2,
   surfaceWeatherPock,
 } from "./surface-weather";
@@ -89,8 +92,35 @@ const SHARED_NAMES = [
   "surfaceWeatherWindow",
   "surfaceWeatherLine",
   "surfaceCoatColor",
+  "surfaceRoofs",
+  "surfaceRoofWindow",
   "surfaceWind",
 ] as const;
+
+describe("the roofs a host hands over", () => {
+  it("are none until it does, so the light alone decides", () => {
+    const { surfaceRoofs, surfaceRoofWindow } = createSurfaceWeatherUniforms();
+    expect(surfaceRoofWindow.value.z).toBe(0);
+    const { array } = surfaceRoofs.value as unknown as { array: Float32Array };
+    expect(array.length).toBe(SURFACE_ROOF_COLUMNS ** 2);
+    expect(array.every((y) => y === SURFACE_NO_ROOF)).toBe(true);
+  });
+
+  it("have a place of their own for each column of any square", () => {
+    for (const [x0, z0] of [
+      [0, 0],
+      [-64, -64],
+      [-1007, 333],
+    ]) {
+      const places = new Set<number>();
+      for (let x = 0; x < SURFACE_ROOF_COLUMNS; x++)
+        for (let z = 0; z < SURFACE_ROOF_COLUMNS; z++)
+          places.add(surfaceRoofIndex(x0 + x + 0.5, z0 + z + 0.5));
+      expect(places.size).toBe(SURFACE_ROOF_COLUMNS ** 2);
+      expect(Math.max(...places)).toBe(SURFACE_ROOF_COLUMNS ** 2 - 1);
+    }
+  });
+});
 
 describe("surface weather reaches every chunk material", () => {
   // The unknown checker paints on a canvas, which the test runs without.
