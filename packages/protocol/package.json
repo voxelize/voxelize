@@ -24,7 +24,7 @@
     "copyproto": "cp ./src/protocol.* ./dist",
     "prepublishOnly": "pnpm run build",
     "proto:ts": "pbts -o ./src/protocol.d.ts ./src/protocol.js",
-    "proto:js": "pbjs -t static-module --dependency protobufjs/minimal.js -w es6 -o ./src/protocol.js ../../messages.proto",
+    "proto:js": "pbjs -t static-module --dependency protobufjs/minimal.js --es6 -w ./scripts/es6-wrapper.tmpl -o ./src/protocol.js ../../messages.proto",
     "proto": "pnpm run proto:js && pnpm run proto:ts && mkdirp dist && cp src/protocol.* dist/",
     "preinstall": "npx only-allow pnpm",
     "pretest": "pnpm run proto"
