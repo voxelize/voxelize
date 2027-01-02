@@ -105,9 +105,11 @@ export function surfaceOpenAt(
     .and(rel.y.greaterThanEqual(0))
     .and(rel.x.lessThan(size))
     .and(rel.y.lessThan(size));
-  const at = ivec2(cell).bitAnd(ivec2(SURFACE_ROOF_COLUMNS - 1)).toVar();
+  const at = ivec2(cell).toVar();
+  const column = at.x.bitAnd(SURFACE_ROOF_COLUMNS - 1);
+  const row = at.y.bitAnd(SURFACE_ROOF_COLUMNS - 1);
   const roof = u.surfaceRoofs.element(
-    at.y.mul(SURFACE_ROOF_COLUMNS).add(at.x),
+    row.mul(SURFACE_ROOF_COLUMNS).add(column),
   ) as unknown as FloatNode;
   return select(
     isKnown.and(p.y.add(0.01).lessThan(roof)),
